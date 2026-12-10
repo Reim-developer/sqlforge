@@ -18,6 +18,7 @@ pub const dialect_mod = @import("dialect.zig");
 pub const model = @import("model.zig");
 pub const derive = @import("derive.zig");
 pub const checker = @import("check.zig");
+pub const comptime_api = @import("comptime_api.zig");
 
 pub const Dialect = dialect_mod.Dialect;
 pub const TypeClass = dialect_mod.TypeClass;
@@ -49,10 +50,15 @@ pub const DeriveError = derive.DeriveError;
 pub const check = checker.check;
 pub const checkStatement = checker.checkStatement;
 
+/// Comptime schema derivation and checking. See
+/// comptime_api.zig.
+pub const comptimeSchema = comptime_api.comptimeSchema;
+pub const comptimeSchemaWith = comptime_api.comptimeSchemaWith;
 
 test {
     _ = dialect_mod;
     _ = model;
     _ = derive;
     _ = checker;
+    _ = comptime_api;
 }
