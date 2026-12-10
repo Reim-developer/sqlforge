@@ -277,13 +277,23 @@ pub fn printOptParenList(w: *Writer, ctx: Ctx, prefix: []const u8, items: anytyp
     try printParenList(w, ctx, prefix, items, printFn);
 }
 
-/// Print a keyword and an expression when present. The
-/// keyword text carries its own spacing.
-pub fn printOptKeywordExpr(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?*const Expr) Writer.Error!void {
-    if (opt) |e| {
+/// Print a keyword and a value when present. The
+/// keyword text carries its own spacing. `printFn`
+/// prints the unwrapped value.
+pub fn printOptKeyword(w: *Writer, ctx: Ctx, keyword: []const u8, opt: anytype, comptime printFn: anytype) Writer.Error!void {
+    if (opt) |value| {
         try w.writeAll(keyword);
-        try expr_mod.writeExpr(w, ctx, e, 0);
+        try printFn(w, ctx, value);
     }
+}
+
+fn printExprValue(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {
+    try expr_mod.writeExpr(w, ctx, e, 0);
+}
+
+/// Print a keyword and an expression when present.
+pub fn printOptKeywordExpr(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?*const Expr) Writer.Error!void {
+    try printOptKeyword(w, ctx, keyword, opt, printExprValue);
 }
 
 /// Print a keyword and a comma list when non-empty.
@@ -296,18 +306,12 @@ pub fn printOptKeywordList(w: *Writer, ctx: Ctx, keyword: []const u8, items: any
 
 /// Print a keyword and a name when present.
 pub fn printOptKeywordName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.Name) Writer.Error!void {
-    if (opt) |name| {
-        try w.writeAll(keyword);
-        try printName(w, ctx, name);
-    }
+    try printOptKeyword(w, ctx, keyword, opt, printName);
 }
 
 /// Print a keyword and a qualified name when present.
 pub fn printOptKeywordQualifiedName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.QualifiedName) Writer.Error!void {
-    if (opt) |name| {
-        try w.writeAll(keyword);
-        try printQualifiedName(w, ctx, name);
-    }
+    try printOptKeyword(w, ctx, keyword, opt, printQualifiedName);
 }
 
 /// Print a parenthesized expression.

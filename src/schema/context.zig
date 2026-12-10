@@ -34,6 +34,9 @@ const model = @import("model.zig");
 const dialect_mod = @import("dialect.zig");
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
+const tables_mod = @import("tables.zig");
+const resolve_mod = @import("resolve.zig");
+const alter_mod = @import("alter.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const builtins_mod = @import("builtins.zig");
@@ -499,235 +502,19 @@ pub fn Ctx(comptime InternerT: type) type {
             try self.unchecked.append(self.alloc, .{ .span = span, .construct = construct });
         }
 
-        // -- tables ----------------------------------------------------
+        // -- tables and resolution (resolve.zig) ----------------------
 
-        pub fn findTable(self: *Self, key: []const u8) ?*const Table {
-            for (self.tables) |*t| {
-                if (std.mem.eql(u8, t.key, key)) return t;
-            }
-            return null;
-        }
-
-        /// Resolve a table reference to a schema table,
-        /// recording a diagnostic when it does not exist.
-        /// CTE shadowing is handled by the caller.
-        pub fn resolveTable(self: *Self, qn: QualifiedName) CheckError!?*const Table {
-            const parts = qn.parts.constItems();
-            const display = try self.qualifiedText(qn);
-            if (parts.len == 2) {
-                const schema_key = try self.nameKey(parts[0]);
-                if (!self.dialect.isKnownSchema(schema_key)) {
-                    try self.fail(qn.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
-                    return null;
-                }
-            } else if (parts.len >= 3) {
-                try self.noteUnchecked(qn.span, "three-part table name");
-            }
-            const key = try self.nameKey(parts[parts.len - 1]);
-            return self.findTable(key) orelse {
-                try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
-                return null;
-            };
-        }
-
-        // -- scopes and bindings --------------------------------------
-
-        pub fn newScope(self: *Self, parent: ?*Scope) CheckError!*Scope {
-            return self.create(Scope, .{ .parent = parent });
-        }
-
-        pub fn tableCols(self: *Self, table: *const Table) CheckError![]const ColInfo {
-            var cols: SmallVector(ColInfo, 8) = .{};
-            for (table.columns) |c| {
-                try cols.append(self.alloc, .{
-                    .name = c.name,
-                    .key = c.key,
-                    .class = c.class,
-                    .nullable = c.nullable,
-                    .generated = c.generated,
-                    .primary_key = c.primary_key,
-                    .has_default = c.has_default,
-                });
-            }
-            return self.finish(ColInfo, 8, &cols);
-        }
-
-        pub fn makeBinding(self: *Self, key: []const u8, display: []const u8, cols: []const ColInfo, table: ?*const Table) Binding {
-            const id = self.next_binding_id;
-            self.next_binding_id += 1;
-            return .{
-                .id = id,
-                .key = key,
-                .display = display,
-                .cols = cols,
-                .table = table,
-                // A virtual table's columns are defined by
-                // its module and are not modeled, so column
-                // references against it are unchecked.
-                .unknown_columns = if (table) |t| t.virtual else false,
-            };
-        }
-
-        /// A scope holding one binding for `table`, for DDL
-        /// expression validation and DML targets.
-        pub fn tableScope(self: *Self, table: *const Table, key: []const u8, display: []const u8) CheckError!*Scope {
-            const scope = try self.newScope(null);
-            const cols = try self.tableCols(table);
-            try scope.bindings.append(self.alloc, self.makeBinding(key, display, cols, table));
-            return scope;
-        }
-
-        const Lookup = union(enum) {
-            found: Resolved,
-            ambiguous,
-            unknown_binding,
-            not_found,
-        };
-
-        pub fn lookupUnqualified(self: *Self, scope: *Scope, key: []const u8) CheckError!Lookup {
-            var cur: ?*Scope = scope;
-            while (cur) |s| : (cur = s.parent) {
-                var found: ?Resolved = null;
-                var ambiguous = false;
-                var saw_unknown = false;
-                for (s.bindings.items()) |*b| {
-                    if (b.unknown_columns) {
-                        saw_unknown = true;
-                        continue;
-                    }
-                    for (b.cols, 0..) |c, ci| {
-                        if (c.hidden) continue;
-                        if (!std.mem.eql(u8, c.key, key)) continue;
-                        if (found != null) ambiguous = true;
-                        found = bindingCol(b, ci);
-                    }
-                    if (found == null and self.dialect.rowid_columns) {
-                        if (self.rowidCol(b, key)) |r| found = r;
-                    }
-                }
-                if (ambiguous) return .ambiguous;
-                if (found) |r| return .{ .found = r };
-                if (saw_unknown) return .unknown_binding;
-            }
-            return .not_found;
-        }
-
-        pub fn rowidCol(self: *Self, binding: *const Binding, key: []const u8) ?Resolved {
-            _ = self;
-            const table = binding.table orelse return null;
-            if (table.without_rowid or table.is_view) return null;
-            if (!std.mem.eql(u8, key, "rowid") and !std.mem.eql(u8, key, "_rowid_") and
-                !std.mem.eql(u8, key, "oid")) return null;
-            // An INTEGER PRIMARY KEY column is a rowid alias:
-            // rowid resolves to that column.
-            if (table.hasIntegerPrimaryKey()) {
-                for (binding.cols, 0..) |c, ci| {
-                    if (c.primary_key and c.class == .integer) {
-                        return bindingCol(binding, ci);
-                    }
-                }
-            }
-            return .{
-                .binding_id = binding.id,
-                .col_index = std.math.maxInt(usize),
-                .class = .integer,
-                .nullable = false,
-                .generated = false,
-                .primary_key = false,
-                .display = "rowid",
-            };
-        }
-
-        pub fn findAlias(self: *Self, key: []const u8) ?AliasEntry {
-            for (self.aliases) |a| {
-                if (std.mem.eql(u8, a.key, key)) return a;
-            }
-            return null;
-        }
-
-        /// Resolve a column reference. Returns null (after
-        /// recording a diagnostic) when resolution fails.
-        pub fn resolveColumn(self: *Self, scope: *Scope, qn: QualifiedName, alias_mode: AliasMode) CheckError!?ExprInfo {
-            const parts = qn.parts.constItems();
-            const display = try self.qualifiedText(qn);
-            if (parts.len == 1) {
-                const key = try self.nameKey(parts[0]);
-                if (alias_mode == .first) {
-                    if (self.findAlias(key)) |entry| return aliasInfo(entry);
-                }
-                switch (try self.lookupUnqualified(scope, key)) {
-                    .found => |r| {
-                        var info: ExprInfo = .{
-                            .class = r.class,
-                            .nullable = r.nullable,
-                            .col_ref = r,
-                        };
-                        try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
-                        return info;
-                    },
-                    .ambiguous => {
-                        try self.fail(qn.span, .ambiguous_column, display, "ambiguous column name: {s}", .{display});
-                        return null;
-                    },
-                    .unknown_binding => {
-                        try self.noteUnchecked(qn.span, "column reference into a relation with unknown columns");
-                        return .{ .class = .any, .nullable = true };
-                    },
-                    .not_found => {
-                        if (alias_mode == .fallback) {
-                            if (self.findAlias(key)) |entry| return aliasInfo(entry);
-                        }
-                        try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
-                        return null;
-                    },
-                }
-            }
-            // Qualified: binding.column (schema.binding.column
-            // resolves by its last two parts).
-            if (parts.len >= 3) {
-                const schema_key = try self.nameKey(parts[parts.len - 3]);
-                if (!self.dialect.isKnownSchema(schema_key)) {
-                    try self.noteUnchecked(qn.span, "three-part name with unmodeled schema qualifier");
-                }
-            }
-            const binding_key = try self.nameKey(parts[parts.len - 2]);
-            const col_key = try self.nameKey(parts[parts.len - 1]);
-            const binding = findBinding(scope, binding_key) orelse {
-                try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
-                return null;
-            };
-            if (binding.unknown_columns) {
-                try self.noteUnchecked(qn.span, "column reference into a relation with unknown columns");
-                return .{ .class = .any, .nullable = true };
-            }
-            for (binding.cols, 0..) |c, ci| {
-                if (std.mem.eql(u8, c.key, col_key)) {
-                    const r = bindingCol(binding, ci);
-                    var info: ExprInfo = .{
-                        .class = r.class,
-                        .nullable = r.nullable,
-                        .col_ref = r,
-                    };
-                    try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
-                    return info;
-                }
-            }
-            if (self.dialect.rowid_columns) {
-                if (self.rowidCol(binding, col_key)) |r| {
-                    var info: ExprInfo = .{
-                        .class = r.class,
-                        .nullable = r.nullable,
-                        .col_ref = r,
-                    };
-                    try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
-                    return info;
-                }
-            }
-            try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
-            return null;
-        }
-
-        // -- type compatibility ----------------------------------------
+        pub const Lookup = resolve_mod.Lookup;
+        pub const findTable = resolve_mod.findTable;
+        pub const resolveTable = resolve_mod.resolveTable;
+        pub const newScope = resolve_mod.newScope;
+        pub const tableCols = resolve_mod.tableCols;
+        pub const makeBinding = resolve_mod.makeBinding;
+        pub const tableScope = resolve_mod.tableScope;
+        pub const lookupUnqualified = resolve_mod.lookupUnqualified;
+        pub const rowidCol = resolve_mod.rowidCol;
+        pub const findAlias = resolve_mod.findAlias;
+        pub const resolveColumn = resolve_mod.resolveColumn;
 
         pub const checkDateLiteral = expr_mod.checkDateLiteral;
 
@@ -964,17 +751,17 @@ pub fn Ctx(comptime InternerT: type) type {
 
         // -- table expressions -------------------------------------------
 
-        pub const applyAliasCols = query_mod.applyAliasCols;
+        pub const applyAliasCols = tables_mod.applyAliasCols;
 
-        pub const bindingFromCols = query_mod.bindingFromCols;
+        pub const bindingFromCols = tables_mod.bindingFromCols;
 
-        pub const colsFromResult = query_mod.colsFromResult;
+        pub const colsFromResult = tables_mod.colsFromResult;
 
-        pub const addTableExpr = query_mod.addTableExpr;
+        pub const addTableExpr = tables_mod.addTableExpr;
 
-        pub const mergeUsingColumn = query_mod.mergeUsingColumn;
+        pub const mergeUsingColumn = tables_mod.mergeUsingColumn;
 
-        pub const mergeNaturalColumns = query_mod.mergeNaturalColumns;
+        pub const mergeNaturalColumns = tables_mod.mergeNaturalColumns;
 
         // -- select core ---------------------------------------------------
 
@@ -1063,7 +850,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// table shape (the checker discards it; derivation
         /// keeps it). Returns null when the table is missing
         /// and IF EXISTS applies.
-        pub const applyAlter = ddl_mod.applyAlter;
+        pub const applyAlter = alter_mod.applyAlter;
 
         // -- statement dispatch -------------------------------------------
 
