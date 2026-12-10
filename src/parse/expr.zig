@@ -599,22 +599,18 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     const kw = self.curKw();
     if (kw) |k| {
         switch (k) {
-            .true_ => {
-                // SQLite reads TRUE(a) and CURRENT_USER(a)
-                // as function calls; the literal form
-                // applies only without a following '('.
-                if (self.peek(1).kind != .lparen) {
-                    _ = self.advance();
-                    return try self.makeExpr(t.span, .{ .literal = .true_ });
+            .true_, .false_ => {
+                // SQLite reads TRUE(a) as a function call
+                // and true.x as a qualified name; the
+                // literal form applies only without a
+                // following '(' or '.'.
+                if (self.peek(1).kind == .dot) {
+                    const qn = try self.parseQualifiedNameLoose();
+                    return try self.makeExpr(qn.span, .{ .column = qn });
                 }
-            },
-            .false_ => {
-                // SQLite reads TRUE(a) and CURRENT_USER(a)
-                // as function calls; the literal form
-                // applies only without a following '('.
                 if (self.peek(1).kind != .lparen) {
                     _ = self.advance();
-                    return try self.makeExpr(t.span, .{ .literal = .false_ });
+                    return try self.makeExpr(t.span, .{ .literal = if (k == .true_) .true_ else .false_ });
                 }
             },
             .null => {
