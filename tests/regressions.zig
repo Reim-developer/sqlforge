@@ -46,4 +46,14 @@ comptime {
     _ = @import("regressions/041_IndexedOpclassForm.zig");
     _ = @import("regressions/042_DoubleGenerated.zig");
     _ = @import("regressions/043_WindowsStackDepth.zig");
+    _ = @import("regressions/044_ReplaceOnConflict.zig");
+    _ = @import("regressions/045_VacuumIntoExpr.zig");
+    _ = @import("regressions/046_StringLiteralNames.zig");
+    _ = @import("regressions/047_ExplainAnalyze.zig");
+    _ = @import("regressions/048_DeferrableConstraint.zig");
+    _ = @import("regressions/049_FrameBoundOrder.zig");
+    _ = @import("regressions/050_ParenDefaultAssignment.zig");
+    _ = @import("regressions/051_GeneratedOnlyTable.zig");
+    _ = @import("regressions/052_CreateVirtualTable.zig");
+    _ = @import("regressions/053_WindowDefParens.zig");
 }

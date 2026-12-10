@@ -77,10 +77,10 @@ pub fn parseFkAction(self: anytype) Error!ast.ForeignKey.Action {
 }
 
 pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey {
-    const table = try self.parseQualifiedName();
+    const table = try self.parseQualifiedNameOrString();
     var fk: ast.ForeignKey = .{ .span = start_span, .table = table };
     if (self.eat(.lparen)) {
-        fk.columns = try self.parseNameList(4);
+        fk.columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     while (true) {
@@ -145,6 +145,17 @@ pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey
     return fk;
 }
 
+/// Parse the optional INITIALLY DEFERRED / INITIALLY
+/// IMMEDIATE tail of a DEFERRABLE constraint. Returns
+/// true for DEFERRED, false for IMMEDIATE, null when
+/// absent.
+pub fn parseDeferrableInitially(self: anytype) Error!?bool {
+    if (!self.eatKw(.initially)) return null;
+    if (self.eatKw(.deferred)) return true;
+    _ = try self.expectKw(.immediate, "IMMEDIATE");
+    return false;
+}
+
 pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstraint {
     const start = self.cur();
     var c: ast.ColumnConstraint = .{ .span = start.span, .name = name, .kind = undefined };
@@ -173,15 +184,30 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             c.kind = .{ .primary_key = pk };
         },
         .not => {
-            _ = self.advance();
-            _ = try self.expectKw(.null, "NULL");
-            var nn: ast.ColumnConstraint.NotNull = .{};
-            if (self.eatKw(.on)) {
-                _ = try self.expectKw(.conflict, "CONFLICT");
-                nn.conflict = try self.parseConflictAlgo() orelse
-                    return self.fail(.unexpected_token, "conflict algorithm");
+            if (self.peekKw(1) == .deferrable) {
+                _ = self.advance(); // NOT
+                _ = self.advance(); // DEFERRABLE
+                c.kind = .{ .deferrable = .{
+                    .not_deferrable = true,
+                    .initially = try self.parseDeferrableInitially(),
+                } };
+            } else {
+                _ = self.advance();
+                _ = try self.expectKw(.null, "NULL");
+                var nn: ast.ColumnConstraint.NotNull = .{};
+                if (self.eatKw(.on)) {
+                    _ = try self.expectKw(.conflict, "CONFLICT");
+                    nn.conflict = try self.parseConflictAlgo() orelse
+                        return self.fail(.unexpected_token, "conflict algorithm");
+                }
+                c.kind = .{ .not_null = nn };
             }
-            c.kind = .{ .not_null = nn };
+        },
+        .deferrable => {
+            _ = self.advance();
+            c.kind = .{ .deferrable = .{
+                .initially = try self.parseDeferrableInitially(),
+            } };
         },
         .null => {
             _ = self.advance();
@@ -406,6 +432,7 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
             .collate,
             .generated,
             .as,
+            .deferrable,
             => {
                 const c = try self.parseColumnConstraint(cname);
                 try constraints.append(self.arena, c);
@@ -480,13 +507,19 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            c.kind = .{ .check = e };
+            var check: ast.TableConstraint.Check = .{ .expr = e };
+            if (self.eatKw(.on)) {
+                _ = try self.expectKw(.conflict, "CONFLICT");
+                check.conflict = try self.parseConflictAlgo() orelse
+                    return self.fail(.unexpected_token, "conflict algorithm");
+            }
+            c.kind = .{ .check = check };
         },
         .foreign => {
             _ = self.advance();
             _ = try self.expectKw(.key, "KEY");
             _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseNameList(2);
+            const cols = try self.parseNameListOrString(2);
             _ = try self.expect(.rparen, "')'");
             _ = try self.expectKw(.references, "REFERENCES");
             const fk = try self.parseForeignKeyRest(start.span);
@@ -648,7 +681,7 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         ci.name = try self.parseQualifiedNameOrString();
     }
     _ = try self.expectKw(.on, "ON");
-    ci.table = try self.parseQualifiedName();
+    ci.table = try self.parseQualifiedNameOrString();
     if (self.eatKw(.using)) {
         ci.method = try self.parseName();
     }
@@ -682,7 +715,7 @@ pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
     }
     cv.name = try self.parseQualifiedNameOrString();
     if (self.eat(.lparen)) {
-        cv.columns = try self.parseNameList(4);
+        cv.columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     _ = try self.expectKw(.as, "AS");
@@ -743,7 +776,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
             .update => {
                 _ = self.advance();
                 var cols: SmallVector(Name, 2) = .{};
-                if (self.eatKw(.of)) cols = try self.parseNameList(2);
+                if (self.eatKw(.of)) cols = try self.parseNameListOrString(2);
                 try events.append(self.arena, .{ .update = cols });
             },
             else => return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE"),
@@ -752,7 +785,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     }
     ct.events = events;
     _ = try self.expectKw(.on, "ON");
-    ct.table = try self.parseQualifiedName();
+    ct.table = try self.parseQualifiedNameOrString();
     if (self.eatKw(.for_)) {
         _ = try self.expectKw(.each, "EACH");
         switch (self.curKw() orelse return self.fail(.unexpected_token, "ROW or STATEMENT")) {
@@ -812,14 +845,118 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_trigger = ct } };
 }
 
+pub fn parseCreateVirtualTable(self: anytype) Error!Statement {
+    const start = try self.expectKw(.virtual, "VIRTUAL");
+    _ = try self.expectKw(.table, "TABLE");
+    var vt: ast.CreateVirtualTable = .{
+        .span = start.span,
+        .if_not_exists = false,
+        .name = undefined,
+        .module = undefined,
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        vt.if_not_exists = true;
+    }
+    vt.name = try self.parseQualifiedNameOrString();
+    _ = try self.expectKw(.using, "USING");
+    vt.module = try self.parseNameOrString();
+    if (self.eat(.lparen)) {
+        vt.args_present = true;
+        vt.args = try self.parseVirtualTableArgs();
+    }
+    return .{ .span = start.span, .kind = .{ .create_virtual_table = vt } };
+}
+
+/// Scan the parenthesized module argument list of a CREATE
+/// VIRTUAL TABLE. SQLite passes the arguments to the module
+/// as strings, so the content is an arbitrary balanced
+/// token sequence: top-level commas split arguments, and
+/// each argument is stored as the raw source slice from its
+/// first token to its last token (empty when the segment
+/// holds no token). The opening parenthesis is already
+/// consumed; the closing one is consumed here.
+pub fn parseVirtualTableArgs(self: anytype) Error!SmallVector(ast.CreateVirtualTable.Arg, 4) {
+    var args: SmallVector(ast.CreateVirtualTable.Arg, 4) = .{};
+    var depth: usize = 0;
+    var first: ?Token = null;
+    var last: ?Token = null;
+    while (true) {
+        const t = self.cur();
+        switch (t.kind) {
+            .eof => return self.fail(.unexpected_token, "')'"),
+            .rparen => {
+                if (depth == 0) {
+                    _ = self.advance();
+                    try appendVirtualTableArg(self, &args, first, last, t.span);
+                    return args;
+                }
+                depth -= 1;
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+            .lparen => {
+                depth += 1;
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+            .comma => {
+                if (depth == 0) {
+                    _ = self.advance();
+                    try appendVirtualTableArg(self, &args, first, last, t.span);
+                    first = null;
+                    last = null;
+                } else {
+                    if (first == null) first = t;
+                    last = t;
+                    _ = self.advance();
+                }
+            },
+            else => {
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+        }
+    }
+}
+
+fn appendVirtualTableArg(
+    self: anytype,
+    args: *SmallVector(ast.CreateVirtualTable.Arg, 4),
+    first: ?Token,
+    last: ?Token,
+    empty_span: Span,
+) Error!void {
+    if (first) |f| {
+        const l = last.?;
+        try args.append(self.arena, .{
+            .span = f.span.join(l.span),
+            .text = self.source[f.span.start..l.span.end()],
+        });
+    } else {
+        try args.append(self.arena, .{ .span = empty_span, .text = "" });
+    }
+}
+
 pub fn parseCreate(self: anytype) Error!Statement {
     _ = try self.expectKw(.create, "CREATE");
-    _ = self.eatKw(.global) or self.eatKw(.local);
+    const scoped = self.eatKw(.global) or self.eatKw(.local);
     var temp = false;
     if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
     if (self.atKw(.table)) return try self.parseCreateTable(temp);
     if (self.atKw(.view)) return try self.parseCreateView(temp);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
+    if (self.atKw(.virtual)) {
+        // SQLite rejects CREATE TEMP VIRTUAL TABLE; a
+        // temporary virtual table is created through the
+        // temp schema qualifier instead.
+        if (temp or scoped) return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
+        return try self.parseCreateVirtualTable();
+    }
     const unique = self.eatKw(.unique);
     if (self.atKw(.index)) return try self.parseCreateIndex(unique);
     return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
@@ -852,10 +989,10 @@ pub fn parseDrop(self: anytype) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
+    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
     if (kind == .trigger and self.eatKw(.on)) {
-        on_table = try self.parseQualifiedName();
+        on_table = try self.parseQualifiedNameOrString();
     }
     var behavior: @FieldType(ast.Drop, "behavior") = null;
     self.parseOptBehavior(&behavior);
@@ -880,7 +1017,7 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    const name = try self.parseQualifiedName();
+    const name = try self.parseQualifiedNameOrString();
     const actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
     return .{
         .span = start.span,
@@ -926,19 +1063,19 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             _ = try self.expectKw(.exists, "EXISTS");
             if_exists = true;
         }
-        const cname = try self.parseName();
+        const cname = try self.parseNameOrString();
         var behavior: @FieldType(ast.AlterTable.DropColumn, "behavior") = null;
         self.parseOptBehavior(&behavior);
         return .{ .drop_column = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
     }
     if (self.eatKw(.rename)) {
         if (self.eatKw(.to)) {
-            return .{ .rename_to = try self.parseName() };
+            return .{ .rename_to = try self.parseNameOrString() };
         }
         _ = self.eatKw(.column);
-        const from = try self.parseName();
+        const from = try self.parseNameOrString();
         _ = try self.expectKw(.to, "TO");
-        const to = try self.parseName();
+        const to = try self.parseNameOrString();
         return .{ .rename_column = .{ .from = from, .to = to } };
     }
     if (self.eatKw(.alter)) {
@@ -1079,6 +1216,14 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         }
         if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
             try names.append(self.arena, try self.parseName());
+            span = span.join(names.constItems()[names.len - 1].span);
+            continue;
+        }
+        if (t.kind == .string and mode != .typed_literal) {
+            // SQLite type names are nm sequences, and nm
+            // includes string literals. A typed literal
+            // keeps its string as the literal value.
+            try names.append(self.arena, try self.parseNameOrString());
             span = span.join(names.constItems()[names.len - 1].span);
             continue;
         }

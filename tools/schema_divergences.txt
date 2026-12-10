@@ -49,3 +49,14 @@ RENAME COLUMN age TO name :: checker rejects a rename to an existing column; SQL
 # word as a string literal.
 DEFAULT b\) :: checker validates DEFAULT expressions; SQLite treats a bare word as a string literal
 DEFAULT 'abc' :: checker type-checks DEFAULT expressions; SQLite applies affinity at execution
+
+# Virtual table columns are defined by the module and
+# are not modeled; the checker reports the table as
+# present with unchecked columns instead of resolving
+# them against the module schema.
+SELECT \* FROM docs :: virtual table columns are module-defined and unmodeled; star yields no modeled columns
+nosuch FROM docs :: virtual table columns are module-defined and unmodeled; the reference resolves unchecked
+INSERT INTO docs VALUES \('a', 'b', 'c'\) :: virtual table arity is module-defined and unmodeled; the insert resolves unchecked
+INSERT INTO docs \(nosuch\) :: virtual table columns are module-defined and unmodeled; the target list resolves unchecked
+SET nosuch = 'x' :: virtual table columns are module-defined and unmodeled; the assignment resolves unchecked
+AS d \(t1, t2\) :: PostgreSQL table alias column list over module-defined columns; SQLite rejects the alias list

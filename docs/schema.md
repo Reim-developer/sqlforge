@@ -73,6 +73,7 @@ see the effects of earlier ones:
 | --- | --- |
 | `CREATE TABLE` | Adds a table. Column types, nullability, primary keys, defaults, generated columns, and constraints are validated (see below). `CREATE TABLE AS` derives columns from the query result. |
 | `CREATE VIEW` | Adds a view whose columns are the query's result columns. The query is validated at creation. |
+| `CREATE VIRTUAL TABLE` | Adds a virtual table. Its columns are defined by the module and are not modeled (see below). |
 | `CREATE INDEX` | Validated against the schema (table and columns exist, predicate is well-formed). Indexes are not stored in the model. |
 | `CREATE TRIGGER` | Validated (table, `UPDATE OF` columns, `WHEN` expression). Trigger bodies are reported unchecked. |
 | `ALTER TABLE` | Applies add/drop/rename column, rename table, set type, set/drop default, set/drop not null, and add constraint. |
@@ -82,6 +83,20 @@ see the effects of earlier ones:
 `CREATE TABLE IF NOT EXISTS` naming an existing table
 skips body validation and reports the statement unchecked,
 matching SQLite.
+
+Virtual tables register as present tables whose columns
+are defined by the module (`Table.virtual`, with the module
+name in `Table.module`). Module columns cannot be derived
+from the statement in general, so they are not modeled:
+column references, star expansion, INSERT target lists and
+arity, and assignments against a virtual table resolve as
+unchecked and are reported in the unchecked list, never
+silently passed. Table existence is still checked, source
+expressions and query shapes still validate, and an alias
+column-name list names the module columns directly. As in
+SQLite, `CREATE INDEX` and `CREATE TRIGGER` on a virtual
+table are rejected, `ALTER TABLE` permits only
+`RENAME TO`, and `DROP TABLE` removes it.
 
 ### Programmatic construction
 
@@ -99,7 +114,9 @@ defer s.deinit();
 ```
 
 Duplicate tables and columns are errors. Names are treated
-as unquoted for match-key purposes.
+as unquoted for match-key purposes. `addVirtualTable(name,
+module)` registers a virtual table with unmodeled columns,
+as derivation from `CREATE VIRTUAL TABLE` does.
 
 ## Type classes
 
@@ -416,6 +433,10 @@ validated:
 - Table functions without an alias column list: their
   columns are unknown, so column references against them
   and star expansion over them are unchecked.
+- Virtual table columns: defined by the module and not
+  modeled, so column references, star expansion, INSERT
+  targets and arity, and assignments against a virtual
+  table are unchecked.
 - Trigger bodies; `DROP INDEX` and `DROP TRIGGER` targets;
   index name uniqueness, index methods, and operator
   classes. Indexes and triggers are validated at creation

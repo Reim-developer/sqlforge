@@ -47,12 +47,12 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     } else {
         _ = self.eatKw(.into); // INTO is optional in PostgreSQL.
     }
-    const table = try self.parseQualifiedName();
+    const table = try self.parseQualifiedNameOrString();
     var alias: ?Name = null;
-    if (self.eatKw(.as)) alias = try self.parseName();
+    if (self.eatKw(.as)) alias = try self.parseNameOrString();
     var columns: SmallVector(Name, 4) = .{};
     if (self.eat(.lparen)) {
-        columns = try self.parseNameList(4);
+        columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     var source: ast.Insert.Source = undefined;
@@ -90,8 +90,8 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     var on_conflict: ?ast.Insert.OnConflict = null;
     if (self.atOnConflict()) {
         // SQLite has no ON CONFLICT clause after DEFAULT
-        // VALUES or in a REPLACE statement.
-        if (replace or source == .default_values) {
+        // VALUES. REPLACE takes the clause like INSERT.
+        if (source == .default_values) {
             return self.fail(.unexpected_token, "ON CONFLICT");
         }
         // After a SELECT source with a FROM clause and no
@@ -169,11 +169,11 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     var columns: SmallVector(Name, 4) = .{};
     var span: Span = self.cur().span;
     if (self.eat(.lparen)) {
-        columns = try self.parseNameList(4);
+        columns = try self.parseNameListOrString(4);
         const close = try self.expect(.rparen, "')'");
         span = span.join(close.span);
     } else {
-        const name = try self.parseName();
+        const name = try self.parseNameOrString();
         span = name.span;
         try columns.append(self.arena, name);
     }
@@ -190,8 +190,12 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     } else {
         const saved = self.allow_default;
         self.allow_default = true;
-        value = .{ .expr = try self.parseExpr() };
+        const expr = try self.parseExpr();
         self.allow_default = saved;
+        // A parenthesized DEFAULT is the same assignment
+        // as the bare form; normalize so the printed
+        // form re-parses to the same AST.
+        value = if (expr.kind == .default) .default else .{ .expr = expr };
     }
     return .{
         .span = span,
@@ -247,7 +251,7 @@ pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!voi
         .indexed => {
             _ = self.advance();
             _ = try self.expectKw(.by, "BY");
-            ref.indexed_by = try self.parseName();
+            ref.indexed_by = try self.parseNameOrString();
         },
         .not => {
             _ = self.advance();

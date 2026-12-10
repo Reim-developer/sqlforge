@@ -104,6 +104,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseOrderItem = query_mod.parseOrderItem;
         pub const parseWith = query_mod.parseWith;
         pub const parseNameList = query_mod.parseNameList;
+        pub const parseNameListOrString = query_mod.parseNameListOrString;
         pub const parseCte = query_mod.parseCte;
         pub const parseQuery = query_mod.parseQuery;
         pub const parseQueryWith = query_mod.parseQueryWith;
@@ -143,6 +144,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseFkAction = ddl_mod.parseFkAction;
         pub const parseForeignKeyRest = ddl_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = ddl_mod.parseColumnConstraint;
+        pub const parseDeferrableInitially = ddl_mod.parseDeferrableInitially;
         pub const parseDefaultExpr = ddl_mod.parseDefaultExpr;
         pub const parseGenerated = ddl_mod.parseGenerated;
         pub const parseSequenceOptions = ddl_mod.parseSequenceOptions;
@@ -154,6 +156,8 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseTableOptions = ddl_mod.parseTableOptions;
         pub const parseCreateIndex = ddl_mod.parseCreateIndex;
         pub const parseCreateView = ddl_mod.parseCreateView;
+        pub const parseCreateVirtualTable = ddl_mod.parseCreateVirtualTable;
+        pub const parseVirtualTableArgs = ddl_mod.parseVirtualTableArgs;
         pub const parseCreateTrigger = ddl_mod.parseCreateTrigger;
         pub const parseCreate = ddl_mod.parseCreate;
         pub const parseDrop = ddl_mod.parseDrop;
@@ -531,7 +535,7 @@ pub fn ParserType(comptime InternerT: type) type {
                     else => {},
                 }
             }
-            return try self.parseName();
+            return try self.parseNameOrString();
         }
 
         pub fn unescapeQuoted(self: *@This(), tok: Token, quote: u8) Error![]const u8 {
@@ -611,15 +615,15 @@ pub fn ParserType(comptime InternerT: type) type {
             return try self.parseName();
         }
 
-        /// Parse a qualified name whose first part may be a
-        /// string literal.
+        /// Parse a qualified name whose parts may be
+        /// string literals, as SQLite's nm rule allows.
         pub fn parseQualifiedNameOrString(self: *@This()) Error!QualifiedName {
             var parts: SmallVector(Name, 2) = .{};
             const first = try self.parseNameOrString();
             var span = first.span;
             try parts.append(self.arena, first);
             while (self.eat(.dot)) {
-                const part = try self.parseName();
+                const part = try self.parseNameOrString();
                 span = span.join(part.span);
                 try parts.append(self.arena, part);
             }
@@ -680,7 +684,9 @@ pub fn ParserType(comptime InternerT: type) type {
                 // that allow qualified stars handle that themselves.
                 if (self.peek(1).kind == .star) break;
                 _ = self.advance();
-                try parts.append(self.arena, try self.parseName());
+                // Parts after a dot may be string literals
+                // (SQLite nm), as in t.'a'.
+                try parts.append(self.arena, try self.parseNameOrString());
             }
             const owned = parts;
             return .{
@@ -845,6 +851,16 @@ pub fn ParserType(comptime InternerT: type) type {
             break :blk table;
         };
 
+        /// True when the token at the given offset can
+        /// start a statement.
+        pub fn peekStatementStart(self: *const @This(), offset: usize) bool {
+            const t = self.peek(offset);
+            if (t.kind == .lparen) return true;
+            const kw = lexer.classifyKeyword(t.text) orelse return false;
+            if (kw == .with) return true;
+            return statement_handlers[@backingInt(kw)] != null;
+        }
+
         fn stmtQuery(self: *@This(), with: ?ast.With) Error!Statement {
             const q = if (with) |w| try self.parseQueryWith(w) else try self.parseQuery();
             return .{ .span = q.span, .kind = .{ .query = q } };
@@ -892,13 +908,13 @@ pub fn ParserType(comptime InternerT: type) type {
 
         fn stmtSavepoint(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
-            return .{ .span = start.span, .kind = .{ .savepoint = try self.parseName() } };
+            return .{ .span = start.span, .kind = .{ .savepoint = try self.parseNameOrString() } };
         }
 
         fn stmtRelease(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             _ = self.eatKw(.savepoint);
-            return .{ .span = start.span, .kind = .{ .release = try self.parseName() } };
+            return .{ .span = start.span, .kind = .{ .release = try self.parseNameOrString() } };
         }
 
         fn stmtExplain(self: *@This(), _: ?ast.With) Error!Statement {
@@ -916,14 +932,14 @@ pub fn ParserType(comptime InternerT: type) type {
         fn stmtAnalyze(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             var name: ?QualifiedName = null;
-            if (self.atNameStart()) name = try self.parseQualifiedName();
+            if (self.atNameStart() or self.at(.string)) name = try self.parseQualifiedNameOrString();
             return .{ .span = start.span, .kind = .{ .analyze = .{ .name = name } } };
         }
 
         fn stmtReindex(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             var name: ?QualifiedName = null;
-            if (self.atNameStart()) name = try self.parseQualifiedName();
+            if (self.atNameStart() or self.at(.string)) name = try self.parseQualifiedNameOrString();
             return .{ .span = start.span, .kind = .{ .reindex = .{ .name = name } } };
         }
 
@@ -934,7 +950,7 @@ pub fn ParserType(comptime InternerT: type) type {
         fn stmtDetach(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             _ = self.eatKw(.database);
-            return .{ .span = start.span, .kind = .{ .detach = try self.parseName() } };
+            return .{ .span = start.span, .kind = .{ .detach = try self.parseNameOrString() } };
         }
 
         pub fn parseStatement(self: *@This()) Error!Statement {

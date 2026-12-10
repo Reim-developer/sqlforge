@@ -197,6 +197,13 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
                 },
             }
         },
+        .deferrable => |d| {
+            if (d.not_deferrable) try w.writeAll("NOT ");
+            try w.writeAll("DEFERRABLE");
+            if (d.initially) |deferred| {
+                try w.writeAll(if (deferred) " INITIALLY DEFERRED" else " INITIALLY IMMEDIATE");
+            }
+        },
     }
 }
 
@@ -227,7 +234,10 @@ pub fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast
             try printParenList(w, interner, "UNIQUE (", key.columns, printIndexedColumn);
             try printOptOnConflict(w, key.conflict);
         },
-        .check => |e| try printKeywordParenExpr(w, interner, "CHECK (", e),
+        .check => |*check| {
+            try printKeywordParenExpr(w, interner, "CHECK (", check.expr);
+            try printOptOnConflict(w, check.conflict);
+        },
         .foreign_key => |*fkc| {
             try printParenList(w, interner, "FOREIGN KEY (", fkc.columns, printName);
             try w.writeAll(" REFERENCES ");
@@ -246,6 +256,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
         .create_table => |*ct| try printCreateTable(w, interner, ct),
         .create_index => |*ci| try printCreateIndex(w, interner, ci),
         .create_view => |*cv| try printCreateView(w, interner, cv),
+        .create_virtual_table => |*vt| try printCreateVirtualTable(w, interner, vt),
         .create_trigger => |*ct| try printCreateTrigger(w, interner, ct),
         .drop => |*d| try printDrop(w, interner, d),
         .alter_table => |*at| try printAlterTable(w, interner, at),
@@ -417,6 +428,22 @@ fn printCreateView(w: *Writer, interner: *const Interner, cv: *const ast.CreateV
     try printQuery(w, interner, cv.query);
 }
 
+fn printCreateVirtualTable(w: *Writer, interner: *const Interner, vt: *const ast.CreateVirtualTable) Writer.Error!void {
+    try w.writeAll("CREATE VIRTUAL TABLE ");
+    if (vt.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printQualifiedName(w, interner, vt.name);
+    try w.writeAll(" USING ");
+    try printName(w, interner, vt.module);
+    if (vt.args_present) {
+        try w.writeByte('(');
+        for (vt.args.constItems(), 0..) |arg, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.writeAll(arg.text);
+        }
+        try w.writeByte(')');
+    }
+}
+
 fn printCreateTrigger(w: *Writer, interner: *const Interner, ct: *const ast.CreateTrigger) Writer.Error!void {
     try printCreateHead(w, ct.temp, "TRIGGER ", ct.if_not_exists);
     try printQualifiedName(w, interner, ct.name);
@@ -541,7 +568,7 @@ fn printVacuum(w: *Writer, interner: *const Interner, v: *const ast.Statement.Va
     }
     if (v.into) |into| {
         try w.writeAll(" INTO ");
-        try printStringLiteral(w, into);
+        try writeExpr(w, interner, into, 0);
     }
 }
 

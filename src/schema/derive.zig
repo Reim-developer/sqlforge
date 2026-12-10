@@ -220,6 +220,11 @@ pub fn deriveCore(
                     try tables.append(alloc, table);
                 }
             },
+            .create_virtual_table => |*vt| {
+                if (try ctx.deriveCreateVirtualTable(vt)) |table| {
+                    try tables.append(alloc, table);
+                }
+            },
             .create_index => |*ci| try ctx.checkCreateIndex(ci),
             .create_trigger => |*ct| try ctx.checkCreateTrigger(ct),
             .drop => |*drop| {
@@ -280,6 +285,8 @@ pub fn deriveCore(
             .without_rowid = t.without_rowid,
             .strict = t.strict,
             .is_view = t.is_view,
+            .virtual = t.virtual,
+            .module = if (t.module) |m| try alloc.dupe(u8, m) else null,
         });
     }
     return .{

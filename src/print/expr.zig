@@ -472,6 +472,11 @@ pub fn printWindow(w: *Writer, interner: *const Interner, window: *const ast.Win
         try printName(w, interner, window.name.?);
         return;
     }
+    try printWindowParen(w, interner, window);
+}
+
+/// Print a window specification in parenthesized form.
+pub fn printWindowParen(w: *Writer, interner: *const Interner, window: *const ast.Window) Writer.Error!void {
     try w.writeByte('(');
     var joiner: Joiner = .{};
     if (window.name) |name| {

@@ -565,6 +565,16 @@ pub const ColumnConstraint = struct {
         references: ForeignKey,
         collate: Name,
         generated: Generated,
+        deferrable: Deferrable,
+    };
+
+    /// A DEFERRABLE column constraint. `initially` is
+    /// null when no INITIALLY clause was written, true
+    /// for INITIALLY DEFERRED, false for INITIALLY
+    /// IMMEDIATE.
+    pub const Deferrable = struct {
+        not_deferrable: bool = false,
+        initially: ?bool = null,
     };
 
     pub const PrimaryKey = struct {
@@ -600,8 +610,13 @@ pub const TableConstraint = struct {
     pub const Kind = union(enum) {
         primary_key: Key,
         unique: Key,
-        check: *Expr,
+        check: Check,
         foreign_key: ForeignKeyConstraint,
+    };
+
+    pub const Check = struct {
+        expr: *Expr,
+        conflict: ?ConflictAlgo = null,
     };
 
     pub const Key = struct {
@@ -652,6 +667,26 @@ pub const CreateView = struct {
     name: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
     query: *Query,
+};
+
+/// CREATE VIRTUAL TABLE. The module arguments are an
+/// arbitrary token sequence in SQLite, passed as strings to
+/// the module; each argument is stored as its raw source
+/// text (the slice from its first token to its last token)
+/// with its span.
+pub const CreateVirtualTable = struct {
+    span: Span,
+    if_not_exists: bool,
+    name: QualifiedName,
+    module: Name,
+    /// True when the parenthesized argument list was present.
+    args_present: bool = false,
+    args: SmallVector(Arg, 4) = .{},
+
+    pub const Arg = struct {
+        span: Span,
+        text: []const u8,
+    };
 };
 
 /// CREATE TRIGGER.
@@ -879,6 +914,7 @@ pub const Statement = struct {
         create_table: CreateTable,
         create_index: CreateIndex,
         create_view: CreateView,
+        create_virtual_table: CreateVirtualTable,
         create_trigger: CreateTrigger,
         drop: Drop,
         alter_table: AlterTable,
@@ -896,7 +932,7 @@ pub const Statement = struct {
         detach: Name,
     };
 
-    pub const Vacuum = struct { schema: ?Name, into: ?[]const u8 };
+    pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
     pub const Analyze = struct { name: ?QualifiedName };
     pub const Reindex = struct { name: ?QualifiedName };
     pub const Attach = struct { expr: *Expr, name: Name, key: ?*Expr };

@@ -7,6 +7,39 @@ the known limitations. Every disagreement on accept/reject
 verdicts is recorded below and classified in the differential
 test corpus.
 
+## SQLite completeness
+
+SQLite support is complete under the following definition:
+every statement form in the SQLite language documentation
+(the syntax diagrams at sqlite.org/lang.html) parses and
+round-trips through the canonical printer, and the
+differential test surfaces report no unclassified
+divergence from SQLite. The evidence surfaces are:
+
+- The accept/reject corpus differential against SQLite
+  (`tools/differential.py`): the curated corpora plus the
+  SQLLogicTest statement corpus, 70,642 cases in the
+  committed run, and 5,719,975 cases in the full
+  SQLLogicTest run.
+- The grammar-based generator differential
+  (`tools/gen_differential.py`): 1,000,000 generated
+  statements.
+- Seeded mutation fuzzing (`zig build fuzz-scale`):
+  1,000,000 mutations, each required to round-trip or
+  fail with a positioned diagnostic.
+- The schema differential (`tools/schema_differential.py`):
+  251 schema cases comparing checker verdicts and result
+  columns against SQLite prepare verdicts.
+
+Divergences that remain are PostgreSQL constructs the
+unified grammar accepts and SQLite rejects; each is
+classified in `tools/divergences.txt` (parser verdicts) or
+`tools/schema_divergences.txt` (schema verdicts) with its
+reason, and the PostgreSQL forms are covered by the
+PostgreSQL corpus (`tests/corpus/pg/`). PostgreSQL support
+covers the core grammar listed below; verification against
+a live PostgreSQL oracle is in progress.
+
 ## Lexical structure
 
 - Keywords are case-insensitive. Identifier characters are
@@ -51,7 +84,10 @@ test corpus.
   `OVER (PARTITION BY ... ORDER BY ... frame)` with `ROWS`,
   `RANGE`, and `GROUPS` frames, `EXCLUDE` clauses, and
   `FILTER (WHERE ...)` on aggregates. `WITHIN GROUP` ordered-set
-  aggregates.
+  aggregates. Frame bounds must be in frame order
+  (`UNBOUNDED PRECEDING`, `expr PRECEDING`, `CURRENT ROW`,
+  `expr FOLLOWING`, `UNBOUNDED FOLLOWING`); out-of-order
+  bounds are rejected, as in SQLite.
 - Set operations `UNION`, `INTERSECT`, `EXCEPT` with `ALL` /
   `DISTINCT`, parenthesized operands, and trailing
   `ORDER BY` / `LIMIT`.
@@ -124,11 +160,20 @@ Expression forms:
   `NULL`, `UNIQUE`, `CHECK`, `DEFAULT`, `REFERENCES`,
   `COLLATE`, `GENERATED ... AS (...) [STORED|VIRTUAL]`,
   `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY [(options)]`,
-  `AUTOINCREMENT`, `ON CONFLICT` clauses), table constraints
-  (`PRIMARY KEY`, `UNIQUE`, `CHECK`, `FOREIGN KEY`, with
+  `AUTOINCREMENT`, `ON CONFLICT` clauses, and standalone
+  `[NOT] DEFERRABLE [INITIALLY DEFERRED|IMMEDIATE]`
+  constraints), table constraints (`PRIMARY KEY`, `UNIQUE`,
+  and `CHECK` with `ON CONFLICT` clauses, `FOREIGN KEY` with
   `DEFERRABLE` / `INITIALLY` clauses), `WITHOUT ROWID`,
   `STRICT`, `AS query` (with optional column list), `ON COMMIT`
   (PostgreSQL temporary tables).
+- `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING
+  module [(arguments)]` (SQLite). Module arguments are an
+  arbitrary balanced token sequence; each argument is stored
+  as its raw source text with its span and printed as
+  written. `CREATE TEMP VIRTUAL TABLE` is rejected, as in
+  SQLite; temporary virtual tables use the `temp` schema
+  qualifier.
 - `CREATE [UNIQUE] INDEX [IF NOT EXISTS]`: indexed columns and
   expressions, operator classes, `ASC`/`DESC`, `NULLS` ordering,
   `INCLUDE (...)`, partial `WHERE`, `USING method`, `WITH (...)`
@@ -154,11 +199,15 @@ Expression forms:
   `READ WRITE`, `DEFERRABLE`, `NOT DEFERRABLE`).
 - `COMMIT` / `END`, `ROLLBACK [TO [SAVEPOINT] name]`,
   `SAVEPOINT name`, `RELEASE [SAVEPOINT] name`.
-- `EXPLAIN [QUERY PLAN] [(options)] statement`.
+- `EXPLAIN [QUERY PLAN] [(options)] statement`. `ANALYZE`
+  after `EXPLAIN` is the PostgreSQL option only when a
+  statement follows it; otherwise the inner statement is the
+  SQLite `ANALYZE` statement.
 - `PRAGMA [schema.]name [(value) | = value]` (SQLite, parsed
   generically).
-- `VACUUM [INTO 'file']`, `ANALYZE [name]`, `REINDEX [name]`,
-  `ATTACH [DATABASE] expr AS name [KEY expr]`, `DETACH [DATABASE] name`.
+- `VACUUM [schema] [INTO expr]`, `ANALYZE [name]`,
+  `REINDEX [name]`, `ATTACH [DATABASE] expr AS name [KEY expr]`,
+  `DETACH [DATABASE] name`.
 
 ## Dialect notes
 
@@ -174,10 +223,31 @@ Expression forms:
   parameter followed by `$...`; sqlforge reads the
   dollar-quoted string.
 - PostgreSQL-only constructs that SQLite rejects are
-  accepted by sqlforge and classified in the differential
-  corpus:
-  `CREATE TABLE t (cols) AS SELECT`, table aliases with
-  column-name lists, parenthesized set-operation operands.
+  accepted by sqlforge under the unified grammar and
+  classified in the differential corpus. The classes are:
+  `CREATE TABLE t (cols) AS SELECT` and `AS TABLE` forms;
+  table aliases with column-name lists; parenthesized
+  set-operation operands and `VALUES` operands with trailing
+  `ORDER BY` / `LIMIT`; `DISTINCT ON`, `GROUPING SETS`,
+  `ROLLUP`, `CUBE`, and `GROUP BY ()`; `FETCH FIRST` and
+  `LIMIT ALL`; `TABLE name` as a query; `::` casts, `ILIKE`,
+  `ANY` / `ALL` quantified comparisons, `EXTRACT` and
+  `SUBSTRING ... FROM` forms, `WITHIN GROUP`; schema-qualified
+  stars and function names; `ON CONFLICT ON CONSTRAINT`;
+  `DEFAULT` in `SET` assignments and `VALUES` rows; `BEGIN
+  WORK` and transaction modes; multi-name `DROP` with
+  `CASCADE` / `RESTRICT`; `EXPLAIN (options)`; unnamed
+  `CREATE INDEX`; index `INCLUDE`, `USING`, `NULLS` ordering,
+  and operator classes; identity columns; `DELETE ... USING`;
+  `INSERT` without `INTO`; binary and underscore-separated
+  number literals; the `^` operator.
+- String literals serve as names in SQLite name positions
+  (the SQLite `nm` rule): table and column positions,
+  qualified parts after a dot (`t.'a'`), aliases, window and
+  collation names, type names, and the transaction, attach,
+  detach, and pragma names. PostgreSQL-only name positions
+  (alias column-name lists, index `INCLUDE` lists) remain
+  strict.
 - `x 'y'` (identifier followed by a string) parses as a
   PostgreSQL typed literal. SQLite reads a column with a
   string alias. Accept/reject verdicts agree; AST shapes
@@ -209,5 +279,7 @@ Expression forms:
   parameters; a type word sequence stops at the first keyword
   that is not a type word (`WITH` / `WITHOUT` continue a type
   name, as in `TIMESTAMP WITH TIME ZONE`).
-- Nesting deeper than 256 levels is rejected with a
-  `too_deep` diagnostic.
+- Expression nesting deeper than 256 levels is rejected
+  with a `too_deep` diagnostic. Query nesting has a
+  separate budget of 64 units (two units per subquery
+  level, 32 levels), sized for small thread stacks.

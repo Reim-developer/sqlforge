@@ -730,7 +730,17 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn makeBinding(self: *Self, key: []const u8, display: []const u8, cols: []const ColInfo, table: ?*const Table) Binding {
             const id = self.next_binding_id;
             self.next_binding_id += 1;
-            return .{ .id = id, .key = key, .display = display, .cols = cols, .table = table };
+            return .{
+                .id = id,
+                .key = key,
+                .display = display,
+                .cols = cols,
+                .table = table,
+                // A virtual table's columns are defined by
+                // its module and are not modeled, so column
+                // references against it are unchecked.
+                .unknown_columns = if (table) |t| t.virtual else false,
+            };
         }
 
         /// A scope holding one binding for `table`, for DDL
@@ -1210,6 +1220,11 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const validateColumnDefExprs = ddl_mod.validateColumnDefExprs;
 
         pub const deriveCreateView = ddl_mod.deriveCreateView;
+
+        /// Derive the table shape of a CREATE VIRTUAL
+        /// TABLE: present, with module-defined columns
+        /// left unmodeled.
+        pub const deriveCreateVirtualTable = ddl_mod.deriveCreateVirtualTable;
 
         pub const checkCreateIndex = ddl_mod.checkCreateIndex;
 

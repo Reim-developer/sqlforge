@@ -982,7 +982,7 @@ pub fn parseCallSuffixes(self: anytype, call: *ast.FunctionCall) Error!void {
         const close = try self.expect(.rparen, "')'");
         call.span = call.span.join(close.span);
     }
-    if (self.atKw(.over) and (self.peek(1).kind == .lparen or self.peekNameStart(1))) {
+    if (self.atKw(.over) and (self.peek(1).kind == .lparen or self.peekNameStart(1) or self.peek(1).kind == .string)) {
         _ = self.advance();
         call.over = try self.parseWindow();
         call.span = call.span.join(call.over.?.span);
