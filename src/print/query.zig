@@ -33,6 +33,7 @@ const printFunctionCall = expr_mod.printFunctionCall;
 const printOrderBy = expr_mod.printOrderBy;
 const printLimit = expr_mod.printLimit;
 const printWindow = expr_mod.printWindow;
+const printWindowParen = expr_mod.printWindowParen;
 const printStatement = stmt_mod.printStatement;
 const printTableRef = stmt_mod.printTableRef;
 const printColumnDef = stmt_mod.printColumnDef;
@@ -131,7 +132,9 @@ pub fn printSelectCore(w: *Writer, interner: *const Interner, core: *const ast.S
 pub fn printWindowDef(w: *Writer, interner: *const Interner, def: *const ast.WindowDef) Writer.Error!void {
     try printName(w, interner, def.name);
     try w.writeAll(" AS ");
-    try printWindow(w, interner, &def.window);
+    // A WINDOW definition always prints parenthesized;
+    // the bare-name form belongs to OVER references.
+    try printWindowParen(w, interner, &def.window);
 }
 
 pub fn printGroupItem(w: *Writer, interner: *const Interner, item: *const ast.GroupItem) Writer.Error!void {

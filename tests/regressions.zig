@@ -55,4 +55,5 @@ comptime {
     _ = @import("regressions/050_ParenDefaultAssignment.zig");
     _ = @import("regressions/051_GeneratedOnlyTable.zig");
     _ = @import("regressions/052_CreateVirtualTable.zig");
+    _ = @import("regressions/053_WindowDefParens.zig");
 }

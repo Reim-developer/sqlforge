@@ -348,6 +348,9 @@ pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
 pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
     const name = try self.parseNameOrString();
     _ = try self.expectKw(.as, "AS");
+    // A WINDOW definition is always parenthesized; the
+    // bare-name form is an OVER reference.
+    if (!self.at(.lparen)) return self.fail(.unexpected_token, "'('");
     const window = try self.parseWindow();
     return .{
         .span = name.span.join(window.span),

@@ -115,6 +115,7 @@ SELECT * FROM people LIMIT -1;
 SELECT row_number() OVER (PARTITION BY age ORDER BY id) FROM people;
 SELECT sum(score) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM people;
 SELECT rank() OVER w, dense_rank() OVER w FROM people WINDOW w AS (PARTITION BY age ORDER BY score DESC);
+SELECT sum(age) OVER w FROM people WINDOW x AS (PARTITION BY age), w AS (x);
 SELECT lag(age) OVER (ORDER BY id), lead(age, 1, 0) OVER (ORDER BY id) FROM people;
 SELECT sum(age) FILTER (WHERE age > 18) FROM people;
 SELECT group_concat(full_name, ', ') FROM people;

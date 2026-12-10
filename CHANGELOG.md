@@ -97,6 +97,9 @@
 - Parenthesized `DEFAULT` assignments round-trip.
 - Schema derivation rejects tables of only generated
   columns.
+- Name-only `WINDOW` definitions round-trip: they
+  print parenthesized, and the parser requires the
+  parentheses there, as in SQLite.
 - Operator runs stop at `@` parameters, and the prefix
   `@` operand prints parenthesized.
 - Chained unary operators, empty `DISTINCT` argument
