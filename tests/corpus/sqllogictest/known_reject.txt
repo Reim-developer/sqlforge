@@ -1,3 +1,7 @@
-# Statements from statements.sql that sqlforge rejects, one
-# per line, exact text. Each entry needs a matching
-# classification in tools/divergences.txt.
+# Statements from the SQLLogicTest shards that sqlforge
+# rejects, one per line, exact normalized text. Each entry
+# is either a classified divergence in tools/divergences.txt
+# or a statement SQLite also rejects (the differential
+# reports agreement for those). Entries leave this file as
+# parser gaps close.
+SELECT count(DISTINCT *) FROM t1 WHERE y='false'

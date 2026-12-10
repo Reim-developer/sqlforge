@@ -79,6 +79,7 @@ SELECT id AS "user id", full_name name FROM people p;
 SELECT count(*), count(DISTINCT age), sum(age), avg(score), min(age), max(age) FROM people;
 SELECT age, count(*) AS n FROM people GROUP BY age HAVING count(*) > 1 ORDER BY n DESC, age ASC LIMIT 10;
 SELECT full_name FROM people WHERE age BETWEEN 18 AND 65 AND email IS NOT NULL;
+SELECT full_name FROM people WHERE email NOT NULL AND age NOTNULL AND full_name ISNULL;
 SELECT * FROM people WHERE full_name LIKE 'A%' ESCAPE '\';
 SELECT * FROM people WHERE full_name GLOB 'A*';
 SELECT * FROM people WHERE id IN (1, 2, 3) OR id NOT IN (SELECT user_id FROM posts);
@@ -190,6 +191,13 @@ CREATE TRIGGER trg3 INSTEAD OF INSERT ON v_users BEGIN
     INSERT INTO people (full_name) VALUES (NEW.full_name);
 END;
 DROP TRIGGER trg1;
+
+CREATE TRIGGER trg4 INSERT ON people BEGIN
+    SELECT 1;
+END;
+CREATE TRIGGER trg5 UPDATE OF age ON people BEGIN
+    SELECT 1;
+END;
 
 SELECT a FROM t WHERE a = 1;
 SELECT * FROM people LEFT JOIN posts;
