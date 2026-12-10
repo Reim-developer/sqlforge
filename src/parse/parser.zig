@@ -144,6 +144,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseFkAction = ddl_mod.parseFkAction;
         pub const parseForeignKeyRest = ddl_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = ddl_mod.parseColumnConstraint;
+        pub const parseDeferrableInitially = ddl_mod.parseDeferrableInitially;
         pub const parseDefaultExpr = ddl_mod.parseDefaultExpr;
         pub const parseGenerated = ddl_mod.parseGenerated;
         pub const parseSequenceOptions = ddl_mod.parseSequenceOptions;

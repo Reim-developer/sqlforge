@@ -50,4 +50,5 @@ comptime {
     _ = @import("regressions/045_VacuumIntoExpr.zig");
     _ = @import("regressions/046_StringLiteralNames.zig");
     _ = @import("regressions/047_ExplainAnalyze.zig");
+    _ = @import("regressions/048_DeferrableConstraint.zig");
 }

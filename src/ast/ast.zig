@@ -565,6 +565,16 @@ pub const ColumnConstraint = struct {
         references: ForeignKey,
         collate: Name,
         generated: Generated,
+        deferrable: Deferrable,
+    };
+
+    /// A DEFERRABLE column constraint. `initially` is
+    /// null when no INITIALLY clause was written, true
+    /// for INITIALLY DEFERRED, false for INITIALLY
+    /// IMMEDIATE.
+    pub const Deferrable = struct {
+        not_deferrable: bool = false,
+        initially: ?bool = null,
     };
 
     pub const PrimaryKey = struct {
@@ -600,8 +610,13 @@ pub const TableConstraint = struct {
     pub const Kind = union(enum) {
         primary_key: Key,
         unique: Key,
-        check: *Expr,
+        check: Check,
         foreign_key: ForeignKeyConstraint,
+    };
+
+    pub const Check = struct {
+        expr: *Expr,
+        conflict: ?ConflictAlgo = null,
     };
 
     pub const Key = struct {

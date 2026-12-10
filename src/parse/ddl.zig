@@ -145,6 +145,17 @@ pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey
     return fk;
 }
 
+/// Parse the optional INITIALLY DEFERRED / INITIALLY
+/// IMMEDIATE tail of a DEFERRABLE constraint. Returns
+/// true for DEFERRED, false for IMMEDIATE, null when
+/// absent.
+pub fn parseDeferrableInitially(self: anytype) Error!?bool {
+    if (!self.eatKw(.initially)) return null;
+    if (self.eatKw(.deferred)) return true;
+    _ = try self.expectKw(.immediate, "IMMEDIATE");
+    return false;
+}
+
 pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstraint {
     const start = self.cur();
     var c: ast.ColumnConstraint = .{ .span = start.span, .name = name, .kind = undefined };
@@ -173,15 +184,30 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             c.kind = .{ .primary_key = pk };
         },
         .not => {
-            _ = self.advance();
-            _ = try self.expectKw(.null, "NULL");
-            var nn: ast.ColumnConstraint.NotNull = .{};
-            if (self.eatKw(.on)) {
-                _ = try self.expectKw(.conflict, "CONFLICT");
-                nn.conflict = try self.parseConflictAlgo() orelse
-                    return self.fail(.unexpected_token, "conflict algorithm");
+            if (self.peekKw(1) == .deferrable) {
+                _ = self.advance(); // NOT
+                _ = self.advance(); // DEFERRABLE
+                c.kind = .{ .deferrable = .{
+                    .not_deferrable = true,
+                    .initially = try self.parseDeferrableInitially(),
+                } };
+            } else {
+                _ = self.advance();
+                _ = try self.expectKw(.null, "NULL");
+                var nn: ast.ColumnConstraint.NotNull = .{};
+                if (self.eatKw(.on)) {
+                    _ = try self.expectKw(.conflict, "CONFLICT");
+                    nn.conflict = try self.parseConflictAlgo() orelse
+                        return self.fail(.unexpected_token, "conflict algorithm");
+                }
+                c.kind = .{ .not_null = nn };
             }
-            c.kind = .{ .not_null = nn };
+        },
+        .deferrable => {
+            _ = self.advance();
+            c.kind = .{ .deferrable = .{
+                .initially = try self.parseDeferrableInitially(),
+            } };
         },
         .null => {
             _ = self.advance();
@@ -406,6 +432,7 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
             .collate,
             .generated,
             .as,
+            .deferrable,
             => {
                 const c = try self.parseColumnConstraint(cname);
                 try constraints.append(self.arena, c);
@@ -480,7 +507,13 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            c.kind = .{ .check = e };
+            var check: ast.TableConstraint.Check = .{ .expr = e };
+            if (self.eatKw(.on)) {
+                _ = try self.expectKw(.conflict, "CONFLICT");
+                check.conflict = try self.parseConflictAlgo() orelse
+                    return self.fail(.unexpected_token, "conflict algorithm");
+            }
+            c.kind = .{ .check = check };
         },
         .foreign => {
             _ = self.advance();

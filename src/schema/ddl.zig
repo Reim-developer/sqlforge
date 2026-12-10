@@ -242,8 +242,8 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
                     try self.checkIndexedColumn(indexed, scope);
                 }
             },
-            .check => |e| {
-                _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+            .check => |chk| {
+                _ = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
             },
             .foreign_key => |fkc| {
                 for (fkc.columns.constItems()) |col_name| {
@@ -336,6 +336,8 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                     .stored, .virtual => {},
                 }
             },
+            // Enforcement timing is not modeled.
+            .deferrable => {},
         }
     }
     return col;
@@ -744,8 +746,8 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                             try self.checkIndexedColumn(indexed, scope);
                         }
                     },
-                    .check => |e| {
-                        _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+                    .check => |chk| {
+                        _ = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
                     },
                     .foreign_key => |fkc| {
                         for (fkc.columns.constItems()) |col_name| {

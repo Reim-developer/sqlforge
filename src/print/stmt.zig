@@ -197,6 +197,13 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
                 },
             }
         },
+        .deferrable => |d| {
+            if (d.not_deferrable) try w.writeAll("NOT ");
+            try w.writeAll("DEFERRABLE");
+            if (d.initially) |deferred| {
+                try w.writeAll(if (deferred) " INITIALLY DEFERRED" else " INITIALLY IMMEDIATE");
+            }
+        },
     }
 }
 
@@ -227,7 +234,10 @@ pub fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast
             try printParenList(w, interner, "UNIQUE (", key.columns, printIndexedColumn);
             try printOptOnConflict(w, key.conflict);
         },
-        .check => |e| try printKeywordParenExpr(w, interner, "CHECK (", e),
+        .check => |*check| {
+            try printKeywordParenExpr(w, interner, "CHECK (", check.expr);
+            try printOptOnConflict(w, check.conflict);
+        },
         .foreign_key => |*fkc| {
             try printParenList(w, interner, "FOREIGN KEY (", fkc.columns, printName);
             try w.writeAll(" REFERENCES ");
