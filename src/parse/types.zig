@@ -80,6 +80,7 @@ pub fn isJoinKeyword(kw: lexer.Keyword) bool {
 pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!ast.TypeName {
     var names: SmallVector(Name, 2) = .{};
     var span: Span = self.cur().span;
+    var last_text: []const u8 = "";
     while (true) {
         const t = self.cur();
         if (t.kind == .word) {
@@ -106,6 +107,7 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             if (names.len > 0 and self.atWord("array")) break;
             _ = self.advance();
             try names.append(self.arena, try self.internName(t.span, t.text));
+            last_text = t.text;
             span = if (names.len == 1) t.span else span.join(t.span);
             if (self.at(.dot) and (self.peek(1).kind == .word or
                 self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
@@ -114,11 +116,38 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             }
             continue;
         }
-        if (t.kind == .quoted_ident or t.kind == .backtick_ident or
-            (t.kind == .lbracket and @TypeOf(self.*).dialect_desc.sqlite_fragments))
-        {
+        if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
             try names.append(self.arena, try self.parseName());
             span = span.join(names.constItems()[names.len - 1].span);
+            continue;
+        }
+        if (t.kind == .lbracket and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
+            if (names.len == 0) {
+                // A bracket-quoted type word: [TEXT].
+                try names.append(self.arena, try self.parseName());
+                span = span.join(names.constItems()[names.len - 1].span);
+                continue;
+            }
+            // A bracket suffix on a type word (TEXT[5],
+            // TEXT[]): SQLite keeps it as part of the
+            // type name text.
+            const open = self.advance();
+            var depth: usize = 1;
+            var end = open.span.end();
+            while (depth > 0) {
+                const tok = self.cur();
+                if (tok.kind == .eof) return self.fail(.unexpected_token, "']'");
+                if (tok.kind == .lbracket) depth += 1;
+                if (tok.kind == .rbracket) depth -= 1;
+                end = tok.span.end();
+                _ = self.advance();
+            }
+            const suffix = self.source[open.span.start..end];
+            const combined = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ last_text, suffix });
+            const joined_span = names.constItems()[names.len - 1].span.join(.{ .start = open.span.start, .len = end - open.span.start });
+            names.items()[names.len - 1] = try self.internName(joined_span, combined);
+            last_text = combined;
+            span = span.join(joined_span);
             continue;
         }
         if (t.kind == .string and mode != .typed_literal) {

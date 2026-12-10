@@ -342,7 +342,8 @@ pub fn parseGenerated(self: anytype) Error!ast.ColumnConstraint.Generated {
     self.last_generated_explicit = false;
     if (self.eatKw(.always)) {
         if (self.eatKw(.as)) {
-            if (self.eatKw(.identity)) {
+            // IDENTITY columns are a PostgreSQL form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.identity)) {
                 self.last_generated_explicit = true;
                 return .{ .identity_always = try self.parseSequenceOptions() };
             }
@@ -361,7 +362,7 @@ pub fn parseGenerated(self: anytype) Error!ast.ColumnConstraint.Generated {
         }
         return self.fail(.unexpected_token, "AS");
     }
-    if (self.eatKw(.by)) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.by)) {
         _ = try self.expectKw(.default, "DEFAULT");
         _ = try self.expectKw(.as, "AS");
         _ = try self.expectKw(.identity, "IDENTITY");
