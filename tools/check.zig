@@ -12,7 +12,7 @@
 //! and reparse to an equal AST; mismatches report
 //! "ERR roundtrip ...". Used by tools/differential.py,
 //! tools/schema_differential.py, and
-//! tools/gen_differential.py.
+//! the differential harnesses under tools/.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");

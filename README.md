@@ -89,7 +89,7 @@ zig build examples      # build and run the examples
 zig build check-tool    # differential check tool
 python3 tools/differential.py --dialect sqlite   # accept/reject vs real SQLite
 python3 tools/schema_differential.py  # schema verdicts vs real SQLite
-python3 tools/gen_differential.py   # generated SQL vs real SQLite
+python3 tools/corpus_differential.py --corpus tests/corpus/sqlite_tcl --divergences tools/tcl_divergences.txt   # TCL corpus vs real SQLite
 zig build fuzz-scale    # seeded mutation fuzzing at scale
 zig build bench         # benchmarks (see docs/performance.md)
 ```

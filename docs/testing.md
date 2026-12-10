@@ -139,18 +139,16 @@ python3 tools/corpus_differential.py \
     --divergences tools/sqlancer_divergences.txt
 ```
 
-### Hand generator
+### Generator coverage audit
 
-`tools/gen_sql.py` survives only for measured gaps:
-documented SQLite forms that never appear in the
-SQLsmith, SQLancer, or TCL harvests. The gap forms it
-covers are named in its module documentation; when the
-gap list is empty the generator is deleted and the
-harvested corpora carry the surface.
-
-```sh
-python3 tools/gen_differential.py
-```
+There is no hand-written statement generator. A
+coverage audit of the documented SQLite forms against
+the SQLsmith, SQLancer, and TCL harvests found every
+form present in at least one harvest, so the harvested
+corpora carry the generation surface. The audit is
+repeated when a dialect or a harvest source is added:
+a form absent from every harvest reopens the question
+of a hand generator for exactly that form.
 
 ## Mutation fuzzing
 
