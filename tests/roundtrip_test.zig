@@ -94,3 +94,103 @@ test "precedence round-trips" {
     };
     for (cases) |source| try expectRoundTripCase(source);
 }
+
+/// Reference equality with the previous span rule (skip fields
+/// named "span"), kept to prove the type-based span skip in
+/// ast.eql agrees with it over the corpora.
+fn eqlByNameSkip(
+    comptime T: type,
+    a_interner: *const sqlforge.Interner,
+    a: T,
+    b_interner: *const sqlforge.Interner,
+    b: T,
+) bool {
+    if (T == sqlforge.Name) {
+        return std.mem.eql(u8, a_interner.str(a.id), b_interner.str(b.id));
+    }
+    if (T == sqlforge.ast.Parameter.Named) {
+        return a.sigil == b.sigil and
+            std.mem.eql(u8, a_interner.str(a.name), b_interner.str(b.name));
+    }
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            if (comptime @hasDecl(T, "is_small_vector")) {
+                if (a.len != b.len) return false;
+                for (a.constItems(), b.constItems()) |x, y| {
+                    if (!eqlByNameSkip(T.Element, a_interner, x, b_interner, y)) return false;
+                }
+                return true;
+            }
+            inline for (info.field_names) |field_name| {
+                if (comptime std.mem.eql(u8, field_name, "span")) continue;
+                if (!eqlByNameSkip(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name)))
+                    return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            inline for (info.field_names) |field_name| {
+                if (std.meta.activeTag(a) == @field(std.meta.Tag(T), field_name)) {
+                    return eqlByNameSkip(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name));
+                }
+            }
+            unreachable;
+        },
+        .optional => |info| {
+            if (a == null and b == null) return true;
+            if (a == null or b == null) return false;
+            return eqlByNameSkip(info.child, a_interner, a.?, b_interner, b.?);
+        },
+        .pointer => |info| {
+            switch (info.size) {
+                .one => return eqlByNameSkip(info.child, a_interner, a.*, b_interner, b.*),
+                .slice => {
+                    if (info.child == u8) return std.mem.eql(u8, a, b);
+                    if (a.len != b.len) return false;
+                    for (a, b) |x, y| {
+                        if (!eqlByNameSkip(info.child, a_interner, x, b_interner, y)) return false;
+                    }
+                    return true;
+                },
+                else => return a == b,
+            }
+        },
+        .array => |info| {
+            for (a, b) |x, y| {
+                if (!eqlByNameSkip(info.child, a_interner, x, b_interner, y)) return false;
+            }
+            return true;
+        },
+        else => return a == b,
+    }
+}
+
+fn expectEqlAgreement(source: []const u8) !void {
+    const alloc = testing.allocator;
+    var first = try sqlforge.parse(alloc, source);
+    defer first.deinit();
+    const printed = try first.printStatementsAlloc(alloc);
+    defer alloc.free(printed);
+    var second = try sqlforge.parse(alloc, printed);
+    defer second.deinit();
+    try testing.expectEqual(first.statements.len, second.statements.len);
+    for (first.statements, second.statements) |*a, *b| {
+        const reference = eqlByNameSkip(sqlforge.Statement, &first.interner, a.*, &second.interner, b.*);
+        try testing.expectEqual(reference, first.eqlStatement(a, &second, b));
+        try testing.expect(reference);
+    }
+    // Cross pairs: the two rules must also agree when the answer
+    // is false.
+    if (first.statements.len > 1) {
+        for (first.statements[0 .. first.statements.len - 1], second.statements[1..]) |*a, *b| {
+            const reference = eqlByNameSkip(sqlforge.Statement, &first.interner, a.*, &second.interner, b.*);
+            try testing.expectEqual(reference, first.eqlStatement(a, &second, b));
+        }
+    }
+}
+
+test "type-based span skip agrees with name-based span skip" {
+    try expectEqlAgreement(@embedFile("corpus/accept/basic.sql"));
+    try expectEqlAgreement(@embedFile("corpus/pg/basic.sql"));
+}
