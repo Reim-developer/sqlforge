@@ -401,12 +401,11 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     var names: SmallVector(Name, 4) = .{};
     var ok = true;
     while (true) {
-        const name = self.parseNameLoose() catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            error.ParseError => {
-                ok = false;
-                break;
-            },
+        // If-return shape: comptime-safe (see expr.zig).
+        const name = self.parseNameLoose() catch |err| {
+            if (err == error.OutOfMemory) return err;
+            ok = false;
+            break;
         };
         names.append(self.arena, name) catch |err| return err;
         if (!self.eat(.comma)) break;

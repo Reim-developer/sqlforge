@@ -5,3 +5,6 @@
 comptime {
     _ = @import("regressions/001_InternerOomLeak.zig");
 }
+comptime {
+    _ = @import("regressions/002_ComptimeParseSpeculation.zig");
+}

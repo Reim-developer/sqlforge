@@ -578,13 +578,15 @@ pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
     // literal follows. Restore the position otherwise.
     const save = self.pos;
     const save_diag = self.diag;
-    const ty = self.parseTypeName(false) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        error.ParseError => {
-            self.pos = save;
-            self.diag = save_diag;
-            return null;
-        },
+    // The if-return shape (rather than a switch on err)
+    // keeps this speculation usable at comptime: Zig
+    // rejects stores to comptime variables that are
+    // control-dependent on an error switch.
+    const ty = self.parseTypeName(false) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        self.pos = save;
+        self.diag = save_diag;
+        return null;
     };
     if (ty.names.len == 0) {
         self.pos = save;
