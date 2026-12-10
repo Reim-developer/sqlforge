@@ -43,6 +43,17 @@ pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
                 _ = try self.expect(.rparen, "')'");
             }
         }
+        // A second constraint after a join that
+        // already carries one is a syntax error.
+        if (list.len >= 1 and
+            !(self.atKw(.on) and self.peekKw(1) == .conflict) and
+            (self.atKw(.on) or self.atKw(.using)))
+        {
+            const last = list.constItems()[list.len - 1];
+            if (last.kind == .join and last.kind.join.constraint != null) {
+                return self.fail(.unexpected_token, "JOIN");
+            }
+        }
         // A comma join may carry an ON or USING
         // constraint in SQLite.
         if (list.len >= 2 and (self.atKw(.on) or self.atKw(.using))) {
