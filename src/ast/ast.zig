@@ -363,13 +363,34 @@ pub const With = struct {
     ctes: SmallVector(Cte, 2),
 };
 
-/// One common table expression.
+/// One common table expression. The body is a superset
+/// union: dialects whose grammar has data-modifying CTEs
+/// (PostgreSQL) produce the DML variants; other dialects
+/// produce only the query variant.
 pub const Cte = struct {
     span: Span,
     name: Name,
     columns: SmallVector(Name, 4) = .{},
     materialized: ?bool = null,
-    query: *Query,
+    body: Body,
+
+    // DML variants are pointers: Insert/Update/Delete
+    // carry an optional With, so by-value storage would
+    // make Cte infinitely sized.
+    pub const Body = union(enum) {
+        query: *Query,
+        insert: *Insert,
+        update: *Update,
+        delete: *Delete,
+    };
+
+    /// The query body, or null for a data-modifying body.
+    pub fn asQuery(self: *const Cte) ?*Query {
+        return switch (self.body) {
+            .query => |q| q,
+            else => null,
+        };
+    }
 };
 
 /// A query: optional WITH, a body, and trailing ORDER BY / LIMIT.
@@ -406,6 +427,9 @@ pub const SelectCore = struct {
     span: Span,
     distinct: Distinct,
     items: SmallVector(SelectItem, 4),
+    /// SELECT INTO target (PostgreSQL). Null in dialects
+    /// without the construct.
+    into: ?IntoTarget = null,
     from: SmallVector(TableExpr, 2) = .{},
     where: ?*Expr = null,
     group_by: SmallVector(GroupItem, 2) = .{},
@@ -416,6 +440,14 @@ pub const SelectCore = struct {
         all,
         distinct,
         distinct_on: SmallVector(*Expr, 2),
+    };
+
+    /// The table a SELECT INTO creates.
+    pub const IntoTarget = struct {
+        span: Span,
+        temp: bool = false,
+        unlogged: bool = false,
+        name: QualifiedName,
     };
 };
 

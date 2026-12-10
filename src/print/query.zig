@@ -48,7 +48,14 @@ pub fn printCte(w: *Writer, interner: *const Interner, cte: *const ast.Cte) Writ
     if (cte.materialized) |m| {
         try w.writeAll(if (m) "MATERIALIZED " else "NOT MATERIALIZED ");
     }
-    try printParenQuery(w, interner, cte.query);
+    try w.writeByte('(');
+    switch (cte.body) {
+        .query => |q| try printQuery(w, interner, q),
+        .insert => |ins| try stmt_mod.printInsert(w, interner, ins),
+        .update => |upd| try stmt_mod.printUpdate(w, interner, upd),
+        .delete => |del| try stmt_mod.printDelete(w, interner, del),
+    }
+    try w.writeByte(')');
 }
 
 /// Print a query.
@@ -122,6 +129,13 @@ pub fn printSelectCore(w: *Writer, interner: *const Interner, core: *const ast.S
         },
     }
     try printSelectList(w, interner, core.items.constItems());
+    if (core.into) |into| {
+        try w.writeAll(" INTO ");
+        if (into.temp) try w.writeAll("TEMP ");
+        if (into.unlogged) try w.writeAll("UNLOGGED ");
+        try w.writeAll("TABLE ");
+        try printQualifiedName(w, interner, into.name);
+    }
     try printOptKeywordList(w, interner, " FROM ", core.from, printTableExpr);
     try printOptKeywordExpr(w, interner, " WHERE ", core.where);
     try printOptKeywordList(w, interner, " GROUP BY ", core.group_by, printGroupItem);

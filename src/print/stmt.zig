@@ -300,7 +300,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
     }
 }
 
-fn printInsert(w: *Writer, interner: *const Interner, ins: *const ast.Insert) Writer.Error!void {
+pub fn printInsert(w: *Writer, interner: *const Interner, ins: *const ast.Insert) Writer.Error!void {
     try printOptWith(w, interner, ins.with);
     try w.writeAll(if (ins.replace) "REPLACE" else "INSERT");
     try printOptOrConflict(w, ins.or_conflict);
@@ -336,7 +336,7 @@ fn printInsert(w: *Writer, interner: *const Interner, ins: *const ast.Insert) Wr
     try printReturning(w, interner, ins.returning.constItems());
 }
 
-fn printUpdate(w: *Writer, interner: *const Interner, upd: *const ast.Update) Writer.Error!void {
+pub fn printUpdate(w: *Writer, interner: *const Interner, upd: *const ast.Update) Writer.Error!void {
     try printOptWith(w, interner, upd.with);
     try w.writeAll("UPDATE");
     try printOptOrConflict(w, upd.or_conflict);
@@ -350,7 +350,7 @@ fn printUpdate(w: *Writer, interner: *const Interner, upd: *const ast.Update) Wr
     try printOrderLimit(w, interner, upd.order_by.constItems(), upd.limit);
 }
 
-fn printDelete(w: *Writer, interner: *const Interner, del: *const ast.Delete) Writer.Error!void {
+pub fn printDelete(w: *Writer, interner: *const Interner, del: *const ast.Delete) Writer.Error!void {
     try printOptWith(w, interner, del.with);
     try w.writeAll("DELETE FROM ");
     try printTableRef(w, interner, &del.table);

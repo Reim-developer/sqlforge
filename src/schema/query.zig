@@ -55,6 +55,29 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
 
 pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) CheckError!void {
     const key = try self.nameKey(cte.name);
+    // Data-modifying CTE bodies (PostgreSQL): validate the
+    // DML statement and expose its RETURNING columns. The
+    // data-modifying effect itself is outside the checker's
+    // model and is reported unchecked.
+    switch (cte.body) {
+        .query => {},
+        .insert => |ins| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkInsert(ins);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+        .update => |upd| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkUpdate(upd);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+        .delete => |del| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkDelete(del);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+    }
+    const cte_query = cte.body.query;
     if (recursive) {
         // Pre-register so the body can reference the
         // CTE itself; columns come from the explicit
@@ -70,7 +93,7 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
                 });
             }
         } else {
-            const anchor = try self.checkQueryBodyFirstBranch(cte.query.body, scope);
+            const anchor = try self.checkQueryBodyFirstBranch(cte_query.body, scope);
             for (anchor.cols) |rc| {
                 try cols.append(self.alloc, .{
                     .name = rc.name,
@@ -85,20 +108,26 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
             .display = self.nameText(cte.name),
             .cols = try self.finish(ColInfo, 8, &cols),
         });
-        const outcome = try self.checkQuery(cte.query, scope);
+        const outcome = try self.checkQuery(cte_query, scope);
         if (outcome.cols.len != cols.len) {
             try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "recursive CTE column count mismatch: {d} vs {d}", .{ cols.len, outcome.cols.len });
         }
         return;
     }
-    const outcome = try self.checkQuery(cte.query, scope);
+    const outcome = try self.checkQuery(cte_query, scope);
+    return self.registerCteCols(scope, cte, key, outcome.cols);
+}
+
+/// Register a CTE binding from checked result columns,
+/// applying the explicit column-name list when present.
+pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const u8, cols: []const ResultColumn) CheckError!void {
     var col_infos: SmallVector(ColInfo, 8) = .{};
     if (cte.columns.len > 0) {
-        if (cte.columns.len != outcome.cols.len) {
-            try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "CTE column list has {d} names for {d} columns", .{ cte.columns.len, outcome.cols.len });
+        if (cte.columns.len != cols.len) {
+            try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "CTE column list has {d} names for {d} columns", .{ cte.columns.len, cols.len });
         }
         for (cte.columns.constItems(), 0..) |col, i| {
-            const src = if (i < outcome.cols.len) outcome.cols[i] else ResultColumn{ .name = "?", .class = .any, .nullable = true };
+            const src = if (i < cols.len) cols[i] else ResultColumn{ .name = "?", .class = .any, .nullable = true };
             try col_infos.append(self.alloc, .{
                 .name = self.nameText(col),
                 .key = try self.nameKey(col),
@@ -107,7 +136,7 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
             });
         }
     } else {
-        for (outcome.cols) |rc| {
+        for (cols) |rc| {
             try col_infos.append(self.alloc, .{
                 .name = rc.name,
                 .key = try self.rawKey(rc.name),
@@ -575,6 +604,10 @@ pub fn checkSelectItems(
 }
 
 pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: *Scope) CheckError!QueryOutcome {
+    // SELECT INTO creates a table; the creation effect is
+    // outside the checker's model. The select itself is
+    // validated normally below.
+    if (core.into != null) try self.noteUnchecked(core.span, "SELECT INTO");
     const scope = try self.newScope(query_scope);
     for (core.from.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, query_scope);

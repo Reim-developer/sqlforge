@@ -1122,6 +1122,8 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const registerCte = query_mod.registerCte;
 
+        pub const registerCteCols = query_mod.registerCteCols;
+
         /// The anchor branch of a recursive CTE body.
         pub const checkQueryBodyFirstBranch = query_mod.checkQueryBodyFirstBranch;
 

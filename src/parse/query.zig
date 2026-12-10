@@ -118,7 +118,7 @@ pub fn parseCte(self: anytype) Error!ast.Cte {
         .name = name,
         .columns = columns,
         .materialized = materialized,
-        .query = q,
+        .body = .{ .query = q },
     };
 }
 
