@@ -136,7 +136,13 @@ pub fn parseExplain(self: anytype) Error!Statement {
         _ = try self.expectKw(.plan, "PLAN");
         ex.query_plan = true;
     }
-    if (self.eatKw(.analyze)) ex.analyze = true;
+    // ANALYZE is the PostgreSQL option only when a
+    // statement follows it; otherwise it is the SQLite
+    // ANALYZE statement itself (EXPLAIN ANALYZE [name]).
+    if (self.atKw(.analyze) and self.peekStatementStart(1)) {
+        _ = self.advance();
+        ex.analyze = true;
+    }
     if (self.eat(.lparen)) {
         ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");

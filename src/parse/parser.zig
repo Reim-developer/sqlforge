@@ -850,6 +850,16 @@ pub fn ParserType(comptime InternerT: type) type {
             break :blk table;
         };
 
+        /// True when the token at the given offset can
+        /// start a statement.
+        pub fn peekStatementStart(self: *const @This(), offset: usize) bool {
+            const t = self.peek(offset);
+            if (t.kind == .lparen) return true;
+            const kw = lexer.classifyKeyword(t.text) orelse return false;
+            if (kw == .with) return true;
+            return statement_handlers[@backingInt(kw)] != null;
+        }
+
         fn stmtQuery(self: *@This(), with: ?ast.With) Error!Statement {
             const q = if (with) |w| try self.parseQueryWith(w) else try self.parseQuery();
             return .{ .span = q.span, .kind = .{ .query = q } };
