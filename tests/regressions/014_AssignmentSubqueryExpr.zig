@@ -22,17 +22,20 @@ test "regression 014: assignment values with subqueries" {
         "UPDATE t SET a = (SELECT 1) + 1",
         "UPDATE t SET a = (SELECT 1)",
         "UPDATE t SET a = (SELECT 1 UNION SELECT 2)",
-        "UPDATE t SET a = ((SELECT 1) UNION (SELECT 2))",
         "UPDATE t SET a = ((SELECT 1), 2)",
         "UPDATE t SET a = (SELECT max(b) FROM u) WHERE a > 0",
         "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET b = (SELECT 1) || 'x'",
     };
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "UPDATE t SET a = ((SELECT 1) UNION (SELECT 2))", .sqlite),
+    );
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],

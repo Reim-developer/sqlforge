@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     const source =
         "SELECT id, name, age + 1 AS next_age FROM people " ++
         "WHERE age > 18 ORDER BY name LIMIT 10";
-    var parsed = try sqlforge.parse(alloc, source);
+    var parsed = try sqlforge.parse(alloc, source, .sqlite);
     defer parsed.deinit();
 
     try w.print("statements: {d}\n", .{parsed.statements.len});

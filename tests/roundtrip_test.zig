@@ -6,13 +6,13 @@ const std = @import("std");
 const sqlforge = @import("sqlforge");
 const testing = std.testing;
 
-fn expectRoundTrip(source: []const u8) !void {
+fn expectRoundTrip(source: []const u8, dialect_: sqlforge.Dialect) !void {
     const alloc = testing.allocator;
-    var first = try sqlforge.parse(alloc, source);
+    var first = try sqlforge.parse(alloc, source, dialect_);
     defer first.deinit();
     const printed = try first.printStatementsAlloc(alloc);
     defer alloc.free(printed);
-    var second = sqlforge.parse(alloc, printed) catch |err| {
+    var second = sqlforge.parse(alloc, printed, dialect_) catch |err| {
         std.debug.print("reparse failed for:\n{s}\nprinted:\n{s}\n", .{ source, printed });
         return err;
     };
@@ -30,15 +30,12 @@ fn expectRoundTrip(source: []const u8) !void {
 
 fn expectRoundTripCase(source: []const u8) !void {
     errdefer std.debug.print("failing case: {s}\n", .{source});
-    try expectRoundTrip(source);
+    // Targeted precedence cases run in SQLite mode.
+    try expectRoundTrip(source, .sqlite);
 }
 
 test "accept corpus round-trips" {
-    try expectRoundTrip(@embedFile("corpus/accept/basic.sql"));
-}
-
-test "postgresql corpus round-trips" {
-    try expectRoundTrip(@embedFile("corpus/pg/basic.sql"));
+    try expectRoundTrip(@embedFile("corpus/accept/basic.sql"), .sqlite);
 }
 
 test "precedence round-trips" {
@@ -54,20 +51,13 @@ test "precedence round-trips" {
         "SELECT a || b || c, (a || b) || c",
         "SELECT a BETWEEN b AND c AND d",
         "SELECT a NOT IN (1, 2) AND b NOT LIKE 'x'",
-        "SELECT (a + b)[1], (a).b.c",
-        "SELECT -x::int, (-x)::int",
-        "SELECT a::int + b::text",
         "SELECT 'a' COLLATE nocase || 'b'",
         "SELECT ('a' || 'b') COLLATE nocase",
         "SELECT a & b | c << 2 >> 1",
-        "SELECT 2 ^ 3 ^ 2",
-        "SELECT (2 ^ 3) ^ 2",
         "SELECT CASE a WHEN 1 THEN 'x' ELSE 'y' END",
         "SELECT a IS NOT NULL, b ISNULL, c NOTNULL",
         "SELECT a IS DISTINCT FROM b, a IS NOT DISTINCT FROM b",
-        "SELECT x -> 'a' ->> 'b', y #> '{a}' #>> '{b}'",
-        "SELECT * FROM t WHERE a = ANY (SELECT b FROM u)",
-        "SELECT * FROM t WHERE a <> ALL (ARRAY[1, 2])",
+        "SELECT x -> 'a' ->> 'b'",
         "SELECT f(g(h(1)), 2)",
         "SELECT (SELECT 1) + (SELECT 2)",
         "SELECT EXISTS (SELECT 1), NOT EXISTS (SELECT 1)",
@@ -80,14 +70,12 @@ test "precedence round-trips" {
         "CREATE TABLE t (a INT PRIMARY KEY, b TEXT DEFAULT 'x' NOT NULL, c INT GENERATED ALWAYS AS (a + 1) STORED)",
         "SELECT sum(x) OVER (PARTITION BY y ORDER BY z ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING)",
         "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r",
-        "SELECT 'it''s', E'a\\nb', $$raw 'text'$$, X'00ff'",
         "SELECT \"weird name\", [bracket name], `tick name` FROM t",
         "SELECT 1 AS \"select\", 2 AS \"from\"",
         "SELECT a AS \"order\", b AS \"group\" FROM t",
         "SELECT \"order\", \"group\", \"limit\" FROM t",
         "SELECT * FROM t WHERE x = ?1 AND y = $2 AND z = :nm",
         "UPDATE t SET (a, b) = (SELECT 1, 2) WHERE id = 1",
-        "DELETE FROM t USING u WHERE t.id = u.id RETURNING t.*",
         "EXPLAIN QUERY PLAN SELECT * FROM t WHERE a IN (SELECT a FROM u)",
         "CREATE UNIQUE INDEX i ON t (a COLLATE nocase DESC NULLS LAST, (b + 1)) WHERE a > 0",
         "SELECT a FROM t ORDER BY a COLLATE nocase DESC NULLS FIRST LIMIT 1 + 2 OFFSET 3",
@@ -97,21 +85,21 @@ test "precedence round-trips" {
 
 test "equality ignores spans but not structure" {
     const alloc = testing.allocator;
-    var plain = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a > 2");
+    var plain = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a > 2", .sqlite);
     defer plain.deinit();
-    var shifted = try sqlforge.parse(alloc, "  SELECT   a,\n b + 1\nFROM t WHERE a > 2");
+    var shifted = try sqlforge.parse(alloc, "  SELECT   a,\n b + 1\nFROM t WHERE a > 2", .sqlite);
     defer shifted.deinit();
     try testing.expect(plain.eqlStatement(&plain.statements[0], &shifted, &shifted.statements[0]));
 
-    var other_col = try sqlforge.parse(alloc, "SELECT a, c + 1 FROM t WHERE a > 2");
+    var other_col = try sqlforge.parse(alloc, "SELECT a, c + 1 FROM t WHERE a > 2", .sqlite);
     defer other_col.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_col, &other_col.statements[0]));
 
-    var other_table = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM u WHERE a > 2");
+    var other_table = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM u WHERE a > 2", .sqlite);
     defer other_table.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_table, &other_table.statements[0]));
 
-    var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2");
+    var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2", .sqlite);
     defer other_op.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_op, &other_op.statements[0]));
 }

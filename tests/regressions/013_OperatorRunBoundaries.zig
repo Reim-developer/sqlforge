@@ -23,17 +23,26 @@ test "regression 013: parameters and backtick names after operators" {
         "SELECT a=?1 FROM t",
         "SELECT -`c` FROM t",
         "SELECT a-`c` FROM t",
+    };
+    // PostgreSQL operator forms reject in SQLite mode.
+    const reject = [_][]const u8{
         "SELECT a ?| b FROM t",
         "SELECT a ?& b FROM t",
         "SELECT a ? b FROM t",
         "SELECT a @> b FROM t",
     };
+    for (reject) |sql| {
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
+    }
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],

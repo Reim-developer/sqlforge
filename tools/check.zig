@@ -12,19 +12,19 @@
 //! and reparse to an equal AST; mismatches report
 //! "ERR roundtrip ...". Used by tools/differential.py,
 //! tools/schema_differential.py, and
-//! tools/gen_differential.py.
+//! the differential harnesses under tools/.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const schema = sqlforge.schema;
 
-fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, out: *std.Io.Writer) !bool {
+fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, mode: sqlforge.Dialect, out: *std.Io.Writer) !bool {
     var diag: sqlforge.Diagnostic = undefined;
     var parsed = (if (multi)
-        sqlforge.parseWithDiagnostic(alloc, source, &diag)
+        sqlforge.parseWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)
     else
-        sqlforge.parseOneWithDiagnostic(alloc, source, &diag)) catch |err| switch (err) {
-        error.ParseError => {
+        sqlforge.parseOneWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)) catch |err| switch (err) {
+        error.ParseError, error.NotImplemented => {
             try diag.render(source, out);
             try out.writeByte('\n');
             return false;
@@ -35,8 +35,8 @@ fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip
     if (roundtrip) {
         const printed = try parsed.printStatementsAlloc(alloc);
         defer alloc.free(printed);
-        var reparsed = sqlforge.parseWithDiagnostic(alloc, printed, &diag) catch |err| switch (err) {
-            error.ParseError => {
+        var reparsed = sqlforge.parseWithOptionsDiagnostic(alloc, printed, .{ .dialect = mode }, &diag) catch |err| switch (err) {
+            error.ParseError, error.NotImplemented => {
                 try out.writeAll("roundtrip reparse failed: ");
                 try diag.render(printed, out);
                 try out.writeByte('\n');
@@ -70,6 +70,7 @@ pub fn main(init: std.process.Init) !void {
     var multi = false;
     var batch = false;
     var roundtrip = false;
+    var mode: ?sqlforge.Dialect = null;
     var schema_ddl_path: ?[]const u8 = null;
     var args = init.minimal.args.iterate();
     _ = args.next();
@@ -82,18 +83,28 @@ pub fn main(init: std.process.Init) !void {
             roundtrip = true;
         } else if (std.mem.eql(u8, arg, "--schema")) {
             schema_ddl_path = args.next();
+        } else if (std.mem.eql(u8, arg, "--dialect")) {
+            const value = args.next() orelse "";
+            mode = std.meta.stringToEnum(sqlforge.Dialect, value) orelse {
+                std.debug.print("unknown dialect: {s}\n", .{value});
+                std.process.exit(2);
+            };
         }
     }
 
     if (schema_ddl_path) |ddl_path| {
         return schemaCheck(init, alloc, ddl_path, source);
     }
+    const dialect_mode = mode orelse {
+        std.debug.print("--dialect is required (sqlite or postgres)\n", .{});
+        std.process.exit(2);
+    };
 
     var out_buf: [65536]u8 = undefined;
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
 
     if (!batch) {
-        const ok = try checkOne(alloc, source, multi, roundtrip, &out.interface);
+        const ok = try checkOne(alloc, source, multi, roundtrip, dialect_mode, &out.interface);
         try out.interface.flush();
         if (!ok) std.process.exit(1);
         return;
@@ -115,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
         if (trimmed.len == 0) continue;
         var verdict_buf: [4096]u8 = undefined;
         var verdict: std.Io.Writer = .fixed(&verdict_buf);
-        const ok = try checkOne(alloc, trimmed, multi, roundtrip, &verdict);
+        const ok = try checkOne(alloc, trimmed, multi, roundtrip, dialect_mode, &verdict);
         if (ok) {
             try out.interface.writeAll("OK\n");
         } else {
@@ -150,7 +161,7 @@ fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []con
         .statement_kind = .ddl,
     };
     var derived = schema.fromDdlWithDiagnostic(alloc, ddl, schema.sqlite, &derive_report) catch |err| switch (err) {
-        error.OutOfMemory => return err,
+        error.OutOfMemory, error.NotImplemented => return err,
         error.DeriveFailed => {
             try w.writeAll("DDL-REJECT\n");
             for (derive_report.diagnostics) |d| {

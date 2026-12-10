@@ -52,39 +52,41 @@ pub fn parseExpr(self: anytype) Error!*Expr {
     return try self.parseExprBp(0);
 }
 
-/// Token kind to binary operator, indexed by token kind.
-/// Custom operators carry their text and are handled apart.
-const token_binary_ops = blk: {
-    var table: [@typeInfo(lexer.Kind).@"enum".field_names.len]?ast.BinaryOp = @splat(null);
-    const pairs = .{
-        .{ .plus, .add },                       .{ .minus, .sub },
-        .{ .star, .mul },                       .{ .slash, .div },
-        .{ .percent, .mod },                    .{ .concat, .concat },
-        .{ .eq, .eq },                          .{ .ne, .ne },
-        .{ .lt, .lt },                          .{ .le, .le },
-        .{ .gt, .gt },                          .{ .ge, .ge },
-        .{ .amp, .bit_and },                    .{ .pipe, .bit_or },
-        .{ .shift_left, .shift_left },          .{ .shift_right, .shift_right },
-        .{ .caret, .pow },                      .{ .arrow, .json_arrow },
-        .{ .arrow_text, .json_arrow_text },     .{ .hash_arrow, .json_path },
-        .{ .hash_arrow_text, .json_path_text }, .{ .at_gt, .contains },
-        .{ .lt_at, .contained_by },             .{ .question, .key_exists },
-        .{ .question_pipe, .key_exists_any },   .{ .question_amp, .key_exists_all },
-        .{ .tilde, .regex_match },              .{ .tilde_star, .regex_imatch },
-        .{ .bang_tilde, .regex_not_match },     .{ .bang_tilde_star, .regex_not_imatch },
-        .{ .caret_at, .starts_with },           .{ .at_at, .at_at },
-    };
-    for (pairs) |pair| {
-        table[@backingInt(@field(lexer.Kind, @tagName(pair[0])))] = @field(ast.BinaryOp, @tagName(pair[1]));
-    }
-    break :blk table;
+/// Core (SQLite) token-kind to binary-operator pairs.
+/// PostgreSQL operators merge over this table from the
+/// dialect descriptor's `extra_token_ops`.
+const core_token_ops = [_]struct { lexer.Kind, ast.BinaryOp }{
+    .{ .plus, .add },              .{ .minus, .sub },
+    .{ .star, .mul },              .{ .slash, .div },
+    .{ .percent, .mod },           .{ .concat, .concat },
+    .{ .eq, .eq },                 .{ .ne, .ne },
+    .{ .lt, .lt },                 .{ .le, .le },
+    .{ .gt, .gt },                 .{ .ge, .ge },
+    .{ .amp, .bit_and },           .{ .pipe, .bit_or },
+    .{ .shift_left, .shift_left }, .{ .shift_right, .shift_right },
+    .{ .arrow, .json_arrow },      .{ .arrow_text, .json_arrow_text },
 };
 
 pub fn tokenBinaryOp(self: anytype, tok: Token) ?ast.BinaryOp {
+    const desc = @TypeOf(self.*).dialect_desc;
     if (tok.kind == .custom_op) {
+        // SQLite spells equality == as well as =.
+        if (desc.sqlite_fragments and std.mem.eql(u8, tok.text, "==")) return .eq;
+        // User-defined operators are a PostgreSQL form.
+        if (!desc.pg_ops) return null;
         return .{ .custom = self.dupe(tok.text) catch return null };
     }
-    return token_binary_ops[@backingInt(tok.kind)];
+    const table = comptime blk: {
+        var t: [@typeInfo(lexer.Kind).@"enum".field_names.len]?ast.BinaryOp = @splat(null);
+        for (core_token_ops) |pair| {
+            t[@backingInt(pair[0])] = pair[1];
+        }
+        for (desc.extra_token_ops) |pair| {
+            t[@backingInt(pair.kind)] = pair.op;
+        }
+        break :blk t;
+    };
+    return table[@backingInt(tok.kind)];
 }
 
 pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
@@ -144,7 +146,7 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
         // LIKE forms built in this loop, as in
         // "x IN (1, 2)::INT". The primary postfix chain
         // handles :: after primaries.
-        if (self.at(.colon_colon)) {
+        if (self.at(.colon_colon) and @TypeOf(self.*).dialect_desc.pg_fragments) {
             if (31 <= min_bp) break;
             _ = self.advance();
             const ty = try self.parseTypeName(true, .cast_operator);
@@ -194,6 +196,16 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
                     continue;
                 },
                 .like, .ilike, .glob, .regexp, .match, .similar => {
+                    // ILIKE and SIMILAR are PostgreSQL
+                    // operators; GLOB, REGEXP, and MATCH
+                    // are SQLite operators. In a dialect
+                    // without the operator, the word ends
+                    // the expression (alias position).
+                    const desc = @TypeOf(self.*).dialect_desc;
+                    const is_pg_op = fk == .ilike or fk == .similar;
+                    const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
+                    if ((is_pg_op and !desc.pg_fragments) or
+                        (is_sqlite_op and !desc.sqlite_fragments)) break;
                     if (30 <= min_bp) break;
                     // ILIKE and SIMILAR are PostgreSQL
                     // operators; SQLite reads them as
@@ -232,10 +244,11 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
         }
         // Operator tokens.
         const op = self.tokenBinaryOp(self.cur()) orelse break;
-        const bp = op.bindingPower();
+        const bp = self.bindingPower(op);
         if (bp <= min_bp) break;
         // Quantified comparison: op ANY|ALL|SOME ( ... ).
-        if (self.startsQuantifiedComparison(op)) {
+        // A PostgreSQL form.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.startsQuantifiedComparison(op)) {
             if (quantifierOf(self.peek(1).text)) |q| {
                 _ = self.advance(); // operator
                 _ = self.advance(); // ANY/ALL/SOME
@@ -255,7 +268,8 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
             }
         }
         _ = self.advance();
-        const right = if (op == .pow) try self.parseExprBp(bp - 1) else try self.parseExprBp(bp);
+        const right_assoc = op == .pow and @TypeOf(self.*).dialect_desc.pow_right_assoc;
+        const right = if (right_assoc) try self.parseExprBp(bp - 1) else try self.parseExprBp(bp);
         left = try self.makeExpr(left.span.join(right.span), .{ .binary = .{ .op = op, .left = left, .right = right } });
     }
     return left;
@@ -290,7 +304,10 @@ pub fn parseIs(self: anytype, left: *Expr) Error!*Expr {
 pub fn parseInSource(self: anytype) Error!Expr.InSource {
     if (self.eat(.lparen)) {
         if (self.atSubqueryStart()) {
+            const saved_paren = self.paren_query_ok;
+            self.paren_query_ok = true;
             const q = try self.parseQuery();
+            self.paren_query_ok = saved_paren;
             _ = try self.expect(.rparen, "')'");
             return .{ .query = q };
         }
@@ -298,6 +315,8 @@ pub fn parseInSource(self: anytype) Error!Expr.InSource {
         return .{ .list = res.items };
     }
     // SQLite: IN table-name or IN table-function(args).
+    if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+        return self.fail(.unexpected_token, "'('");
     const name = try self.parseQualifiedName();
     if (self.at(.lparen)) {
         const call = try self.parseFunctionCallRest(name);
@@ -329,7 +348,13 @@ pub fn parseUnary(self: anytype) Error!*Expr {
     };
     if (prefix) |op| {
         _ = self.advance();
-        const operand = try self.parseExprBp(85);
+        // Unary minus/plus operand binding power is
+        // dialect-resolved (PostgreSQL binds ^ tighter).
+        const operand_bp: u8 = if (op == .neg or op == .pos)
+            @TypeOf(self.*).dialect_desc.unary_minus_bp
+        else
+            85;
+        const operand = try self.parseExprBp(operand_bp);
         return try self.makeExpr(t.span.join(operand.span), .{ .unary = .{ .op = op, .expr = operand } });
     }
     // The lexer merges operator runs, so SQLite chained
@@ -363,8 +388,11 @@ pub fn parseUnary(self: anytype) Error!*Expr {
 
 pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
     var base = base_in;
+    const was_paren = self.primary_was_paren;
+    self.primary_was_paren = false;
     while (true) {
-        if (self.at(.lbracket)) {
+        // Array subscripts are a PostgreSQL form.
+        if (self.at(.lbracket) and @TypeOf(self.*).dialect_desc.pg_fragments) {
             _ = self.advance();
             var index: ?*Expr = null;
             var slice: ?Expr.Slice = null;
@@ -387,9 +415,13 @@ pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
             continue;
         }
         if (self.at(.dot)) {
-            // Field access on a non-name primary, e.g. (row).field.
-            // Plain names are consumed by qualified-name parsing;
-            // a parenthesized name re-enters here, so extend it.
+            // Field access on a non-name primary, e.g. (row).field,
+            // is a PostgreSQL form. SQLite admits a dot only
+            // inside a bare qualified name, which name parsing
+            // consumes; a parenthesized or literal base rejects.
+            if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
+                if (base.kind != .column or was_paren) break;
+            }
             _ = self.advance();
             const name = try self.parseName();
             if (base.kind == .column) {
@@ -405,7 +437,7 @@ pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
             }
             continue;
         }
-        if (self.at(.colon_colon)) {
+        if (self.at(.colon_colon) and @TypeOf(self.*).dialect_desc.pg_fragments) {
             _ = self.advance();
             const ty = try self.parseTypeName(true, .cast_operator);
             base = try self.makeExpr(base.span.join(ty.span), .{ .cast = .{ .expr = base, .type_name = ty } });
@@ -432,14 +464,24 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             return try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
         },
         .string => {
+            // A string followed by a dot starts a
+            // qualified name under SQLite's nm rule.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.peek(1).kind == .dot) {
+                const qn = try self.parseQualifiedNameOrString();
+                return try self.makeExpr(qn.span, .{ .column = qn });
+            }
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
         },
         .e_string => {
+            if (!@TypeOf(self.*).dialect_desc.e_strings)
+                return self.fail(.expected_expression, "");
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
         },
         .dollar_string => {
+            if (!@TypeOf(self.*).dialect_desc.dollar_quoting)
+                return self.fail(.expected_expression, "");
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeDollarString(t) } });
         },
@@ -452,6 +494,8 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             return try self.makeExpr(t.span, .{ .literal = .{ .bit_string = try self.dupe(t.text[2 .. t.text.len - 1]) } });
         },
         .question => {
+            if (!@TypeOf(self.*).dialect_desc.question_params)
+                return self.fail(.expected_expression, "");
             _ = self.advance();
             // ?NNN: a number token directly adjacent to the ?.
             const n = self.cur();
@@ -466,19 +510,24 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             return try self.makeExpr(t.span, .{ .parameter = .anonymous });
         },
         .dollar_param => {
+            const desc = @TypeOf(self.*).dialect_desc;
             _ = self.advance();
             // $1 positional (PostgreSQL) or $name (SQLite).
             if (t.text.len > 1 and std.ascii.isDigit(t.text[1])) {
+                if (!desc.dollar_params) return self.fail(.expected_expression, "");
                 const index = std.fmt.parseInt(u32, t.text[1..], 10) catch
                     return self.failAt(t.span, .invalid_parameter, "");
                 return try self.makeExpr(t.span, .{ .parameter = .{ .dollar = index } });
             }
+            if (!desc.named_params) return self.fail(.expected_expression, "");
             return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
                 .sigil = '$',
                 .name = try self.interner.intern(t.text[1..]),
             } } });
         },
         .colon_param, .at_param => {
+            if (!@TypeOf(self.*).dialect_desc.named_params)
+                return self.fail(.expected_expression, "");
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
                 .sigil = t.text[0],
@@ -488,7 +537,10 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
         .lparen => {
             _ = self.advance();
             if (self.atSubqueryStart()) {
+                const saved_paren = self.paren_query_ok;
+                self.paren_query_ok = true;
                 const q = try self.parseQuery();
+                self.paren_query_ok = saved_paren;
                 const close = try self.expect(.rparen, "')'");
                 return try self.makeExpr(t.span.join(close.span), .{ .subquery = q });
             }
@@ -498,16 +550,21 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
                 try items.append(self.arena, first);
                 try self.parseCommaListRest(*Expr, 4, @TypeOf(self.*).parseExpr, &items);
                 const close = try self.expect(.rparen, "')'");
+                self.primary_was_paren = true;
                 return try self.makeExpr(t.span.join(close.span), .{ .row = items });
             }
             _ = try self.expect(.rparen, "')'");
+            self.primary_was_paren = true;
             return first;
         },
         .lbracket => {
+            // Bracket-quoted names are a SQLite form.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.expected_expression, "");
             const name = try self.parseBracketName();
             return try self.parseNameRest(name);
         },
-        .quoted_ident, .backtick_ident => {
+        .quoted_ident, .backtick_ident, .bracket_ident => {
             const name = try self.parseName();
             return try self.parseNameRest(name);
         },
@@ -542,22 +599,18 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     const kw = self.curKw();
     if (kw) |k| {
         switch (k) {
-            .true_ => {
-                // SQLite reads TRUE(a) and CURRENT_USER(a)
-                // as function calls; the literal form
-                // applies only without a following '('.
-                if (self.peek(1).kind != .lparen) {
-                    _ = self.advance();
-                    return try self.makeExpr(t.span, .{ .literal = .true_ });
+            .true_, .false_ => {
+                // SQLite reads TRUE(a) as a function call
+                // and true.x as a qualified name; the
+                // literal form applies only without a
+                // following '(' or '.'.
+                if (self.peek(1).kind == .dot) {
+                    const qn = try self.parseQualifiedNameLoose();
+                    return try self.makeExpr(qn.span, .{ .column = qn });
                 }
-            },
-            .false_ => {
-                // SQLite reads TRUE(a) and CURRENT_USER(a)
-                // as function calls; the literal form
-                // applies only without a following '('.
                 if (self.peek(1).kind != .lparen) {
                     _ = self.advance();
-                    return try self.makeExpr(t.span, .{ .literal = .false_ });
+                    return try self.makeExpr(t.span, .{ .literal = if (k == .true_) .true_ else .false_ });
                 }
             },
             .null => {
@@ -603,7 +656,8 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
                     .{ .current_timestamp = precision };
                 return try self.makeExpr(span, .{ .literal = lit });
             },
-            .raise => return try self.parseRaise(),
+            // RAISE is a SQLite trigger-body form.
+            .raise => if (@TypeOf(self.*).dialect_desc.sqlite_fragments) return try self.parseRaise(),
             .case => return try self.parseCase(),
             .cast => return try self.parseCast(),
             .exists => {
@@ -621,25 +675,35 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
                 return self.fail(.expected_expression, "");
             },
             .extract => {
-                if (self.peek(1).kind == .lparen) return try self.parseExtract();
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) return try self.parseExtract();
             },
             .substring => {
-                if (self.peek(1).kind == .lparen) return try self.parseSubstring();
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) return try self.parseSubstring();
             },
             .trim => {
-                if (self.peek(1).kind == .lparen) return try self.parseTrim();
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) return try self.parseTrim();
             },
             .position => {
-                if (self.peek(1).kind == .lparen) return try self.parsePosition();
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) return try self.parsePosition();
             },
             .overlay => {
-                if (self.peek(1).kind == .lparen) return try self.parseOverlay();
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) return try self.parseOverlay();
             },
             else => {},
         }
     }
-    // ARRAY[...] and ARRAY(subquery).
-    if (self.atWord("array")) {
+    // ARRAY[...] and ARRAY(subquery). A PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("array")) {
         if (self.peek(1).kind == .lbracket) {
             _ = self.advance();
             _ = self.advance();
@@ -655,7 +719,11 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
         }
     }
     // Typed literal: type-name string, e.g. DATE '2020-01-01'.
-    if (try self.tryParseTypedLiteral()) |e| return e;
+    // A PostgreSQL form; SQLite reads the pair as a
+    // column with a string alias.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (try self.tryParseTypedLiteral()) |e| return e;
+    }
     // Function call: qualified name followed by '('.
     if (self.looksLikeFunctionCall()) {
         const qn = try self.parseQualifiedName();
@@ -665,254 +733,6 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     // Column reference.
     const qn = try self.parseQualifiedName();
     return try self.makeExpr(qn.span, .{ .column = qn });
-}
-
-/// Parse SQLite's RAISE form. RAISE is not an ordinary
-/// function name or column reference in SQLite: it takes
-/// ABORT, ROLLBACK, or FAIL with a string message, or
-/// IGNORE alone, and a bare RAISE is a syntax error. The
-/// result is stored as a function call so printing and
-/// equality share the ordinary call machinery.
-pub fn parseRaise(self: anytype) Error!*Expr {
-    const start = self.advance(); // RAISE
-    if (!self.at(.lparen)) return self.fail(.expected_expression, "");
-    _ = self.advance();
-    const kw = self.curKw() orelse return self.fail(.unexpected_token, "ABORT, ROLLBACK, FAIL, or IGNORE");
-    switch (kw) {
-        .abort, .rollback, .fail, .ignore => {},
-        else => return self.fail(.unexpected_token, "ABORT, ROLLBACK, FAIL, or IGNORE"),
-    }
-    const action = self.advance();
-    var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
-    const action_name: QualifiedName = .{
-        .span = action.span,
-        .parts = blk: {
-            var p: SmallVector(Name, 2) = .{};
-            try p.append(self.arena, try self.internName(action.span, action.text));
-            break :blk p;
-        },
-    };
-    try args.append(self.arena, .{ .expr = try self.makeExpr(action.span, .{ .column = action_name }) });
-    if (kw != .ignore) {
-        _ = try self.expect(.comma, "','");
-        const t = self.cur();
-        if (t.kind != .string) return self.fail(.unexpected_token, "string literal");
-        _ = self.advance();
-        try args.append(self.arena, .{ .expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } }) });
-    }
-    const close = try self.expect(.rparen, "')'");
-    const name: QualifiedName = .{
-        .span = start.span,
-        .parts = blk: {
-            var p: SmallVector(Name, 2) = .{};
-            try p.append(self.arena, try self.internName(start.span, start.text));
-            break :blk p;
-        },
-    };
-    return try self.makeExpr(start.span.join(close.span), .{ .function_call = .{
-        .span = start.span.join(close.span),
-        .name = name,
-        .args = args,
-    } });
-}
-
-pub fn looksLikeFunctionCall(self: anytype) bool {
-    var i: usize = 0;
-    // name (. name)* (
-    while (true) {
-        const t = self.peek(i);
-        switch (t.kind) {
-            .word, .quoted_ident, .backtick_ident => {},
-            else => return false,
-        }
-        i += 1;
-        if (self.peek(i).kind == .dot) {
-            i += 1;
-            continue;
-        }
-        break;
-    }
-    return self.peek(i).kind == .lparen;
-}
-
-pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
-    // Speculative: parse a type name; succeed only when a string
-    // literal follows. Restore the position otherwise.
-    const save = self.pos;
-    const save_diag = self.diag;
-    // The if-return shape (rather than a switch on err)
-    // keeps this speculation usable at comptime: Zig
-    // rejects stores to comptime variables that are
-    // control-dependent on an error switch.
-    const ty = self.parseTypeName(false, .typed_literal) catch |err| {
-        if (err == error.OutOfMemory) return err;
-        self.pos = save;
-        self.diag = save_diag;
-        return null;
-    };
-    if (ty.names.len == 0) {
-        self.pos = save;
-        return null;
-    }
-    const t = self.cur();
-    if (t.kind != .string and t.kind != .e_string and t.kind != .dollar_string) {
-        self.pos = save;
-        return null;
-    }
-    _ = self.advance();
-    const value = switch (t.kind) {
-        .string => try self.decodeString(t),
-        .e_string => try self.decodeEString(t),
-        else => try self.decodeDollarString(t),
-    };
-    return try self.makeExpr(ty.span.join(t.span), .{ .typed_literal = .{ .type_name = ty, .value = value } });
-}
-
-pub fn parseCase(self: anytype) Error!*Expr {
-    const start = self.advance(); // CASE
-    var operand: ?*Expr = null;
-    if (!self.atKw(.when)) operand = try self.parseExpr();
-    var whens: SmallVector(Expr.When, 4) = .{};
-    while (self.eatKw(.when)) {
-        const cond = try self.parseExpr();
-        _ = try self.expectKw(.then, "THEN");
-        const result = try self.parseExpr();
-        try whens.append(self.arena, .{ .condition = cond, .result = result });
-    }
-    if (whens.len == 0) return self.fail(.unexpected_token, "WHEN");
-    var else_: ?*Expr = null;
-    if (self.eatKw(.else_)) else_ = try self.parseExpr();
-    const end_tok = try self.expectKw(.end, "END");
-    return try self.makeExpr(start.span.join(end_tok.span), .{ .case_ = .{
-        .operand = operand,
-        .whens = whens,
-        .else_ = else_,
-    } });
-}
-
-pub fn parseCast(self: anytype) Error!*Expr {
-    const start = self.advance(); // CAST
-    _ = try self.expect(.lparen, "'('");
-    const expr = try self.parseExpr();
-    _ = try self.expectKw(.as, "AS");
-    // SQLite permits an empty type name in CAST; PostgreSQL
-    // requires one. Accept empty to match SQLite.
-    const ty = try self.parseTypeName(false, .type_name);
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
-}
-
-pub fn parseExtract(self: anytype) Error!*Expr {
-    const start = self.advance(); // EXTRACT
-    _ = try self.expect(.lparen, "'('");
-    const field = blk: {
-        if (self.at(.string)) {
-            const t = self.advance();
-            break :blk try self.internName(t.span, try self.decodeString(t));
-        }
-        break :blk try self.parseName();
-    };
-    _ = try self.expectKw(.from, "FROM");
-    const source = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .extract = .{ .field = field, .source = source } });
-}
-
-pub fn parseSubstring(self: anytype) Error!*Expr {
-    const start = self.advance(); // SUBSTRING
-    _ = try self.expect(.lparen, "'('");
-    const string = try self.parseExpr();
-    if (self.eatKw(.from)) {
-        const from = try self.parseExpr();
-        var for_: ?*Expr = null;
-        if (self.eatKw(.for_)) for_ = try self.parseExpr();
-        const close = try self.expect(.rparen, "')'");
-        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = from, .for_ = for_ } });
-    }
-    if (self.eatKw(.for_)) {
-        const for_ = try self.parseExpr();
-        const close = try self.expect(.rparen, "')'");
-        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = null, .for_ = for_ } });
-    }
-    // Comma form: an ordinary function call.
-    var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
-    try args.append(self.arena, .{ .expr = string });
-    if (self.eat(.comma)) {
-        try self.parseCommaListRest(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseExprAsArg, &args);
-    }
-    const close = try self.expect(.rparen, "')'");
-    const name: QualifiedName = .{
-        .span = start.span,
-        .parts = blk: {
-            var p: SmallVector(Name, 2) = .{};
-            try p.append(self.arena, try self.internName(start.span, "substring"));
-            break :blk p;
-        },
-    };
-    var call: ast.FunctionCall = .{
-        .span = start.span.join(close.span),
-        .name = name,
-        .args = args,
-    };
-    try self.parseCallSuffixes(&call);
-    return try self.makeExpr(call.span, .{ .function_call = call });
-}
-
-pub fn parseTrim(self: anytype) Error!*Expr {
-    const start = self.advance(); // TRIM
-    _ = try self.expect(.lparen, "'('");
-    var mode: @FieldType(Expr.Trim, "mode") = .both;
-    var has_mode = false;
-    if (self.atKw(.both) or self.atKw(.leading) or self.atKw(.trailing)) {
-        const kw = self.curKw().?;
-        _ = self.advance();
-        mode = switch (kw) {
-            .leading => .leading,
-            .trailing => .trailing,
-            else => .both,
-        };
-        has_mode = true;
-    }
-    var chars: ?*Expr = null;
-    var source: *Expr = undefined;
-    if (has_mode and self.eatKw(.from)) {
-        source = try self.parseExpr();
-    } else {
-        const first = try self.parseExpr();
-        if (self.eatKw(.from)) {
-            chars = first;
-            source = try self.parseExpr();
-        } else {
-            source = first;
-        }
-    }
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .trim = .{ .mode = mode, .chars = chars, .source = source } });
-}
-
-pub fn parsePosition(self: anytype) Error!*Expr {
-    const start = self.advance(); // POSITION
-    _ = try self.expect(.lparen, "'('");
-    // The first operand stops at IN (binding power 30).
-    const sub = try self.parseExprBp(31);
-    _ = try self.expectKw(.in_, "IN");
-    const string = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .position = .{ .substring = sub, .string = string } });
-}
-
-pub fn parseOverlay(self: anytype) Error!*Expr {
-    const start = self.advance(); // OVERLAY
-    _ = try self.expect(.lparen, "'('");
-    const string = try self.parseExpr();
-    _ = try self.expectKw(.placing, "PLACING");
-    const placing = try self.parseExpr();
-    _ = try self.expectKw(.from, "FROM");
-    const from = try self.parseExpr();
-    var for_: ?*Expr = null;
-    if (self.eatKw(.for_)) for_ = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .overlay = .{ .string = string, .placing = placing, .from = from, .for_ = for_ } });
 }
 
 pub fn parseFunctionCallRest(self: anytype, name: QualifiedName) Error!ast.FunctionCall {
@@ -931,8 +751,9 @@ pub fn parseFunctionCallRest(self: anytype, name: QualifiedName) Error!ast.Funct
             _ = self.eatKw(.all);
         }
         // SQLite parses DISTINCT with an empty argument
-        // list (arity is a semantic check, not syntax).
-        if (!self.at(.rparen)) {
+        // list (arity is a semantic check, not syntax),
+        // and an aggregate ORDER BY with no arguments.
+        if (!self.at(.rparen) and !self.atKw(.order)) {
             call.args = try self.parseCommaList(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseFunctionArg);
         }
         if (self.atKw(.order)) {
@@ -951,7 +772,8 @@ pub fn parseExprAsArg(self: anytype) Error!ast.FunctionCall.Arg {
 
 pub fn parseFunctionArg(self: anytype) Error!ast.FunctionCall.Arg {
     // Named notation: name := expr or name => expr.
-    if (self.atLooseNameStart() and
+    // A PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atLooseNameStart() and
         (self.peek(1).kind == .colon_eq or self.peek(1).kind == .fat_arrow))
     {
         const name = try self.parseName();
@@ -966,7 +788,7 @@ pub fn parseCallSuffixes(self: anytype, call: *ast.FunctionCall) Error!void {
     // Suffix keywords start a suffix only in their construct
     // form; otherwise they are fallback identifiers (an
     // alias such as "sum(a) filter" in SQLite).
-    if (self.atKw(.within) and self.peekKw(1) == .group) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.within) and self.peekKw(1) == .group) {
         _ = self.advance();
         _ = try self.expectKw(.group, "GROUP");
         _ = try self.expect(.lparen, "'('");

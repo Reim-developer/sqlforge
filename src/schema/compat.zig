@@ -1,0 +1,211 @@
+//! Type-compatibility rules: comparison, assignment,
+//! boolean, and numeric operand checking, plus grouped
+//! reference validation.
+
+const std = @import("std");
+const ast = @import("ast");
+const span_mod = @import("span");
+const mem = @import("mem");
+const model = @import("model.zig");
+const check = @import("check.zig");
+const expr_mod = @import("expr.zig");
+
+const Span = span_mod.Span;
+const TypeClass = model.TypeClass;
+const Expr = ast.Expr;
+
+const ColInfo = check.ColInfo;
+const ExprInfo = check.ExprInfo;
+const GroupCtx = check.GroupCtx;
+const CheckError = check.CheckError;
+const className = check.className;
+const isNullLiteral = check.isNullLiteral;
+const parsesAsNumber = check.parsesAsNumber;
+const parsesAsBool = check.parsesAsBool;
+const SmallVector = mem.SmallVector;
+
+pub const checkDateLiteral = expr_mod.checkDateLiteral;
+
+pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
+    const d = self.dialect;
+    if (a.class == .any or b.class == .any) return true;
+    if (a.is_param or b.is_param) return true;
+    if (isNullLiteral(a) or isNullLiteral(b)) return true;
+    if (a.class == b.class) return true;
+    if (a.class.isNumericFamily() and b.class.isNumericFamily()) return true;
+    const a_texty = a.class == .text or a.class == .datetime;
+    const b_texty = b.class == .text or b.class == .datetime;
+    if (a_texty and b_texty) {
+        if (a.literal != null or b.literal != null) return true;
+        return !d.strict_types;
+    }
+    if ((a.class.isNumericFamily() and b_texty) or (b.class.isNumericFamily() and a_texty)) {
+        const lit_side = if (a_texty) a else b;
+        if (lit_side.literal) |lit| {
+            if (lit.is_string) return parsesAsNumber(lit.text);
+        }
+        return false;
+    }
+    if (a.class == .boolean or b.class == .boolean) {
+        const other = if (a.class == .boolean) b else a;
+        if (other.class.isNumericFamily()) return !d.strict_types;
+        if (other.literal) |lit| {
+            if (lit.is_string) return parsesAsBool(lit.text);
+        }
+        return false;
+    }
+    return false;
+}
+
+pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) CheckError!void {
+    if (a.class == .datetime) try self.checkDateLiteral(span, b);
+    if (b.class == .datetime) try self.checkDateLiteral(span, a);
+    if (!self.compareCompat(a, b)) {
+        try self.fail(span, .type_mismatch, "", "cannot compare {s} with {s}", .{
+            className(a.class), className(b.class),
+        });
+    }
+}
+
+pub fn assignCompat(self: anytype, target: TypeClass, src: ExprInfo, strict_table: bool) bool {
+    const d = self.dialect;
+    if (isNullLiteral(src)) return true;
+    if (src.class == .any or target == .any or src.is_param) return true;
+    if (src.class == target) return true;
+    if (src.class.isNumericFamily() and target.isNumericFamily()) return true;
+    if (target == .blob or src.class == .blob) return false;
+    if (target == .boolean and src.class == .integer) return true;
+    if (target == .integer and src.class == .boolean) return true;
+    if ((target == .text and src.class == .datetime) or
+        (target == .datetime and src.class == .text)) return true;
+    if (target == .text and src.class.isNumericFamily()) return true;
+    if (target == .text and src.class == .boolean) return true;
+    if (target.isNumericFamily() and src.class == .text) {
+        if (src.literal) |lit| {
+            if (lit.is_string) return parsesAsNumber(lit.text);
+        }
+        return !d.strict_types and !strict_table;
+    }
+    if (target == .boolean and src.class == .text) {
+        if (src.literal) |lit| {
+            if (lit.is_string) return parsesAsBool(lit.text);
+        }
+        return !d.strict_types;
+    }
+    return false;
+}
+
+pub fn checkAssignable(self: anytype, span: Span, target: *const ColInfo, src: ExprInfo, strict_table: bool) CheckError!void {
+    if (isNullLiteral(src) and !target.nullable) {
+        try self.fail(span, .not_null_violation, target.name, "NULL assigned to NOT NULL column: {s}", .{target.name});
+        return;
+    }
+    if (!self.assignCompat(target.class, src, strict_table)) {
+        try self.fail(span, .type_mismatch, target.name, "cannot assign {s} to {s} column: {s}", .{
+            className(src.class), className(target.class), target.name,
+        });
+    }
+    if (target.class == .datetime) try self.checkDateLiteral(span, src);
+}
+
+pub fn booleanOk(self: anytype, info: ExprInfo) bool {
+    if (!self.dialect.strict_types) return true;
+    return info.class == .boolean or info.class == .any or info.is_param or isNullLiteral(info);
+}
+
+pub fn checkBooleanOperand(self: anytype, span: Span, info: ExprInfo, what: []const u8) CheckError!void {
+    if (!self.booleanOk(info)) {
+        try self.fail(span, .type_mismatch, "", "{s} operand must be boolean, found {s}", .{
+            what, className(info.class),
+        });
+    }
+}
+
+/// Numeric operand rule for arithmetic: returns the
+/// effective class after dialect conversions.
+pub fn numericOperand(self: anytype, span: Span, info: ExprInfo) CheckError!TypeClass {
+    switch (info.class) {
+        .integer, .real, .numeric => return info.class,
+        .any => return .any,
+        .boolean => {
+            if (self.dialect.strict_types) {
+                try self.fail(span, .type_mismatch, "", "boolean operand in arithmetic", .{});
+            }
+            return .integer;
+        },
+        .text => {
+            if (info.literal) |lit| {
+                if (lit.is_string and parsesAsNumber(lit.text)) return .real;
+            }
+            if (self.dialect.strict_types) {
+                try self.fail(span, .type_mismatch, "", "text operand in arithmetic", .{});
+            }
+            return .real;
+        },
+        .datetime => {
+            if (self.dialect.strict_types) {
+                try self.fail(span, .type_mismatch, "", "datetime operand in arithmetic", .{});
+                return .any;
+            }
+            return .real;
+        },
+        .blob => {
+            // SQLite coerces blobs numerically at
+            // runtime; strict dialects reject them.
+            if (self.dialect.strict_types) {
+                try self.fail(span, .type_mismatch, "", "blob operand in arithmetic", .{});
+                return .any;
+            }
+            return .real;
+        },
+    }
+}
+
+// -- expression checking ----------------------------------------
+
+pub const literalInfo = expr_mod.literalInfo;
+
+// -- grouping validation -----------------------------------------
+
+/// Structural key for GROUP BY expression matching:
+/// the source slice with whitespace removed and ASCII
+/// lowercased.
+pub fn exprKey(self: anytype, expr: *const Expr) CheckError![]const u8 {
+    const slice = expr.span.slice(self.source);
+    var out: SmallVector(u8, 32) = .{};
+    for (slice) |c| {
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r') continue;
+        try out.append(self.alloc, std.ascii.toLower(c));
+    }
+    return self.finish(u8, 32, &out);
+}
+
+/// Validate one expression's refs against the group
+/// set. Non-strict dialects allow bare columns.
+pub fn checkGrouped(self: anytype, expr: *const Expr, info: ExprInfo, group: *const GroupCtx, what: []const u8) CheckError!void {
+    if (!self.dialect.strict_types) return;
+    if (group.hasExprKey(try self.exprKey(expr))) return;
+    try self.checkGroupedRefs(expr.span, info, group, what);
+}
+
+pub fn checkGroupedRefs(self: anytype, span: Span, info: ExprInfo, group: *const GroupCtx, what: []const u8) CheckError!void {
+    if (!self.dialect.strict_types) return;
+    for (info.refs.constItems()) |ref| {
+        if (ref.in_agg) continue;
+        if (!group.hasCol(ref.resolved)) {
+            try self.fail(span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate ({s})", .{ ref.resolved.display, what });
+            return;
+        }
+    }
+}
+
+pub fn checkNoAggWindow(self: anytype, span: Span, info: ExprInfo, what: []const u8) CheckError!void {
+    if (info.has_agg) {
+        try self.fail(span, .aggregate_misuse, "", "aggregate function not allowed in {s}", .{what});
+    }
+    if (info.has_window) {
+        try self.fail(span, .aggregate_misuse, "", "window function not allowed in {s}", .{what});
+    }
+}
+
+// -- query checking ----------------------------------------------

@@ -23,7 +23,7 @@ test "regression 045: VACUUM INTO takes an expression" {
         "VACUUM INTO ('x.db')",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const stmt = parsed.statements[0];
         try testing.expect(stmt.kind == .vacuum);

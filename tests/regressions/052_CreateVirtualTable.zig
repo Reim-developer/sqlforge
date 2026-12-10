@@ -33,11 +33,11 @@ test "regression 052: CREATE VIRTUAL TABLE forms parse and round-trip" {
         "CREATE VIRTUAL TABLE s USING fts5(a = 1 + 2, 123)",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(
             parsed.eqlStatement(&parsed.statements[0], &reparsed, &reparsed.statements[0]),
@@ -49,6 +49,7 @@ test "regression 052: module arguments keep raw text" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
         "CREATE VIRTUAL TABLE docs USING fts5(title, tokenize = 'porter unicode61')",
+        .sqlite,
     );
     defer parsed.deinit();
     const vt = parsed.statements[0].kind.create_virtual_table;
@@ -69,7 +70,7 @@ test "regression 052: invalid CREATE VIRTUAL TABLE forms reject" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }

@@ -10,15 +10,23 @@ const lexer = @import("lex");
 const errors = @import("diag");
 const interner_mod = @import("interner");
 const mem = @import("mem");
+const dialect_mod = @import("dialect");
 const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Token = lexer.Token;
 const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const expr_mod = @import("expr.zig");
+const special_mod = @import("special.zig");
+const names_mod = @import("names.zig");
+const literals_mod = @import("literals.zig");
+const tables_mod = @import("tables.zig");
+const lists_mod = @import("lists.zig");
 const query_mod = @import("query.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
+const constraints_mod = @import("constraints.zig");
+const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
@@ -43,12 +51,34 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// The parser, generic over the interner implementation: the
-/// runtime `Parser` uses the allocator-backed `Interner`,
-/// while comptime evaluation uses `ComptimeInterner`. The
-/// grammar logic is shared; only name storage differs.
-pub fn ParserType(comptime InternerT: type) type {
+/// The parser, generic over the interner implementation
+/// and the dialect descriptor: the runtime `Parser` uses
+/// the allocator-backed `Interner`, while comptime
+/// evaluation uses `ComptimeInterner`. The grammar logic
+/// is shared; the descriptor (see the dialect module)
+/// selects operator tables, binding powers, fragment
+/// gates, and clause hooks at comptime, so a disabled
+/// fragment costs nothing at runtime. SQLite is the
+/// base dialect: core grammar code is SQLite-shaped,
+/// and other dialects plug in through the descriptor's
+/// hooks.
+pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) type {
     return struct {
+        /// The dialect descriptor this parser runs.
+        pub const dialect_desc = desc;
+        /// The dialect hooks type.
+        pub const Hooks = desc.Hooks;
+
+        /// Binding power of an operator in this dialect.
+        pub fn bindingPower(self: *const @This(), op: ast.BinaryOp) u8 {
+            _ = self;
+            return desc.bindingPower(op);
+        }
+
+        /// The hook context handed to dialect hooks.
+        pub fn hookCtx(self: *@This()) dialect_mod.HookCtx(@This()) {
+            return .{ .p = self };
+        }
         source: []const u8,
         tokens: []const Token,
         lex_diag: ?Diagnostic,
@@ -59,6 +89,15 @@ pub fn ParserType(comptime InternerT: type) type {
         query_depth: u32 = 0,
         diag: ?Diagnostic = null,
         allow_default: bool = false,
+        /// A parenthesized query body is permitted in
+        /// this position (SQLite admits it only inside
+        /// expression and table parentheses, not as a
+        /// compound arm or a bare statement body).
+        paren_query_ok: bool = false,
+        /// The primary just parsed was parenthesized;
+        /// postfix field access rejects it in SQLite
+        /// mode ((a).b is a syntax error there).
+        primary_was_paren: bool = false,
         in_trigger_body: bool = false,
         /// Set by parseGenerated: the generated form
         /// carried an explicit STORED, VIRTUAL, or
@@ -81,16 +120,16 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parsePrimary = expr_mod.parsePrimary;
         pub const parseNameRest = expr_mod.parseNameRest;
         pub const parseWordPrimary = expr_mod.parseWordPrimary;
-        pub const looksLikeFunctionCall = expr_mod.looksLikeFunctionCall;
-        pub const tryParseTypedLiteral = expr_mod.tryParseTypedLiteral;
-        pub const parseCase = expr_mod.parseCase;
-        pub const parseCast = expr_mod.parseCast;
-        pub const parseRaise = expr_mod.parseRaise;
-        pub const parseExtract = expr_mod.parseExtract;
-        pub const parseSubstring = expr_mod.parseSubstring;
-        pub const parseTrim = expr_mod.parseTrim;
-        pub const parsePosition = expr_mod.parsePosition;
-        pub const parseOverlay = expr_mod.parseOverlay;
+        pub const looksLikeFunctionCall = special_mod.looksLikeFunctionCall;
+        pub const tryParseTypedLiteral = special_mod.tryParseTypedLiteral;
+        pub const parseCase = special_mod.parseCase;
+        pub const parseCast = special_mod.parseCast;
+        pub const parseRaise = special_mod.parseRaise;
+        pub const parseExtract = special_mod.parseExtract;
+        pub const parseSubstring = special_mod.parseSubstring;
+        pub const parseTrim = special_mod.parseTrim;
+        pub const parsePosition = special_mod.parsePosition;
+        pub const parseOverlay = special_mod.parseOverlay;
         pub const parseFunctionCallRest = expr_mod.parseFunctionCallRest;
         pub const parseFunctionArg = expr_mod.parseFunctionArg;
         pub const parseExprAsArg = expr_mod.parseExprAsArg;
@@ -120,10 +159,11 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseSelectList = query_mod.parseSelectList;
         pub const parseSelectItem = query_mod.parseSelectItem;
         pub const parseOptionalAlias = query_mod.parseOptionalAlias;
-        pub const parseTableExprList = query_mod.parseTableExprList;
-        pub const parseTableExpr = query_mod.parseTableExpr;
-        pub const parseTablePrimary = query_mod.parseTablePrimary;
-        pub const parseOptionalTableAlias = query_mod.parseOptionalTableAlias;
+        pub const parseTableExprList = tables_mod.parseTableExprList;
+        pub const parseTableExpr = tables_mod.parseTableExpr;
+        pub const scanJoinOp = tables_mod.scanJoinOp;
+        pub const parseTablePrimary = tables_mod.parseTablePrimary;
+        pub const parseOptionalTableAlias = tables_mod.parseOptionalTableAlias;
         pub const parseConflictAlgo = dml_mod.parseConflictAlgo;
         pub const parseReturning = dml_mod.parseReturning;
         pub const parseInsert = dml_mod.parseInsert;
@@ -137,20 +177,20 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
-        pub const parseIndexedColumn = ddl_mod.parseIndexedColumn;
-        pub const atGeneratedClause = ddl_mod.atGeneratedClause;
-        pub const atOpclassStart = ddl_mod.atOpclassStart;
-        pub const parseIndexedColumnList = ddl_mod.parseIndexedColumnList;
-        pub const parseFkAction = ddl_mod.parseFkAction;
-        pub const parseForeignKeyRest = ddl_mod.parseForeignKeyRest;
-        pub const parseColumnConstraint = ddl_mod.parseColumnConstraint;
-        pub const parseDeferrableInitially = ddl_mod.parseDeferrableInitially;
-        pub const parseDefaultExpr = ddl_mod.parseDefaultExpr;
-        pub const parseGenerated = ddl_mod.parseGenerated;
-        pub const parseSequenceOptions = ddl_mod.parseSequenceOptions;
-        pub const parseColumnDef = ddl_mod.parseColumnDef;
-        pub const atTableConstraintStart = ddl_mod.atTableConstraintStart;
-        pub const parseTableConstraint = ddl_mod.parseTableConstraint;
+        pub const parseIndexedColumn = constraints_mod.parseIndexedColumn;
+        pub const atGeneratedClause = types_mod.atGeneratedClause;
+        pub const atOpclassStart = constraints_mod.atOpclassStart;
+        pub const parseIndexedColumnList = constraints_mod.parseIndexedColumnList;
+        pub const parseFkAction = constraints_mod.parseFkAction;
+        pub const parseForeignKeyRest = constraints_mod.parseForeignKeyRest;
+        pub const parseColumnConstraint = constraints_mod.parseColumnConstraint;
+        pub const parseDeferrableInitially = constraints_mod.parseDeferrableInitially;
+        pub const parseDefaultExpr = constraints_mod.parseDefaultExpr;
+        pub const parseGenerated = constraints_mod.parseGenerated;
+        pub const parseSequenceOptions = constraints_mod.parseSequenceOptions;
+        pub const parseColumnDef = constraints_mod.parseColumnDef;
+        pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
+        pub const parseTableConstraint = constraints_mod.parseTableConstraint;
         pub const parseCreateTable = ddl_mod.parseCreateTable;
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
         pub const parseTableOptions = ddl_mod.parseTableOptions;
@@ -163,13 +203,29 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseDrop = ddl_mod.parseDrop;
         pub const parseAlterTable = ddl_mod.parseAlterTable;
         pub const parseAlterAction = ddl_mod.parseAlterAction;
-        pub const parseTypeParam = ddl_mod.parseTypeParam;
-        pub const parseTypeName = ddl_mod.parseTypeName;
+        pub const parseTypeParam = types_mod.parseTypeParam;
+        pub const parseTypeName = types_mod.parseTypeName;
         pub const parseBegin = stmt_mod.parseBegin;
+        pub const parseTransactionName = stmt_mod.parseTransactionName;
         pub const parseCommit = stmt_mod.parseCommit;
         pub const parseAndChain = stmt_mod.parseAndChain;
         pub const parseRollback = stmt_mod.parseRollback;
         pub const parseExplain = stmt_mod.parseExplain;
+        pub const unescapeQuoted = names_mod.unescapeQuoted;
+        pub const parseBracketName = names_mod.parseBracketName;
+        pub const atNameStart = names_mod.atNameStart;
+        pub const parseName = names_mod.parseName;
+        pub const parseNameLoose = names_mod.parseNameLoose;
+        pub const parseNameOrString = names_mod.parseNameOrString;
+        pub const peekNameStart = names_mod.peekNameStart;
+        pub const atLooseNameStart = names_mod.atLooseNameStart;
+        pub const parseQualifiedName = names_mod.parseQualifiedName;
+        pub const parseQualifiedNameLoose = names_mod.parseQualifiedNameLoose;
+        pub const parseQualifiedNameOrString = names_mod.parseQualifiedNameOrString;
+        pub const decodeString = literals_mod.decodeString;
+        pub const decodeEString = literals_mod.decodeEString;
+        pub const decodeDollarString = literals_mod.decodeDollarString;
+        pub const decodeBlob = literals_mod.decodeBlob;
         pub const parsePragma = stmt_mod.parsePragma;
         pub const parseExplainOption = stmt_mod.parseExplainOption;
         pub const parsePragmaValue = stmt_mod.parsePragmaValue;
@@ -387,65 +443,12 @@ pub fn ParserType(comptime InternerT: type) type {
             return try mem.finishSlice(self.arena, T, lst.constItems());
         }
 
-        // -- comma-separated lists ------------------------------------------
+        // -- comma-separated lists (lists.zig) ------------------------------
 
-        /// Parse one or more comma-separated items into a small vector.
-        pub fn parseCommaList(
-            self: *@This(),
-            comptime T: type,
-            comptime N: usize,
-            comptime parseFn: anytype,
-        ) Error!SmallVector(T, N) {
-            var list: SmallVector(T, N) = .{};
-            try self.parseCommaListRest(T, N, parseFn, &list);
-            return list;
-        }
-
-        /// Append comma-separated items to `list`, parsing at least one
-        /// item. Used when earlier items are already parsed and the
-        /// separating comma has been consumed.
-        pub fn parseCommaListRest(
-            self: *@This(),
-            comptime T: type,
-            comptime N: usize,
-            comptime parseFn: anytype,
-            list: *SmallVector(T, N),
-        ) Error!void {
-            while (true) {
-                try list.append(self.arena, try parseFn(self));
-                if (!self.eat(.comma)) break;
-            }
-        }
-
-        /// Parse a possibly empty comma-separated list up to a closing
-        /// token, which is consumed and returned with the items. The
-        /// opening token is already consumed by the caller.
-        pub fn parseParenCommaList(
-            self: *@This(),
-            comptime T: type,
-            comptime N: usize,
-            comptime parseFn: anytype,
-            close: lexer.Kind,
-            close_msg: []const u8,
-        ) Error!struct { items: SmallVector(T, N), close: Token } {
-            var list: SmallVector(T, N) = .{};
-            if (!self.at(close)) try self.parseCommaListRest(T, N, parseFn, &list);
-            return .{ .items = list, .close = try self.expect(close, close_msg) };
-        }
-
-        /// Parse one or more comma-separated items into an owned slice.
-        pub fn parseCommaListAlloc(
-            self: *@This(),
-            comptime T: type,
-            comptime parseFn: anytype,
-        ) Error![]T {
-            var list: SmallVector(T, 4) = .{};
-            while (true) {
-                try list.append(self.arena, try parseFn(self));
-                if (!self.eat(.comma)) break;
-            }
-            return try self.finishList(T, 4, &list);
-        }
+        pub const parseCommaList = lists_mod.parseCommaList;
+        pub const parseCommaListRest = lists_mod.parseCommaListRest;
+        pub const parseParenCommaList = lists_mod.parseParenCommaList;
+        pub const parseCommaListAlloc = lists_mod.parseCommaListAlloc;
 
         // -- names ----------------------------------------------------------
 
@@ -538,315 +541,51 @@ pub fn ParserType(comptime InternerT: type) type {
             return try self.parseNameOrString();
         }
 
-        pub fn unescapeQuoted(self: *@This(), tok: Token, quote: u8) Error![]const u8 {
-            const raw = tok.text[1 .. tok.text.len - 1];
-            if (std.mem.indexOfScalar(u8, raw, quote) == null) return try self.dupe(raw);
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                if (raw[i] == quote and i + 1 < raw.len and raw[i + 1] == quote) {
-                    try out.append(self.arena, quote);
-                    i += 2;
-                } else {
-                    try out.append(self.arena, raw[i]);
-                    i += 1;
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn parseBracketName(self: *@This()) Error!Name {
-            const open = self.cur();
-            std.debug.assert(open.kind == .lbracket);
-            const close = std.mem.indexOfScalarPos(u8, self.source, open.span.end(), ']') orelse {
-                return self.failAt(open.span, .unterminated_quoted_ident, "");
-            };
-            const span: Span = .{ .start = open.span.start, .len = @intCast(close + 1 - open.span.start) };
-            // Skip every token that starts inside the brackets.
-            while (self.cur().span.start <= close and !self.atEof()) {
-                _ = self.advance();
-            }
-            return try self.internName(span, self.source[open.span.end()..close]);
-        }
-
-        pub fn atNameStart(self: *const @This()) bool {
-            return switch (self.cur().kind) {
-                .quoted_ident, .backtick_ident, .lbracket => true,
-                .word => {
-                    const kw = self.curKw() orelse return true;
-                    return !isHardReserved(kw);
-                },
-                else => false,
-            };
-        }
-
-        /// Parse an identifier in a strict position.
-        pub fn parseName(self: *@This()) Error!Name {
-            const t = self.cur();
-            switch (t.kind) {
-                .word => {
-                    if (self.curKw()) |kw| {
-                        if (isHardReserved(kw)) return self.fail(.expected_identifier, "");
-                    }
-                    _ = self.advance();
-                    return try self.internName(t.span, t.text);
-                },
-                .quoted_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
-                },
-                .backtick_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
-                },
-                .lbracket => return try self.parseBracketName(),
-                else => return self.fail(.expected_identifier, ""),
-            }
-        }
-
-        /// Parse a name, also accepting a string literal as
-        /// SQLite's nm rule does in DDL and table positions.
-        pub fn parseNameOrString(self: *@This()) Error!Name {
-            const t = self.cur();
-            if (t.kind == .string) {
-                _ = self.advance();
-                return try self.internName(t.span, try self.decodeString(t));
-            }
-            return try self.parseName();
-        }
-
-        /// Parse a qualified name whose parts may be
-        /// string literals, as SQLite's nm rule allows.
-        pub fn parseQualifiedNameOrString(self: *@This()) Error!QualifiedName {
-            var parts: SmallVector(Name, 2) = .{};
-            const first = try self.parseNameOrString();
-            var span = first.span;
-            try parts.append(self.arena, first);
-            while (self.eat(.dot)) {
-                const part = try self.parseNameOrString();
-                span = span.join(part.span);
-                try parts.append(self.arena, part);
-            }
-            return .{ .span = span, .parts = parts };
-        }
-
-        /// Parse an identifier in a loose position (after a dot, alias,
-        /// function name): any word is accepted.
-        pub fn parseNameLoose(self: *@This()) Error!Name {
-            const t = self.cur();
-            switch (t.kind) {
-                .word => {
-                    _ = self.advance();
-                    return try self.internName(t.span, t.text);
-                },
-                .quoted_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
-                },
-                .backtick_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
-                },
-                .lbracket => return try self.parseBracketName(),
-                else => return self.fail(.expected_identifier, ""),
-            }
-        }
-
-        /// True when the token at the given offset can start a
-        /// strict name (a non-reserved word or a quoted name).
-        pub fn peekNameStart(self: *const @This(), offset: usize) bool {
-            const t = self.peek(offset);
-            return switch (t.kind) {
-                .quoted_ident, .backtick_ident, .lbracket => true,
-                .word => {
-                    const kw = lexer.classifyKeyword(t.text) orelse return true;
-                    return !isHardReserved(kw);
-                },
-                else => false,
-            };
-        }
-
-        pub fn atLooseNameStart(self: *const @This()) bool {
-            return switch (self.cur().kind) {
-                .word, .quoted_ident, .backtick_ident, .lbracket => true,
-                else => false,
-            };
-        }
-
-        /// Parse a dotted name. The first component is strict, later
-        /// components are loose.
-        pub fn parseQualifiedName(self: *@This()) Error!QualifiedName {
-            const first = try self.parseName();
-            var parts: SmallVector(Name, 2) = .{};
-            try parts.append(self.arena, first);
-            while (self.at(.dot)) {
-                // Do not consume a dot that introduces a star; callers
-                // that allow qualified stars handle that themselves.
-                if (self.peek(1).kind == .star) break;
-                _ = self.advance();
-                // Parts after a dot may be string literals
-                // (SQLite nm), as in t.'a'.
-                try parts.append(self.arena, try self.parseNameOrString());
-            }
-            const owned = parts;
-            return .{
-                .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
-                .parts = owned,
-            };
-        }
-
-        /// Parse a dotted name with all components loose (function names).
-        pub fn parseQualifiedNameLoose(self: *@This()) Error!QualifiedName {
-            const first = try self.parseNameLoose();
-            var parts: SmallVector(Name, 2) = .{};
-            try parts.append(self.arena, first);
-            while (self.at(.dot) and self.peek(1).kind != .star) {
-                _ = self.advance();
-                try parts.append(self.arena, try self.parseNameLoose());
-            }
-            const owned = parts;
-            return .{
-                .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
-                .parts = owned,
-            };
-        }
-
-        // -- literal decoding -------------------------------------------------
-
-        pub fn decodeString(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[1 .. tok.text.len - 1];
-            if (std.mem.indexOfScalar(u8, raw, '\'') == null) return try self.dupe(raw);
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                if (raw[i] == '\'' and i + 1 < raw.len and raw[i + 1] == '\'') {
-                    try out.append(self.arena, '\'');
-                    i += 2;
-                } else {
-                    try out.append(self.arena, raw[i]);
-                    i += 1;
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn decodeEString(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[2 .. tok.text.len - 1];
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                const c = raw[i];
-                if (c == '\'' and i + 1 < raw.len and raw[i + 1] == '\'') {
-                    try out.append(self.arena, '\'');
-                    i += 2;
-                    continue;
-                }
-                if (c != '\\') {
-                    try out.append(self.arena, c);
-                    i += 1;
-                    continue;
-                }
-                i += 1;
-                if (i >= raw.len) break;
-                const e = raw[i];
-                i += 1;
-                switch (e) {
-                    'n' => try out.append(self.arena, '\n'),
-                    't' => try out.append(self.arena, '\t'),
-                    'r' => try out.append(self.arena, '\r'),
-                    'b' => try out.append(self.arena, 0x08),
-                    'f' => try out.append(self.arena, 0x0c),
-                    '\\' => try out.append(self.arena, '\\'),
-                    '\'' => try out.append(self.arena, '\''),
-                    '"' => try out.append(self.arena, '"'),
-                    'x' => {
-                        var value: u32 = 0;
-                        var digits: usize = 0;
-                        while (digits < 2 and i < raw.len and std.ascii.isHex(raw[i])) {
-                            value = value * 16 + (std.fmt.charToDigit(raw[i], 16) catch unreachable);
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (digits == 0) return self.failAt(tok.span, .invalid_escape, "");
-                        try out.append(self.arena, @intCast(value));
-                    },
-                    'u', 'U' => {
-                        const want: usize = if (e == 'u') 4 else 8;
-                        var value: u32 = 0;
-                        var digits: usize = 0;
-                        while (digits < want and i < raw.len and std.ascii.isHex(raw[i])) {
-                            value = value * 16 + (std.fmt.charToDigit(raw[i], 16) catch unreachable);
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (digits != want) return self.failAt(tok.span, .invalid_escape, "");
-                        if (value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF))
-                            return self.failAt(tok.span, .invalid_escape, "");
-                        var buf: [4]u8 = undefined;
-                        const n = std.unicode.utf8Encode(@intCast(value), &buf) catch
-                            return self.failAt(tok.span, .invalid_escape, "");
-                        try out.appendSlice(self.arena, buf[0..n]);
-                    },
-                    '0'...'7' => {
-                        var value: u32 = e - '0';
-                        var digits: usize = 1;
-                        while (digits < 3 and i < raw.len and raw[i] >= '0' and raw[i] <= '7') {
-                            value = value * 8 + (raw[i] - '0');
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (value > 255) return self.failAt(tok.span, .invalid_escape, "");
-                        try out.append(self.arena, @intCast(value));
-                    },
-                    else => try out.append(self.arena, e),
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn decodeDollarString(self: *@This(), tok: Token) Error![]const u8 {
-            const text = tok.text;
-            // Opening delimiter: $tag$ up to and including the second $.
-            var i: usize = 1;
-            while (text[i] != '$') i += 1;
-            const open_len = i + 1;
-            return try self.dupe(text[open_len .. text.len - open_len]);
-        }
-
-        pub fn decodeBlob(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[2 .. tok.text.len - 1];
-            const out = try self.arena.alloc(u8, raw.len / 2);
-            var i: usize = 0;
-            while (i < out.len) : (i += 1) {
-                out[i] = std.fmt.parseInt(u8, raw[i * 2 .. i * 2 + 2], 16) catch
-                    return self.failAt(tok.span, .invalid_blob, "");
-            }
-            return out;
-        }
-
         // -- statement dispatch --------------------------------------------------
 
         /// Statement handlers dispatched by leading keyword.
         const StatementHandler = *const fn (*@This(), ?ast.With) Error!Statement;
 
+        /// Adapt a dialect hook handler (which takes a
+        /// hook context) to the core handler signature.
+        fn hookHandler(comptime handler: anytype) StatementHandler {
+            const SelfType = @This();
+            return &struct {
+                fn call(self: *SelfType, _: ?ast.With) Error!Statement {
+                    var ctx = self.hookCtx();
+                    return handler(&ctx);
+                }
+            }.call;
+        }
+
         const statement_handlers = blk: {
             var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
             const entries = .{
                 .{ .select, &stmtQuery },        .{ .values, &stmtQuery },
-                .{ .table, &stmtQuery },         .{ .insert, &stmtInsert },
-                .{ .replace, &stmtReplace },     .{ .update, &stmtUpdate },
+                .{ .insert, &stmtInsert },       .{ .update, &stmtUpdate },
                 .{ .delete, &stmtDelete },       .{ .create, &stmtCreate },
                 .{ .drop, &stmtDrop },           .{ .alter, &stmtAlter },
                 .{ .begin, &stmtBegin },         .{ .commit, &stmtCommit },
                 .{ .end, &stmtCommit },          .{ .rollback, &stmtRollback },
                 .{ .savepoint, &stmtSavepoint }, .{ .release, &stmtRelease },
-                .{ .explain, &stmtExplain },     .{ .pragma, &stmtPragma },
-                .{ .vacuum, &stmtVacuum },       .{ .analyze, &stmtAnalyze },
-                .{ .reindex, &stmtReindex },     .{ .attach, &stmtAttach },
-                .{ .detach, &stmtDetach },
+                .{ .explain, &stmtExplain },     .{ .vacuum, &stmtVacuum },
+                .{ .analyze, &stmtAnalyze },
             };
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+            }
+            if (desc.sqlite_fragments) {
+                const sqlite_entries = .{
+                    .{ .replace, &stmtReplace }, .{ .pragma, &stmtPragma },
+                    .{ .reindex, &stmtReindex }, .{ .attach, &stmtAttach },
+                    .{ .detach, &stmtDetach },
+                };
+                for (sqlite_entries) |entry| {
+                    table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+                }
+            }
+            for (Hooks.statement_handlers) |entry| {
+                table[@backingInt(@field(Keyword, @tagName(entry[0])))] = hookHandler(entry[1]);
             }
             break :blk table;
         };
@@ -950,7 +689,26 @@ pub fn ParserType(comptime InternerT: type) type {
         fn stmtDetach(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             _ = self.eatKw(.database);
-            return .{ .span = start.span, .kind = .{ .detach = try self.parseNameOrString() } };
+            return .{ .span = start.span, .kind = .{ .detach = try self.parseExpr() } };
+        }
+
+        /// The schema name of ATTACH: an identifier, a
+        /// string, NULL, or a parameter (SQLite binds
+        /// the schema name as a value).
+        pub fn parseAttachName(self: *@This()) Error!Name {
+            const tok = self.cur();
+            switch (tok.kind) {
+                .question, .dollar_param, .at_param, .colon_param => {
+                    _ = self.advance();
+                    return try self.internName(tok.span, tok.text);
+                },
+                else => {},
+            }
+            if (self.atKw(.null)) {
+                _ = self.advance();
+                return try self.internName(tok.span, tok.text);
+            }
+            return self.parseNameOrString();
         }
 
         pub fn parseStatement(self: *@This()) Error!Statement {
@@ -999,8 +757,13 @@ pub fn ParserType(comptime InternerT: type) type {
 }
 
 /// The runtime parser: `ParserType` over the allocator-backed
-/// interner.
-pub const Parser = ParserType(interner_mod.Interner);
+/// interner in the SQLite dialect.
+pub const Parser = ParserType(interner_mod.Interner, dialect_mod.descForMode(.sqlite));
+
+/// The parser type for a dialect mode.
+pub fn ParserFor(comptime mode: dialect_mod.Mode) type {
+    return ParserType(interner_mod.Interner, dialect_mod.descForMode(mode));
+}
 
 test "parser runs at comptime" {
     const ok = comptime blk: {
@@ -1012,7 +775,7 @@ test "parser runs at comptime" {
         const src = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); " ++
             "SELECT name FROM people WHERE id = 1 AND name <> 'x'";
         const lexed = try lexer.lex(alloc, src);
-        var p = ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, src, lexed);
+        var p = ParserType(interner_mod.ComptimeInterner, dialect_mod.descForMode(.sqlite)).init(alloc, &interner_state, src, lexed);
         const stmts = try p.parseStatements();
         const col = stmts[0].kind.create_table.columns.constItems()[1];
         break :blk stmts.len == 2 and

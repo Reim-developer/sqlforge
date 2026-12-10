@@ -30,7 +30,7 @@ test "regression 043: deep subquery nesting returns too_deep" {
     var diag: sqlforge.Diagnostic = undefined;
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseWithDiagnostic(allocator, source.items, &diag),
+        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
     );
     try testing.expectEqual(sqlforge.errors.Kind.too_deep, diag.kind);
 }

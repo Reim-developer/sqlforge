@@ -23,7 +23,25 @@ pub const parse_mod = @import("parser");
 pub const print_mod = @import("printer");
 pub const interner = @import("interner");
 pub const schema = @import("schema");
+pub const dialect = @import("dialect");
 pub const walk = ast.walk;
+
+/// The dialect a parse runs in. Selection is explicit
+/// and required: accept/reject verdicts and operator
+/// precedence are dialect-relative, so the parser does
+/// not guess. `sqlite` and `postgres` validate against
+/// their dialect's grammar. `unified` is an explicit
+/// opt-in superset (SQLite base plus PostgreSQL
+/// fragments) for tooling; verdicts in unified mode
+/// carry no dialect guarantee. See docs/grammar.md.
+pub const Dialect = dialect.Mode;
+pub const DialectMode = Dialect;
+
+/// Options for the parse entry points. The dialect is
+/// required; there is no default.
+pub const ParseOptions = struct {
+    dialect: Dialect,
+};
 
 // Descriptive aliases for the subsystem modules.
 pub const errors = diag;
@@ -46,7 +64,7 @@ pub const version = "0.1.0";
 /// Errors returned by the parse entry points. `ParseError` covers
 /// every syntax failure; use `parseWithDiagnostic` to recover the
 /// positioned diagnostic.
-pub const Error = error{ ParseError, OutOfMemory };
+pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 
 /// The result of a successful parse: the statements, the arena
 /// that owns every AST node, and the interner that owns every
@@ -55,6 +73,9 @@ pub const Parsed = struct {
     arena: std.heap.ArenaAllocator,
     interner: Interner,
     statements: []Statement,
+    /// The dialect this parse ran in. Printing uses
+    /// the same dialect, so round-trips stay stable.
+    dialect: Dialect,
 
     /// Release the arena, the interner, and everything they hold.
     pub fn deinit(self: *Parsed) void {
@@ -69,14 +90,14 @@ pub const Parsed = struct {
 
     /// Print one statement of this parse in canonical form.
     pub fn printStatement(self: *const Parsed, writer: *std.Io.Writer, stmt: *const Statement) !void {
-        try printer.printStatement(writer, &self.interner, stmt);
+        try printer.printStatement(writer, .{ .interner = &self.interner, .mode = self.dialect }, stmt);
     }
 
     /// Print all statements of this parse into a new string.
     pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, &self.interner, self.statements);
+        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
         return try aw.toOwnedSlice();
     }
 
@@ -87,11 +108,12 @@ pub const Parsed = struct {
     }
 };
 
-/// Parse all statements in `source`. Empty input yields zero
-/// statements. The first syntax error aborts the parse.
-pub fn parse(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
+/// Parse all statements in `source` in the given
+/// dialect. Empty input yields zero statements. The
+/// first syntax error aborts the parse.
+pub fn parse(allocator: std.mem.Allocator, source: []const u8, dialect_: Dialect) Error!Parsed {
     var d: Diagnostic = undefined;
-    return parseWithDiagnostic(allocator, source, &d);
+    return parseWithDiagnostic(allocator, source, dialect_, &d);
 }
 
 /// Parse all statements in `source`, writing the positioned
@@ -99,36 +121,100 @@ pub fn parse(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
 pub fn parseWithDiagnostic(
     allocator: std.mem.Allocator,
     source: []const u8,
+    dialect_: Dialect,
     out_diag: *Diagnostic,
 ) Error!Parsed {
+    return parseWithOptionsDiagnostic(allocator, source, .{ .dialect = dialect_ }, out_diag);
+}
+
+/// Parse all statements in `source` with parse options
+/// (dialect mode selection).
+pub fn parseWithOptions(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+) Error!Parsed {
+    var d: Diagnostic = undefined;
+    return parseWithOptionsDiagnostic(allocator, source, options, &d);
+}
+
+/// Parse with options, writing the positioned
+/// diagnostic to `out_diag` on failure.
+pub fn parseWithOptionsDiagnostic(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    return switch (options.dialect) {
+        inline else => |mode| try parseMode(mode, allocator, source, out_diag),
+    };
+}
+
+fn parseMode(
+    comptime mode: Dialect,
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    // PostgreSQL is reserved but not implemented:
+    // selecting it fails before any lexing.
+    if (mode == .postgres) {
+        out_diag.* = .{
+            .span = .{ .start = 0, .len = 0 },
+            .kind = .not_implemented,
+            .expected = "PostgreSQL support is not implemented yet",
+        };
+        return error.NotImplemented;
+    }
+    const desc = dialect.descForMode(mode);
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const alloc = arena.allocator();
     var interner_state = Interner.init(allocator);
     errdefer interner_state.deinit();
-    const lexed = try lexer.lex(alloc, source);
-    var p = parser.Parser.init(alloc, &interner_state, source, lexed);
+    const lexed = try lexer.lexWithOptions(alloc, source, .{
+        .dollar_quoting = desc.dollar_quoting,
+        .e_strings = desc.e_strings,
+        .pg_operator_runs = desc.pg_operator_runs,
+        .nested_comments = desc.nested_comments,
+        .bracket_names = desc.bracket_names,
+    });
+    var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = mode };
 }
 
-/// Parse exactly one statement. Zero statements is an `empty_input`
-/// error; more than one is a `trailing_input` error.
-pub fn parseOne(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
+/// Parse exactly one statement in the given dialect.
+/// Zero statements is an `empty_input` error; more
+/// than one is a `trailing_input` error.
+pub fn parseOne(allocator: std.mem.Allocator, source: []const u8, dialect_: Dialect) Error!Parsed {
     var d: Diagnostic = undefined;
-    return parseOneWithDiagnostic(allocator, source, &d);
+    return parseOneWithDiagnostic(allocator, source, dialect_, &d);
 }
 
 /// Parse exactly one statement, writing the diagnostic on failure.
 pub fn parseOneWithDiagnostic(
     allocator: std.mem.Allocator,
     source: []const u8,
+    dialect_: Dialect,
     out_diag: *Diagnostic,
 ) Error!Parsed {
-    var parsed = try parseWithDiagnostic(allocator, source, out_diag);
+    return parseOneWithOptionsDiagnostic(allocator, source, .{ .dialect = dialect_ }, out_diag);
+}
+
+/// Parse exactly one statement with options, writing
+/// the diagnostic on failure.
+pub fn parseOneWithOptionsDiagnostic(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    var parsed = try parseWithOptionsDiagnostic(allocator, source, options, out_diag);
     if (parsed.statements.len == 0) {
         out_diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
         parsed.deinit();
@@ -146,17 +232,20 @@ pub fn parseOneWithDiagnostic(
     return parsed;
 }
 
-/// Print one statement in canonical form. Names resolve through
-/// the interner of the parse that produced the statement.
-pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, stmt: *const Statement) !void {
-    try printer.printStatement(writer, interner_, stmt);
+/// Print one statement in canonical form for a dialect
+/// (precedence and spellings of that dialect). Names
+/// resolve through the interner of the parse that
+/// produced the statement.
+pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, dialect_: Dialect, stmt: *const Statement) !void {
+    try printer.printStatement(writer, .{ .interner = interner_, .mode = dialect_ }, stmt);
 }
 
-/// Print all statements, semicolon-separated, into a new string.
-pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, stmts: []const Statement) ![]u8 {
+/// Print all statements for a dialect,
+/// semicolon-separated, into a new string.
+pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, dialect_: Dialect, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
-    try printer.printStatements(&aw.writer, interner_, stmts);
+    try printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_ }, stmts);
     return try aw.toOwnedSlice();
 }
 
@@ -172,12 +261,12 @@ test {
 
 test "parse and round-trip a select" {
     const alloc = std.testing.allocator;
-    var parsed = try parse(alloc, "SELECT a, b + 1 AS c FROM t WHERE a > 2 ORDER BY c LIMIT 10");
+    var parsed = try parse(alloc, "SELECT a, b + 1 AS c FROM t WHERE a > 2 ORDER BY c LIMIT 10", .sqlite);
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
     const printed = try parsed.printStatementsAlloc(alloc);
     defer alloc.free(printed);
-    var reparsed = try parse(alloc, printed);
+    var reparsed = try parse(alloc, printed, .sqlite);
     defer reparsed.deinit();
     try std.testing.expect(parsed.eqlStatement(&parsed.statements[0], &reparsed, &reparsed.statements[0]));
 }
@@ -187,7 +276,7 @@ test "parse error carries a diagnostic" {
     var d: Diagnostic = undefined;
     try std.testing.expectError(
         error.ParseError,
-        parseWithDiagnostic(alloc, "SELECT * FORM t", &d),
+        parseWithDiagnostic(alloc, "SELECT * FORM t", .sqlite, &d),
     );
     try std.testing.expectEqual(@as(u32, 9), d.span.start);
 }

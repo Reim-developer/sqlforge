@@ -1,0 +1,7 @@
+# Classified divergences for the SQLancer corpus
+# differential (tools/corpus_differential.py over
+# tests/corpus/sqlancer). Format: regex :: reason.
+# The corpus is harvested from SQLancer's SQLite
+# provider by tools/sqlancer_harvest.py; the oracle
+# is the system SQLite library.
+[0-9]_[0-9] :: numeric literal underscore separators (SQLite 3.47+; the 3.45.1 oracle rejects them)

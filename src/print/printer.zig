@@ -9,7 +9,18 @@ const ast = @import("ast");
 const lexer = @import("lex");
 const interner_mod = @import("interner");
 const mem = @import("mem");
+const dialect_mod = @import("dialect");
 const Interner = interner_mod.Interner;
+
+/// Printing context: the interner plus the dialect
+/// mode whose precedence and spellings the output
+/// targets. Printing an AST in the mode it was parsed
+/// in keeps parse/print/parse stable; the default
+/// unified mode matches the historical printer.
+pub const Ctx = struct {
+    interner: *const Interner,
+    mode: dialect_mod.Mode,
+};
 
 pub const expr_mod = @import("expr.zig");
 pub const query_mod = @import("query.zig");
@@ -173,8 +184,8 @@ fn isHardReserved(kw: lexer.Keyword) bool {
 
 /// Print an identifier, quoting it when a bare form would not
 /// re-parse as the same identifier.
-pub fn printName(w: *Writer, interner: *const Interner, name: ast.Name) Writer.Error!void {
-    const text = interner.str(name.id);
+pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+    const text = ctx.interner.str(name.id);
     if (isBareIdent(text)) {
         try w.writeAll(text);
         return;
@@ -188,18 +199,18 @@ pub fn printName(w: *Writer, interner: *const Interner, name: ast.Name) Writer.E
 }
 
 /// Print items separated by `sep`, delegating each item to
-/// `printFn`, which takes (writer, interner, item) with the item
+/// `printFn`, which takes (writer, ctx, item) with the item
 /// by value or by const pointer as its signature declares.
 /// `items` is a slice or a small vector.
-pub fn printCommaList(w: *Writer, interner: *const Interner, items: anytype, sep: []const u8, comptime printFn: anytype) Writer.Error!void {
+pub fn printCommaList(w: *Writer, ctx: Ctx, items: anytype, sep: []const u8, comptime printFn: anytype) Writer.Error!void {
     const list = if (comptime @typeInfo(@TypeOf(items)) == .@"struct") items.constItems() else items;
     for (list, 0..) |*item, i| {
         if (i > 0) try w.writeAll(sep);
         const Param = @typeInfo(@TypeOf(printFn)).@"fn".param_types[2].?;
         if (Param == *const @TypeOf(item.*)) {
-            try printFn(w, interner, item);
+            try printFn(w, ctx, item);
         } else {
-            try printFn(w, interner, item.*);
+            try printFn(w, ctx, item.*);
         }
     }
 }
@@ -246,70 +257,74 @@ pub const Joiner = struct {
 };
 
 /// Print a delimited comma list: open, list, close.
-pub fn printDelimitedList(w: *Writer, interner: *const Interner, open: []const u8, close: u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+pub fn printDelimitedList(w: *Writer, ctx: Ctx, open: []const u8, close: u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
     try w.writeAll(open);
-    try printCommaList(w, interner, items, ", ", printFn);
+    try printCommaList(w, ctx, items, ", ", printFn);
     try w.writeByte(close);
 }
 
 /// Print a parenthesized comma list: prefix, list, ")".
 /// The prefix carries the opening parenthesis and any
 /// keyword before it.
-pub fn printParenList(w: *Writer, interner: *const Interner, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
-    try printDelimitedList(w, interner, prefix, ')', items, printFn);
+pub fn printParenList(w: *Writer, ctx: Ctx, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+    try printDelimitedList(w, ctx, prefix, ')', items, printFn);
 }
 
 /// Print a parenthesized comma list when non-empty.
-pub fn printOptParenList(w: *Writer, interner: *const Interner, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+pub fn printOptParenList(w: *Writer, ctx: Ctx, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
     const list = if (comptime @typeInfo(@TypeOf(items)) == .@"struct") items.constItems() else items;
     if (list.len == 0) return;
-    try printParenList(w, interner, prefix, items, printFn);
+    try printParenList(w, ctx, prefix, items, printFn);
 }
 
-/// Print a keyword and an expression when present. The
-/// keyword text carries its own spacing.
-pub fn printOptKeywordExpr(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?*const Expr) Writer.Error!void {
-    if (opt) |e| {
+/// Print a keyword and a value when present. The
+/// keyword text carries its own spacing. `printFn`
+/// prints the unwrapped value.
+pub fn printOptKeyword(w: *Writer, ctx: Ctx, keyword: []const u8, opt: anytype, comptime printFn: anytype) Writer.Error!void {
+    if (opt) |value| {
         try w.writeAll(keyword);
-        try expr_mod.writeExpr(w, interner, e, 0);
+        try printFn(w, ctx, value);
     }
+}
+
+fn printExprValue(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {
+    try expr_mod.writeExpr(w, ctx, e, 0);
+}
+
+/// Print a keyword and an expression when present.
+pub fn printOptKeywordExpr(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?*const Expr) Writer.Error!void {
+    try printOptKeyword(w, ctx, keyword, opt, printExprValue);
 }
 
 /// Print a keyword and a comma list when non-empty.
-pub fn printOptKeywordList(w: *Writer, interner: *const Interner, keyword: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+pub fn printOptKeywordList(w: *Writer, ctx: Ctx, keyword: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
     const list = if (comptime @typeInfo(@TypeOf(items)) == .@"struct") items.constItems() else items;
     if (list.len == 0) return;
     try w.writeAll(keyword);
-    try printCommaList(w, interner, items, ", ", printFn);
+    try printCommaList(w, ctx, items, ", ", printFn);
 }
 
 /// Print a keyword and a name when present.
-pub fn printOptKeywordName(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?ast.Name) Writer.Error!void {
-    if (opt) |name| {
-        try w.writeAll(keyword);
-        try printName(w, interner, name);
-    }
+pub fn printOptKeywordName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.Name) Writer.Error!void {
+    try printOptKeyword(w, ctx, keyword, opt, printName);
 }
 
 /// Print a keyword and a qualified name when present.
-pub fn printOptKeywordQualifiedName(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?ast.QualifiedName) Writer.Error!void {
-    if (opt) |name| {
-        try w.writeAll(keyword);
-        try printQualifiedName(w, interner, name);
-    }
+pub fn printOptKeywordQualifiedName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.QualifiedName) Writer.Error!void {
+    try printOptKeyword(w, ctx, keyword, opt, printQualifiedName);
 }
 
 /// Print a parenthesized expression.
-pub fn printParenExpr(w: *Writer, interner: *const Interner, e: *const Expr) Writer.Error!void {
+pub fn printParenExpr(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {
     try w.writeByte('(');
-    try expr_mod.writeExpr(w, interner, e, 0);
+    try expr_mod.writeExpr(w, ctx, e, 0);
     try w.writeByte(')');
 }
 
 /// Print a parenthesized query.
-pub fn printParenQuery(w: *Writer, interner: *const Interner, q: *const ast.Query) Writer.Error!void {
+pub fn printParenQuery(w: *Writer, ctx: Ctx, q: *const ast.Query) Writer.Error!void {
     try w.writeByte('(');
-    try query_mod.printQuery(w, interner, q);
+    try query_mod.printQuery(w, ctx, q);
     try w.writeByte(')');
 }
 
@@ -327,30 +342,30 @@ pub fn printOptBehavior(w: *Writer, behavior: anytype) Writer.Error!void {
 
 /// Print an ORDER BY clause (with its leading space)
 /// when the item list is non-empty.
-pub fn printOptOrderBy(w: *Writer, interner: *const Interner, items: []const ast.OrderItem) Writer.Error!void {
+pub fn printOptOrderBy(w: *Writer, ctx: Ctx, items: []const ast.OrderItem) Writer.Error!void {
     if (items.len == 0) return;
     try w.writeByte(' ');
-    try expr_mod.printOrderBy(w, interner, items);
+    try expr_mod.printOrderBy(w, ctx, items);
 }
 
 /// Print the trailing ORDER BY and LIMIT clauses of a
 /// query or DML statement.
-pub fn printOrderLimit(w: *Writer, interner: *const Interner, order_by: []const ast.OrderItem, limit: ?ast.Limit) Writer.Error!void {
-    try printOptOrderBy(w, interner, order_by);
-    if (limit) |l| try expr_mod.printLimit(w, interner, l);
+pub fn printOrderLimit(w: *Writer, ctx: Ctx, order_by: []const ast.OrderItem, limit: ?ast.Limit) Writer.Error!void {
+    try printOptOrderBy(w, ctx, order_by);
+    if (limit) |l| try expr_mod.printLimit(w, ctx, l);
 }
 
 /// Print a keyword-led parenthesized expression:
 /// prefix, expression, ")".
-pub fn printKeywordParenExpr(w: *Writer, interner: *const Interner, prefix: []const u8, e: *const Expr) Writer.Error!void {
+pub fn printKeywordParenExpr(w: *Writer, ctx: Ctx, prefix: []const u8, e: *const Expr) Writer.Error!void {
     try w.writeAll(prefix);
-    try expr_mod.writeExpr(w, interner, e, 0);
+    try expr_mod.writeExpr(w, ctx, e, 0);
     try w.writeByte(')');
 }
 
 /// Print a WITH prefix when present.
-pub fn printOptWith(w: *Writer, interner: *const Interner, opt: ?ast.With) Writer.Error!void {
-    if (opt) |with| try query_mod.printWithPrefix(w, interner, &with);
+pub fn printOptWith(w: *Writer, ctx: Ctx, opt: ?ast.With) Writer.Error!void {
+    if (opt) |with| try query_mod.printWithPrefix(w, ctx, &with);
 }
 
 /// Print an OR conflict-algorithm suffix when present.
@@ -364,10 +379,10 @@ pub fn printOptOnConflict(w: *Writer, opt: ?ast.ConflictAlgo) Writer.Error!void 
 }
 
 /// Print a RETURNING clause when the list is non-empty.
-pub fn printReturning(w: *Writer, interner: *const Interner, items: []const ast.SelectItem) Writer.Error!void {
+pub fn printReturning(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Writer.Error!void {
     if (items.len == 0) return;
     try w.writeAll(" RETURNING ");
-    try query_mod.printSelectList(w, interner, items);
+    try query_mod.printSelectList(w, ctx, items);
 }
 
 /// Print a CREATE head: CREATE [TEMP] kind
@@ -381,20 +396,20 @@ pub fn printCreateHead(w: *Writer, temp: bool, kind: []const u8, if_not_exists: 
 }
 
 /// Print a dotted name.
-pub fn printQualifiedName(w: *Writer, interner: *const Interner, qn: ast.QualifiedName) Writer.Error!void {
-    try printCommaList(w, interner, qn.parts, ".", printName);
+pub fn printQualifiedName(w: *Writer, ctx: Ctx, qn: ast.QualifiedName) Writer.Error!void {
+    try printCommaList(w, ctx, qn.parts, ".", printName);
 }
 
 /// Canonical operator spellings, indexed by operator tag.
 /// Custom operators print their stored text.
 /// Print a type name.
-fn printTypeParam(w: *Writer, _: *const Interner, p: i64) Writer.Error!void {
+fn printTypeParam(w: *Writer, _: Ctx, p: i64) Writer.Error!void {
     try w.print("{d}", .{p});
 }
 
-pub fn printTypeName(w: *Writer, interner: *const Interner, ty: *const ast.TypeName) Writer.Error!void {
-    try printCommaList(w, interner, ty.names, " ", printName);
-    try printOptParenList(w, interner, "(", ty.params, printTypeParam);
+pub fn printTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
+    try printCommaList(w, ctx, ty.names, " ", printName);
+    try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');
         if (dim) |d| try w.print("{d}", .{d});
@@ -403,9 +418,9 @@ pub fn printTypeName(w: *Writer, interner: *const Interner, ty: *const ast.TypeN
 }
 
 /// Print all statements separated by semicolons.
-pub fn printStatements(w: *Writer, interner: *const Interner, stmts: []const ast.Statement) Writer.Error!void {
+pub fn printStatements(w: *Writer, ctx: Ctx, stmts: []const ast.Statement) Writer.Error!void {
     for (stmts) |*stmt| {
-        try printStatement(w, interner, stmt);
+        try printStatement(w, ctx, stmt);
         try w.writeAll(";\n");
     }
 }

@@ -1,7 +1,7 @@
 # sqlforge
 
-sqlforge is a SQL parser library for Zig. It parses SQLite and
-PostgreSQL core SQL into a typed abstract syntax tree (AST)
+sqlforge is a SQL parser library for Zig. It parses SQLite
+SQL into a typed abstract syntax tree (AST)
 with a source span on every node, reports syntax failures as
 positioned diagnostics, and prints any accepted statement in
 a canonical form with a parse/print/parse round-trip
@@ -25,10 +25,9 @@ const Q = People.check("SELECT id, name FROM people WHERE id = 1");
 The same validation core serves runtime checking of dynamic
 SQL, returning structured diagnostics. Constructs the checker
 does not validate are reported as unchecked, never silently
-passed. Checking follows SQLite type-affinity semantics by
-default, with a strict PostgreSQL dialect available; the
-dialect rules sit behind one seam so further dialects plug in
-without checker changes. See
+passed. Checking follows SQLite type-affinity semantics;
+the dialect rules sit behind one seam so further dialects
+plug in without checker changes. See
 [docs/schema.md](docs/schema.md).
 ## Scope
 
@@ -37,19 +36,20 @@ Dialect status:
 | Dialect | Status |
 | --- | --- |
 | SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer, and the differential corpora report no unclassified divergence from SQLite (see [docs/grammar.md](docs/grammar.md)). |
-| PostgreSQL | Core grammar. The constructs listed in [docs/grammar.md](docs/grammar.md) parse and round-trip; verification against a live PostgreSQL oracle is in progress. |
+| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
 
-- Dialects: SQLite and PostgreSQL core SQL in one grammar.
-  Supported syntax, dialect differences, and limitations are
-  specified in [docs/grammar.md](docs/grammar.md).
+- Dialects: selection is explicit and required; there is no
+  default. Supported syntax and limitations are specified in
+  [docs/grammar.md](docs/grammar.md).
 - Output: a typed AST (queries, data manipulation, data
   definition, transaction control, and utility statements)
   and schema-checked queries, specified in
   [docs/api.md](docs/api.md) and [docs/schema.md](docs/schema.md).
 - Errors: `error.ParseError` with an optional positioned
-  diagnostic. Malformed input never panics.
+  diagnostic; `error.NotImplemented` for reserved dialects.
+  Malformed input never panics.
 - Dependencies: none at runtime. Zig 0.17.0 is required.
 
 ## Usage
@@ -57,7 +57,7 @@ Dialect status:
 ```zig
 const sqlforge = @import("sqlforge");
 
-var parsed = try sqlforge.parse(allocator, "SELECT id, name FROM people WHERE age > 18");
+var parsed = try sqlforge.parse(allocator, "SELECT id, name FROM people WHERE age > 18", .sqlite);
 defer parsed.deinit();
 
 const stmt = &parsed.statements[0];
@@ -87,9 +87,9 @@ zbench, declared as a development-only dependency in
 zig build test          # unit, corpus, round-trip, fuzz, and regression tests
 zig build examples      # build and run the examples
 zig build check-tool    # differential check tool
-python3 tools/differential.py   # accept/reject vs real SQLite
+python3 tools/differential.py --dialect sqlite   # accept/reject vs real SQLite
 python3 tools/schema_differential.py  # schema verdicts vs real SQLite
-python3 tools/gen_differential.py   # generated SQL vs real SQLite
+python3 tools/corpus_differential.py --corpus tests/corpus/sqlite_tcl --divergences tools/tcl_divergences.txt   # TCL corpus vs real SQLite
 zig build fuzz-scale    # seeded mutation fuzzing at scale
 zig build bench         # benchmarks (see docs/performance.md)
 ```

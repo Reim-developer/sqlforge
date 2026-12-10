@@ -55,7 +55,7 @@ test "regression 046: string-literal names parse" {
         "SELECT sum(a) OVER ('w' PARTITION BY a) FROM t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }
@@ -69,7 +69,7 @@ test "regression 046: PostgreSQL-only name positions stay strict" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }

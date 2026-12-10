@@ -14,6 +14,7 @@
 //! (PostgreSQL-style strict typing).
 
 const std = @import("std");
+const dialect_mod = @import("dialect");
 
 /// The type-class lattice the checker reasons with. Declared
 /// SQL types map onto these classes per dialect; expression
@@ -40,6 +41,10 @@ pub const TypeClass = enum {
 pub const Dialect = struct {
     /// Short dialect name, for messages.
     name: []const u8,
+    /// The parse/print dialect mode this checking
+    /// dialect corresponds to, so one dialect concept
+    /// spans parsing, printing, and schema checking.
+    mode: dialect_mod.Mode,
     /// Quoted identifiers match case-sensitively (PostgreSQL);
     /// otherwise all identifiers match ASCII-case-insensitively
     /// (SQLite).
@@ -200,6 +205,7 @@ fn contains(haystack: []const u8, needle: []const u8) bool {
 /// rowid columns, bare columns allowed in aggregate queries.
 pub const sqlite: Dialect = .{
     .name = "sqlite",
+    .mode = .sqlite,
     .quoted_names_case_sensitive = false,
     .strict_types = false,
     .aliases_in_having = true,
@@ -219,6 +225,7 @@ pub const sqlite: Dialect = .{
 /// imply NOT NULL.
 pub const postgres: Dialect = .{
     .name = "postgres",
+    .mode = .postgres,
     .quoted_names_case_sensitive = true,
     .strict_types = true,
     .aliases_in_having = false,

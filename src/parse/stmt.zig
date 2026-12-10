@@ -23,7 +23,9 @@ const QualifiedName = ast.QualifiedName;
 pub fn parseBegin(self: anytype) Error!Statement {
     const start = try self.expectKw(.begin, "BEGIN");
     var begin: ast.Begin = .{ .span = start.span };
-    if (self.curKw()) |mode_kw| switch (mode_kw) {
+    // DEFERRED / IMMEDIATE / EXCLUSIVE modes are SQLite
+    // forms.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) if (self.curKw()) |mode_kw| switch (mode_kw) {
         .deferred => {
             _ = self.advance();
             begin.mode = .deferred;
@@ -38,8 +40,10 @@ pub fn parseBegin(self: anytype) Error!Statement {
         },
         else => {},
     };
-    _ = self.eatKw(.transaction) or self.eatKw(.work);
+    begin.name = try self.parseTransactionName();
     // PostgreSQL transaction modes.
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments)
+        return .{ .span = start.span, .kind = .{ .begin = begin } };
     modes: while (true) {
         switch (self.curKw() orelse break :modes) {
             .isolation => {
@@ -98,9 +102,33 @@ pub fn parseBegin(self: anytype) Error!Statement {
     return .{ .span = start.span, .kind = .{ .begin = begin } };
 }
 
+/// Parse the TRANSACTION [name] tail of BEGIN,
+/// COMMIT, and ROLLBACK. The name is a SQLite form;
+/// WORK is the PostgreSQL synonym for TRANSACTION.
+pub fn parseTransactionName(self: anytype) Error!?Name {
+    if (!self.eatKw(.transaction)) {
+        _ = self.eatKw(.work);
+        return null;
+    }
+    // PostgreSQL mode keywords after TRANSACTION are
+    // modes, not a transaction name.
+    const mode_kw = if (self.curKw()) |kw| switch (kw) {
+        .isolation, .read, .not, .deferrable => true,
+        else => false,
+    } else false;
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and !mode_kw and
+        (self.atNameStart() or self.at(.string)))
+    {
+        return try self.parseNameOrString();
+    }
+    return null;
+}
+
 /// Parse the optional AND [NO] CHAIN suffix of COMMIT
 /// and ROLLBACK. Returns true for AND CHAIN.
 pub fn parseAndChain(self: anytype) Error!bool {
+    // AND [NO] CHAIN is a PostgreSQL form.
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return false;
     if (!self.eatKw(.and_)) return false;
     if (self.eatKw(.no)) {
         _ = try self.expectKw(.chain, "CHAIN");
@@ -112,15 +140,15 @@ pub fn parseAndChain(self: anytype) Error!bool {
 
 pub fn parseCommit(self: anytype) Error!Statement {
     const start = self.advance(); // COMMIT or END
-    _ = self.eatKw(.transaction) or self.eatKw(.work);
+    const name = try self.parseTransactionName();
     const chain = try self.parseAndChain();
-    return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .chain = chain } } };
+    return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .name = name, .chain = chain } } };
 }
 
 pub fn parseRollback(self: anytype) Error!Statement {
     const start = try self.expectKw(.rollback, "ROLLBACK");
-    _ = self.eatKw(.transaction) or self.eatKw(.work);
     var rb: ast.Rollback = .{ .span = start.span };
+    rb.name = try self.parseTransactionName();
     if (self.eatKw(.to)) {
         _ = self.eatKw(.savepoint);
         rb.to_savepoint = try self.parseNameOrString();
@@ -132,18 +160,20 @@ pub fn parseRollback(self: anytype) Error!Statement {
 pub fn parseExplain(self: anytype) Error!Statement {
     const start = try self.expectKw(.explain, "EXPLAIN");
     var ex: ast.Explain = .{ .span = start.span, .statement = undefined };
-    if (self.eatKw(.query)) {
+    // EXPLAIN QUERY PLAN is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.query)) {
         _ = try self.expectKw(.plan, "PLAN");
         ex.query_plan = true;
     }
     // ANALYZE is the PostgreSQL option only when a
     // statement follows it; otherwise it is the SQLite
     // ANALYZE statement itself (EXPLAIN ANALYZE [name]).
-    if (self.atKw(.analyze) and self.peekStatementStart(1)) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.analyze) and self.peekStatementStart(1)) {
         _ = self.advance();
         ex.analyze = true;
     }
-    if (self.eat(.lparen)) {
+    // EXPLAIN option lists are a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
         ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");
     }
@@ -225,7 +255,8 @@ pub fn parseVacuum(self: anytype) Error!Statement {
     if (self.atLooseNameStart() and !self.atKw(.into)) {
         vac.schema = try self.parseName();
     }
-    if (self.eatKw(.into)) {
+    // VACUUM INTO is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.into)) {
         vac.into = try self.parseExpr();
     }
     return .{ .span = start.span, .kind = .{ .vacuum = vac } };
@@ -236,7 +267,7 @@ pub fn parseAttach(self: anytype) Error!Statement {
     _ = self.eatKw(.database);
     const e = try self.parseExpr();
     _ = try self.expectKw(.as, "AS");
-    const name = try self.parseNameOrString();
+    const name = try self.parseAttachName();
     var key: ?*Expr = null;
     if (self.eatKw(.key)) key = try self.parseExpr();
     return .{

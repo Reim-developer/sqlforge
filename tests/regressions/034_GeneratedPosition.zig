@@ -26,21 +26,25 @@ test "regression 034: GENERATED position is enforced" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
     const accept = [_][]const u8{
         "CREATE TABLE t (a INT GENERATED AS (1) NULL, b INT)",
         "CREATE TABLE t (a INT NULL AS (1), b INT)",
         "CREATE TABLE t (a INT CONSTRAINT c AS (1), b INT)",
-        "CREATE TABLE t (a INT CONSTRAINT c GENERATED ALWAYS AS IDENTITY, b INT)",
     };
+    // Named identity clauses are a PostgreSQL form.
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "CREATE TABLE t (a INT CONSTRAINT c GENERATED ALWAYS AS IDENTITY, b INT)", .sqlite),
+    );
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],

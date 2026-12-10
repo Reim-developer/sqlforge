@@ -16,13 +16,42 @@ All entry points are exported from the `sqlforge` module
 
 | Function | Behavior |
 | --- | --- |
-| `parse(allocator, source)` | Parse all statements in `source`. Empty input yields zero statements. The first syntax error aborts the parse. |
-| `parseWithDiagnostic(allocator, source, out_diag)` | As `parse`; on failure writes the positioned `Diagnostic` to `out_diag`. |
-| `parseOne(allocator, source)` | Parse exactly one statement. Zero statements is an `empty_input` error; more than one is a `trailing_input` error. |
-| `parseOneWithDiagnostic(allocator, source, out_diag)` | As `parseOne`, with diagnostic output. |
-| `printStatement(writer, interner, stmt)` | Print one statement in canonical form. |
-| `printStatementsAlloc(allocator, interner, stmts)` | Print statements, semicolon-separated, into a new string owned by the caller. |
+| `parse(allocator, source, dialect)` | Parse all statements in `source`. Empty input yields zero statements. The first syntax error aborts the parse. |
+| `parseWithDiagnostic(allocator, source, dialect, out_diag)` | As `parse`; on failure writes the positioned `Diagnostic` to `out_diag`. |
+| `parseOne(allocator, source, dialect)` | Parse exactly one statement. Zero statements is an `empty_input` error; more than one is a `trailing_input` error. |
+| `parseOneWithDiagnostic(allocator, source, dialect, out_diag)` | As `parseOne`, with diagnostic output. |
+| `parseWithOptions(allocator, source, options)` | As `parse`, taking a `ParseOptions` struct. `options.dialect` is required; the struct has no default. |
+| `parseWithOptionsDiagnostic(allocator, source, options, out_diag)` and `parseOneWithOptionsDiagnostic(allocator, source, options, out_diag)` | The options forms with diagnostic output. |
+| `printStatement(writer, interner, dialect, stmt)` | Print one statement in canonical form for the dialect. |
+| `printStatementsAlloc(allocator, interner, dialect, stmts)` | Print statements, semicolon-separated, into a new string owned by the caller. |
 | `eqlStatement(a_interner, a, b_interner, b)` | Structural equality of two statements, ignoring spans. |
+
+## Dialect selection
+
+Every entry point takes the dialect explicitly. There is no
+default dialect and no guessing: accept/reject verdicts and
+operator precedence are dialect-relative, so a parser that
+guesses returns silently wrong verdicts. The signature states
+the contract.
+
+```zig
+pub const Dialect = enum { sqlite, postgres };
+```
+
+`.sqlite` is the only implemented dialect. Selecting
+`.postgres` returns `error.NotImplemented` before any lexing;
+the `WithDiagnostic` variants write a diagnostic of kind
+`not_implemented` whose `expected` text states that
+PostgreSQL support is not implemented yet. `Parsed.dialect`
+records the dialect a parse ran in, and the `Parsed` printing
+methods use it. The free printing functions take the dialect
+explicitly because precedence-driven parentheses are
+dialect-relative.
+
+The schema layer mirrors the contract: `schema.postgres` is a
+reserved dialect value, and derivation and checking with it
+return `error.NotImplemented`; the compile-time schema layer
+rejects it at compile time.
 
 `Parsed` provides method forms of printing and equality that
 use its own interner: `printStatement`, `printStatementsAlloc`,
@@ -38,7 +67,7 @@ parses a query and reads typed fields from the AST.
 `parse` returns a `Parsed` handle:
 
 ```zig
-var parsed = try sqlforge.parse(allocator, source);
+var parsed = try sqlforge.parse(allocator, source, .sqlite);
 defer parsed.deinit();
 ```
 
@@ -77,18 +106,18 @@ group items, CTEs, assignments, index columns) use
 `mem.SmallVector(T, N)`: inline storage for up to `N` elements,
 heap storage beyond that. Read them with `constItems()` (a
 slice) or `items()`; `len` is a field. Unbounded lists
-(statements, VALUES rows) and the recursive grouping-sets list
-are plain slices.
+(statements, VALUES rows) are plain slices.
 
 ## Error model
 
 Parse entry points return `sqlforge.Error`:
 
 ```zig
-pub const Error = error{ ParseError, OutOfMemory };
+pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 ```
 
-`ParseError` covers every syntax failure. The `WithDiagnostic`
+`ParseError` covers every syntax failure. `NotImplemented`
+covers selecting a reserved dialect (`.postgres`). The `WithDiagnostic`
 variants also produce a `Diagnostic`:
 
 ```zig
@@ -127,13 +156,16 @@ the source). Node types are tagged unions and structs in
 | `QueryBody` | select core, VALUES rows, set operation, or parenthesized query. |
 | `SelectCore` | distinct mode, select items, FROM table expressions, WHERE, GROUP BY items, HAVING, named windows. |
 | `TableExpr` | table, subquery, VALUES, function call, join (kind, left, right, ON/USING/NATURAL), parenthesized. |
-| `Expr` | `span`, `kind`: literal, column, parameter, unary, binary, function call, CASE, CAST, subquery, EXISTS, IN, BETWEEN, LIKE family, IS NULL / truth / distinct-from, quantified comparison, row, array, subscript, field access, collate, window application, aggregate FILTER. |
+| `Expr` | `span`, `kind`: literal, column, parameter, unary, binary, function call, CASE, CAST, subquery, EXISTS, IN, BETWEEN, LIKE family, IS NULL / truth / distinct-from, row, field access, collate, window application, aggregate FILTER. Node kinds reserved for future dialects (quantified comparison, array, subscript) exist in the union but are never produced by the SQLite parser. |
 | `Name` | `span`, interned `id`. |
 | `QualifiedName` | one or more dotted name parts. |
 | `TypeName` | name parts, integer parameters, array dimensions. |
 
 `BinaryOp` exposes `bindingPower()` and `isComparison()`, backed
-by comptime tables shared by the parser and the printer.
+by comptime tables shared by the parser and the printer. The
+dialect descriptor overrides binding powers per dialect (for
+example `||`); the printer resolves precedence through the
+dialect it is given.
 
 ## Printing
 
@@ -207,7 +239,8 @@ Source is grouped by subsystem under `src/`:
 | --- | --- |
 | `src/lex/` | Lexer (`lexer.zig`), keyword and token tables, string interner (`interner.zig`). |
 | `src/ast/` | AST node types (`ast.zig`), source spans (`span.zig`), traversal (`walk.zig`). |
-| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing: core (`parser.zig`) and sibling modules by node family (`expr.zig`, `query.zig`, `dml.zig`, `ddl.zig`, `stmt.zig`). |
+| `src/dialect/` | The dialect seam: `Mode`, the comptime `Desc` descriptor, hook contexts (`dialect.zig`), and one module per dialect (`sqlite.zig`, `postgres.zig`). |
+| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing: core (`parser.zig`) and sibling modules by node family (`expr.zig`, `query.zig`, `tables.zig`, `dml.zig`, `ddl.zig`, `constraints.zig`, `types.zig`, `special.zig`, `names.zig`, `literals.zig`, `lists.zig`, `stmt.zig`). |
 | `src/print/` | Canonical SQL printer: core (`printer.zig`) and sibling modules by node family (`expr.zig`, `stmt.zig`, `query.zig`). |
 | `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
 | `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
@@ -216,10 +249,13 @@ Source is grouped by subsystem under `src/`:
 
 Cross-subsystem imports go through named modules wired in
 `build.zig` (`span`, `mem`, `diag`, `lex`, `interner`, `ast`,
-`parser`, `printer`, `schema`); files inside one subsystem
-import each other by relative path. The root module re-exports
-each subsystem as `sqlforge.span`, `sqlforge.mem`,
+`dialect`, `parser`, `printer`, `schema`); files inside one
+subsystem import each other by relative path. The dialect
+modules import only the seam surface (`ast`, `lex`, `diag`,
+`mem`) and the hook context; a test in `src/dialect/`
+verifies the isolation mechanically. The root module
+re-exports each subsystem as `sqlforge.span`, `sqlforge.mem`,
 `sqlforge.diag`, `sqlforge.lex`, `sqlforge.interner`,
-`sqlforge.ast`, `sqlforge.parse_mod`, `sqlforge.print_mod`,
-`sqlforge.schema`, and `sqlforge.walk`, with `errors`,
-`lexer`, `parser`, and `printer` as aliases.
+`sqlforge.ast`, `sqlforge.dialect`, `sqlforge.parse_mod`,
+`sqlforge.print_mod`, `sqlforge.schema`, and `sqlforge.walk`,
+with `errors`, `lexer`, `parser`, and `printer` as aliases.

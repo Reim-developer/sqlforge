@@ -11,7 +11,7 @@ const sqlforge = @import("sqlforge");
 const zbench = @import("zbench");
 
 const accept_corpus = @embedFile("accept_corpus");
-const pg_corpus = @embedFile("pg_corpus");
+const tcl_corpus = @embedFile("tcl_corpus");
 
 const typical_query =
     "SELECT u.id, u.name, count(o.id) AS orders, sum(o.total) AS revenue " ++
@@ -21,26 +21,31 @@ const typical_query =
     "ORDER BY revenue DESC LIMIT 50";
 
 fn parseAcceptCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, accept_corpus) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, accept_corpus, .sqlite) catch @panic("parse failed");
     parsed.deinit();
 }
 
-fn parsePgCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, pg_corpus) catch @panic("parse failed");
-    parsed.deinit();
+/// The TCL shard carries oracle-agreeing rejections;
+/// parse statement by statement and skip failures.
+fn parseTclCorpus(allocator: std.mem.Allocator) void {
+    var chunks = std.mem.splitSequence(u8, tcl_corpus, "\n--#\n");
+    while (chunks.next()) |chunk| {
+        var parsed = sqlforge.parse(allocator, chunk, .sqlite) catch continue;
+        parsed.deinit();
+    }
 }
 
 fn parseTypicalQuery(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, typical_query) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, typical_query, .sqlite) catch @panic("parse failed");
     parsed.deinit();
 }
 
 fn roundTripAcceptCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, accept_corpus) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, accept_corpus, .sqlite) catch @panic("parse failed");
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch @panic("oom");
     defer allocator.free(printed);
-    var reparsed = sqlforge.parse(allocator, printed) catch @panic("reparse failed");
+    var reparsed = sqlforge.parse(allocator, printed, .sqlite) catch @panic("reparse failed");
     reparsed.deinit();
 }
 
@@ -86,7 +91,7 @@ const CountingAllocator = struct {
 
 fn reportAllocations(io: std.Io, child: std.mem.Allocator, label: []const u8, source: []const u8) !void {
     var counting: CountingAllocator = .{ .child = child };
-    var parsed = try sqlforge.parse(counting.allocator(), source);
+    var parsed = try sqlforge.parse(counting.allocator(), source, .sqlite);
     const statements = parsed.statements.len;
     parsed.deinit();
     var out_buf: [1024]u8 = undefined;
@@ -110,7 +115,7 @@ pub fn main(init: std.process.Init) !void {
     defer bench.deinit();
 
     try bench.add("parse accept corpus", parseAcceptCorpus, .{});
-    try bench.add("parse pg corpus", parsePgCorpus, .{});
+    try bench.add("parse tcl corpus", parseTclCorpus, .{});
     try bench.add("parse typical query", parseTypicalQuery, .{});
     try bench.add("round-trip accept corpus", roundTripAcceptCorpus, .{});
     try bench.run(init.io, std.Io.File.stdout());

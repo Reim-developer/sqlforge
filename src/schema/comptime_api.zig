@@ -18,6 +18,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const lexer = @import("lex");
 const parser_mod = @import("parser");
+const parse_dialect = @import("dialect");
 const printer = @import("printer");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
@@ -120,10 +121,16 @@ fn CheckedQuery(
             const a = arena.allocator();
             var interner_state = interner_mod.Interner.init(allocator);
             errdefer interner_state.deinit();
-            const lexed = try lexer.lex(a, sql_text);
-            var p = parser_mod.Parser.init(a, &interner_state, sql_text, lexed);
+            if (copts.dialect.mode == .postgres)
+                @compileError("the PostgreSQL schema dialect is not implemented yet");
+            const desc = parse_dialect.descForMode(copts.dialect.mode);
+            const lexed = try lexer.lexWithOptions(a, sql_text, .{
+                .dollar_quoting = desc.dollar_quoting,
+                .e_strings = desc.e_strings,
+            });
+            var p = parser_mod.ParserFor(copts.dialect.mode).init(a, &interner_state, sql_text, lexed);
             const statements = try p.parseStatements();
-            return .{ .arena = arena, .interner = interner_state, .statements = statements };
+            return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = copts.dialect.mode };
         }
     };
 }
@@ -134,6 +141,8 @@ pub const ParsedQuery = struct {
     arena: std.heap.ArenaAllocator,
     interner: interner_mod.Interner,
     statements: []ast.Statement,
+    /// The dialect the query was checked and parsed in.
+    dialect: parse_dialect.Mode,
 
     pub fn deinit(self: *ParsedQuery) void {
         self.interner.deinit();
@@ -145,13 +154,13 @@ pub const ParsedQuery = struct {
     }
 
     pub fn printStatement(self: *const ParsedQuery, writer: *std.Io.Writer, stmt: *const ast.Statement) !void {
-        try printer.printStatement(writer, &self.interner, stmt);
+        try printer.printStatement(writer, .{ .interner = &self.interner, .mode = self.dialect }, stmt);
     }
 
     pub fn printStatementsAlloc(self: *const ParsedQuery, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, &self.interner, self.statements);
+        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
         return try aw.toOwnedSlice();
     }
 };
@@ -168,9 +177,15 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     var bump = mem.ComptimeBump.init(&buf);
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
-    const lexed = lexer.lex(alloc, ddl) catch
+    if (dialect.mode == .postgres)
+        @compileError("the PostgreSQL schema dialect is not implemented yet");
+    const desc = parse_dialect.descForMode(dialect.mode);
+    const lexed = lexer.lexWithOptions(alloc, ddl, .{
+        .dollar_quoting = desc.dollar_quoting,
+        .e_strings = desc.e_strings,
+    }) catch
         @compileError("sqlforge: comptime schema derivation exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, ddl, lexed);
+    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, ddl, lexed);
     const statements = p.parseStatements() catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime schema derivation exceeded its memory limit"),
         error.ParseError => {
@@ -272,9 +287,15 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     var bump = mem.ComptimeBump.init(&buf);
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
-    const lexed = lexer.lex(alloc, sql) catch
+    if (copts.dialect.mode == .postgres)
+        @compileError("the PostgreSQL schema dialect is not implemented yet");
+    const desc = parse_dialect.descForMode(copts.dialect.mode);
+    const lexed = lexer.lexWithOptions(alloc, sql, .{
+        .dollar_quoting = desc.dollar_quoting,
+        .e_strings = desc.e_strings,
+    }) catch
         @compileError("sqlforge: comptime query checking exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, sql, lexed);
+    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, sql, lexed);
     const statements = p.parseStatements() catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime query checking exceeded its memory limit"),
         error.ParseError => {

@@ -10,14 +10,14 @@ const sqlforge = @import("sqlforge");
 /// (fuzz inputs may exhaust a test allocator budget, which
 /// is not a parser defect); a round-trip mismatch fails.
 fn exercise(allocator: std.mem.Allocator, source: []const u8) !void {
-    var parsed = sqlforge.parse(allocator, source) catch |err| switch (err) {
-        error.OutOfMemory, error.ParseError => return,
+    var parsed = sqlforge.parse(allocator, source, .sqlite) catch |err| switch (err) {
+        error.OutOfMemory, error.ParseError, error.NotImplemented => return,
     };
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch return;
     defer allocator.free(printed);
-    var reparsed = sqlforge.parse(allocator, printed) catch |err| switch (err) {
-        error.OutOfMemory => return,
+    var reparsed = sqlforge.parse(allocator, printed, .sqlite) catch |err| switch (err) {
+        error.OutOfMemory, error.NotImplemented => return,
         error.ParseError => {
             std.debug.print("round-trip reparse failed\ninput: {s}\nprinted: {s}\n", .{ source, printed });
             return error.RoundTripFailed;
@@ -100,8 +100,8 @@ test "fuzz: seeded mutations of corpus statements" {
                 },
             }
         }
-        var parsed = sqlforge.parse(std.testing.allocator, buf[0..len]) catch |err| switch (err) {
-            error.OutOfMemory => continue,
+        var parsed = sqlforge.parse(std.testing.allocator, buf[0..len], .sqlite) catch |err| switch (err) {
+            error.OutOfMemory, error.NotImplemented => continue,
             error.ParseError => {
                 rejected += 1;
                 continue;
@@ -128,7 +128,7 @@ test "hostile: deep nesting hits the depth limit cleanly" {
     var diag: sqlforge.Diagnostic = undefined;
     try std.testing.expectError(
         error.ParseError,
-        sqlforge.parseWithDiagnostic(allocator, source.items, &diag),
+        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
     );
     try std.testing.expectEqual(sqlforge.errors.Kind.too_deep, diag.kind);
 }
@@ -143,7 +143,7 @@ test "hostile: deep subquery nesting hits the depth limit" {
     var diag: sqlforge.Diagnostic = undefined;
     try std.testing.expectError(
         error.ParseError,
-        sqlforge.parseWithDiagnostic(allocator, source.items, &diag),
+        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
     );
     try std.testing.expectEqual(sqlforge.errors.Kind.too_deep, diag.kind);
 }
@@ -153,7 +153,7 @@ test "hostile: large input parses" {
     var source: std.ArrayList(u8) = .empty;
     defer source.deinit(allocator);
     for (0..20_000) |_| try source.appendSlice(allocator, "SELECT 1 + 2 * 3 FROM t WHERE x = 'y';\n");
-    var parsed = try sqlforge.parse(allocator, source.items);
+    var parsed = try sqlforge.parse(allocator, source.items, .sqlite);
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 20_000), parsed.statements.len);
 }
@@ -163,17 +163,20 @@ test "hostile: unterminated constructs report positioned errors" {
     const cases = [_]struct { sql: []const u8, kind: sqlforge.errors.Kind }{
         .{ .sql = "SELECT 'abc", .kind = .unterminated_string },
         .{ .sql = "SELECT \"abc", .kind = .unterminated_quoted_ident },
-        .{ .sql = "SELECT /* abc", .kind = .unterminated_comment },
-        .{ .sql = "SELECT $$abc", .kind = .unterminated_dollar_string },
-        .{ .sql = "SELECT $tag$abc$ta", .kind = .unterminated_dollar_string },
-        .{ .sql = "SELECT E'\\xzz'", .kind = .invalid_escape },
+        // A block comment with body bytes runs to end
+        // of input in SQLite; the SELECT is then
+        // incomplete.
+        .{ .sql = "SELECT /* abc", .kind = .expected_expression },
+        .{ .sql = "SELECT /*", .kind = .unterminated_comment },
+        .{ .sql = "SELECT $", .kind = .invalid_character },
+        .{ .sql = "SELECT @", .kind = .invalid_character },
         .{ .sql = "SELECT X'0'", .kind = .invalid_blob },
     };
     for (cases) |case| {
         var diag: sqlforge.Diagnostic = undefined;
         try std.testing.expectError(
             error.ParseError,
-            sqlforge.parseWithDiagnostic(allocator, case.sql, &diag),
+            sqlforge.parseWithDiagnostic(allocator, case.sql, .sqlite, &diag),
         );
         try std.testing.expectEqual(case.kind, diag.kind);
         try std.testing.expect(diag.span.start <= case.sql.len);
@@ -216,15 +219,14 @@ test "oom: allocation failure at any point never panics" {
         while (fail_index < 400) : (fail_index += 1) {
             var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
             const alloc = failing.allocator();
-            var parsed = sqlforge.parse(alloc, input) catch |err| switch (err) {
-                error.OutOfMemory => continue,
-                error.ParseError => continue,
+            var parsed = sqlforge.parse(alloc, input, .sqlite) catch |err| switch (err) {
+                error.OutOfMemory, error.ParseError, error.NotImplemented => continue,
             };
             const printed = parsed.printStatementsAlloc(alloc) catch {
                 parsed.deinit();
                 continue;
             };
-            var reparsed = sqlforge.parse(alloc, printed) catch {
+            var reparsed = sqlforge.parse(alloc, printed, .sqlite) catch {
                 alloc.free(printed);
                 parsed.deinit();
                 continue;
@@ -245,7 +247,7 @@ test "hostile: operator soup terminates" {
     defer source.deinit(allocator);
     try source.appendSlice(allocator, "SELECT 1");
     for (0..5_000) |_| try source.appendSlice(allocator, " + 1 * 2 - 3 / 4");
-    var parsed = try sqlforge.parse(allocator, source.items);
+    var parsed = try sqlforge.parse(allocator, source.items, .sqlite);
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
 }

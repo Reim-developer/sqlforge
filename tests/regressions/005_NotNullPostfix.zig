@@ -24,12 +24,12 @@ test "regression 005: postfix NOT NULL parses as IS NOT NULL" {
         "SELECT a FROM t WHERE NOT a NOT NULL",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
         try testing.expect(std.mem.indexOf(u8, printed, "IS NOT NULL") != null);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],
@@ -48,7 +48,7 @@ test "regression 005: NOT infix forms unaffected" {
         "SELECT a FROM t WHERE a ISNULL",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }

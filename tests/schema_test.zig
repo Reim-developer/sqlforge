@@ -49,10 +49,6 @@ fn derive(dialect: schema.Dialect) !schema.Schema {
     return schema.fromDdl(alloc, people_ddl, dialect);
 }
 
-fn derivePg() !schema.Schema {
-    return schema.fromDdl(alloc, people_ddl_pg, schema.postgres);
-}
-
 fn checkOk(s: *const schema.Schema, sql: []const u8) !schema.Report {
     var report = try schema.check(alloc, s, sql, .{});
     errdefer report.deinit();
@@ -121,14 +117,25 @@ test "sqlite legacy primary key columns stay nullable" {
     try std.testing.expect(t.column("b").?.nullable);
 }
 
-test "postgres primary keys imply not null" {
-    var s = try schema.fromDdl(alloc,
-        \\CREATE TABLE t (a TEXT, b INTEGER, PRIMARY KEY (a, b));
-    , schema.postgres);
+test "compound arm clauses are misplaced" {
+    var s = try derive(schema.sqlite);
     defer s.deinit();
-    const t = s.table("t").?;
-    try std.testing.expect(!t.column("a").?.nullable);
-    try std.testing.expect(!t.column("b").?.nullable);
+    try checkFails(&s, "SELECT name FROM people ORDER BY name UNION SELECT name FROM people", .misplaced_clause);
+    try checkFails(&s, "SELECT name FROM people LIMIT 1 UNION SELECT name FROM people", .misplaced_clause);
+    var ok = try checkOk(&s, "SELECT name FROM people UNION SELECT name FROM people ORDER BY name LIMIT 1");
+    defer ok.deinit();
+}
+
+test "postgres schema dialect returns NotImplemented" {
+    try std.testing.expectError(
+        error.NotImplemented,
+        schema.fromDdl(alloc, people_ddl_pg, schema.postgres),
+    );
+    var report: schema.Report = undefined;
+    try std.testing.expectError(
+        error.NotImplemented,
+        schema.fromDdlWithDiagnostic(alloc, people_ddl_pg, schema.postgres, &report),
+    );
 }
 
 test "derivation rejects duplicate columns and tables" {
@@ -462,12 +469,15 @@ test "unknown functions are unchecked by default, errors on request" {
 }
 
 test "table functions and triggers report unchecked constructs" {
+    // Alias column lists are a PostgreSQL form; under
+    // SQLite the table-function query fails to parse.
     var s = try derive(schema.sqlite);
-    defer s.deinit();
     var report = try schema.check(alloc, &s, "SELECT * FROM generate_series(1, 10) AS g(x)", .{});
     defer report.deinit();
-    try std.testing.expectEqual(schema.Status.ok_with_unchecked, report.status);
-    try expectCols(&report, &.{"x"});
+    try std.testing.expectEqual(schema.Status.failed, report.status);
+    try std.testing.expectEqual(schema.DiagnosticKind.parse_error, report.diagnostics[0].kind);
+
+    defer s.deinit();
 
     var report2 = try schema.check(alloc, &s,
         \\CREATE TRIGGER trg AFTER INSERT ON people BEGIN SELECT 1; END
@@ -492,26 +502,6 @@ test "rowid pseudo-columns resolve under sqlite" {
 // Dialect differences
 // ---------------------------------------------------------------------
 
-test "postgres strictness: grouping, booleans, ordinals" {
-    var s = try derivePg();
-    defer s.deinit();
-    try checkFails(&s, "SELECT name, count(*) FROM people", .ungrouped_column);
-    try checkFails(&s, "SELECT * FROM people WHERE age", .type_mismatch);
-    try checkFails(&s, "SELECT * FROM people WHERE name = age", .type_mismatch);
-    try checkFails(&s, "SELECT * FROM people WHERE created = '2024-02-30'", .invalid_literal);
-    try checkFails(&s, "SELECT * FROM (SELECT id FROM people)", .missing_alias);
-    try checkFails(&s, "SELECT CAST(age AS wibble) FROM people", .unknown_type);
-    try checkFails(&s, "SELECT * FROM people WHERE id = (SELECT id, name FROM people)", .subquery_arity);
-
-    var ok = try checkOk(&s, "SELECT author_id, count(*) FROM posts GROUP BY 1");
-    defer ok.deinit();
-    var ok2 = try checkOk(&s, "SELECT name FROM people WHERE active");
-    defer ok2.deinit();
-    // Primary-key functional dependency.
-    var ok3 = try checkOk(&s, "SELECT id, name, count(*) FROM people GROUP BY id");
-    defer ok3.deinit();
-}
-
 test "sqlite leniencies: bare columns and alias visibility" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
@@ -530,27 +520,6 @@ test "sqlite leniencies: bare columns and alias visibility" {
     var ok5 = try checkOk(&s, "SELECT age + 1, count(*) FROM people GROUP BY 1");
     defer ok5.deinit();
     try checkFails(&s, "SELECT age + 1, count(*) FROM people GROUP BY 5", .ordinal_out_of_range);
-}
-
-test "postgres rejects aliases in WHERE and blob arithmetic" {
-    var s = try derivePg();
-    defer s.deinit();
-    try checkFails(&s, "SELECT age + 1 AS next_age FROM people WHERE next_age > 0", .unknown_column);
-    try checkFails(&s, "SELECT * FROM people WHERE data + 1 > 0", .type_mismatch);
-    try checkFails(&s, "SELECT abs(DISTINCT age) FROM people", .aggregate_misuse);
-    try checkFails(&s, "INSERT INTO people (name, name) VALUES ('x', 'y')", .duplicate_column);
-}
-
-test "postgres quoted identifiers are case-sensitive" {
-    var s = try schema.fromDdl(alloc,
-        \\CREATE TABLE "People" ("Id" INTEGER, name TEXT);
-    , schema.postgres);
-    defer s.deinit();
-    var ok = try checkOk(&s, "SELECT \"Id\", name FROM \"People\"");
-    defer ok.deinit();
-    try checkFails(&s, "SELECT \"id\" FROM \"People\"", .unknown_column);
-    // Unquoted names fold to lowercase and do not match.
-    try checkFails(&s, "SELECT Id FROM People", .unknown_table);
 }
 
 // ---------------------------------------------------------------------
@@ -627,13 +596,4 @@ test "comptime and runtime diagnostics agree" {
             try std.testing.expectEqual(rt.span.start, ct.span.start);
         }
     }
-}
-
-test "comptime postgres schema enforces strict rules" {
-    const P = schema.comptimeSchemaWith(people_ddl_pg, .{ .dialect = schema.postgres });
-    const bad = P.tryCheck("SELECT name, count(*) FROM people");
-    try std.testing.expectEqual(@as(usize, 1), bad.diagnostics.len);
-    try std.testing.expectEqual(schema.DiagnosticKind.ungrouped_column, bad.diagnostics[0].kind);
-    const Q = P.check("SELECT id, name FROM people GROUP BY id");
-    try std.testing.expectEqual(@as(usize, 2), Q.result_columns.len);
 }

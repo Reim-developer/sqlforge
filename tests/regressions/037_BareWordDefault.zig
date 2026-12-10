@@ -19,11 +19,11 @@ test "regression 037: bare word defaults parse as strings" {
         "CREATE TABLE t (a INT DEFAULT txt COLLATE BINARY)",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],
@@ -39,7 +39,7 @@ test "regression 037: bare word defaults parse as strings" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }

@@ -30,7 +30,7 @@ test "regression 020: invalid ON CONFLICT forms reject" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }
@@ -46,7 +46,7 @@ test "regression 020: valid ON CONFLICT forms parse" {
         "REPLACE INTO u (a, b) VALUES (1, 2) ON CONFLICT (a) DO UPDATE SET b = 3",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }

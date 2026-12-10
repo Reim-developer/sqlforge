@@ -13,373 +13,45 @@ const Span = span_mod.Span;
 const Diagnostic = errors.Diagnostic;
 
 /// Token classification.
-pub const Kind = enum {
-    eof,
-    invalid,
-    word,
-    quoted_ident,
-    bracket_ident,
-    backtick_ident,
-    string,
-    e_string,
-    dollar_string,
-    blob,
-    bit_string,
-    number,
-    question,
-    dollar_param,
-    colon_param,
-    at_param,
-    lparen,
-    rparen,
-    lbracket,
-    rbracket,
-    comma,
-    semicolon,
-    dot,
-    star,
-    plus,
-    minus,
-    slash,
-    percent,
-    caret,
-    tilde,
-    amp,
-    pipe,
-    concat,
-    eq,
-    ne,
-    lt,
-    gt,
-    le,
-    ge,
-    shift_left,
-    shift_right,
-    colon,
-    colon_colon,
-    colon_eq,
-    fat_arrow,
-    arrow,
-    arrow_text,
-    hash_arrow,
-    hash_arrow_text,
-    at_gt,
-    lt_at,
-    at_at,
-    tilde_star,
-    bang_tilde,
-    bang_tilde_star,
-    caret_at,
-    question_pipe,
-    question_amp,
-    sqrt_op,
-    cbrt_op,
-    custom_op,
-};
-
-/// One token: its kind, source span, and raw source text.
-pub const Token = struct {
-    kind: Kind,
-    span: Span,
-    text: []const u8,
-
-    /// Short static description of the token for diagnostics.
-    pub fn describe(tok: Token) []const u8 {
-        return switch (tok.kind) {
-            .eof => "end of input",
-            .invalid => "invalid input",
-            .word => "identifier",
-            .quoted_ident, .bracket_ident, .backtick_ident => "quoted identifier",
-            .string, .e_string, .dollar_string => "string literal",
-            .blob => "blob literal",
-            .bit_string => "bit string literal",
-            .number => "numeric literal",
-            .question, .dollar_param, .colon_param, .at_param => "parameter",
-            .lparen => "'('",
-            .rparen => "')'",
-            .lbracket => "'['",
-            .rbracket => "']'",
-            .comma => "','",
-            .semicolon => "';'",
-            .dot => "'.'",
-            .star => "'*'",
-            .plus => "'+'",
-            .minus => "'-'",
-            .slash => "'/'",
-            .percent => "'%'",
-            .caret => "'^'",
-            .tilde => "'~'",
-            .amp => "'&'",
-            .pipe => "'|'",
-            .concat => "'||'",
-            .eq => "'='",
-            .ne => "'<>'",
-            .lt => "'<'",
-            .gt => "'>'",
-            .le => "'<='",
-            .ge => "'>='",
-            .shift_left => "'<<'",
-            .shift_right => "'>>'",
-            .colon => "':'",
-            .colon_colon => "'::'",
-            .colon_eq => "':='",
-            .fat_arrow => "'=>'",
-            .arrow => "'->'",
-            .arrow_text => "'->>'",
-            .hash_arrow => "'#>'",
-            .hash_arrow_text => "'#>>'",
-            .at_gt => "'@>'",
-            .lt_at => "'<@'",
-            .at_at => "'@@'",
-            .tilde_star => "'~*'",
-            .bang_tilde => "'!~'",
-            .bang_tilde_star => "'!~*'",
-            .caret_at => "'^@'",
-            .question_pipe => "'?|'",
-            .question_amp => "'?&'",
-            .sqrt_op => "'|/'",
-            .cbrt_op => "'||/'",
-            .custom_op => "operator",
-        };
-    }
-};
-
-/// SQL keywords recognized by the parser. Classification is
-/// case-insensitive; whether a keyword may serve as an identifier
-/// depends on parser context.
-pub const Keyword = enum {
-    abort,
-    action,
-    add,
-    after,
-    all,
-    alter,
-    always,
-    analyze,
-    and_,
-    as,
-    asc,
-    attach,
-    autoincrement,
-    before,
-    begin,
-    between,
-    both,
-    by,
-    cascade,
-    case,
-    cast,
-    chain,
-    check,
-    collate,
-    column,
-    commit,
-    committed,
-    conflict,
-    constraint,
-    create,
-    cross,
-    cube,
-    current,
-    current_date,
-    current_time,
-    current_timestamp,
-    current_user,
-    data,
-    database,
-    default,
-    deferrable,
-    deferred,
-    delete,
-    desc,
-    detach,
-    distinct,
-    do,
-    drop,
-    each,
-    else_,
-    end,
-    escape,
-    except,
-    exclude,
-    exclusive,
-    execute,
-    exists,
-    explain,
-    extract,
-    fail,
-    false_,
-    fetch,
-    filter,
-    first,
-    following,
-    for_,
-    foreign,
-    from,
-    full,
-    function,
-    generated,
-    glob,
-    global,
-    group,
-    grouping,
-    groups,
-    having,
-    identity,
-    if_,
-    ignore,
-    ilike,
-    immediate,
-    in_,
-    include,
-    index,
-    indexed,
-    initially,
-    inner,
-    insert,
-    instead,
-    intersect,
-    into,
-    is,
-    isnull,
-    isolation,
-    join,
-    key,
-    last,
-    leading,
-    left,
-    level,
-    like,
-    limit,
-    local,
-    match,
-    materialized,
-    natural,
-    next,
-    no,
-    not,
-    notnull,
-    nothing,
-    null,
-    nulls,
-    of,
-    offset,
-    on,
-    only,
-    or_,
-    order,
-    ordinality,
-    others,
-    outer,
-    over,
-    overlay,
-    partial,
-    partition,
-    placing,
-    plan,
-    position,
-    pragma,
-    preceding,
-    preserve,
-    primary,
-    procedure,
-    query,
-    raise,
-    range,
-    read,
-    recursive,
-    references,
-    regexp,
-    reindex,
-    release,
-    rename,
-    repeatable,
-    replace,
-    restrict,
-    returning,
-    right,
-    rollback,
-    rollup,
-    row,
-    rowid,
-    rows,
-    savepoint,
-    select,
-    serializable,
-    session_user,
-    set,
-    sets,
-    similar,
-    simple,
-    statement,
-    stored,
-    strict,
-    substring,
-    table,
-    temp,
-    temporary,
-    then,
-    ties,
-    to,
-    trailing,
-    transaction,
-    trigger,
-    trim,
-    true_,
-    type,
-    unbounded,
-    uncommitted,
-    union_,
-    unique,
-    unknown,
-    update,
-    using,
-    vacuum,
-    values,
-    view,
-    virtual,
-    when,
-    where,
-    window,
-    with,
-    within,
-    without,
-    work,
-    write,
-};
-
-const keyword_map = std.StaticStringMap(Keyword).initComptime(kv: {
-    const names = @typeInfo(Keyword).@"enum".field_names;
-    var pairs: [names.len]struct { []const u8, Keyword } = undefined;
-    for (names, 0..) |field_name, i| {
-        var name: []const u8 = field_name;
-        if (std.mem.endsWith(u8, name, "_")) name = name[0 .. name.len - 1];
-        pairs[i] = .{ name, @fromBackingInt(@intCast(i)) };
-    }
-    break :kv pairs;
-});
-
-/// Classify a word token's text as a keyword, or null when the word
-/// is an ordinary identifier.
-pub fn classifyKeyword(text: []const u8) ?Keyword {
-    if (text.len == 0 or text.len > 32) return null;
-    var buf: [32]u8 = undefined;
-    const lower = std.ascii.lowerString(&buf, text);
-    return keyword_map.get(lower);
-}
-
-/// Case-insensitive keyword test for a token.
-pub fn isKeyword(tok: Token, kw: Keyword) bool {
-    if (tok.kind != .word) return false;
-    const found = classifyKeyword(tok.text) orelse return false;
-    return found == kw;
-}
+const keywords_mod = @import("keywords.zig");
+pub const Kind = keywords_mod.Kind;
+pub const Token = keywords_mod.Token;
+pub const Keyword = keywords_mod.Keyword;
+pub const classifyKeyword = keywords_mod.classifyKeyword;
+pub const isKeyword = keywords_mod.isKeyword;
 
 /// Result of lexing: the token array (always ending in `eof`, or in
 /// `invalid` followed by `eof`) and the first lexing diagnostic.
 pub const Result = struct {
     tokens: []Token,
     diag: ?Diagnostic,
+};
+
+/// Dialect-dependent lexing switches. The defaults are
+/// the unified grammar; explicit dialect modes turn off
+/// the constructs their dialect does not have, so the
+/// tokens never form.
+pub const Options = struct {
+    /// Dollar-quoted strings ($tag$...$tag$). Without
+    /// it, `$tag` lexes as a named parameter.
+    dollar_quoting: bool = true,
+    /// E'...' escape strings. Without it, E lexes as a
+    /// word and the string as a string token.
+    e_strings: bool = true,
+    /// PostgreSQL operator runs: a run of operator
+    /// characters lexes as one operator (with the
+    /// trailing +/- rule). Without it, operators lex
+    /// as SQLite's known operators only.
+    pg_operator_runs: bool = true,
+    /// PostgreSQL block comments nest and must
+    /// terminate. Without it, a block comment ends
+    /// at the first */ and an unterminated comment
+    /// runs to end of input (SQLite rules).
+    nested_comments: bool = true,
+    /// Bracket-quoted identifiers lex raw to the
+    /// closing bracket (SQLite). Without it, [ is a
+    /// bracket token (subscripts, array literals).
+    bracket_names: bool = false,
 };
 
 fn isSpace(c: u8) bool {
@@ -406,6 +78,7 @@ fn isOpChar(c: u8) bool {
 
 const Lexer = struct {
     source: []const u8,
+    options: Options = .{},
     pos: usize = 0,
     tokens: mem.SmallVector(Token, 64) = .{},
     diag: ?Diagnostic = null,
@@ -461,10 +134,15 @@ const Lexer = struct {
                 var depth: usize = 1;
                 while (depth > 0) {
                     const ch = self.peekByte(0) orelse {
+                        // SQLite accepts an unterminated
+                        // comment with at least one byte of
+                        // body; a bare /* at end of input
+                        // is an error.
+                        if (!self.options.nested_comments and self.pos > start + 2) return true;
                         try self.fail(alloc, .unterminated_comment, start, self.source.len);
                         return false;
                     };
-                    if (ch == '/' and self.peekByte(1) == '*') {
+                    if (self.options.nested_comments and ch == '/' and self.peekByte(1) == '*') {
                         depth += 1;
                         self.pos += 2;
                     } else if (ch == '*' and self.peekByte(1) == '/') {
@@ -617,6 +295,22 @@ const Lexer = struct {
             i += 1;
             while (i < self.source.len and (isIdentCont(self.source[i]) and self.source[i] != '$')) i += 1;
         }
+        if (!self.options.dollar_quoting) {
+            // No dollar quoting in this dialect: $name
+            // is a named parameter whose name is a run
+            // of identifier-continuation characters
+            // (a digit may start it; $ may appear in
+            // it). A bare $ is an invalid token.
+            var j = self.pos;
+            while (j < self.source.len and isIdentCont(self.source[j])) j += 1;
+            if (j == self.pos) {
+                try self.fail(alloc, .invalid_character, start, self.pos);
+                return;
+            }
+            self.pos = j;
+            try self.emit(alloc, .dollar_param, start, self.pos);
+            return;
+        }
         if (i >= self.source.len or self.source[i] != '$') {
             // No closing $: a SQLite-style named parameter $name
             // when an identifier follows, otherwise invalid.
@@ -678,6 +372,10 @@ const Lexer = struct {
                 try self.fail(alloc, .invalid_number, start, i + 1);
                 return;
             }
+            if (!validRadixUnderscores(src[start + 2 .. i], radix)) {
+                try self.fail(alloc, .invalid_number, start, i);
+                return;
+            }
             try self.emit(alloc, .number, start, i);
             return;
         }
@@ -700,11 +398,96 @@ const Lexer = struct {
             try self.fail(alloc, .invalid_number, start, i + 1);
             return;
         }
+        if (!validUnderscores(src[start..i])) {
+            try self.fail(alloc, .invalid_number, start, i);
+            return;
+        }
         try self.emit(alloc, .number, start, i);
+    }
+
+    /// Underscores in numeric literals must sit
+    /// between two digits (SQLite 3.47 rule): no
+    /// leading, trailing, or doubled underscores in a
+    /// digit group.
+    fn validUnderscores(text: []const u8) bool {
+        for (text, 0..) |c, idx| {
+            if (c != '_') continue;
+            if (idx == 0 or idx + 1 >= text.len) return false;
+            if (!std.ascii.isDigit(text[idx - 1]) or !std.ascii.isDigit(text[idx + 1])) return false;
+        }
+        return true;
+    }
+
+    /// The same rule for radix-prefixed literals: an
+    /// underscore must sit between two digits valid in
+    /// the radix (hex letters count for 0x).
+    fn validRadixUnderscores(text: []const u8, radix: u8) bool {
+        for (text, 0..) |c, idx| {
+            if (c != '_') continue;
+            if (idx == 0 or idx + 1 >= text.len) return false;
+            _ = std.fmt.charToDigit(text[idx - 1], radix) catch return false;
+            _ = std.fmt.charToDigit(text[idx + 1], radix) catch return false;
+        }
+        return true;
     }
 
     fn lexOperator(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.pos;
+        if (!self.options.pg_operator_runs) {
+            // SQLite lexes only its known operators:
+            // longest match wins, anything else is a
+            // single-character custom operator.
+            const rest = self.source[start..];
+            const known = [_][]const u8{
+                "->>", "<=", ">=", "<>", "!=", "==", "||", "<<", ">>", "->",
+            };
+            for (known) |op| {
+                if (std.mem.startsWith(u8, rest, op)) {
+                    const kind: Kind = if (std.mem.eql(u8, op, "=="))
+                        .custom_op
+                    else if (std.mem.eql(u8, op, "->>"))
+                        .arrow_text
+                    else if (std.mem.eql(u8, op, "->"))
+                        .arrow
+                    else if (std.mem.eql(u8, op, "<="))
+                        .le
+                    else if (std.mem.eql(u8, op, ">="))
+                        .ge
+                    else if (std.mem.eql(u8, op, "<>") or std.mem.eql(u8, op, "!="))
+                        .ne
+                    else if (std.mem.eql(u8, op, "||"))
+                        .concat
+                    else if (std.mem.eql(u8, op, "<<"))
+                        .shift_left
+                    else
+                        .shift_right;
+                    try self.emit(alloc, kind, start, start + op.len);
+                    return;
+                }
+            }
+            const single: Kind = switch (rest[0]) {
+                '+' => .plus,
+                '-' => .minus,
+                '*' => .star,
+                '/' => .slash,
+                '%' => .percent,
+                '=' => .eq,
+                '<' => .lt,
+                '>' => .gt,
+                '&' => .amp,
+                '|' => .pipe,
+                '~' => .tilde,
+                // Any other operator character (@, #,
+                // ^, ! alone, ...) is an unrecognized
+                // token in SQLite.
+                else => {
+                    try self.fail(alloc, .invalid_character, start, start + 1);
+                    return;
+                },
+            };
+            try self.emit(alloc, single, start, start + 1);
+            return;
+        }
         var i = self.pos;
         // A '?' continues a run only as its first
         // character (the ?| and ?& operators); elsewhere
@@ -785,7 +568,7 @@ const Lexer = struct {
     fn prefixedLiteral(self: *const Lexer, c: u8) ?PrefixedLiteral {
         if (self.peekByte(1) != '\'') return null;
         return switch (std.ascii.toLower(c)) {
-            'e' => .e_string,
+            'e' => if (self.options.e_strings) .e_string else null,
             'x' => .blob,
             'b' => .bit_string,
             else => null,
@@ -802,7 +585,19 @@ const Lexer = struct {
         switch (c) {
             '(' => try self.emit(alloc, .lparen, start, start + 1),
             ')' => try self.emit(alloc, .rparen, start, start + 1),
-            '[' => try self.emit(alloc, .lbracket, start, start + 1),
+            '[' => {
+                if (self.options.bracket_names) {
+                    var i = start + 1;
+                    while (i < self.source.len and self.source[i] != ']') i += 1;
+                    if (i >= self.source.len) {
+                        try self.fail(alloc, .unterminated_quoted_ident, start, self.source.len);
+                        return;
+                    }
+                    try self.emit(alloc, .bracket_ident, start, i + 1);
+                } else {
+                    try self.emit(alloc, .lbracket, start, start + 1);
+                }
+            },
             ']' => try self.emit(alloc, .rbracket, start, start + 1),
             ',' => try self.emit(alloc, .comma, start, start + 1),
             ';' => try self.emit(alloc, .semicolon, start, start + 1),
@@ -829,7 +624,10 @@ const Lexer = struct {
                     ':' => try self.emit(alloc, .colon_colon, start, start + 2),
                     '=' => try self.emit(alloc, .colon_eq, start, start + 2),
                     else => |n| {
-                        if (n != 0 and isIdentStart(n)) {
+                        // SQLite parameters allow a
+                        // digit start (:1); PostgreSQL
+                        // lexing keeps 1:2 a slice.
+                        if (n != 0 and (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n)))) {
                             self.pos += 1;
                             while (self.peekByte(0)) |ch| {
                                 if (!isIdentCont(ch)) break;
@@ -851,7 +649,10 @@ const Lexer = struct {
             },
             '@' => {
                 if (self.peekByte(1)) |n| {
-                    if (isIdentStart(n)) {
+                    // SQLite parameters allow a digit
+                    // start (@1); PostgreSQL lexing keeps
+                    // @1 an operator application.
+                    if (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n))) {
                         self.pos += 1;
                         while (self.peekByte(0)) |ch| {
                             if (!isIdentCont(ch)) break;
@@ -900,7 +701,12 @@ const Lexer = struct {
 /// prefix, an `invalid` token at the failure point, and `eof`; the
 /// diagnostic describes the failure.
 pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
-    var lexer: Lexer = .{ .source = source };
+    return lexWithOptions(allocator, source, .{});
+}
+
+/// Lex with dialect-dependent switches.
+pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options: Options) !Result {
+    var lexer: Lexer = .{ .source = source, .options = options };
     errdefer lexer.tokens.deinit(allocator);
     while (true) {
         try lexer.next(allocator);

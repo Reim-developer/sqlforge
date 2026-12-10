@@ -17,18 +17,29 @@ const std = @import("std");
 const sqlforge = @import("sqlforge");
 
 const accept_corpus = @embedFile("accept_corpus");
-const pg_corpus = @embedFile("pg_corpus");
+const tcl_corpus = @embedFile("tcl_corpus");
+const sqlsmith_corpus = @embedFile("sqlsmith_corpus");
 
 const max_input = 8192;
 
+/// Seeds are the printed forms of corpus statements
+/// that parse in SQLite mode. Shards separate
+/// statements with --# lines; statements the parser
+/// rejects (the corpora carry oracle-agreeing
+/// rejections) are skipped.
 fn collectSeeds(allocator: std.mem.Allocator, seeds: *std.ArrayList([]const u8)) !void {
-    for ([_][]const u8{ accept_corpus, pg_corpus }) |corpus| {
-        var parsed = try sqlforge.parse(allocator, corpus);
-        defer parsed.deinit();
-        for (parsed.statements) |*stmt| {
-            var out: std.Io.Writer.Allocating = .init(allocator);
-            try parsed.printStatement(&out.writer, stmt);
-            try seeds.append(allocator, try out.toOwnedSlice());
+    for ([_][]const u8{ accept_corpus, tcl_corpus, sqlsmith_corpus }) |corpus| {
+        var chunks = std.mem.splitSequence(u8, corpus, "\n--#\n");
+        while (chunks.next()) |chunk| {
+            const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            var parsed = sqlforge.parse(allocator, trimmed, .sqlite) catch continue;
+            defer parsed.deinit();
+            for (parsed.statements) |*stmt| {
+                var out: std.Io.Writer.Allocating = .init(allocator);
+                try parsed.printStatement(&out.writer, stmt);
+                try seeds.append(allocator, try out.toOwnedSlice());
+            }
         }
     }
 }
@@ -143,9 +154,9 @@ fn mutate(random: std.Random, seeds: []const []const u8, buf: []u8) []const u8 {
 
 fn exercise(allocator: std.mem.Allocator, source: []const u8) !bool {
     var diag: sqlforge.Diagnostic = undefined;
-    var parsed = sqlforge.parseWithDiagnostic(allocator, source, &diag) catch |err| switch (err) {
+    var parsed = sqlforge.parseWithDiagnostic(allocator, source, .sqlite, &diag) catch |err| switch (err) {
         error.OutOfMemory => return false,
-        error.ParseError => {
+        error.ParseError, error.NotImplemented => {
             if (diag.span.start > source.len or diag.span.start + diag.span.len > source.len) return error.BadDiagnostic;
             var discard: std.Io.Writer.Discarding = .init(&.{});
             try diag.render(source, &discard.writer);
@@ -154,9 +165,9 @@ fn exercise(allocator: std.mem.Allocator, source: []const u8) !bool {
     };
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch return true;
-    var reparsed = sqlforge.parse(allocator, printed) catch |err| switch (err) {
+    var reparsed = sqlforge.parse(allocator, printed, .sqlite) catch |err| switch (err) {
         error.OutOfMemory => return true,
-        error.ParseError => return error.RoundTripFailed,
+        error.ParseError, error.NotImplemented => return error.RoundTripFailed,
     };
     defer reparsed.deinit();
     if (parsed.statements.len != reparsed.statements.len) return error.RoundTripFailed;

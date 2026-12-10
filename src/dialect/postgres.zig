@@ -1,0 +1,215 @@
+//! PostgreSQL dialect plugin.
+//!
+//! Everything PostgreSQL-specific in the grammar lives
+//! here, behind the seam in dialect.zig: the operator
+//! table delta, DISTINCT ON, SELECT INTO,
+//! data-modifying CTEs, ROLLUP/CUBE/GROUPING SETS, the
+//! TABLE command, and FETCH FIRST. This file imports
+//! only the seam surface (AST, lexer, diagnostics,
+//! memory, and the dialect module); hooks parse through
+//! `HookCtx` methods. A test in dialect.zig enforces
+//! the isolation mechanically.
+//!
+//! Two descriptors ship: `postgres` (explicit
+//! PostgreSQL mode, with SELECT INTO and
+//! data-modifying CTEs) and `unified` (the historical
+//! grammar: the SQLite base plus the PostgreSQL
+//! constructs that predate explicit modes, with SELECT
+//! INTO and data-modifying CTEs still rejected, exactly
+//! as before dialect modes existed).
+
+const ast = @import("ast");
+const dialect = @import("dialect.zig");
+const mem = @import("mem");
+const Error = dialect.Error;
+const SmallVector = mem.SmallVector;
+
+/// PostgreSQL operators merged over the core table.
+pub const pg_token_ops = [_]dialect.OpPair{
+    .{ .kind = .caret, .op = .pow },
+    .{ .kind = .hash_arrow, .op = .json_path },
+    .{ .kind = .hash_arrow_text, .op = .json_path_text },
+    .{ .kind = .at_gt, .op = .contains },
+    .{ .kind = .lt_at, .op = .contained_by },
+    .{ .kind = .question, .op = .key_exists },
+    .{ .kind = .question_pipe, .op = .key_exists_any },
+    .{ .kind = .question_amp, .op = .key_exists_all },
+    .{ .kind = .tilde, .op = .regex_match },
+    .{ .kind = .tilde_star, .op = .regex_imatch },
+    .{ .kind = .bang_tilde, .op = .regex_not_match },
+    .{ .kind = .bang_tilde_star, .op = .regex_not_imatch },
+    .{ .kind = .caret_at, .op = .starts_with },
+    .{ .kind = .at_at, .op = .at_at },
+};
+
+/// PostgreSQL hook implementations.
+pub const PgHooks = struct {
+    /// The TABLE command statement handler.
+    pub const statement_handlers = .{
+        .{ .table, &stmtTable },
+    };
+
+    fn stmtTable(ctx: anytype) Error!ast.Statement {
+        const q = try ctx.parseQuery();
+        return .{ .span = q.span, .kind = .{ .query = q } };
+    }
+
+    pub fn parseDistinct(ctx: anytype) Error!ast.SelectCore.Distinct {
+        if (ctx.eatKw(.distinct)) {
+            if (ctx.eatKw(.on)) {
+                _ = try ctx.expect(.lparen, "'('");
+                const exprs = try ctx.parseParenExprList(2);
+                return .{ .distinct_on = exprs };
+            }
+            return .distinct;
+        }
+        _ = ctx.eatKw(.all);
+        return .all;
+    }
+
+    pub fn afterSelectList(ctx: anytype, core: *ast.SelectCore) Error!void {
+        if (!@TypeOf(ctx.*).desc.select_into) return;
+        if (!ctx.atKw(.into)) return;
+        const start = ctx.advance();
+        var into: ast.SelectCore.IntoTarget = .{
+            .span = start.span,
+            .name = undefined,
+        };
+        if (ctx.eatKw(.temp) or ctx.eatWord("temporary")) {
+            into.temp = true;
+        } else if (ctx.eatWord("unlogged")) {
+            into.unlogged = true;
+        }
+        _ = ctx.eatKw(.table);
+        into.name = try ctx.parseQualifiedName();
+        into.span = start.span.join(into.name.span);
+        core.into = into;
+    }
+
+    pub fn parseCteBody(ctx: anytype) Error!ast.Cte.Body {
+        if (!@TypeOf(ctx.*).desc.dml_cte) {
+            return .{ .query = try ctx.parseQuery() };
+        }
+        var with: ?ast.With = null;
+        if (ctx.atKw(.with)) with = try ctx.parseWith();
+        const kw = ctx.curKw() orelse return .{ .query = try ctx.parseQuery() };
+        switch (kw) {
+            .insert => {
+                const stmt = try ctx.parseInsert(with, false);
+                return .{ .insert = try ctx.create(ast.Insert, stmt.kind.insert) };
+            },
+            .update => {
+                const stmt = try ctx.parseUpdate(with);
+                return .{ .update = try ctx.create(ast.Update, stmt.kind.update) };
+            },
+            .delete => {
+                const stmt = try ctx.parseDelete(with);
+                return .{ .delete = try ctx.create(ast.Delete, stmt.kind.delete) };
+            },
+            else => {
+                if (with) |w| return .{ .query = try ctx.parseQueryWith(w) };
+                return .{ .query = try ctx.parseQuery() };
+            },
+        }
+    }
+
+    pub fn tryParseGroupItem(ctx: anytype) Error!?ast.GroupItem {
+        if (ctx.atKw(.rollup) and ctx.peek(1).kind == .lparen) {
+            _ = ctx.advance();
+            _ = try ctx.expect(.lparen, "'('");
+            return .{ .rollup = try ctx.parseParenExprList(4) };
+        }
+        if (ctx.atKw(.cube) and ctx.peek(1).kind == .lparen) {
+            _ = ctx.advance();
+            _ = try ctx.expect(.lparen, "'('");
+            return .{ .cube = try ctx.parseParenExprList(4) };
+        }
+        if (ctx.atKw(.grouping) and ctx.peekKw(1) == .sets) {
+            _ = ctx.advance();
+            _ = try ctx.expectKw(.sets, "SETS");
+            _ = try ctx.expect(.lparen, "'('");
+            const items = try ctx.parseGroupItemList();
+            _ = try ctx.expect(.rparen, "')'");
+            return .{ .grouping_sets = items };
+        }
+        if (ctx.at(.lparen) and ctx.peek(1).kind == .rparen) {
+            _ = ctx.advance();
+            _ = ctx.advance();
+            return .empty;
+        }
+        return null;
+    }
+
+    pub fn tryParseTableCommand(ctx: anytype) Error!?*ast.QueryBody {
+        if (!ctx.atKw(.table)) return null;
+        // TABLE name is SELECT * FROM name. ONLY and the
+        // inheritance star carry no AST distinction here.
+        const start = ctx.advance();
+        _ = ctx.eatKw(.only);
+        const name = try ctx.parseQualifiedName();
+        _ = ctx.eat(.star);
+        var items: SmallVector(ast.SelectItem, 4) = .{};
+        try items.append(ctx.arena(), .{ .span = name.span, .kind = .star });
+        var from: SmallVector(ast.TableExpr, 2) = .{};
+        try from.append(ctx.arena(), .{
+            .span = name.span,
+            .kind = .{ .table = .{ .name = name, .alias = null } },
+        });
+        const core: ast.SelectCore = .{
+            .span = start.span.join(name.span),
+            .distinct = .all,
+            .items = items,
+            .from = from,
+        };
+        return try ctx.create(ast.QueryBody, .{
+            .span = core.span,
+            .kind = .{ .select = core },
+        });
+    }
+
+    pub fn tryParseFetch(ctx: anytype, limit: *ast.Limit) Error!bool {
+        if (!ctx.atKw(.fetch)) return false;
+        const start = ctx.advance();
+        if (!ctx.eatKw(.first) and !ctx.eatKw(.next))
+            return ctx.fail(.unexpected_token, "FIRST or NEXT");
+        if (ctx.atKw(.row) or ctx.atKw(.rows)) {
+            limit.count = try ctx.makeExpr(ctx.cur().span, .{ .literal = .{ .number = "1" } });
+        } else {
+            limit.count = try ctx.parseExpr();
+        }
+        if (!ctx.eatKw(.row) and !ctx.eatKw(.rows))
+            return ctx.fail(.unexpected_token, "ROW or ROWS");
+        _ = try ctx.expectKw(.only, "ONLY");
+        limit.span = start.span.join(limit.count.?.span);
+        return true;
+    }
+};
+
+/// Explicit PostgreSQL mode.
+pub const postgres: dialect.Desc = .{
+    .mode = .postgres,
+    .Hooks = PgHooks,
+    .pg_ops = true,
+    .pg_fragments = true,
+    .sqlite_fragments = false,
+    .dollar_quoting = true,
+    .e_strings = true,
+    .pg_operator_runs = true,
+    .nested_comments = true,
+    .bracket_names = false,
+    .question_params = false,
+    .named_params = false,
+    .dollar_params = true,
+    .select_into = true,
+    .dml_cte = true,
+    .concat_bp = 45,
+    .json_arrow_bp = 45,
+    .unary_minus_bp = 70,
+    .pow_right_assoc = false,
+    .extra_token_ops = &pg_token_ops,
+};
+
+// PostgreSQL is parked: selecting it returns
+// error.NotImplemented. The descriptor and hooks
+// below remain as the seam the PostgreSQL round
+// will build on.

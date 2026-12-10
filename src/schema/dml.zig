@@ -80,7 +80,7 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         const alias_key = if (ins.alias) |a| try self.nameKey(a) else table.key;
         const alias_display = if (ins.alias) |a| self.nameText(a) else table.name;
         try target_scope.bindings.append(self.alloc, self.makeBinding(alias_key, alias_display, cols, table));
-        if (ins.on_conflict) |oc| {
+        for (ins.on_conflicts.constItems()) |oc| {
             try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
         }
         return self.checkReturning(ins.returning.constItems(), target_scope);
@@ -171,7 +171,7 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
     const alias_display = if (ins.alias) |a| self.nameText(a) else table.name;
     try target_scope.bindings.append(self.alloc, self.makeBinding(alias_key, alias_display, cols, table));
 
-    if (ins.on_conflict) |oc| {
+    for (ins.on_conflicts.constItems()) |oc| {
         try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
     }
     return self.checkReturning(ins.returning.constItems(), target_scope);

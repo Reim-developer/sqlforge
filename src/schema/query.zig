@@ -55,6 +55,29 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
 
 pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) CheckError!void {
     const key = try self.nameKey(cte.name);
+    // Data-modifying CTE bodies (PostgreSQL): validate the
+    // DML statement and expose its RETURNING columns. The
+    // data-modifying effect itself is outside the checker's
+    // model and is reported unchecked.
+    switch (cte.body) {
+        .query => {},
+        .insert => |ins| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkInsert(ins);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+        .update => |upd| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkUpdate(upd);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+        .delete => |del| {
+            try self.noteUnchecked(cte.span, "data-modifying CTE");
+            const cols = try self.checkDelete(del);
+            return self.registerCteCols(scope, cte, key, cols);
+        },
+    }
+    const cte_query = cte.body.query;
     if (recursive) {
         // Pre-register so the body can reference the
         // CTE itself; columns come from the explicit
@@ -70,7 +93,7 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
                 });
             }
         } else {
-            const anchor = try self.checkQueryBodyFirstBranch(cte.query.body, scope);
+            const anchor = try self.checkQueryBodyFirstBranch(cte_query.body, scope);
             for (anchor.cols) |rc| {
                 try cols.append(self.alloc, .{
                     .name = rc.name,
@@ -85,20 +108,26 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
             .display = self.nameText(cte.name),
             .cols = try self.finish(ColInfo, 8, &cols),
         });
-        const outcome = try self.checkQuery(cte.query, scope);
+        const outcome = try self.checkQuery(cte_query, scope);
         if (outcome.cols.len != cols.len) {
             try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "recursive CTE column count mismatch: {d} vs {d}", .{ cols.len, outcome.cols.len });
         }
         return;
     }
-    const outcome = try self.checkQuery(cte.query, scope);
+    const outcome = try self.checkQuery(cte_query, scope);
+    return self.registerCteCols(scope, cte, key, outcome.cols);
+}
+
+/// Register a CTE binding from checked result columns,
+/// applying the explicit column-name list when present.
+pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const u8, cols: []const ResultColumn) CheckError!void {
     var col_infos: SmallVector(ColInfo, 8) = .{};
     if (cte.columns.len > 0) {
-        if (cte.columns.len != outcome.cols.len) {
-            try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "CTE column list has {d} names for {d} columns", .{ cte.columns.len, outcome.cols.len });
+        if (cte.columns.len != cols.len) {
+            try self.fail(cte.span, .arity_mismatch, self.nameText(cte.name), "CTE column list has {d} names for {d} columns", .{ cte.columns.len, cols.len });
         }
         for (cte.columns.constItems(), 0..) |col, i| {
-            const src = if (i < outcome.cols.len) outcome.cols[i] else ResultColumn{ .name = "?", .class = .any, .nullable = true };
+            const src = if (i < cols.len) cols[i] else ResultColumn{ .name = "?", .class = .any, .nullable = true };
             try col_infos.append(self.alloc, .{
                 .name = self.nameText(col),
                 .key = try self.nameKey(col),
@@ -107,7 +136,7 @@ pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) 
             });
         }
     } else {
-        for (outcome.cols) |rc| {
+        for (cols) |rc| {
             try col_infos.append(self.alloc, .{
                 .name = rc.name,
                 .key = try self.rawKey(rc.name),
@@ -132,11 +161,27 @@ pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scop
     }
 }
 
+/// ORDER BY and LIMIT on a compound arm are a
+/// semantic error in SQLite: the clauses belong
+/// after the set operation.
+fn checkArmClauses(self: anytype, body: *const ast.QueryBody) CheckError!void {
+    if (body.kind != .paren) return;
+    const inner = body.kind.paren;
+    if (inner.order_by.len > 0) {
+        try self.fail(body.span, .misplaced_clause, "", "ORDER BY clause should come after the set operation not before", .{});
+    }
+    if (inner.limit != null) {
+        try self.fail(body.span, .misplaced_clause, "", "LIMIT clause should come after the set operation not before", .{});
+    }
+}
+
 pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
     switch (body.kind) {
         .select => |*core| return self.checkSelectCore(core, scope),
         .values => |rows| return .{ .cols = try self.checkValues(rows, scope) },
         .set_op => |set| {
+            try checkArmClauses(self, set.left);
+            try checkArmClauses(self, set.right);
             const left = try self.checkQueryBody(set.left, scope);
             const right = try self.checkQueryBody(set.right, scope);
             if (left.cols.len != right.cols.len) {
@@ -241,213 +286,6 @@ pub fn checkLimitExpr(self: anytype, expr: *const Expr, scope: *Scope, what: []c
     }
     if (info.class != .integer and info.class != .any and !info.is_param) {
         try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
-    }
-}
-
-pub fn applyAliasCols(self: anytype, cols: []const ColInfo, alias: ast.TableAlias) CheckError![]const ColInfo {
-    if (alias.columns.len == 0) return cols;
-    if (alias.columns.len > cols.len) {
-        try self.fail(alias.span, .arity_mismatch, self.nameText(alias.name), "alias column list has {d} names for {d} columns", .{ alias.columns.len, cols.len });
-    }
-    var out: SmallVector(ColInfo, 8) = .{};
-    for (cols, 0..) |c, i| {
-        var renamed = c;
-        if (i < alias.columns.len) {
-            const col_name = alias.columns.constItems()[i];
-            renamed.name = self.nameText(col_name);
-            renamed.key = try self.nameKey(col_name);
-        }
-        try out.append(self.alloc, renamed);
-    }
-    return self.finish(ColInfo, 8, &out);
-}
-
-pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAlias, base_key: []const u8, base_display: []const u8, table: ?*const Table) CheckError!Binding {
-    var finished = cols;
-    var key = base_key;
-    var display = base_display;
-    if (alias) |a| {
-        key = try self.nameKey(a.name);
-        display = self.nameText(a.name);
-        if (table != null and table.?.virtual and a.columns.len > 0) {
-            // The module-defined columns are unmodeled, so
-            // an alias column list names them directly
-            // instead of renaming modeled columns.
-            var named: SmallVector(ColInfo, 8) = .{};
-            for (a.columns.constItems()) |col_name| {
-                try named.append(self.alloc, .{
-                    .name = self.nameText(col_name),
-                    .key = try self.nameKey(col_name),
-                    .class = .any,
-                    .nullable = true,
-                });
-            }
-            finished = try self.finish(ColInfo, 8, &named);
-        } else {
-            finished = try self.applyAliasCols(cols, a);
-        }
-    }
-    return self.makeBinding(key, display, finished, table);
-}
-
-pub fn colsFromResult(self: anytype, cols: []const ResultColumn) CheckError![]const ColInfo {
-    var col_infos: SmallVector(ColInfo, 8) = .{};
-    for (cols) |rc| {
-        try col_infos.append(self.alloc, .{
-            .name = rc.name,
-            .key = try self.rawKey(rc.name),
-            .class = rc.class,
-            .nullable = rc.nullable,
-        });
-    }
-    return self.finish(ColInfo, 8, &col_infos);
-}
-
-pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableExpr, query_scope: *Scope) CheckError!void {
-    switch (table_expr.kind) {
-        .table => |t| {
-            if (t.indexed_by != null or t.not_indexed) {
-                try self.noteUnchecked(table_expr.span, "INDEXED BY");
-            }
-            const parts = t.name.parts.constItems();
-            // A CTE with this name shadows the schema
-            // table.
-            if (parts.len == 1) {
-                const key = try self.nameKey(parts[0]);
-                if (findCte(scope, key)) |cte| {
-                    try scope.bindings.append(self.alloc, try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null));
-                    return;
-                }
-            }
-            const table = try self.resolveTable(t.name) orelse return;
-            const cols = try self.tableCols(table);
-            const display = self.nameText(parts[parts.len - 1]);
-            try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, t.alias, table.key, display, table));
-        },
-        .subquery => |s| {
-            const outer = if (table_expr.lateral) scope else query_scope;
-            const outcome = try self.checkQuery(s.query, outer);
-            if (s.alias == null and self.dialect.strict_types) {
-                try self.fail(table_expr.span, .missing_alias, "", "subquery in FROM must have an alias", .{});
-            }
-            const cols = try self.colsFromResult(outcome.cols);
-            try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, s.alias, "", "", null));
-        },
-        .function => |f| {
-            _ = try self.checkFunctionCall(table_expr.span, &f.call, scope, .{ .allow_agg = false, .allow_window = false });
-            var binding = self.makeBinding("", "", &.{}, null);
-            binding.unknown_columns = true;
-            if (f.alias) |a| {
-                binding.key = try self.nameKey(a.name);
-                binding.display = self.nameText(a.name);
-                if (a.columns.len > 0) {
-                    var cols: SmallVector(ColInfo, 8) = .{};
-                    for (a.columns.constItems()) |col| {
-                        try cols.append(self.alloc, .{
-                            .name = self.nameText(col),
-                            .key = try self.nameKey(col),
-                            .class = .any,
-                            .nullable = true,
-                        });
-                    }
-                    binding.cols = try self.finish(ColInfo, 8, &cols);
-                    binding.unknown_columns = false;
-                }
-            }
-            if (binding.unknown_columns) {
-                try self.noteUnchecked(table_expr.span, "table function columns");
-            }
-            try scope.bindings.append(self.alloc, binding);
-        },
-        .join => |j| {
-            const left_start = scope.bindings.len;
-            try self.addTableExpr(scope, j.left, query_scope);
-            const right_start = scope.bindings.len;
-            try self.addTableExpr(scope, j.right, query_scope);
-            const right_end = scope.bindings.len;
-            switch (j.kind) {
-                .left => for (scope.bindings.items()[right_start..right_end]) |*b| {
-                    b.nullable_side = true;
-                },
-                .right => for (scope.bindings.items()[left_start..right_start]) |*b| {
-                    b.nullable_side = true;
-                },
-                .full => for (scope.bindings.items()[left_start..right_end]) |*b| {
-                    b.nullable_side = true;
-                },
-                .inner, .cross => {},
-            }
-            if (j.natural) {
-                try self.mergeNaturalColumns(scope, left_start, right_start, right_end);
-            }
-            if (j.constraint) |constraint| {
-                switch (constraint) {
-                    .on => |on_expr| {
-                        const info = try self.checkExpr(on_expr, scope, .{ .allow_agg = false, .allow_window = false });
-                        try self.checkBooleanOperand(on_expr.span, info, "ON");
-                    },
-                    .using => |cols| {
-                        for (cols.constItems()) |col| {
-                            try self.mergeUsingColumn(scope, col, left_start, right_start, right_end);
-                        }
-                    },
-                }
-            }
-        },
-        .values => |v| {
-            const cols = try self.checkValues(v.rows, scope);
-            const col_infos = try self.colsFromResult(cols);
-            try scope.bindings.append(self.alloc, try self.bindingFromCols(col_infos, v.alias, "", "", null));
-        },
-        .paren => |inner| {
-            try self.addTableExpr(scope, inner, query_scope);
-        },
-    }
-}
-
-pub fn mergeUsingColumn(self: anytype, scope: *Scope, col: Name, left_start: usize, right_start: usize, right_end: usize) CheckError!void {
-    const key = try self.nameKey(col);
-    var found_left = false;
-    for (scope.bindings.items()[left_start..right_start]) |*b| {
-        for (b.cols) |c| {
-            if (!c.hidden and std.mem.eql(u8, c.key, key)) found_left = true;
-        }
-    }
-    var found_right = false;
-    for (scope.bindings.items()[right_start..right_end]) |*b| {
-        var new_cols: SmallVector(ColInfo, 8) = .{};
-        for (b.cols) |c| {
-            var cc = c;
-            if (std.mem.eql(u8, c.key, key)) {
-                found_right = true;
-                cc.hidden = true;
-            }
-            try new_cols.append(self.alloc, cc);
-        }
-        b.cols = try self.finish(ColInfo, 8, &new_cols);
-    }
-    if (!found_left or !found_right) {
-        try self.fail(col.span, .unknown_column, self.nameText(col), "USING column not present on both sides: {s}", .{self.nameText(col)});
-    }
-}
-
-pub fn mergeNaturalColumns(self: anytype, scope: *Scope, left_start: usize, right_start: usize, right_end: usize) CheckError!void {
-    var left_keys: SmallVector([]const u8, 8) = .{};
-    for (scope.bindings.items()[left_start..right_start]) |*b| {
-        for (b.cols) |c| {
-            if (!c.hidden) try left_keys.append(self.alloc, c.key);
-        }
-    }
-    for (scope.bindings.items()[right_start..right_end]) |*b| {
-        var new_cols: SmallVector(ColInfo, 8) = .{};
-        for (b.cols) |c| {
-            var cc = c;
-            for (left_keys.constItems()) |k| {
-                if (std.mem.eql(u8, k, c.key)) cc.hidden = true;
-            }
-            try new_cols.append(self.alloc, cc);
-        }
-        b.cols = try self.finish(ColInfo, 8, &new_cols);
     }
 }
 
@@ -575,6 +413,10 @@ pub fn checkSelectItems(
 }
 
 pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: *Scope) CheckError!QueryOutcome {
+    // SELECT INTO creates a table; the creation effect is
+    // outside the checker's model. The select itself is
+    // validated normally below.
+    if (core.into != null) try self.noteUnchecked(core.span, "SELECT INTO");
     const scope = try self.newScope(query_scope);
     for (core.from.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, query_scope);

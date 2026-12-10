@@ -22,7 +22,7 @@ test "regression 025: table options require commas" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
     const accept = [_][]const u8{
@@ -31,7 +31,7 @@ test "regression 025: table options require commas" {
         "CREATE TABLE t (a INT)",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }

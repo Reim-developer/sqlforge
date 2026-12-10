@@ -18,15 +18,23 @@ test "regression 021: @ parameters after operators parse" {
         "UPDATE t SET a = -@p1",
         "SELECT -@p1, +@p1, ~@p1 FROM t",
         "SELECT a = @p1 FROM t",
+    };
+    const reject = [_][]const u8{
         "SELECT a @@ b FROM t",
         "SELECT a <@ b FROM t",
     };
+    for (reject) |sql| {
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
+    }
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],

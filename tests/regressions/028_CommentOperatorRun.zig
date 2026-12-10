@@ -16,10 +16,10 @@ const testing = std.testing;
 test "regression 028: operator runs stop at comments" {
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "SELECT ~--1 + 2"),
+        sqlforge.parseOne(testing.allocator, "SELECT ~--1 + 2", .sqlite),
     );
-    var parsed = try sqlforge.parseOne(testing.allocator, "SELECT ~-1");
+    var parsed = try sqlforge.parseOne(testing.allocator, "SELECT ~-1", .sqlite);
     defer parsed.deinit();
-    var parsed2 = try sqlforge.parseOne(testing.allocator, "SELECT 1 /* c */ + 2");
+    var parsed2 = try sqlforge.parseOne(testing.allocator, "SELECT 1 /* c */ + 2", .sqlite);
     defer parsed2.deinit();
 }

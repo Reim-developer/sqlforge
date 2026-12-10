@@ -15,10 +15,10 @@ const testing = std.testing;
 test "regression 026: REPLACE requires INTO" {
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "REPLACE t VALUES (1)"),
+        sqlforge.parseOne(testing.allocator, "REPLACE t VALUES (1)", .sqlite),
     );
-    var parsed = try sqlforge.parseOne(testing.allocator, "REPLACE INTO t VALUES (1)");
+    var parsed = try sqlforge.parseOne(testing.allocator, "REPLACE INTO t VALUES (1)", .sqlite);
     defer parsed.deinit();
-    var parsed2 = try sqlforge.parseOne(testing.allocator, "INSERT t VALUES (1)");
+    var parsed2 = try sqlforge.parseOne(testing.allocator, "INSERT t VALUES (1)", .sqlite);
     defer parsed2.deinit();
 }

@@ -50,6 +50,21 @@ pub fn build(b: *std.Build) void {
             .{ .name = "interner", .module = interner_mod },
         },
     });
+    // The dialect seam module. Its imports are the
+    // isolation boundary for dialect plugins: AST,
+    // lexer, diagnostics, and memory only - no parser
+    // or printer internals.
+    const dialect_mod = b.createModule(.{
+        .root_source_file = b.path("src/dialect/dialect.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ast", .module = ast_mod },
+            .{ .name = "lex", .module = lex_mod },
+            .{ .name = "diag", .module = diag_mod },
+            .{ .name = "mem", .module = mem_mod },
+        },
+    });
     const parser_mod = b.createModule(.{
         .root_source_file = b.path("src/parse/parser.zig"),
         .target = target,
@@ -60,6 +75,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "diag", .module = diag_mod },
             .{ .name = "interner", .module = interner_mod },
             .{ .name = "mem", .module = mem_mod },
+            .{ .name = "dialect", .module = dialect_mod },
         },
     });
     const printer_mod = b.createModule(.{
@@ -71,6 +87,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "interner", .module = interner_mod },
             .{ .name = "mem", .module = mem_mod },
+            .{ .name = "dialect", .module = dialect_mod },
         },
     });
 
@@ -87,6 +104,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "parser", .module = parser_mod },
             .{ .name = "printer", .module = printer_mod },
             .{ .name = "interner", .module = interner_mod },
+            .{ .name = "dialect", .module = dialect_mod },
         },
     });
 
@@ -104,6 +122,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "printer", .module = printer_mod },
             .{ .name = "interner", .module = interner_mod },
             .{ .name = "schema", .module = schema_mod },
+            .{ .name = "dialect", .module = dialect_mod },
         },
     });
 
@@ -111,7 +130,7 @@ pub fn build(b: *std.Build) void {
 
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
-        span_mod, mem_mod, interner_mod, diag_mod, lex_mod, ast_mod, parser_mod, printer_mod, schema_mod, mod,
+        span_mod, mem_mod, interner_mod, diag_mod, lex_mod, ast_mod, dialect_mod, parser_mod, printer_mod, schema_mod, mod,
     };
     for (unit_modules) |unit_mod| {
         const t = b.addTest(.{ .root_module = unit_mod });
@@ -119,6 +138,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const integration_tests = [_][]const u8{
+        "tests/dialect_test.zig",
         "tests/corpus_test.zig",
         "tests/roundtrip_test.zig",
         "tests/fuzz_test.zig",
@@ -187,8 +207,8 @@ pub fn build(b: *std.Build) void {
     bench_exe.addAnonymousImport("accept_corpus", .{
         .root_source_file = b.path("tests/corpus/accept/basic.sql"),
     });
-    bench_exe.addAnonymousImport("pg_corpus", .{
-        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
+    bench_exe.addAnonymousImport("tcl_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlite_tcl/statements-00.sql"),
     });
     const bench = b.addExecutable(.{
         .name = "sqlforge-bench",
@@ -206,8 +226,11 @@ pub fn build(b: *std.Build) void {
     fuzz_scale_mod.addAnonymousImport("accept_corpus", .{
         .root_source_file = b.path("tests/corpus/accept/basic.sql"),
     });
-    fuzz_scale_mod.addAnonymousImport("pg_corpus", .{
-        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
+    fuzz_scale_mod.addAnonymousImport("tcl_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlite_tcl/statements-00.sql"),
+    });
+    fuzz_scale_mod.addAnonymousImport("sqlsmith_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlsmith/statements-00.sql"),
     });
     const fuzz_scale = b.addExecutable(.{
         .name = "sqlforge-mutation-fuzz",

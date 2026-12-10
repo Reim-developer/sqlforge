@@ -21,6 +21,8 @@ const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
 pub fn parseConflictAlgo(self: anytype) Error!?ast.ConflictAlgo {
+    // OR conflict algorithms are a SQLite form.
+    if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return null;
     if (self.eatKw(.rollback)) return .rollback;
     if (self.eatKw(.abort)) return .abort;
     if (self.eatKw(.fail)) return .fail;
@@ -84,11 +86,8 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     } else {
         source = .{ .query = try self.parseQuery() };
     }
-    if (self.in_trigger_body and source == .default_values) {
-        return self.fail(.unexpected_token, "DEFAULT VALUES in a trigger body");
-    }
-    var on_conflict: ?ast.Insert.OnConflict = null;
-    if (self.atOnConflict()) {
+    var on_conflicts: SmallVector(ast.Insert.OnConflict, 1) = .{};
+    while (self.atOnConflict()) {
         // SQLite has no ON CONFLICT clause after DEFAULT
         // VALUES. REPLACE takes the clause like INSERT.
         if (source == .default_values) {
@@ -112,7 +111,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
                 }
             }
         }
-        on_conflict = try self.parseOnConflict();
+        try on_conflicts.append(self.arena, try self.parseOnConflict());
     }
     const returning = try self.parseReturning();
     return .{
@@ -126,7 +125,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             .alias = alias,
             .columns = columns,
             .source = source,
-            .on_conflict = on_conflict,
+            .on_conflicts = on_conflicts,
             .returning = returning,
         } },
     };
@@ -142,7 +141,8 @@ pub fn parseOnConflict(self: anytype) Error!ast.Insert.OnConflict {
         _ = try self.expect(.rparen, "')'");
         if (self.eatKw(.where)) t.where = try self.parseExpr();
         target = t;
-    } else if (self.eatKw(.on)) {
+    } else if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.on)) {
+        // ON CONFLICT ON CONSTRAINT is a PostgreSQL form.
         _ = try self.expectKw(.constraint, "CONSTRAINT");
         target = .{ .constraint_name = try self.parseName() };
     }
@@ -221,7 +221,7 @@ fn rightmostCore(body: *const ast.QueryBody) ?ast.SelectCore {
 fn endsWithConstrainedJoin(expr: *const ast.TableExpr) bool {
     return switch (expr.kind) {
         .join => |j| j.constraint != null,
-        .paren => |inner| endsWithConstrainedJoin(inner),
+        .paren => |p| endsWithConstrainedJoin(p.inner),
         else => false,
     };
 }
@@ -247,6 +247,8 @@ pub fn startsParenthesizedQuery(self: anytype) bool {
 /// Parse the optional INDEXED BY / NOT INDEXED suffix
 /// of a table reference.
 pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!void {
+    // INDEXED BY is a SQLite form.
+    if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return;
     switch (self.curKw() orelse return) {
         .indexed => {
             _ = self.advance();
@@ -301,8 +303,11 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }
     upd.returning = try self.parseReturning();
-    if (self.atKw(.order)) upd.order_by = try self.parseOrderBy();
-    upd.limit = try self.parseLimitClause();
+    // UPDATE ORDER BY / LIMIT is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+        if (self.atKw(.order)) upd.order_by = try self.parseOrderBy();
+        upd.limit = try self.parseLimitClause();
+    }
     return .{ .span = start.span, .kind = .{ .update = upd } };
 }
 
@@ -318,14 +323,18 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
         .with = with,
         .table = table,
     };
-    if (self.eatKw(.using)) del.using = try self.parseTableExprList();
+    // DELETE USING is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) del.using = try self.parseTableExprList();
     if (self.eatKw(.where)) del.where = try self.parseExpr();
     if (self.in_trigger_body and self.atKw(.returning)) {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }
     del.returning = try self.parseReturning();
-    if (self.atKw(.order)) del.order_by = try self.parseOrderBy();
-    del.limit = try self.parseLimitClause();
+    // DELETE ORDER BY / LIMIT is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+        if (self.atKw(.order)) del.order_by = try self.parseOrderBy();
+        del.limit = try self.parseLimitClause();
+    }
     return .{ .span = start.span, .kind = .{ .delete = del } };
 }
 

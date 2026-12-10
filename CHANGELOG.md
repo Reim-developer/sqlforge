@@ -13,10 +13,9 @@
   structured diagnostics for dynamic SQL. Both paths share
   one validation core.
 - Type-class system (integer, real, numeric, text, blob,
-  boolean, datetime, any) with SQLite type-affinity mapping
-  by default and a strict PostgreSQL dialect. Dialect rules
-  sit behind one seam (`Dialect`), so further dialects plug
-  in without checker changes.
+  boolean, datetime, any) with SQLite type-affinity mapping.
+  Dialect rules sit behind one seam (`Dialect`), so further
+  dialects plug in without checker changes.
 - Validation coverage: table and column existence with
   scoped CTEs and subqueries, star expansion, grouping and
   aggregate placement, INSERT/UPDATE/DELETE targets and
@@ -38,7 +37,6 @@
   classified divergences and round-trip verification.
 - Million-scale seeded mutation fuzzer
   (`zig build fuzz-scale`).
-- The PostgreSQL `TABLE` command.
 - `docs/testing.md` specifying the verification
   surfaces.
 - Complete SQLite statement grammar: every statement
@@ -46,6 +44,10 @@
   round-trips, with no unclassified divergence on the
   differential surfaces. The README carries a dialect
   status table.
+- SQLite TCL test corpus, SQLsmith, and SQLancer
+  differential surfaces with committed corpus shards;
+  compound-arm `ORDER BY` and `LIMIT` report the new
+  schema diagnostic `misplaced_clause`.
 - `CREATE VIRTUAL TABLE` with raw module argument text
   in the AST, and virtual tables in the schema layer:
   registered as present with module-defined columns
@@ -59,6 +61,19 @@
 
 ### Changed
 
+- Dialect selection is explicit and required. Parse entry
+  points take a `Dialect` argument (or a `ParseOptions`
+  struct whose `dialect` field has no default); callers pass
+  `.sqlite` explicitly. `.postgres` is reserved and returns
+  `error.NotImplemented`. The unified grammar is removed:
+  PostgreSQL-only constructs reject in SQLite mode. This is
+  a pre-1.0 breaking change. The schema layer mirrors the
+  contract: `schema.postgres` returns
+  `error.NotImplemented` on use.
+- The parser is generic over a comptime dialect descriptor
+  with clause-level grammar hooks; SQLite is the base
+  dialect and further dialects arrive as descriptor and
+  hook modules behind the seam.
 - The parser and schema checker run at compile time as well
   as at runtime: the lexer, parser, interner, and small
   containers gained comptime-capable paths. Runtime

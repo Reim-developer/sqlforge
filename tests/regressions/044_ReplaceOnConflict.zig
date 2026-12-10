@@ -24,7 +24,7 @@ test "regression 044: REPLACE takes ON CONFLICT" {
         "REPLACE INTO u (a) SELECT 1 ON CONFLICT DO NOTHING RETURNING a",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }
@@ -32,6 +32,6 @@ test "regression 044: REPLACE takes ON CONFLICT" {
 test "regression 044: DEFAULT VALUES still rejects ON CONFLICT" {
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "REPLACE INTO u DEFAULT VALUES ON CONFLICT DO NOTHING"),
+        sqlforge.parseOne(testing.allocator, "REPLACE INTO u DEFAULT VALUES ON CONFLICT DO NOTHING", .sqlite),
     );
 }

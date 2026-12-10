@@ -25,7 +25,7 @@ test "regression 030: pragma names and values are strict" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
     const accept = [_][]const u8{
@@ -35,7 +35,7 @@ test "regression 030: pragma names and values are strict" {
         "PRAGMA main.table_info(t)",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }

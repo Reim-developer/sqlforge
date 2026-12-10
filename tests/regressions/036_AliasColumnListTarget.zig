@@ -21,9 +21,13 @@ test "regression 036: target alias column lists reject" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
-    var parsed = try sqlforge.parseOne(testing.allocator, "SELECT * FROM (SELECT a FROM t) AS x (a)");
-    defer parsed.deinit();
+    // Alias column lists are a PostgreSQL form;
+    // SQLite rejects them in every position.
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "SELECT * FROM (SELECT a FROM t) AS x (a)", .sqlite),
+    );
 }

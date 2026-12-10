@@ -14,17 +14,27 @@ const sqlforge = @import("sqlforge");
 const testing = std.testing;
 
 test "regression 041: operator class position is restricted" {
+    // Operator classes are a PostgreSQL form;
+    // SQLite rejects them.
     const accept = [_][]const u8{
-        "CREATE INDEX i ON t (a btree)",
-        "CREATE INDEX i ON t ((a + 1) int4_ops)",
         "CREATE INDEX i ON t (abs(a))",
     };
+    const reject_opclass = [_][]const u8{
+        "CREATE INDEX i ON t (a btree)",
+        "CREATE INDEX i ON t ((a + 1) int4_ops)",
+    };
+    for (reject_opclass) |sql| {
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
+    }
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "CREATE INDEX i ON kv (v, v, 'x' k)"),
+        sqlforge.parseOne(testing.allocator, "CREATE INDEX i ON kv (v, v, 'x' k)", .sqlite),
     );
 }

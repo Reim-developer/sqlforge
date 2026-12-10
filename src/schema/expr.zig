@@ -73,6 +73,31 @@ pub fn literalInfo(self: anytype, lit: ast.Literal) ExprInfo {
     };
 }
 
+/// Check a child expression and merge its references
+/// into `info`, returning the child info.
+fn checkMerged(self: anytype, info: *ExprInfo, child: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    const child_info = try self.checkExpr(child, scope, ectx);
+    try info.mergeRefs(self.alloc, child_info);
+    return child_info;
+}
+
+/// Check an optional child expression, merging its
+/// references into `info` when present.
+fn checkOptMerged(self: anytype, info: *ExprInfo, child: ?*Expr, scope: *Scope, ectx: ExprCtx) CheckError!?ExprInfo {
+    const c = child orelse return null;
+    return try checkMerged(self, info, c, scope, ectx);
+}
+
+/// Build an info of the given class and nullability
+/// with the references of every operand merged in.
+fn mergedInfo(self: anytype, class: TypeClass, nullable: bool, operands: anytype) CheckError!ExprInfo {
+    var info: ExprInfo = .{ .class = class, .nullable = nullable };
+    inline for (operands) |operand| {
+        try info.mergeRefs(self.alloc, operand);
+    }
+    return info;
+}
+
 pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
     switch (expr.kind) {
         .literal => |lit| return self.literalInfo(lit),
@@ -90,29 +115,22 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         .binary => |b| return self.checkBinary(expr, b, scope, ectx),
         .is_null => |n| {
             var info = try self.checkExpr(n.expr, scope, ectx);
-            info.class = .boolean;
+            info.reclassify(.boolean);
             info.nullable = false;
-            info.literal = null;
-            info.col_ref = null;
             return info;
         },
         .is_truth => |t| {
             var info = try self.checkExpr(t.expr, scope, ectx);
             try self.checkBooleanOperand(expr.span, info, "IS TRUE/FALSE");
-            info.class = .boolean;
+            info.reclassify(.boolean);
             info.nullable = false;
-            info.literal = null;
-            info.col_ref = null;
             return info;
         },
         .is_distinct_from => |d| {
             const a = try self.checkExpr(d.left, scope, ectx);
             const b = try self.checkExpr(d.right, scope, ectx);
             try self.checkComparison(expr.span, a, b);
-            var info: ExprInfo = .{ .class = .boolean, .nullable = false };
-            try info.mergeRefs(self.alloc, a);
-            try info.mergeRefs(self.alloc, b);
-            return info;
+            return try mergedInfo(self, .boolean, false, .{ a, b });
         },
         .between => |b| {
             const v = try self.checkExpr(b.expr, scope, ectx);
@@ -120,28 +138,14 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
             const hi = try self.checkExpr(b.high, scope, ectx);
             try self.checkComparison(expr.span, v, lo);
             try self.checkComparison(expr.span, v, hi);
-            var info: ExprInfo = .{
-                .class = .boolean,
-                .nullable = v.nullable or lo.nullable or hi.nullable,
-            };
-            try info.mergeRefs(self.alloc, v);
-            try info.mergeRefs(self.alloc, lo);
-            try info.mergeRefs(self.alloc, hi);
-            return info;
+            return try mergedInfo(self, .boolean, v.nullable or lo.nullable or hi.nullable, .{ v, lo, hi });
         },
         .in_ => |in| return self.checkIn(expr, in, scope, ectx),
         .like => |like| {
             const v = try self.checkExpr(like.expr, scope, ectx);
             const pat = try self.checkExpr(like.pattern, scope, ectx);
-            var info: ExprInfo = .{
-                .class = .boolean,
-                .nullable = v.nullable or pat.nullable,
-            };
-            try info.mergeRefs(self.alloc, v);
-            try info.mergeRefs(self.alloc, pat);
-            if (like.escape) |esc| {
-                const e = try self.checkExpr(esc, scope, ectx);
-                try info.mergeRefs(self.alloc, e);
+            var info = try mergedInfo(self, .boolean, v.nullable or pat.nullable, .{ v, pat });
+            if (try checkOptMerged(self, &info, like.escape, scope, ectx)) |e| {
                 info.nullable = info.nullable or e.nullable;
             }
             if (self.dialect.strict_types) {
@@ -157,9 +161,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         .case_ => |c| return self.checkCase(expr, c, scope, ectx),
         .cast => |c| {
             var info = try self.checkExpr(c.expr, scope, ectx);
-            info.class = try self.typeNameClass(c.type_name);
-            info.literal = null;
-            info.col_ref = null;
+            info.reclassify(try self.typeNameClass(c.type_name));
             return info;
         },
         .function_call => |*call| return self.checkFunctionCall(expr.span, call, scope, ectx),
@@ -176,59 +178,34 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
             } else {
                 try self.noteUnchecked(expr.span, "EXTRACT");
             }
-            info.class = .numeric;
-            info.literal = null;
-            info.col_ref = null;
+            info.reclassify(.numeric);
             return info;
         },
         .substring => |s| {
             var info = try self.checkExpr(s.string, scope, ectx);
-            if (s.from) |f| {
-                const fi = try self.checkExpr(f, scope, ectx);
-                try info.mergeRefs(self.alloc, fi);
-            }
-            if (s.for_) |f| {
-                const fi = try self.checkExpr(f, scope, ectx);
-                try info.mergeRefs(self.alloc, fi);
-            }
-            info.class = .text;
-            info.literal = null;
-            info.col_ref = null;
+            _ = try checkOptMerged(self, &info, s.from, scope, ectx);
+            _ = try checkOptMerged(self, &info, s.for_, scope, ectx);
+            info.reclassify(.text);
             return info;
         },
         .trim => |t| {
             var info = try self.checkExpr(t.source, scope, ectx);
-            if (t.chars) |c| {
-                const ci = try self.checkExpr(c, scope, ectx);
-                try info.mergeRefs(self.alloc, ci);
-            }
-            info.class = .text;
-            info.literal = null;
-            info.col_ref = null;
+            _ = try checkOptMerged(self, &info, t.chars, scope, ectx);
+            info.reclassify(.text);
             return info;
         },
         .position => |p| {
             var info = try self.checkExpr(p.substring, scope, ectx);
-            const b = try self.checkExpr(p.string, scope, ectx);
-            try info.mergeRefs(self.alloc, b);
-            info.class = .integer;
-            info.literal = null;
-            info.col_ref = null;
+            _ = try checkMerged(self, &info, p.string, scope, ectx);
+            info.reclassify(.integer);
             return info;
         },
         .overlay => |o| {
             var info = try self.checkExpr(o.string, scope, ectx);
-            const p = try self.checkExpr(o.placing, scope, ectx);
-            try info.mergeRefs(self.alloc, p);
-            const f = try self.checkExpr(o.from, scope, ectx);
-            try info.mergeRefs(self.alloc, f);
-            if (o.for_) |fo| {
-                const fi = try self.checkExpr(fo, scope, ectx);
-                try info.mergeRefs(self.alloc, fi);
-            }
-            info.class = .text;
-            info.literal = null;
-            info.col_ref = null;
+            _ = try checkMerged(self, &info, o.placing, scope, ectx);
+            _ = try checkMerged(self, &info, o.from, scope, ectx);
+            _ = try checkOptMerged(self, &info, o.for_, scope, ectx);
+            info.reclassify(.text);
             return info;
         },
         .subquery => |q| {
@@ -254,8 +231,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         .row => |elems| {
             var info: ExprInfo = .{ .class = .any, .nullable = false };
             for (elems.constItems()) |e| {
-                const ei = try self.checkExpr(e, scope, ectx);
-                try info.mergeRefs(self.alloc, ei);
+                _ = try checkMerged(self, &info, e, scope, ectx);
             }
             return info;
         },
@@ -264,8 +240,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
             switch (a) {
                 .elements => |elems| {
                     for (elems.constItems()) |e| {
-                        const ei = try self.checkExpr(e, scope, ectx);
-                        try info.mergeRefs(self.alloc, ei);
+                        _ = try checkMerged(self, &info, e, scope, ectx);
                     }
                 },
                 .query => |q| {
@@ -278,31 +253,18 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         },
         .subscript => |s| {
             var info = try self.checkExpr(s.base, scope, ectx);
-            if (s.index) |idx| {
-                const ii = try self.checkExpr(idx, scope, ectx);
-                try info.mergeRefs(self.alloc, ii);
-            }
+            _ = try checkOptMerged(self, &info, s.index, scope, ectx);
             if (s.slice) |sl| {
-                if (sl.lower) |lo| {
-                    const li = try self.checkExpr(lo, scope, ectx);
-                    try info.mergeRefs(self.alloc, li);
-                }
-                if (sl.upper) |hi| {
-                    const hi_i = try self.checkExpr(hi, scope, ectx);
-                    try info.mergeRefs(self.alloc, hi_i);
-                }
+                _ = try checkOptMerged(self, &info, sl.lower, scope, ectx);
+                _ = try checkOptMerged(self, &info, sl.upper, scope, ectx);
             }
-            info.class = .any;
-            info.literal = null;
-            info.col_ref = null;
+            info.reclassify(.any);
             return info;
         },
         .field => |f| {
             var info = try self.checkExpr(f.base, scope, ectx);
             try self.noteUnchecked(expr.span, "composite field access");
-            info.class = .any;
-            info.literal = null;
-            info.col_ref = null;
+            info.reclassify(.any);
             return info;
         },
         .collate => |c| {
@@ -318,8 +280,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
             } else {
                 try self.noteUnchecked(expr.span, "collation name");
             }
-            info.literal = null;
-            info.col_ref = null;
+            info.clearValue();
             return info;
         },
         .typed_literal => |t| {
@@ -338,8 +299,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         },
         .quantified => |q| {
             const a = try self.checkExpr(q.left, scope, ectx);
-            var info: ExprInfo = .{ .class = .boolean, .nullable = a.nullable };
-            try info.mergeRefs(self.alloc, a);
+            var info = try mergedInfo(self, .boolean, a.nullable, .{a});
             if (q.right.kind == .subquery) {
                 const outcome = try self.checkQuery(q.right.kind.subquery, scope);
                 info.has_subquery = true;
@@ -349,8 +309,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
                     try self.checkComparison(expr.span, a, .{ .class = outcome.cols[0].class, .nullable = outcome.cols[0].nullable });
                 }
             } else {
-                const b = try self.checkExpr(q.right, scope, ectx);
-                try info.mergeRefs(self.alloc, b);
+                const b = try checkMerged(self, &info, q.right, scope, ectx);
                 info.nullable = info.nullable or b.nullable;
                 try self.checkComparison(expr.span, a, b);
             }
@@ -373,8 +332,7 @@ pub fn knownExtractField(field: []const u8) bool {
 
 pub fn checkUnary(self: anytype, expr: *const Expr, u: Expr.Unary, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
     var info = try self.checkExpr(u.expr, scope, ectx);
-    info.literal = null;
-    info.col_ref = null;
+    info.clearValue();
     switch (u.op) {
         .neg, .pos => {
             info.class = try self.numericOperand(expr.span, info);
@@ -406,9 +364,7 @@ pub fn checkBinary(self: anytype, expr: *const Expr, b: Expr.Binary, scope: *Sco
     }
     const a = try self.checkExpr(b.left, scope, ectx);
     const r = try self.checkExpr(b.right, scope, ectx);
-    var info: ExprInfo = .{ .nullable = a.nullable or r.nullable };
-    try info.mergeRefs(self.alloc, a);
-    try info.mergeRefs(self.alloc, r);
+    var info = try mergedInfo(self, .any, a.nullable or r.nullable, .{ a, r });
     switch (b.op) {
         .and_, .or_ => {
             try self.checkBooleanOperand(expr.span, a, "AND/OR");
@@ -477,20 +433,16 @@ pub fn checkComparisonExpr(self: anytype, expr: *const Expr, b: Expr.Binary, sco
         }
         const n = @min(le.len, re.len);
         for (le[0..n], re[0..n]) |x, y| {
-            const xi = try self.checkExpr(x, scope, ectx);
-            const yi = try self.checkExpr(y, scope, ectx);
-            try info.mergeRefs(self.alloc, xi);
-            try info.mergeRefs(self.alloc, yi);
+            const xi = try checkMerged(self, &info, x, scope, ectx);
+            const yi = try checkMerged(self, &info, y, scope, ectx);
             info.nullable = info.nullable or xi.nullable or yi.nullable;
             try self.checkComparison(expr.span, xi, yi);
         }
         for (le[n..]) |x| {
-            const xi = try self.checkExpr(x, scope, ectx);
-            try info.mergeRefs(self.alloc, xi);
+            _ = try checkMerged(self, &info, x, scope, ectx);
         }
         for (re[n..]) |y| {
-            const yi = try self.checkExpr(y, scope, ectx);
-            try info.mergeRefs(self.alloc, yi);
+            _ = try checkMerged(self, &info, y, scope, ectx);
         }
         return info;
     }
@@ -506,24 +458,19 @@ pub fn checkComparisonExpr(self: anytype, expr: *const Expr, b: Expr.Binary, sco
             }
             const n = @min(row_len, outcome.cols.len);
             for (row_expr.kind.row.constItems()[0..n], outcome.cols[0..n]) |x, col| {
-                const xi = try self.checkExpr(x, scope, ectx);
-                try info.mergeRefs(self.alloc, xi);
+                const xi = try checkMerged(self, &info, x, scope, ectx);
                 try self.checkComparison(expr.span, xi, .{ .class = col.class, .nullable = col.nullable });
             }
             info.nullable = true;
             return info;
         }
-        const ri = try self.checkExpr(row_expr, scope, ectx);
-        const oi = try self.checkExpr(other_expr, scope, ectx);
-        try info.mergeRefs(self.alloc, ri);
-        try info.mergeRefs(self.alloc, oi);
+        _ = try checkMerged(self, &info, row_expr, scope, ectx);
+        _ = try checkMerged(self, &info, other_expr, scope, ectx);
         try self.fail(expr.span, .arity_mismatch, "", "row value compared with scalar value", .{});
         return info;
     }
-    const a = try self.checkExpr(b.left, scope, ectx);
-    const r = try self.checkExpr(b.right, scope, ectx);
-    try info.mergeRefs(self.alloc, a);
-    try info.mergeRefs(self.alloc, r);
+    const a = try checkMerged(self, &info, b.left, scope, ectx);
+    const r = try checkMerged(self, &info, b.right, scope, ectx);
     info.nullable = a.nullable or r.nullable;
     try self.checkComparison(expr.span, a, r);
     return info;
@@ -536,14 +483,12 @@ pub fn checkIn(self: anytype, expr: *const Expr, in: Expr.In, scope: *Scope, ect
     var lhs_infos: SmallVector(ExprInfo, 4) = .{};
     if (lhs_is_row) {
         for (in.expr.kind.row.constItems()) |e| {
-            const ei = try self.checkExpr(e, scope, ectx);
-            try info.mergeRefs(self.alloc, ei);
+            const ei = try checkMerged(self, &info, e, scope, ectx);
             info.nullable = info.nullable or ei.nullable;
             try lhs_infos.append(self.alloc, ei);
         }
     } else {
-        const li = try self.checkExpr(in.expr, scope, ectx);
-        try info.mergeRefs(self.alloc, li);
+        const li = try checkMerged(self, &info, in.expr, scope, ectx);
         info.nullable = li.nullable;
         try lhs_infos.append(self.alloc, li);
     }
@@ -553,19 +498,16 @@ pub fn checkIn(self: anytype, expr: *const Expr, in: Expr.In, scope: *Scope, ect
                 if (lhs_is_row) {
                     if (e.kind != .row or e.kind.row.len != lhs_arity) {
                         try self.fail(e.span, .arity_mismatch, "", "IN list element arity mismatch", .{});
-                        const ei = try self.checkExpr(e, scope, ectx);
-                        try info.mergeRefs(self.alloc, ei);
+                        _ = try checkMerged(self, &info, e, scope, ectx);
                         continue;
                     }
                     for (e.kind.row.constItems(), lhs_infos.constItems()) |x, li| {
-                        const xi = try self.checkExpr(x, scope, ectx);
-                        try info.mergeRefs(self.alloc, xi);
+                        const xi = try checkMerged(self, &info, x, scope, ectx);
                         info.nullable = info.nullable or xi.nullable;
                         try self.checkComparison(expr.span, li, xi);
                     }
                 } else {
-                    const ei = try self.checkExpr(e, scope, ectx);
-                    try info.mergeRefs(self.alloc, ei);
+                    const ei = try checkMerged(self, &info, e, scope, ectx);
                     info.nullable = info.nullable or ei.nullable;
                     try self.checkComparison(expr.span, lhs_infos.constItems()[0], ei);
                 }
@@ -604,28 +546,23 @@ pub fn checkIn(self: anytype, expr: *const Expr, in: Expr.In, scope: *Scope, ect
 pub fn checkCase(self: anytype, expr: *const Expr, c: Expr.Case, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
     var info: ExprInfo = .{ .class = .any, .nullable = c.else_ == null };
     var operand: ?ExprInfo = null;
-    if (c.operand) |op| {
-        operand = try self.checkExpr(op, scope, ectx);
-        try info.mergeRefs(self.alloc, operand.?);
-        info.nullable = info.nullable or operand.?.nullable;
+    if (try checkOptMerged(self, &info, c.operand, scope, ectx)) |op| {
+        operand = op;
+        info.nullable = info.nullable or op.nullable;
     }
     var result_class: ?TypeClass = null;
     for (c.whens.constItems()) |when| {
-        const cond = try self.checkExpr(when.condition, scope, ectx);
-        try info.mergeRefs(self.alloc, cond);
+        const cond = try checkMerged(self, &info, when.condition, scope, ectx);
         if (operand) |op| {
             try self.checkComparison(expr.span, op, cond);
         } else {
             try self.checkBooleanOperand(expr.span, cond, "WHEN");
         }
-        const res = try self.checkExpr(when.result, scope, ectx);
-        try info.mergeRefs(self.alloc, res);
+        const res = try checkMerged(self, &info, when.result, scope, ectx);
         info.nullable = info.nullable or res.nullable;
         result_class = try self.joinCaseResult(expr.span, result_class, res);
     }
-    if (c.else_) |e| {
-        const res = try self.checkExpr(e, scope, ectx);
-        try info.mergeRefs(self.alloc, res);
+    if (try checkOptMerged(self, &info, c.else_, scope, ectx)) |res| {
         info.nullable = info.nullable or res.nullable;
         result_class = try self.joinCaseResult(expr.span, result_class, res);
     }
@@ -714,17 +651,14 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
                 break :blk n.value;
             },
         };
-        const ai = try self.checkExpr(arg_expr, scope, arg_ectx);
-        try info.mergeRefs(self.alloc, ai);
+        const ai = try checkMerged(self, &info, arg_expr, scope, arg_ectx);
         try arg_infos.append(self.alloc, ai);
     }
     for (call.order_by.constItems()) |term| {
-        const ti = try self.checkExpr(term.expr, scope, arg_ectx);
-        try info.mergeRefs(self.alloc, ti);
+        _ = try checkMerged(self, &info, term.expr, scope, arg_ectx);
     }
     if (call.filter) |filter_expr| {
-        const fi = try self.checkExpr(filter_expr, scope, row_ectx);
-        try info.mergeRefs(self.alloc, fi);
+        const fi = try checkMerged(self, &info, filter_expr, scope, row_ectx);
         try self.checkBooleanOperand(span, fi, "FILTER");
         if (!is_aggregate) {
             try self.fail(span, .aggregate_misuse, name_text, "FILTER requires an aggregate function: {s}", .{name_text});
@@ -732,8 +666,7 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     }
     if (call.within_group) |wg| {
         for (wg.constItems()) |term| {
-            const ti = try self.checkExpr(term.expr, scope, row_ectx);
-            try info.mergeRefs(self.alloc, ti);
+            _ = try checkMerged(self, &info, term.expr, scope, row_ectx);
         }
         if (!is_aggregate) {
             try self.fail(span, .aggregate_misuse, name_text, "WITHIN GROUP requires an aggregate function: {s}", .{name_text});
