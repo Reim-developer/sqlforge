@@ -94,6 +94,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// expression and table parentheses, not as a
         /// compound arm or a bare statement body).
         paren_query_ok: bool = false,
+        /// The primary just parsed was parenthesized;
+        /// postfix field access rejects it in SQLite
+        /// mode ((a).b is a syntax error there).
+        primary_was_paren: bool = false,
         in_trigger_body: bool = false,
         /// Set by parseGenerated: the generated form
         /// carried an explicit STORED, VIRTUAL, or

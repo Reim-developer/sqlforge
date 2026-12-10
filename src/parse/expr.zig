@@ -388,6 +388,8 @@ pub fn parseUnary(self: anytype) Error!*Expr {
 
 pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
     var base = base_in;
+    const was_paren = self.primary_was_paren;
+    self.primary_was_paren = false;
     while (true) {
         // Array subscripts are a PostgreSQL form.
         if (self.at(.lbracket) and @TypeOf(self.*).dialect_desc.pg_fragments) {
@@ -413,9 +415,13 @@ pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
             continue;
         }
         if (self.at(.dot)) {
-            // Field access on a non-name primary, e.g. (row).field.
-            // Plain names are consumed by qualified-name parsing;
-            // a parenthesized name re-enters here, so extend it.
+            // Field access on a non-name primary, e.g. (row).field,
+            // is a PostgreSQL form. SQLite admits a dot only
+            // inside a bare qualified name, which name parsing
+            // consumes; a parenthesized or literal base rejects.
+            if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
+                if (base.kind != .column or was_paren) break;
+            }
             _ = self.advance();
             const name = try self.parseName();
             if (base.kind == .column) {
@@ -544,9 +550,11 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
                 try items.append(self.arena, first);
                 try self.parseCommaListRest(*Expr, 4, @TypeOf(self.*).parseExpr, &items);
                 const close = try self.expect(.rparen, "')'");
+                self.primary_was_paren = true;
                 return try self.makeExpr(t.span.join(close.span), .{ .row = items });
             }
             _ = try self.expect(.rparen, "')'");
+            self.primary_was_paren = true;
             return first;
         },
         .lbracket => {

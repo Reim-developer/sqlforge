@@ -79,4 +79,5 @@ comptime {
     _ = @import("regressions/074_TableOptions.zig");
     _ = @import("regressions/075_MultipleOnConflict.zig");
     _ = @import("regressions/076_ParameterNames.zig");
+    _ = @import("regressions/077_FieldAccessOnLiteral.zig");
 }

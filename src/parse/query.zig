@@ -410,8 +410,9 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
         const t = self.advance();
         return .{ .span = t.span, .kind = .star };
     }
-    // Parenthesized qualified star: (name).*
-    if (self.at(.lparen) and self.peek(1).kind == .word) {
+    // Parenthesized qualified star: (name).* is a
+    // PostgreSQL form; SQLite rejects it.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.at(.lparen) and self.peek(1).kind == .word) {
         var i: usize = 1;
         var ok = true;
         while (true) {
