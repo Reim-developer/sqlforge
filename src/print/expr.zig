@@ -170,212 +170,248 @@ pub fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Wri
         .column => |qn| try printQualifiedName(w, interner, qn),
         .parameter => |p| try printParameter(w, interner, p),
         .default => try w.writeAll("DEFAULT"),
-        .unary => |u| {
-            try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
-                .neg = "-",
-                .pos = "+",
-                .not_ = "NOT ",
-                .bit_not = "~",
-                .abs = "@",
-                .sqrt = "|/",
-                .cbrt = "||/",
-            }));
-            try writeExpr(w, interner, u.expr, if (u.op == .not_) 25 else 86);
-        },
-        .binary => |b| {
-            const bp = b.op.bindingPower();
-            if (b.op == .pow) {
-                try writeExpr(w, interner, b.left, bp + 1);
-                try w.print(" {s} ", .{binaryOpText(b.op)});
-                try writeExpr(w, interner, b.right, bp);
-            } else {
-                try writeExpr(w, interner, b.left, bp);
-                try w.print(" {s} ", .{binaryOpText(b.op)});
-                try writeExpr(w, interner, b.right, bp + 1);
-            }
-        },
-        .is_null => |n| {
-            try writeExpr(w, interner, n.expr, 31);
-            try w.writeAll(if (n.negated) " IS NOT NULL" else " IS NULL");
-        },
-        .is_truth => |n| {
-            try writeExpr(w, interner, n.expr, 31);
-            try w.writeAll(if (n.negated) " IS NOT " else " IS ");
-            try w.writeAll(enumText(@TypeOf(n.value), n.value, .{
-                .true_ = "TRUE",
-                .false_ = "FALSE",
-                .unknown = "UNKNOWN",
-            }));
-        },
-        .is_distinct_from => |n| {
-            try writeExpr(w, interner, n.left, 31);
-            try w.writeAll(if (n.negated) " IS NOT DISTINCT FROM " else " IS DISTINCT FROM ");
-            try writeExpr(w, interner, n.right, 31);
-        },
-        .between => |b| {
-            try writeExpr(w, interner, b.expr, 31);
-            try w.writeAll(if (b.negated) " NOT BETWEEN " else " BETWEEN ");
-            try writeExpr(w, interner, b.low, 31);
-            try w.writeAll(" AND ");
-            try writeExpr(w, interner, b.high, 31);
-        },
-        .in_ => |n| {
-            try writeExpr(w, interner, n.expr, 31);
-            try w.writeAll(if (n.negated) " NOT IN " else " IN ");
-            switch (n.source) {
-                .list => |items| try printParenList(w, interner, "(", items, printExpr),
-                .query => |q| try printParenQuery(w, interner, q),
-                .table => |qn| try printQualifiedName(w, interner, qn),
-                .table_function => |call| try printFunctionCall(w, interner, &call),
-            }
-        },
-        .like => |l| {
-            try writeExpr(w, interner, l.expr, 31);
-            if (l.negated) try w.writeAll(" NOT");
-            try w.writeAll(enumText(@TypeOf(l.op), l.op, .{
-                .like = " LIKE ",
-                .ilike = " ILIKE ",
-                .glob = " GLOB ",
-                .regexp = " REGEXP ",
-                .match = " MATCH ",
-                .similar = " SIMILAR TO ",
-            }));
-            try writeExpr(w, interner, l.pattern, 31);
-            if (l.escape) |esc| {
-                try w.writeAll(" ESCAPE ");
-                try writeExpr(w, interner, esc, 31);
-            }
-        },
-        .case_ => |c| {
-            try w.writeAll("CASE");
-            if (c.operand) |operand| {
-                try w.writeByte(' ');
-                try writeExpr(w, interner, operand, 0);
-            }
-            for (c.whens.constItems()) |when| {
-                try w.writeAll(" WHEN ");
-                try writeExpr(w, interner, when.condition, 0);
-                try w.writeAll(" THEN ");
-                try writeExpr(w, interner, when.result, 0);
-            }
-            if (c.else_) |els| {
-                try w.writeAll(" ELSE ");
-                try writeExpr(w, interner, els, 0);
-            }
-            try w.writeAll(" END");
-        },
-        .cast => |c| {
-            try w.writeAll("CAST(");
-            try writeExpr(w, interner, c.expr, 0);
-            try w.writeAll(" AS ");
-            try printTypeName(w, interner, &c.type_name);
-            try w.writeByte(')');
-        },
+        .unary => |u| try printUnaryExpr(w, interner, u),
+        .binary => |b| try printBinaryExpr(w, interner, b),
+        .is_null => |n| try printIsNull(w, interner, n),
+        .is_truth => |n| try printIsTruth(w, interner, n),
+        .is_distinct_from => |n| try printIsDistinctFrom(w, interner, n),
+        .between => |b| try printBetween(w, interner, b),
+        .in_ => |n| try printIn(w, interner, n),
+        .like => |l| try printLike(w, interner, l),
+        .case_ => |c| try printCase(w, interner, c),
+        .cast => |c| try printCast(w, interner, c),
         .function_call => |*call| try printFunctionCall(w, interner, call),
-        .extract => |x| {
-            try w.writeAll("EXTRACT(");
-            try printName(w, interner, x.field);
-            try w.writeAll(" FROM ");
-            try writeExpr(w, interner, x.source, 0);
-            try w.writeByte(')');
-        },
-        .substring => |s| {
-            try w.writeAll("SUBSTRING(");
-            try writeExpr(w, interner, s.string, 0);
-            try printOptKeywordExpr(w, interner, " FROM ", s.from);
-            try printOptKeywordExpr(w, interner, " FOR ", s.for_);
-            try w.writeByte(')');
-        },
-        .trim => |t| {
-            try w.writeAll("TRIM(");
-            try w.writeAll(enumText(@TypeOf(t.mode), t.mode, .{
-                .both = "",
-                .leading = "LEADING ",
-                .trailing = "TRAILING ",
-            }));
-            if (t.chars) |chars| {
-                try writeExpr(w, interner, chars, 0);
-                try w.writeAll(" FROM ");
-            }
-            try writeExpr(w, interner, t.source, 0);
-            try w.writeByte(')');
-        },
-        .position => |p| {
-            try w.writeAll("POSITION(");
-            try writeExpr(w, interner, p.substring, 0);
-            try w.writeAll(" IN ");
-            try writeExpr(w, interner, p.string, 0);
-            try w.writeByte(')');
-        },
-        .overlay => |o| {
-            try w.writeAll("OVERLAY(");
-            try writeExpr(w, interner, o.string, 0);
-            try w.writeAll(" PLACING ");
-            try writeExpr(w, interner, o.placing, 0);
-            try w.writeAll(" FROM ");
-            try writeExpr(w, interner, o.from, 0);
-            try printOptKeywordExpr(w, interner, " FOR ", o.for_);
-            try w.writeByte(')');
-        },
+        .extract => |x| try printExtract(w, interner, x),
+        .substring => |s| try printSubstring(w, interner, s),
+        .trim => |tr| try printTrim(w, interner, tr),
+        .position => |p| try printPosition(w, interner, p),
+        .overlay => |o| try printOverlay(w, interner, o),
         .subquery => |q| try printParenQuery(w, interner, q),
         .exists => |q| {
-            try w.writeAll("EXISTS (");
-            try printQuery(w, interner, q);
-            try w.writeByte(')');
+            try w.writeAll("EXISTS ");
+            try printParenQuery(w, interner, q);
         },
         .row => |items| try printParenList(w, interner, "(", items, printExpr),
-        .array => |a| {
-            switch (a) {
-                .elements => |items| try printDelimitedList(w, interner, "ARRAY[", ']', items, printExpr),
-                .query => |q| {
-                    try w.writeAll("ARRAY");
-                    try printParenQuery(w, interner, q);
-                },
-            }
-        },
-        .subscript => |s| {
-            try writeExpr(w, interner, s.base, 90);
-            try w.writeByte('[');
-            if (s.slice) |slice| {
-                if (slice.lower) |lower| try writeExpr(w, interner, lower, 0);
-                try w.writeByte(':');
-                if (slice.upper) |upper| try writeExpr(w, interner, upper, 0);
-            } else if (s.index) |index| {
-                try writeExpr(w, interner, index, 0);
-            }
-            try w.writeByte(']');
-        },
-        .field => |f| {
-            try writeExpr(w, interner, f.base, 90);
-            try w.writeByte('.');
-            try printName(w, interner, f.name);
-        },
-        .collate => |c| {
-            try writeExpr(w, interner, c.expr, 90);
-            try w.writeAll(" COLLATE ");
-            try printName(w, interner, c.name);
-        },
-        .typed_literal => |t| {
-            try printTypeName(w, interner, &t.type_name);
-            try w.writeByte(' ');
-            try printStringLiteral(w, t.value);
-        },
-        .quantified => |q| {
-            try writeExpr(w, interner, q.left, 31);
-            try w.print(" {s} ", .{binaryOpText(q.op)});
-            try w.writeAll(enumText(@TypeOf(q.quantifier), q.quantifier, .{
-                .any = "ANY (",
-                .some = "SOME (",
-                .all = "ALL (",
-            }));
-            if (q.right.kind == .subquery) {
-                try printQuery(w, interner, q.right.kind.subquery);
-            } else {
-                try writeExpr(w, interner, q.right, 0);
-            }
-            try w.writeByte(')');
+        .array => |a| try printArrayExpr(w, interner, a),
+        .subscript => |s| try printSubscript(w, interner, s),
+        .field => |f| try printFieldAccess(w, interner, f),
+        .collate => |c| try printCollate(w, interner, c),
+        .typed_literal => |tl| try printTypedLiteral(w, interner, tl),
+        .quantified => |q| try printQuantified(w, interner, q),
+    }
+}
+
+fn printUnaryExpr(w: *Writer, interner: *const Interner, u: Expr.Unary) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
+        .neg = "-",
+        .pos = "+",
+        .not_ = "NOT ",
+        .bit_not = "~",
+        .abs = "@",
+        .sqrt = "|/",
+        .cbrt = "||/",
+    }));
+    try writeExpr(w, interner, u.expr, if (u.op == .not_) 25 else 86);
+}
+
+fn printBinaryExpr(w: *Writer, interner: *const Interner, b: Expr.Binary) Writer.Error!void {
+    const bp = b.op.bindingPower();
+    // Power is right-associative; every other binary
+    // operator is left-associative.
+    const left_bp = if (b.op == .pow) bp + 1 else bp;
+    const right_bp = if (b.op == .pow) bp else bp + 1;
+    try writeExpr(w, interner, b.left, left_bp);
+    try w.print(" {s} ", .{binaryOpText(b.op)});
+    try writeExpr(w, interner, b.right, right_bp);
+}
+
+fn printIsNull(w: *Writer, interner: *const Interner, n: Expr.IsNull) Writer.Error!void {
+    try writeExpr(w, interner, n.expr, 31);
+    try w.writeAll(if (n.negated) " IS NOT NULL" else " IS NULL");
+}
+
+fn printIsTruth(w: *Writer, interner: *const Interner, n: Expr.IsTruth) Writer.Error!void {
+    try writeExpr(w, interner, n.expr, 31);
+    try w.writeAll(if (n.negated) " IS NOT " else " IS ");
+    try w.writeAll(enumText(@TypeOf(n.value), n.value, .{
+        .true_ = "TRUE",
+        .false_ = "FALSE",
+        .unknown = "UNKNOWN",
+    }));
+}
+
+fn printIsDistinctFrom(w: *Writer, interner: *const Interner, n: Expr.IsDistinctFrom) Writer.Error!void {
+    try writeExpr(w, interner, n.left, 31);
+    try w.writeAll(if (n.negated) " IS NOT DISTINCT FROM " else " IS DISTINCT FROM ");
+    try writeExpr(w, interner, n.right, 31);
+}
+
+fn printBetween(w: *Writer, interner: *const Interner, b: Expr.Between) Writer.Error!void {
+    try writeExpr(w, interner, b.expr, 31);
+    try w.writeAll(if (b.negated) " NOT BETWEEN " else " BETWEEN ");
+    try writeExpr(w, interner, b.low, 31);
+    try w.writeAll(" AND ");
+    try writeExpr(w, interner, b.high, 31);
+}
+
+fn printIn(w: *Writer, interner: *const Interner, n: Expr.In) Writer.Error!void {
+    try writeExpr(w, interner, n.expr, 31);
+    try w.writeAll(if (n.negated) " NOT IN " else " IN ");
+    switch (n.source) {
+        .list => |items| try printParenList(w, interner, "(", items, printExpr),
+        .query => |q| try printParenQuery(w, interner, q),
+        .table => |qn| try printQualifiedName(w, interner, qn),
+        .table_function => |call| try printFunctionCall(w, interner, &call),
+    }
+}
+
+fn printLike(w: *Writer, interner: *const Interner, l: Expr.Like) Writer.Error!void {
+    try writeExpr(w, interner, l.expr, 31);
+    if (l.negated) try w.writeAll(" NOT");
+    try w.writeAll(enumText(@TypeOf(l.op), l.op, .{
+        .like = " LIKE ",
+        .ilike = " ILIKE ",
+        .glob = " GLOB ",
+        .regexp = " REGEXP ",
+        .match = " MATCH ",
+        .similar = " SIMILAR TO ",
+    }));
+    try writeExpr(w, interner, l.pattern, 31);
+    if (l.escape) |esc| {
+        try w.writeAll(" ESCAPE ");
+        try writeExpr(w, interner, esc, 31);
+    }
+}
+
+fn printCase(w: *Writer, interner: *const Interner, c: Expr.Case) Writer.Error!void {
+    try w.writeAll("CASE");
+    if (c.operand) |operand| {
+        try w.writeByte(' ');
+        try writeExpr(w, interner, operand, 0);
+    }
+    for (c.whens.constItems()) |when| {
+        try w.writeAll(" WHEN ");
+        try writeExpr(w, interner, when.condition, 0);
+        try w.writeAll(" THEN ");
+        try writeExpr(w, interner, when.result, 0);
+    }
+    try printOptKeywordExpr(w, interner, " ELSE ", c.else_);
+    try w.writeAll(" END");
+}
+
+fn printCast(w: *Writer, interner: *const Interner, c: Expr.Cast) Writer.Error!void {
+    try w.writeAll("CAST(");
+    try writeExpr(w, interner, c.expr, 0);
+    try w.writeAll(" AS ");
+    try printTypeName(w, interner, &c.type_name);
+    try w.writeByte(')');
+}
+
+fn printExtract(w: *Writer, interner: *const Interner, x: Expr.Extract) Writer.Error!void {
+    try w.writeAll("EXTRACT(");
+    try printName(w, interner, x.field);
+    try w.writeAll(" FROM ");
+    try writeExpr(w, interner, x.source, 0);
+    try w.writeByte(')');
+}
+
+fn printSubstring(w: *Writer, interner: *const Interner, s: Expr.Substring) Writer.Error!void {
+    try w.writeAll("SUBSTRING(");
+    try writeExpr(w, interner, s.string, 0);
+    try printOptKeywordExpr(w, interner, " FROM ", s.from);
+    try printOptKeywordExpr(w, interner, " FOR ", s.for_);
+    try w.writeByte(')');
+}
+
+fn printTrim(w: *Writer, interner: *const Interner, tr: Expr.Trim) Writer.Error!void {
+    try w.writeAll("TRIM(");
+    try w.writeAll(enumText(@TypeOf(tr.mode), tr.mode, .{
+        .both = "",
+        .leading = "LEADING ",
+        .trailing = "TRAILING ",
+    }));
+    if (tr.chars) |chars| {
+        try writeExpr(w, interner, chars, 0);
+        try w.writeAll(" FROM ");
+    }
+    try writeExpr(w, interner, tr.source, 0);
+    try w.writeByte(')');
+}
+
+fn printPosition(w: *Writer, interner: *const Interner, p: Expr.Position) Writer.Error!void {
+    try w.writeAll("POSITION(");
+    try writeExpr(w, interner, p.substring, 0);
+    try w.writeAll(" IN ");
+    try writeExpr(w, interner, p.string, 0);
+    try w.writeByte(')');
+}
+
+fn printOverlay(w: *Writer, interner: *const Interner, o: Expr.Overlay) Writer.Error!void {
+    try w.writeAll("OVERLAY(");
+    try writeExpr(w, interner, o.string, 0);
+    try w.writeAll(" PLACING ");
+    try writeExpr(w, interner, o.placing, 0);
+    try w.writeAll(" FROM ");
+    try writeExpr(w, interner, o.from, 0);
+    try printOptKeywordExpr(w, interner, " FOR ", o.for_);
+    try w.writeByte(')');
+}
+
+fn printArrayExpr(w: *Writer, interner: *const Interner, a: Expr.Array) Writer.Error!void {
+    switch (a) {
+        .elements => |items| try printDelimitedList(w, interner, "ARRAY[", ']', items, printExpr),
+        .query => |q| {
+            try w.writeAll("ARRAY");
+            try printParenQuery(w, interner, q);
         },
     }
+}
+
+fn printSubscript(w: *Writer, interner: *const Interner, s: Expr.Subscript) Writer.Error!void {
+    try writeExpr(w, interner, s.base, 90);
+    try w.writeByte('[');
+    if (s.slice) |slice| {
+        if (slice.lower) |lower| try writeExpr(w, interner, lower, 0);
+        try w.writeByte(':');
+        if (slice.upper) |upper| try writeExpr(w, interner, upper, 0);
+    } else if (s.index) |index| {
+        try writeExpr(w, interner, index, 0);
+    }
+    try w.writeByte(']');
+}
+
+fn printFieldAccess(w: *Writer, interner: *const Interner, f: Expr.Field) Writer.Error!void {
+    try writeExpr(w, interner, f.base, 90);
+    try w.writeByte('.');
+    try printName(w, interner, f.name);
+}
+
+fn printCollate(w: *Writer, interner: *const Interner, c: Expr.Collate) Writer.Error!void {
+    try writeExpr(w, interner, c.expr, 90);
+    try w.writeAll(" COLLATE ");
+    try printName(w, interner, c.name);
+}
+
+fn printTypedLiteral(w: *Writer, interner: *const Interner, tl: Expr.TypedLiteral) Writer.Error!void {
+    try printTypeName(w, interner, &tl.type_name);
+    try w.writeByte(' ');
+    try printStringLiteral(w, tl.value);
+}
+
+fn printQuantified(w: *Writer, interner: *const Interner, q: Expr.Quantified) Writer.Error!void {
+    try writeExpr(w, interner, q.left, 31);
+    try w.print(" {s} ", .{binaryOpText(q.op)});
+    try w.writeAll(enumText(@TypeOf(q.quantifier), q.quantifier, .{
+        .any = "ANY (",
+        .some = "SOME (",
+        .all = "ALL (",
+    }));
+    if (q.right.kind == .subquery) {
+        try printQuery(w, interner, q.right.kind.subquery);
+    } else {
+        try writeExpr(w, interner, q.right, 0);
+    }
+    try w.writeByte(')');
 }
 
 pub fn printFunctionArg(w: *Writer, interner: *const Interner, arg: ast.FunctionCall.Arg) Writer.Error!void {
