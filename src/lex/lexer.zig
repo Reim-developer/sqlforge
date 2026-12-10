@@ -76,10 +76,87 @@ fn isOpChar(c: u8) bool {
     };
 }
 
-const Lexer = struct {
+/// Byte cursor over the source text. The cursor owns
+/// position advancement: every lexer step that moves
+/// through the input goes through these methods, so
+/// position state lives in exactly one place. Local
+/// index scans in the token lexers are lookahead only;
+/// they commit through `advanceTo` (via `emit`/`fail`).
+const Cursor = struct {
     source: []const u8,
-    options: Options = .{},
     pos: usize = 0,
+
+    /// Current byte offset.
+    fn position(self: *const Cursor) usize {
+        return self.pos;
+    }
+
+    /// Mark the start of a token; returns its offset.
+    fn startToken(self: *const Cursor) usize {
+        return self.pos;
+    }
+
+    /// Byte at `off` from the current position, or null
+    /// past the end of input.
+    fn peek(self: *const Cursor, off: usize) ?u8 {
+        const i = self.pos + off;
+        if (i >= self.source.len) return null;
+        return self.source[i];
+    }
+
+    /// Byte at absolute offset `i`, or null past the end.
+    fn peekAt(self: *const Cursor, i: usize) ?u8 {
+        if (i >= self.source.len) return null;
+        return self.source[i];
+    }
+
+    /// The unconsumed remainder of the input.
+    fn rest(self: *const Cursor) []const u8 {
+        return self.source[self.pos..];
+    }
+
+    fn atEnd(self: *const Cursor) bool {
+        return self.pos >= self.source.len;
+    }
+
+    /// Advance by `n` bytes.
+    fn bump(self: *Cursor, n: usize) void {
+        std.debug.assert(self.pos + n <= self.source.len);
+        self.pos += n;
+    }
+
+    /// Advance to absolute offset `end`.
+    fn advanceTo(self: *Cursor, end: usize) void {
+        std.debug.assert(end >= self.pos and end <= self.source.len);
+        self.pos = end;
+    }
+
+    /// Consume the rest of the input.
+    fn finish(self: *Cursor) void {
+        self.pos = self.source.len;
+    }
+
+    /// Advance while `pred` accepts the current byte;
+    /// returns the number of bytes consumed.
+    fn eatWhile(self: *Cursor, comptime pred: fn (u8) bool) usize {
+        var n: usize = 0;
+        while (self.peek(0)) |c| {
+            if (!pred(c)) break;
+            self.bump(1);
+            n += 1;
+        }
+        return n;
+    }
+
+    /// Source text from `start` to the current position.
+    fn sliceFrom(self: *const Cursor, start: usize) []const u8 {
+        return self.source[start..self.pos];
+    }
+};
+
+const Lexer = struct {
+    cursor: Cursor,
+    options: Options = .{},
     tokens: mem.SmallVector(Token, 64) = .{},
     diag: ?Diagnostic = null,
 
@@ -93,63 +170,57 @@ const Lexer = struct {
         try self.tokens.append(alloc, .{
             .kind = .invalid,
             .span = self.span(start, end),
-            .text = self.source[start..end],
+            .text = self.cursor.source[start..end],
         });
-        self.pos = self.source.len;
+        self.cursor.finish();
     }
 
     fn emit(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
         try self.tokens.append(alloc, .{
             .kind = kind,
             .span = self.span(start, end),
-            .text = self.source[start..end],
+            .text = self.cursor.source[start..end],
         });
-        self.pos = end;
-    }
-
-    fn peekByte(self: *const Lexer, off: usize) ?u8 {
-        const i = self.pos + off;
-        if (i >= self.source.len) return null;
-        return self.source[i];
+        self.cursor.advanceTo(end);
     }
 
     fn skipSpaceAndComments(self: *Lexer, alloc: std.mem.Allocator) !bool {
         while (true) {
-            const c = self.peekByte(0) orelse return true;
+            const c = self.cursor.peek(0) orelse return true;
             if (isSpace(c)) {
-                self.pos += 1;
+                self.cursor.bump(1);
                 continue;
             }
-            if (c == '-' and self.peekByte(1) == '-') {
-                self.pos += 2;
-                while (self.peekByte(0)) |ch| {
+            if (c == '-' and self.cursor.peek(1) == '-') {
+                self.cursor.bump(2);
+                while (self.cursor.peek(0)) |ch| {
                     if (ch == '\n') break;
-                    self.pos += 1;
+                    self.cursor.bump(1);
                 }
                 continue;
             }
-            if (c == '/' and self.peekByte(1) == '*') {
-                const start = self.pos;
-                self.pos += 2;
+            if (c == '/' and self.cursor.peek(1) == '*') {
+                const start = self.cursor.startToken();
+                self.cursor.bump(2);
                 var depth: usize = 1;
                 while (depth > 0) {
-                    const ch = self.peekByte(0) orelse {
+                    const ch = self.cursor.peek(0) orelse {
                         // SQLite accepts an unterminated
                         // comment with at least one byte of
                         // body; a bare /* at end of input
                         // is an error.
-                        if (!self.options.nested_comments and self.pos > start + 2) return true;
-                        try self.fail(alloc, .unterminated_comment, start, self.source.len);
+                        if (!self.options.nested_comments and self.cursor.position() > start + 2) return true;
+                        try self.fail(alloc, .unterminated_comment, start, self.cursor.source.len);
                         return false;
                     };
-                    if (self.options.nested_comments and ch == '/' and self.peekByte(1) == '*') {
+                    if (self.options.nested_comments and ch == '/' and self.cursor.peek(1) == '*') {
                         depth += 1;
-                        self.pos += 2;
-                    } else if (ch == '*' and self.peekByte(1) == '/') {
+                        self.cursor.bump(2);
+                    } else if (ch == '*' and self.cursor.peek(1) == '/') {
                         depth -= 1;
-                        self.pos += 2;
+                        self.cursor.bump(2);
                     } else {
-                        self.pos += 1;
+                        self.cursor.bump(1);
                     }
                 }
                 continue;
@@ -159,141 +230,141 @@ const Lexer = struct {
     }
 
     fn lexQuoted(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, quote: u8, err_kind: errors.Kind) !void {
-        const start = self.pos;
-        self.pos += 1;
+        const start = self.cursor.startToken();
+        self.cursor.bump(1);
         while (true) {
-            const c = self.peekByte(0) orelse {
-                try self.fail(alloc, err_kind, start, self.source.len);
+            const c = self.cursor.peek(0) orelse {
+                try self.fail(alloc, err_kind, start, self.cursor.source.len);
                 return;
             };
             if (c == quote) {
-                if (self.peekByte(1) == quote) {
-                    self.pos += 2;
+                if (self.cursor.peek(1) == quote) {
+                    self.cursor.bump(2);
                     continue;
                 }
-                self.pos += 1;
-                try self.emit(alloc, kind, start, self.pos);
+                self.cursor.bump(1);
+                try self.emit(alloc, kind, start, self.cursor.position());
                 return;
             }
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexBracketIdent(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos;
-        self.pos += 1;
+        const start = self.cursor.startToken();
+        self.cursor.bump(1);
         while (true) {
-            const c = self.peekByte(0) orelse {
-                try self.fail(alloc, .unterminated_quoted_ident, start, self.source.len);
+            const c = self.cursor.peek(0) orelse {
+                try self.fail(alloc, .unterminated_quoted_ident, start, self.cursor.source.len);
                 return;
             };
             if (c == ']') {
-                self.pos += 1;
-                try self.emit(alloc, .bracket_ident, start, self.pos);
+                self.cursor.bump(1);
+                try self.emit(alloc, .bracket_ident, start, self.cursor.position());
                 return;
             }
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexEString(self: *Lexer, alloc: std.mem.Allocator) !void {
-        // self.pos is at the opening quote; the E prefix is one byte back.
-        const start = self.pos - 1;
-        self.pos += 1;
+        // the cursor is at the opening quote; the E prefix is one byte back.
+        const start = self.cursor.position() - 1;
+        self.cursor.bump(1);
         while (true) {
-            const c = self.peekByte(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.source.len);
+            const c = self.cursor.peek(0) orelse {
+                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
                 return;
             };
             if (c == '\\') {
-                self.pos += 1;
-                if (self.peekByte(0) == null) {
-                    try self.fail(alloc, .unterminated_string, start, self.source.len);
+                self.cursor.bump(1);
+                if (self.cursor.peek(0) == null) {
+                    try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
                     return;
                 }
-                self.pos += 1;
+                self.cursor.bump(1);
                 continue;
             }
             if (c == '\'') {
-                if (self.peekByte(1) == '\'') {
-                    self.pos += 2;
+                if (self.cursor.peek(1) == '\'') {
+                    self.cursor.bump(2);
                     continue;
                 }
-                self.pos += 1;
-                try self.emit(alloc, .e_string, start, self.pos);
+                self.cursor.bump(1);
+                try self.emit(alloc, .e_string, start, self.cursor.position());
                 return;
             }
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexBlob(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos - 1; // at X, pos at quote
-        self.pos += 1;
+        const start = self.cursor.position() - 1; // at X, pos at quote
+        self.cursor.bump(1);
         var digits: usize = 0;
         while (true) {
-            const c = self.peekByte(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.source.len);
+            const c = self.cursor.peek(0) orelse {
+                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
                 return;
             };
             if (c == '\'') {
-                self.pos += 1;
+                self.cursor.bump(1);
                 if (digits % 2 != 0) {
-                    try self.fail(alloc, .invalid_blob, start, self.pos);
+                    try self.fail(alloc, .invalid_blob, start, self.cursor.position());
                     return;
                 }
-                try self.emit(alloc, .blob, start, self.pos);
+                try self.emit(alloc, .blob, start, self.cursor.position());
                 return;
             }
             if (!std.ascii.isHex(c)) {
-                try self.fail(alloc, .invalid_blob, start, self.pos + 1);
+                try self.fail(alloc, .invalid_blob, start, self.cursor.position() + 1);
                 return;
             }
             digits += 1;
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexBitString(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos - 1;
-        self.pos += 1;
+        const start = self.cursor.position() - 1;
+        self.cursor.bump(1);
         while (true) {
-            const c = self.peekByte(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.source.len);
+            const c = self.cursor.peek(0) orelse {
+                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
                 return;
             };
             if (c == '\'') {
-                self.pos += 1;
-                try self.emit(alloc, .bit_string, start, self.pos);
+                self.cursor.bump(1);
+                try self.emit(alloc, .bit_string, start, self.cursor.position());
                 return;
             }
             if (c != '0' and c != '1') {
-                try self.fail(alloc, .invalid_character, self.pos, self.pos + 1);
+                try self.fail(alloc, .invalid_character, self.cursor.position(), self.cursor.position() + 1);
                 return;
             }
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexDollar(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos;
-        self.pos += 1;
+        const start = self.cursor.startToken();
+        self.cursor.bump(1);
         // $1 positional parameter
-        if (self.peekByte(0)) |c| {
+        if (self.cursor.peek(0)) |c| {
             if (std.ascii.isDigit(c)) {
-                while (self.peekByte(0)) |d| {
+                while (self.cursor.peek(0)) |d| {
                     if (!std.ascii.isDigit(d)) break;
-                    self.pos += 1;
+                    self.cursor.bump(1);
                 }
-                try self.emit(alloc, .dollar_param, start, self.pos);
+                try self.emit(alloc, .dollar_param, start, self.cursor.position());
                 return;
             }
         }
         // $tag$...$tag$ dollar-quoted string; tag may be empty.
-        var i = self.pos;
-        if (i < self.source.len and isIdentStart(self.source[i])) {
+        var i = self.cursor.position();
+        if (i < self.cursor.source.len and isIdentStart(self.cursor.source[i])) {
             i += 1;
-            while (i < self.source.len and (isIdentCont(self.source[i]) and self.source[i] != '$')) i += 1;
+            while (i < self.cursor.source.len and (isIdentCont(self.cursor.source[i]) and self.cursor.source[i] != '$')) i += 1;
         }
         if (!self.options.dollar_quoting) {
             // No dollar quoting in this dialect: $name
@@ -301,47 +372,47 @@ const Lexer = struct {
             // of identifier-continuation characters
             // (a digit may start it; $ may appear in
             // it). A bare $ is an invalid token.
-            var j = self.pos;
-            while (j < self.source.len and isIdentCont(self.source[j])) j += 1;
-            if (j == self.pos) {
-                try self.fail(alloc, .invalid_character, start, self.pos);
+            var j = self.cursor.position();
+            while (j < self.cursor.source.len and isIdentCont(self.cursor.source[j])) j += 1;
+            if (j == self.cursor.position()) {
+                try self.fail(alloc, .invalid_character, start, self.cursor.position());
                 return;
             }
-            self.pos = j;
-            try self.emit(alloc, .dollar_param, start, self.pos);
+            self.cursor.advanceTo(j);
+            try self.emit(alloc, .dollar_param, start, self.cursor.position());
             return;
         }
-        if (i >= self.source.len or self.source[i] != '$') {
+        if (i >= self.cursor.source.len or self.cursor.source[i] != '$') {
             // No closing $: a SQLite-style named parameter $name
             // when an identifier follows, otherwise invalid.
-            if (i > self.pos) {
-                self.pos = i;
-                try self.emit(alloc, .dollar_param, start, self.pos);
+            if (i > self.cursor.position()) {
+                self.cursor.advanceTo(i);
+                try self.emit(alloc, .dollar_param, start, self.cursor.position());
                 return;
             }
-            try self.fail(alloc, .invalid_character, start, self.pos);
+            try self.fail(alloc, .invalid_character, start, self.cursor.position());
             return;
         }
-        const tag = self.source[start .. i + 1]; // includes both $ delimiters
-        self.pos = i + 1;
+        const tag = self.cursor.source[start .. i + 1]; // includes both $ delimiters
+        self.cursor.advanceTo(i + 1);
         while (true) {
-            if (self.pos >= self.source.len) {
-                try self.fail(alloc, .unterminated_dollar_string, start, self.source.len);
+            if (self.cursor.atEnd()) {
+                try self.fail(alloc, .unterminated_dollar_string, start, self.cursor.source.len);
                 return;
             }
-            if (self.source[self.pos] == '$' and std.mem.startsWith(u8, self.source[self.pos..], tag)) {
-                self.pos += tag.len;
-                try self.emit(alloc, .dollar_string, start, self.pos);
+            if (self.cursor.peek(0) == '$' and std.mem.startsWith(u8, self.cursor.rest(), tag)) {
+                self.cursor.bump(tag.len);
+                try self.emit(alloc, .dollar_string, start, self.cursor.position());
                 return;
             }
-            self.pos += 1;
+            self.cursor.bump(1);
         }
     }
 
     fn lexNumber(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos;
-        const src = self.source;
-        var i = self.pos;
+        const start = self.cursor.startToken();
+        const src = self.cursor.source;
+        var i = self.cursor.position();
         // Radix-prefixed integers: 0x, 0o, 0b.
         if (src[i] == '0' and i + 1 < src.len and (src[i + 1] == 'x' or src[i + 1] == 'X' or
             src[i + 1] == 'o' or src[i + 1] == 'O' or src[i + 1] == 'b' or src[i + 1] == 'B'))
@@ -432,12 +503,12 @@ const Lexer = struct {
     }
 
     fn lexOperator(self: *Lexer, alloc: std.mem.Allocator) !void {
-        const start = self.pos;
+        const start = self.cursor.startToken();
         if (!self.options.pg_operator_runs) {
             // SQLite lexes only its known operators:
             // longest match wins, anything else is a
             // single-character custom operator.
-            const rest = self.source[start..];
+            const rest = self.cursor.source[start..];
             const known = [_][]const u8{
                 "->>", "<=", ">=", "<>", "!=", "==", "||", "<<", ">>", "->",
             };
@@ -488,7 +559,7 @@ const Lexer = struct {
             try self.emit(alloc, single, start, start + 1);
             return;
         }
-        var i = self.pos;
+        var i = self.cursor.position();
         // A '?' continues a run only as its first
         // character (the ?| and ?& operators); elsewhere
         // it starts a parameter, as in a=?. An '@' followed
@@ -497,19 +568,19 @@ const Lexer = struct {
         // ending in '@' (@@), as in -@p1. A run also stops
         // before a comment start (-- or /*), so ~--1
         // lexes as ~ and a comment, not a chained operator.
-        while (i < self.source.len and isOpChar(self.source[i]) and
-            !(i > start and i + 1 < self.source.len and
-                ((self.source[i] == '-' and self.source[i + 1] == '-') or
-                    (self.source[i] == '/' and self.source[i + 1] == '*'))) and
-            !(self.source[i] == '?' and i > start) and
-            !(self.source[i] == '@' and i > start and self.source[i - 1] != '@' and
-                i + 1 < self.source.len and isIdentStart(self.source[i + 1]))) i += 1;
+        while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
+            !(i > start and i + 1 < self.cursor.source.len and
+                ((self.cursor.source[i] == '-' and self.cursor.source[i + 1] == '-') or
+                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*'))) and
+            !(self.cursor.source[i] == '?' and i > start) and
+            !(self.cursor.source[i] == '@' and i > start and self.cursor.source[i - 1] != '@' and
+                i + 1 < self.cursor.source.len and isIdentStart(self.cursor.source[i + 1]))) i += 1;
         // PostgreSQL rule: a multi-character operator ending in '+' or
         // '-' is only one operator when it also contains one of
         // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.
-        while (i - start > 1 and (self.source[i - 1] == '+' or self.source[i - 1] == '-')) {
+        while (i - start > 1 and (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) {
             var has_special = false;
-            for (self.source[start .. i - 1]) |c| {
+            for (self.cursor.source[start .. i - 1]) |c| {
                 switch (c) {
                     '~', '!', '@', '#', '%', '^', '&', '|', '`', '?' => has_special = true,
                     else => {},
@@ -518,7 +589,7 @@ const Lexer = struct {
             if (has_special) break;
             i -= 1;
         }
-        const text = self.source[start..i];
+        const text = self.cursor.source[start..i];
         const kind: Kind = op_kind: {
             const map = std.StaticStringMap(Kind).initComptime(.{
                 .{ "+", .plus },
@@ -566,7 +637,7 @@ const Lexer = struct {
     /// The prefixed literal starting at the current
     /// position, if any: E'...', X'...', or B'...'.
     fn prefixedLiteral(self: *const Lexer, c: u8) ?PrefixedLiteral {
-        if (self.peekByte(1) != '\'') return null;
+        if (self.cursor.peek(1) != '\'') return null;
         return switch (std.ascii.toLower(c)) {
             'e' => if (self.options.e_strings) .e_string else null,
             'x' => .blob,
@@ -577,8 +648,8 @@ const Lexer = struct {
 
     fn next(self: *Lexer, alloc: std.mem.Allocator) !void {
         if (!try self.skipSpaceAndComments(alloc)) return;
-        const start = self.pos;
-        const c = self.peekByte(0) orelse {
+        const start = self.cursor.startToken();
+        const c = self.cursor.peek(0) orelse {
             try self.emit(alloc, .eof, start, start);
             return;
         };
@@ -588,9 +659,9 @@ const Lexer = struct {
             '[' => {
                 if (self.options.bracket_names) {
                     var i = start + 1;
-                    while (i < self.source.len and self.source[i] != ']') i += 1;
-                    if (i >= self.source.len) {
-                        try self.fail(alloc, .unterminated_quoted_ident, start, self.source.len);
+                    while (i < self.cursor.source.len and self.cursor.source[i] != ']') i += 1;
+                    if (i >= self.cursor.source.len) {
+                        try self.fail(alloc, .unterminated_quoted_ident, start, self.cursor.source.len);
                         return;
                     }
                     try self.emit(alloc, .bracket_ident, start, i + 1);
@@ -604,14 +675,14 @@ const Lexer = struct {
             '?' => {
                 // ?| and ?& are single operators; a bare ? is a
                 // parameter placeholder or the key-exists operator.
-                if (self.peekByte(1) == '|' or self.peekByte(1) == '&') {
+                if (self.cursor.peek(1) == '|' or self.cursor.peek(1) == '&') {
                     try self.lexOperator(alloc);
                 } else {
                     try self.emit(alloc, .question, start, start + 1);
                 }
             },
             '.' => {
-                if (self.peekByte(1)) |n| {
+                if (self.cursor.peek(1)) |n| {
                     if (std.ascii.isDigit(n)) {
                         try self.lexNumber(alloc);
                         return;
@@ -620,7 +691,7 @@ const Lexer = struct {
                 try self.emit(alloc, .dot, start, start + 1);
             },
             ':' => {
-                switch (self.peekByte(1) orelse 0) {
+                switch (self.cursor.peek(1) orelse 0) {
                     ':' => try self.emit(alloc, .colon_colon, start, start + 2),
                     '=' => try self.emit(alloc, .colon_eq, start, start + 2),
                     else => |n| {
@@ -628,12 +699,9 @@ const Lexer = struct {
                         // digit start (:1); PostgreSQL
                         // lexing keeps 1:2 a slice.
                         if (n != 0 and (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n)))) {
-                            self.pos += 1;
-                            while (self.peekByte(0)) |ch| {
-                                if (!isIdentCont(ch)) break;
-                                self.pos += 1;
-                            }
-                            try self.emit(alloc, .colon_param, start, self.pos);
+                            self.cursor.bump(1);
+                            _ = self.cursor.eatWhile(isIdentCont);
+                            try self.emit(alloc, .colon_param, start, self.cursor.position());
                         } else {
                             try self.emit(alloc, .colon, start, start + 1);
                         }
@@ -641,24 +709,21 @@ const Lexer = struct {
                 }
             },
             '=' => {
-                if (self.peekByte(1) == '>') {
+                if (self.cursor.peek(1) == '>') {
                     try self.emit(alloc, .fat_arrow, start, start + 2);
                 } else {
                     try self.lexOperator(alloc);
                 }
             },
             '@' => {
-                if (self.peekByte(1)) |n| {
+                if (self.cursor.peek(1)) |n| {
                     // SQLite parameters allow a digit
                     // start (@1); PostgreSQL lexing keeps
                     // @1 an operator application.
                     if (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n))) {
-                        self.pos += 1;
-                        while (self.peekByte(0)) |ch| {
-                            if (!isIdentCont(ch)) break;
-                            self.pos += 1;
-                        }
-                        try self.emit(alloc, .at_param, start, self.pos);
+                        self.cursor.bump(1);
+                        _ = self.cursor.eatWhile(isIdentCont);
+                        try self.emit(alloc, .at_param, start, self.cursor.position());
                         return;
                     }
                 }
@@ -673,7 +738,7 @@ const Lexer = struct {
                     try self.lexNumber(alloc);
                 } else if (isIdentStart(c)) {
                     if (self.prefixedLiteral(c)) |kind| {
-                        self.pos += 1;
+                        self.cursor.bump(1);
                         switch (kind) {
                             .e_string => try self.lexEString(alloc),
                             .blob => try self.lexBlob(alloc),
@@ -681,12 +746,9 @@ const Lexer = struct {
                         }
                         return;
                     }
-                    self.pos += 1;
-                    while (self.peekByte(0)) |ch| {
-                        if (!isIdentCont(ch)) break;
-                        self.pos += 1;
-                    }
-                    try self.emit(alloc, .word, start, self.pos);
+                    self.cursor.bump(1);
+                    _ = self.cursor.eatWhile(isIdentCont);
+                    try self.emit(alloc, .word, start, self.cursor.position());
                 } else if (isOpChar(c)) {
                     try self.lexOperator(alloc);
                 } else {
@@ -706,7 +768,7 @@ pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
 
 /// Lex with dialect-dependent switches.
 pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options: Options) !Result {
-    var lexer: Lexer = .{ .source = source, .options = options };
+    var lexer: Lexer = .{ .cursor = .{ .source = source }, .options = options };
     errdefer lexer.tokens.deinit(allocator);
     while (true) {
         try lexer.next(allocator);
@@ -738,6 +800,19 @@ fn kindsOf(source: []const u8) ![]Kind {
     var out = try alloc.alloc(Kind, res.tokens.len);
     for (res.tokens, 0..) |t, i| out[i] = t.kind;
     return out;
+}
+
+test "cursor advancement" {
+    var c: Cursor = .{ .source = "ab12 cd" };
+    try testing.expectEqual(@as(usize, 0), c.startToken());
+    _ = c.eatWhile(isIdentCont);
+    try testing.expectEqualStrings("ab12", c.sliceFrom(0));
+    try testing.expectEqual(@as(?u8, ' '), c.peek(0));
+    c.bump(1);
+    c.advanceTo(7);
+    try testing.expect(c.atEnd());
+    c.finish();
+    try testing.expectEqual(@as(?u8, null), c.peek(0));
 }
 
 test "lexer basic tokens" {
