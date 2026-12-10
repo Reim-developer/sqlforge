@@ -52,9 +52,11 @@ SQL_START = re.compile(
 def extract_statements(log_dir: Path) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
+    # A run killed by its timeout leaves only the
+    # -cur.log of the in-progress database; completed
+    # databases have a plain .log twin. Read both;
+    # deduplication absorbs any overlap.
     for path in sorted(log_dir.glob("database*.log")):
-        if path.name.endswith("-cur.log"):
-            continue
         buf = ""
         for line in path.read_text(errors="replace").splitlines():
             if line.startswith("--"):

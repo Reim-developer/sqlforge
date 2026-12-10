@@ -226,8 +226,11 @@ pub fn build(b: *std.Build) void {
     fuzz_scale_mod.addAnonymousImport("accept_corpus", .{
         .root_source_file = b.path("tests/corpus/accept/basic.sql"),
     });
-    fuzz_scale_mod.addAnonymousImport("pg_corpus", .{
-        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
+    fuzz_scale_mod.addAnonymousImport("tcl_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlite_tcl/statements-00.sql"),
+    });
+    fuzz_scale_mod.addAnonymousImport("sqlsmith_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlsmith/statements-00.sql"),
     });
     const fuzz_scale = b.addExecutable(.{
         .name = "sqlforge-mutation-fuzz",
