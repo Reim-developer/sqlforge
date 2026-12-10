@@ -22,6 +22,6 @@
 
 ## Notes for reviewers
 
-<!-- Anything CI cannot judge: precedence decisions where SQLite
+<!-- Items CI cannot judge: precedence decisions where SQLite
      and PostgreSQL disagree, oracle disagreements, deliberate
-     limitations, follow-ups left out of this change. -->
+     limitations, and follow-ups left out of this change. -->

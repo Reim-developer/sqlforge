@@ -96,8 +96,6 @@
 
 ## 0.1.0
 
-First release: the parser foundation.
-
 ### Added
 
 - Lexer for SQLite and PostgreSQL core SQL: keywords,
@@ -113,15 +111,12 @@ First release: the parser foundation.
   RETURNING, DDL (CREATE TABLE/INDEX/VIEW/TRIGGER, DROP,
   ALTER TABLE), transactions, EXPLAIN, and PRAGMA.
 - Recursive-descent statement parser with Pratt expression
-  parsing and table-driven operator and statement dispatch.
-  Hostile input terminates with a positioned error; nesting
-  past the depth limit is a `too_deep` diagnostic.
+  parsing. Hostile input terminates with a positioned error;
+  nesting past the depth limit is a `too_deep` diagnostic.
 - Canonical printer with a tested parse/print/parse
   round-trip invariant.
 - Identifier interning: AST names are small integer ids
   resolved through the parse's interner.
-- Small-buffer primitives (`SmallVector`, `SsoString`) used
-  for usually-small AST child lists and interned names.
 - Comptime AST traversal helpers (`walkNodes`, `walkExprs`,
   `countExprs`, `findExpr`).
 - Verification: differential accept/reject harness against

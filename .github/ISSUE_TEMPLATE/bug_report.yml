@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a parse, print, or validation defect
+description: Report a defect in parsing, printing, or diagnostics
 labels: [bug]
 body:
   - type: textarea
