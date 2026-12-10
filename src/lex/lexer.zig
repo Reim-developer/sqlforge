@@ -353,7 +353,7 @@ const keyword_map = std.StaticStringMap(Keyword).initComptime(kv: {
     for (names, 0..) |field_name, i| {
         var name: []const u8 = field_name;
         if (std.mem.endsWith(u8, name, "_")) name = name[0 .. name.len - 1];
-        pairs[i] = .{ name, @enumFromInt(i) };
+        pairs[i] = .{ name, @fromBackingInt(@intCast(i)) };
     }
     break :kv pairs;
 });
@@ -910,8 +910,8 @@ test "lexer basic tokens" {
     const ks = try kindsOf("SELECT a, 'x''y', 1.5e3, 0x1F FROM t WHERE a >= ?");
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
-        .word, .word, .comma, .string, .comma, .number, .comma, .number,
-        .word, .word, .word, .word, .ge, .question, .eof,
+        .word, .word, .comma, .string, .comma, .number,   .comma, .number,
+        .word, .word, .word,  .word,   .ge,    .question, .eof,
     }, ks);
 }
 
@@ -919,8 +919,8 @@ test "lexer prefixed literals and dollar quoting" {
     const ks = try kindsOf("E'a\\n' X'0A' B'101' $$body$$ $tag$x$tag$ $1 :nm @nm");
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
-        .e_string, .blob, .bit_string, .dollar_string, .dollar_string,
-        .dollar_param, .colon_param, .at_param, .eof,
+        .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
+        .dollar_param, .colon_param, .at_param,   .eof,
     }, ks);
 }
 
@@ -943,9 +943,9 @@ test "lexer operators" {
     const ks = try kindsOf("a->'b'->>'c' #> '{x}' @> y::int a+-b");
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
-        .word, .arrow, .string, .arrow_text, .string, .hash_arrow,
-        .string, .at_gt, .word, .colon_colon, .word, .word, .plus,
-        .minus, .word, .eof,
+        .word,   .arrow, .string, .arrow_text,  .string, .hash_arrow,
+        .string, .at_gt, .word,   .colon_colon, .word,   .word,
+        .plus,   .minus, .word,   .eof,
     }, ks);
 }
 

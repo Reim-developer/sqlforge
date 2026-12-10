@@ -181,21 +181,107 @@ pub const Parser = struct {
     /// positions (expression primaries, first name components).
     fn isHardReserved(kw: Keyword) bool {
         return switch (kw) {
-            .select, .from, .where, .having, .and_, .or_, .not, .as, .on,
-            .using, .join, .inner, .left, .right, .full, .cross, .natural,
-            .case, .when, .then, .else_, .end, .between, .in_, .is, .like,
-            .ilike, .glob, .regexp, .match, .similar, .exists, .distinct,
-            .all, .union_, .intersect, .except, .with, .recursive, .values,
-            .into, .returning, .fetch, .window, .over, .partition, .filter,
-            .collate, .escape, .asc, .desc, .nulls, .first, .last, .next,
-            .only, .preceding, .following, .unbounded, .exclude, .ties,
-            .others, .groups, .range, .rows, .within, .materialized,
-            .isnull, .notnull, .true_, .false_, .null, .unknown,
-            .current_date, .current_time, .current_timestamp, .current_user,
-            .session_user, .cast, .insert, .update, .delete, .create,
-            .drop, .alter, .begin, .commit, .rollback, .savepoint,
-            .release, .explain, .pragma, .vacuum, .analyze, .reindex,
-            .attach, .detach, .replace, .do, .nothing, .conflict,
+            .select,
+            .from,
+            .where,
+            .having,
+            .and_,
+            .or_,
+            .not,
+            .as,
+            .on,
+            .using,
+            .join,
+            .inner,
+            .left,
+            .right,
+            .full,
+            .cross,
+            .natural,
+            .case,
+            .when,
+            .then,
+            .else_,
+            .end,
+            .between,
+            .in_,
+            .is,
+            .like,
+            .ilike,
+            .glob,
+            .regexp,
+            .match,
+            .similar,
+            .exists,
+            .distinct,
+            .all,
+            .union_,
+            .intersect,
+            .except,
+            .with,
+            .recursive,
+            .values,
+            .into,
+            .returning,
+            .fetch,
+            .window,
+            .over,
+            .partition,
+            .filter,
+            .collate,
+            .escape,
+            .asc,
+            .desc,
+            .nulls,
+            .first,
+            .last,
+            .next,
+            .only,
+            .preceding,
+            .following,
+            .unbounded,
+            .exclude,
+            .ties,
+            .others,
+            .groups,
+            .range,
+            .rows,
+            .within,
+            .materialized,
+            .isnull,
+            .notnull,
+            .true_,
+            .false_,
+            .null,
+            .unknown,
+            .current_date,
+            .current_time,
+            .current_timestamp,
+            .current_user,
+            .session_user,
+            .cast,
+            .insert,
+            .update,
+            .delete,
+            .create,
+            .drop,
+            .alter,
+            .begin,
+            .commit,
+            .rollback,
+            .savepoint,
+            .release,
+            .explain,
+            .pragma,
+            .vacuum,
+            .analyze,
+            .reindex,
+            .attach,
+            .detach,
+            .replace,
+            .do,
+            .nothing,
+            .conflict,
             => true,
             else => false,
         };
@@ -460,27 +546,25 @@ pub const Parser = struct {
     const token_binary_ops = blk: {
         var table: [@typeInfo(lexer.Kind).@"enum".field_names.len]?ast.BinaryOp = @splat(null);
         const pairs = .{
-            .{ .plus, .add },          .{ .minus, .sub },
-            .{ .star, .mul },          .{ .slash, .div },
-            .{ .percent, .mod },       .{ .concat, .concat },
-            .{ .eq, .eq },             .{ .ne, .ne },
-            .{ .lt, .lt },             .{ .le, .le },
-            .{ .gt, .gt },             .{ .ge, .ge },
-            .{ .amp, .bit_and },       .{ .pipe, .bit_or },
-            .{ .shift_left, .shift_left }, .{ .shift_right, .shift_right },
-            .{ .caret, .pow },         .{ .arrow, .json_arrow },
-            .{ .arrow_text, .json_arrow_text },
-            .{ .hash_arrow, .json_path }, .{ .hash_arrow_text, .json_path_text },
-            .{ .at_gt, .contains },    .{ .lt_at, .contained_by },
-            .{ .question, .key_exists }, .{ .question_pipe, .key_exists_any },
-            .{ .question_amp, .key_exists_all },
-            .{ .tilde, .regex_match }, .{ .tilde_star, .regex_imatch },
-            .{ .bang_tilde, .regex_not_match },
-            .{ .bang_tilde_star, .regex_not_imatch },
-            .{ .caret_at, .starts_with }, .{ .at_at, .at_at },
+            .{ .plus, .add },                       .{ .minus, .sub },
+            .{ .star, .mul },                       .{ .slash, .div },
+            .{ .percent, .mod },                    .{ .concat, .concat },
+            .{ .eq, .eq },                          .{ .ne, .ne },
+            .{ .lt, .lt },                          .{ .le, .le },
+            .{ .gt, .gt },                          .{ .ge, .ge },
+            .{ .amp, .bit_and },                    .{ .pipe, .bit_or },
+            .{ .shift_left, .shift_left },          .{ .shift_right, .shift_right },
+            .{ .caret, .pow },                      .{ .arrow, .json_arrow },
+            .{ .arrow_text, .json_arrow_text },     .{ .hash_arrow, .json_path },
+            .{ .hash_arrow_text, .json_path_text }, .{ .at_gt, .contains },
+            .{ .lt_at, .contained_by },             .{ .question, .key_exists },
+            .{ .question_pipe, .key_exists_any },   .{ .question_amp, .key_exists_all },
+            .{ .tilde, .regex_match },              .{ .tilde_star, .regex_imatch },
+            .{ .bang_tilde, .regex_not_match },     .{ .bang_tilde_star, .regex_not_imatch },
+            .{ .caret_at, .starts_with },           .{ .at_at, .at_at },
         };
         for (pairs) |pair| {
-            table[@intFromEnum(@field(lexer.Kind, @tagName(pair[0])))] = @field(ast.BinaryOp, @tagName(pair[1]));
+            table[@backingInt(@field(lexer.Kind, @tagName(pair[0])))] = @field(ast.BinaryOp, @tagName(pair[1]));
         }
         break :blk table;
     };
@@ -489,7 +573,7 @@ pub const Parser = struct {
         if (tok.kind == .custom_op) {
             return .{ .custom = self.dupe(tok.text) catch return null };
         }
-        return token_binary_ops[@intFromEnum(tok.kind)];
+        return token_binary_ops[@backingInt(tok.kind)];
     }
 
     fn parseExprBp(self: *Parser, min_bp: u8) Error!*Expr {
@@ -1812,7 +1896,7 @@ pub const Parser = struct {
             const t = self.advance();
             return .{ .span = t.span, .kind = .star };
         }
-        // Parenthesized qualified star: (name).* 
+        // Parenthesized qualified star: (name).*
         if (self.at(.lparen) and self.peek(1).kind == .word) {
             var i: usize = 1;
             var ok = true;
@@ -1897,14 +1981,56 @@ pub const Parser = struct {
             switch (k) {
                 // Keywords that continue an expression or start a
                 // clause can never be a bare alias.
-                .from, .where, .having, .window, .union_, .intersect,
-                .except, .fetch, .returning, .values, .join, .inner,
-                .left, .right, .full, .cross, .natural, .on, .using,
-                .into, .set, .distinct, .all, .when, .then, .else_,
-                .end, .over, .filter, .within, .for_, .or_, .and_,
-                .not, .is, .isnull, .notnull, .between, .in_, .like,
-                .ilike, .glob, .regexp, .match, .similar, .escape,
-                .collate, .exists, .case, .cast,
+                .from,
+                .where,
+                .having,
+                .window,
+                .union_,
+                .intersect,
+                .except,
+                .fetch,
+                .returning,
+                .values,
+                .join,
+                .inner,
+                .left,
+                .right,
+                .full,
+                .cross,
+                .natural,
+                .on,
+                .using,
+                .into,
+                .set,
+                .distinct,
+                .all,
+                .when,
+                .then,
+                .else_,
+                .end,
+                .over,
+                .filter,
+                .within,
+                .for_,
+                .or_,
+                .and_,
+                .not,
+                .is,
+                .isnull,
+                .notnull,
+                .between,
+                .in_,
+                .like,
+                .ilike,
+                .glob,
+                .regexp,
+                .match,
+                .similar,
+                .escape,
+                .collate,
+                .exists,
+                .case,
+                .cast,
                 => return null,
                 .order, .group => {
                     if (self.peekKw(1) == .by) return null;
@@ -2059,11 +2185,33 @@ pub const Parser = struct {
             if (!self.atLooseNameStart()) return null;
             if (self.curKw()) |k| {
                 switch (k) {
-                    .where, .group, .order, .having, .limit, .offset,
-                    .union_, .intersect, .except, .join, .inner, .left,
-                    .right, .full, .cross, .natural, .on, .using, .window,
-                    .fetch, .returning, .values, .indexed, .not, .with,
-                    .set, .from,
+                    .where,
+                    .group,
+                    .order,
+                    .having,
+                    .limit,
+                    .offset,
+                    .union_,
+                    .intersect,
+                    .except,
+                    .join,
+                    .inner,
+                    .left,
+                    .right,
+                    .full,
+                    .cross,
+                    .natural,
+                    .on,
+                    .using,
+                    .window,
+                    .fetch,
+                    .returning,
+                    .values,
+                    .indexed,
+                    .not,
+                    .with,
+                    .set,
+                    .from,
                     => return null,
                     else => {},
                 }
@@ -2531,8 +2679,15 @@ pub const Parser = struct {
             }
             const kw = self.curKw() orelse break;
             switch (kw) {
-                .primary, .not, .null, .unique, .check, .default,
-                .references, .collate, .generated,
+                .primary,
+                .not,
+                .null,
+                .unique,
+                .check,
+                .default,
+                .references,
+                .collate,
+                .generated,
                 => try constraints.append(self.arena, try self.parseColumnConstraint(cname)),
                 else => {
                     if (cname != null) return self.fail(.unexpected_token, "column constraint");
@@ -3250,20 +3405,20 @@ pub const Parser = struct {
     const statement_handlers = blk: {
         var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
         const entries = .{
-            .{ .select, &stmtQuery },     .{ .values, &stmtQuery },
-            .{ .insert, &stmtInsert },    .{ .replace, &stmtReplace },
-            .{ .update, &stmtUpdate },    .{ .delete, &stmtDelete },
-            .{ .create, &stmtCreate },    .{ .drop, &stmtDrop },
-            .{ .alter, &stmtAlter },      .{ .begin, &stmtBegin },
-            .{ .commit, &stmtCommit },    .{ .end, &stmtCommit },
+            .{ .select, &stmtQuery },      .{ .values, &stmtQuery },
+            .{ .insert, &stmtInsert },     .{ .replace, &stmtReplace },
+            .{ .update, &stmtUpdate },     .{ .delete, &stmtDelete },
+            .{ .create, &stmtCreate },     .{ .drop, &stmtDrop },
+            .{ .alter, &stmtAlter },       .{ .begin, &stmtBegin },
+            .{ .commit, &stmtCommit },     .{ .end, &stmtCommit },
             .{ .rollback, &stmtRollback }, .{ .savepoint, &stmtSavepoint },
-            .{ .release, &stmtRelease },  .{ .explain, &stmtExplain },
-            .{ .pragma, &stmtPragma },    .{ .vacuum, &stmtVacuum },
-            .{ .analyze, &stmtAnalyze },  .{ .reindex, &stmtReindex },
-            .{ .attach, &stmtAttach },    .{ .detach, &stmtDetach },
+            .{ .release, &stmtRelease },   .{ .explain, &stmtExplain },
+            .{ .pragma, &stmtPragma },     .{ .vacuum, &stmtVacuum },
+            .{ .analyze, &stmtAnalyze },   .{ .reindex, &stmtReindex },
+            .{ .attach, &stmtAttach },     .{ .detach, &stmtDetach },
         };
         for (entries) |entry| {
-            table[@intFromEnum(@field(Keyword, @tagName(entry[0])))] = entry[1];
+            table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
         }
         break :blk table;
     };
@@ -3370,7 +3525,7 @@ pub const Parser = struct {
             if (self.curKw()) |kw| {
                 switch (kw) {
                     .insert, .replace, .update, .delete => {
-                        return try statement_handlers[@intFromEnum(kw)].?(self, with);
+                        return try statement_handlers[@backingInt(kw)].?(self, with);
                     },
                     else => {},
                 }
@@ -3379,7 +3534,7 @@ pub const Parser = struct {
         }
         if (self.at(.lparen)) return try stmtQuery(self, null);
         const kw = self.curKw() orelse return self.fail(.expected_statement, "");
-        const handler = statement_handlers[@intFromEnum(kw)] orelse
+        const handler = statement_handlers[@backingInt(kw)] orelse
             return self.fail(.expected_statement, "");
         return try handler(self, null);
     }
@@ -3399,4 +3554,3 @@ pub const Parser = struct {
         return try self.finishList(Statement, &stmts);
     }
 };
-

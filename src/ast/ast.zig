@@ -124,10 +124,20 @@ pub const BinaryOp = union(enum) {
                 .and_ => 20,
                 .eq, .ne => 30,
                 .lt, .le, .gt, .ge => 40,
-                .contains, .contained_by, .json_path, .json_path_text,
-                .key_exists, .key_exists_any, .key_exists_all,
-                .regex_match, .regex_imatch, .regex_not_match,
-                .regex_not_imatch, .starts_with, .at_at, .custom,
+                .contains,
+                .contained_by,
+                .json_path,
+                .json_path_text,
+                .key_exists,
+                .key_exists_any,
+                .key_exists_all,
+                .regex_match,
+                .regex_imatch,
+                .regex_not_match,
+                .regex_not_imatch,
+                .starts_with,
+                .at_at,
+                .custom,
                 => 45,
                 .bit_and, .bit_or, .shift_left, .shift_right => 50,
                 .add, .sub => 60,
@@ -142,20 +152,20 @@ pub const BinaryOp = union(enum) {
     const comparisons = blk: {
         var table: [@typeInfo(Tag).@"enum".field_names.len]bool = @splat(false);
         for ([_]Tag{ .eq, .ne, .lt, .le, .gt, .ge }) |tag| {
-            table[@intFromEnum(tag)] = true;
+            table[@backingInt(tag)] = true;
         }
         break :blk table;
     };
 
     /// Pratt binding power of this operator.
     pub fn bindingPower(op: BinaryOp) u8 {
-        return binding_powers[@intFromEnum(std.meta.activeTag(op))];
+        return binding_powers[@backingInt(std.meta.activeTag(op))];
     }
 
     /// True for the six comparison operators (the ones that may
     /// take ANY/ALL/SOME quantifiers).
     pub fn isComparison(op: BinaryOp) bool {
-        return comparisons[@intFromEnum(std.meta.activeTag(op))];
+        return comparisons[@backingInt(std.meta.activeTag(op))];
     }
 };
 
