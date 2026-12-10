@@ -9,6 +9,11 @@
 
 const std = @import("std");
 
+/// Upper bound on elements carved from comptime spill pools for
+/// one element type during a single comptime evaluation. Past
+/// this bound, comptime growth fails with `error.OutOfMemory`.
+pub const max_comptime_elements = 8192;
+
 pub fn SmallVector(comptime T: type, comptime N: usize) type {
     return struct {
         /// Marker for comptime reflection in the AST walker and
@@ -66,7 +71,9 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
         /// Release the heap buffer, if any. The vector is empty
         /// and inline afterwards.
         pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
-            if (self.heap) |h| alloc.free(h);
+            if (!@inComptime()) {
+                if (self.heap) |h| alloc.free(h);
+            }
             self.heap = null;
             self.len = 0;
         }
@@ -74,6 +81,21 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
         fn grow(self: *Self, alloc: std.mem.Allocator) std.mem.Allocator.Error!void {
             const old_cap = self.capacity();
             const new_cap = if (old_cap == 0) 4 else old_cap * 2;
+            if (@inComptime()) {
+                // Comptime spill storage: a typed pool local to
+                // this call. Allocator byte memory cannot be
+                // dereferenced as `T` at comptime when `T` has no
+                // well-defined layout, so comptime growth carves
+                // the new slice from typed storage instead. Each
+                // call gets a fresh pool allocation, retained by
+                // the slice the vector keeps.
+                comptime var storage: [max_comptime_elements]T = undefined;
+                if (new_cap > storage.len) return error.OutOfMemory;
+                const new_heap = storage[0..new_cap];
+                @memcpy(new_heap[0..self.len], self.constItems());
+                self.heap = new_heap;
+                return;
+            }
             const new_heap = try alloc.alloc(T, new_cap);
             @memcpy(new_heap[0..self.len], self.constItems());
             if (self.heap) |h| alloc.free(h);
