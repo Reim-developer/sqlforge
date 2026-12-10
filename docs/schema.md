@@ -158,35 +158,33 @@ value class is accepted. SQLite tables declared `STRICT`
 are checked strictly, and their declared types must be one
 of the types SQLite permits for `STRICT` tables.
 
-PostgreSQL types map by name from a fixed table
-(`bigint`, `integer`, `smallint`, and the serial family to
-`integer`; `real`, `double precision` to `real`; `numeric`,
-`decimal`, `money` to `numeric`; `text`, `varchar`, `char`,
-`name`, `uuid`, and the JSON types to `text`; `bytea` to
-`blob`; `boolean` to `boolean`; the date and time types
-to `datetime`). A declared type outside the table is an
+Under a strict dialect, declared types map by name from a
+fixed table, and a declared type outside the table is an
 `unknown_type` diagnostic.
 
 ## Dialects
 
 All dialect-specific rules live in one value, `Dialect`.
 The checker core is generic over the dialect's answers and
-contains no SQLite or PostgreSQL rules of its own. Two
-dialects ship: `schema.sqlite` (the default) and
-`schema.postgres`.
+contains no SQLite rules of its own. One dialect ships:
+`schema.sqlite`. `schema.postgres` is a reserved value;
+derivation and checking with it return
+`error.NotImplemented`, and the compile-time layer rejects
+it at compile time. The rule descriptions below state the
+SQLite answers and the strict-dialect answers the seam
+carries for future dialects.
 
 A `Dialect` carries:
 
 - `strict_types`: when true, type mismatches that SQLite
   defers to execution (incompatible comparisons, assignments
   across classes, ungrouped columns, boolean misuse, invalid
-  date literals, and similar) are errors. PostgreSQL sets
-  this; SQLite does not, except that `STRICT` tables are
-  always checked strictly.
+  date literals, and similar) are errors. SQLite does not
+  set this, except that `STRICT` tables are always checked
+  strictly.
 - Name rules: whether quoted names are case-sensitive, and
   the match-key function. SQLite folds ASCII case for all
-  names; PostgreSQL folds unquoted names and preserves
-  quoted ones.
+  names.
 - Alias visibility: whether output aliases resolve in
   `WHERE`, `HAVING`, and `GROUP BY`, and whether `GROUP BY`
   ordinals are accepted. Name resolution prefers input
@@ -196,12 +194,11 @@ A `Dialect` carries:
   resolve as pseudo-columns. SQLite only, and not for
   `WITHOUT ROWID` tables. With an `INTEGER PRIMARY KEY`
   column, the pseudo-columns resolve to that column.
-- `primary_key_implies_not_null`: PostgreSQL always;
-  SQLite only for `INTEGER PRIMARY KEY`, `STRICT`, and
-  `WITHOUT ROWID` tables.
+- `primary_key_implies_not_null`: SQLite only for
+  `INTEGER PRIMARY KEY`, `STRICT`, and `WITHOUT ROWID`
+  tables.
 - `known_schemas`: schema qualifiers that resolve to
-  modeled tables (`main` for SQLite, `public` and
-  `pg_catalog` for PostgreSQL). Other qualifiers are
+  modeled tables (`main` for SQLite). Other qualifiers are
   reported unchecked or as unknown, per position.
 - `class_of_declared` and `class_of_number_literal`:
   function pointers mapping declared type text and number
@@ -383,8 +380,7 @@ The checker validates, for every statement kind:
   dialects. Unknown collations are errors under SQLite.
 - Result columns: names follow the dialect (aliases win;
   column references use the schema's display name; other
-  expressions use source text under SQLite and the
-  function name or `?column?` under PostgreSQL), classes
+  expressions use source text under SQLite), classes
   join across set operations, and nullability propagates
   through expressions, outer joins, `CASE`, and function
   nullability rules.
@@ -457,15 +453,12 @@ validated:
 
 ## Limitations
 
-- PostgreSQL checking is verified against the dialect
-  rules and unit tests, not against a live PostgreSQL
-  server. SQLite checking is verified differentially
-  against SQLite itself: accept/reject verdicts and result
-  column names agree except for classified divergences,
-  which are cases where this checker is deliberately
-  stricter (type mismatches and NOT NULL violations that
-  SQLite defers to execution, eager DDL validation) or
-  where PostgreSQL-only syntax is involved.
+- SQLite checking is verified differentially against
+  SQLite itself: accept/reject verdicts and result column
+  names agree except for classified divergences, which are
+  cases where this checker is deliberately stricter (type
+  mismatches and NOT NULL violations that SQLite defers to
+  execution, eager DDL validation).
 - The checker validates one statement at a time against a
   fixed schema. It does not track data-dependent
   constraints: uniqueness of values, `CHECK` satisfaction
