@@ -190,8 +190,12 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     } else {
         const saved = self.allow_default;
         self.allow_default = true;
-        value = .{ .expr = try self.parseExpr() };
+        const expr = try self.parseExpr();
         self.allow_default = saved;
+        // A parenthesized DEFAULT is the same assignment
+        // as the bare form; normalize so the printed
+        // form re-parses to the same AST.
+        value = if (expr.kind == .default) .default else .{ .expr = expr };
     }
     return .{
         .span = span,
