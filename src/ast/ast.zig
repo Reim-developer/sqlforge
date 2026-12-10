@@ -904,7 +904,7 @@ pub const Statement = struct {
 
 /// Structural equality of two AST values, ignoring source spans.
 /// Works for any AST type: pointers are followed, slices compare
-/// elementwise, and fields named `span` are skipped. Interned
+/// elementwise, and span-typed fields are skipped. Interned
 /// names compare by resolved text, so values from two parses
 /// (with different interners) compare correctly.
 pub fn eql(
@@ -931,7 +931,11 @@ pub fn eql(
                 return true;
             }
             inline for (info.field_names) |field_name| {
-                if (comptime std.mem.eql(u8, field_name, "span")) continue;
+                // Spans are positions, not structure: skip fields
+                // by type so a span field is excluded whatever it
+                // is named.
+                if (comptime @FieldType(T, field_name) == Span) continue;
+                if (comptime @FieldType(T, field_name) == ?Span) continue;
                 if (!eql(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name)))
                     return false;
             }

@@ -94,3 +94,24 @@ test "precedence round-trips" {
     };
     for (cases) |source| try expectRoundTripCase(source);
 }
+
+test "equality ignores spans but not structure" {
+    const alloc = testing.allocator;
+    var plain = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a > 2");
+    defer plain.deinit();
+    var shifted = try sqlforge.parse(alloc, "  SELECT   a,\n b + 1\nFROM t WHERE a > 2");
+    defer shifted.deinit();
+    try testing.expect(plain.eqlStatement(&plain.statements[0], &shifted, &shifted.statements[0]));
+
+    var other_col = try sqlforge.parse(alloc, "SELECT a, c + 1 FROM t WHERE a > 2");
+    defer other_col.deinit();
+    try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_col, &other_col.statements[0]));
+
+    var other_table = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM u WHERE a > 2");
+    defer other_table.deinit();
+    try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_table, &other_table.statements[0]));
+
+    var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2");
+    defer other_op.deinit();
+    try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_op, &other_op.statements[0]));
+}
