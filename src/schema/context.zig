@@ -531,6 +531,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkGrouped = compat_mod.checkGrouped;
         pub const checkGroupedRefs = compat_mod.checkGroupedRefs;
         pub const checkNoAggWindow = compat_mod.checkNoAggWindow;
+        pub const literalInfo = expr_mod.literalInfo;
         pub const checkExpr = expr_mod.checkExpr;
         pub const knownExtractField = expr_mod.knownExtractField;
         pub const checkUnary = expr_mod.checkUnary;
