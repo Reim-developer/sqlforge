@@ -78,6 +78,55 @@ pub const Interner = struct {
     }
 };
 
+/// Interner for comptime evaluation. The runtime `Interner`
+/// stores entries in allocator-backed hash maps and blocks,
+/// whose typed storage cannot be dereferenced at comptime;
+/// this variant keeps a fixed-capacity table in the value
+/// itself and resolves by linear search. Identifier counts in
+/// comptime-checked SQL are small, so linear search is not a
+/// practical cost. It exposes the same `intern`/`str`/`len`
+/// surface the parser uses.
+pub const ComptimeInterner = struct {
+    pub const max_entries = 1024;
+    pub const max_text_bytes = 64 * 1024;
+
+    const Entry = struct { off: u32, len: u32 };
+
+    entries: [max_entries]Entry = undefined,
+    count: usize = 0,
+    text_buf: [max_text_bytes]u8 = undefined,
+    text_used: usize = 0,
+
+    pub fn init() ComptimeInterner {
+        return .{};
+    }
+
+    pub fn intern(self: *ComptimeInterner, s: []const u8) std.mem.Allocator.Error!InternedId {
+        for (self.entries[0..self.count], 0..) |entry, i| {
+            if (std.mem.eql(u8, self.text_buf[entry.off .. entry.off + entry.len], s)) {
+                return @intCast(i);
+            }
+        }
+        if (self.count >= max_entries) return error.OutOfMemory;
+        if (self.text_used + s.len > max_text_bytes) return error.OutOfMemory;
+        const off: u32 = @intCast(self.text_used);
+        @memcpy(self.text_buf[off .. off + s.len], s);
+        self.text_used += s.len;
+        self.entries[self.count] = .{ .off = off, .len = @intCast(s.len) };
+        self.count += 1;
+        return @intCast(self.count - 1);
+    }
+
+    pub fn str(self: *const ComptimeInterner, id: InternedId) []const u8 {
+        const entry = self.entries[id];
+        return self.text_buf[entry.off .. entry.off + entry.len];
+    }
+
+    pub fn len(self: *const ComptimeInterner) usize {
+        return self.count;
+    }
+};
+
 const testing = std.testing;
 
 test "interner deduplicates and resolves" {
@@ -113,4 +162,18 @@ test "interner handles block boundaries and long names" {
         interner.str(long),
     );
     try testing.expectEqual(@as(usize, 201), interner.len());
+}
+
+test "comptime interner deduplicates and resolves" {
+    const ok = comptime blk: {
+        var interner = ComptimeInterner.init();
+        const a = try interner.intern("people");
+        const b = try interner.intern("posts");
+        const a2 = try interner.intern("people");
+        break :blk a == a2 and a != b and
+            std.mem.eql(u8, interner.str(a), "people") and
+            std.mem.eql(u8, interner.str(b), "posts") and
+            interner.len() == 2;
+    };
+    try testing.expect(ok);
 }

@@ -22,6 +22,7 @@ pub const ast = @import("ast");
 pub const parse_mod = @import("parser");
 pub const print_mod = @import("printer");
 pub const interner = @import("interner");
+pub const schema = @import("schema");
 pub const walk = ast.walk;
 
 // Descriptive aliases for the subsystem modules.

@@ -1,0 +1,906 @@
+[
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT id, name FROM people WHERE age > 18"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT missing FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT p.name FROM people p"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT q.name FROM people p"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT p.missing FROM people p"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT id FROM people, posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT people.id, posts.id FROM people, posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM main.people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM other.people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM temp.people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people WHERE name LIKE 'A%'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people WHERE missing = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people ORDER BY salary DESC LIMIT 5"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people ORDER BY 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people ORDER BY 2"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people ORDER BY missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name AS n FROM people ORDER BY n"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name AS n FROM people WHERE n = 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT age + 1 AS next_age FROM people WHERE next_age > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT count(*) AS n FROM people WHERE n > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT rowid, name FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT _rowid_ FROM posts"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT rowid FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t (a TEXT PRIMARY KEY) WITHOUT ROWID;",
+  "sql": "SELECT rowid FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t (rowid TEXT);",
+  "sql": "SELECT rowid FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT p.name, po.title FROM people p JOIN posts po ON po.author_id = p.id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT p.name, po.title FROM people p LEFT JOIN posts po ON po.author_id = p.id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people JOIN posts ON posts.author_id = people.id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people JOIN posts ON missing = 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t JOIN u USING (a)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT a FROM t JOIN u USING (a)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT t.a, u.a FROM t JOIN u USING (a)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t JOIN u USING (zzz)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t NATURAL JOIN u"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t, u WHERE t.a = u.a"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t JOIN u ON count(*) > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people WHERE id IN (SELECT author_id FROM posts)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people WHERE id IN (SELECT id, title FROM posts)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people p WHERE EXISTS (SELECT 1 FROM posts WHERE author_id = p.id)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT (SELECT max(likes) FROM posts) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age = (SELECT age, name FROM people)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM (SELECT id, name FROM people) WHERE id > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sub.name FROM (SELECT id, name FROM people) AS sub"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sub.missing FROM (SELECT id, name FROM people) AS sub"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH adults AS (SELECT id, name FROM people WHERE age >= 18) SELECT name FROM adults"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH adults AS (SELECT id FROM people) SELECT missing FROM adults"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH c(x, y) AS (SELECT id FROM people) SELECT * FROM c"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT x FROM cnt"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT 1, 2 FROM cnt) SELECT * FROM cnt"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "WITH people AS (SELECT 1 AS one) SELECT one FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people UNION SELECT title FROM posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people UNION SELECT id, title FROM posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name FROM people UNION ALL SELECT name FROM people ORDER BY name"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "VALUES (1, 'a'), (2, 'b')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "VALUES (1), (1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t WHERE (a, b) IN (SELECT a, b FROM t)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t WHERE (a, b) IN (SELECT a FROM t)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t WHERE (a, b) = (1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, b INTEGER); CREATE TABLE u (a INTEGER, c TEXT);",
+  "sql": "SELECT * FROM t WHERE (a, b) = (1, 2, 3)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT author_id, count(*) FROM posts GROUP BY author_id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT author_id, count(*) AS n FROM posts GROUP BY author_id HAVING n > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT author_id, count(*) FROM posts GROUP BY author_id HAVING count(*) > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name, count(*) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT age + 1 AS x, count(*) FROM people GROUP BY x"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT age + 1, count(*) FROM people GROUP BY 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT age + 1, count(*) FROM people GROUP BY 5"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE count(*) > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(count(*)) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT count(DISTINCT author_id) FROM posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(DISTINCT age) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(likes) FILTER (WHERE likes > 0) FROM posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(age) FILTER (WHERE age > 0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT name, row_number() OVER (ORDER BY salary) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT row_number() FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE row_number() OVER () > 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT min(age, salary) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT min(age) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT count(name, age) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs() FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(*) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT nosuchfn(age) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT upper(name), length(name) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT coalesce(age, 0), ifnull(salary, 0.0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT CASE WHEN age > 18 THEN 'adult' ELSE 'minor' END FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT CASE WHEN age > 18 THEN 1 ELSE 'x' END FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT CAST(age AS TEXT) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT CAST(age AS wibble) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age = '42'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age = 'abc'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE name = 42"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE data = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE data = x'00'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE data + 1 > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age + name > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE active = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE created = '2024-01-15'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE created = '2024-02-30'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age BETWEEN 18 AND 65"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE age BETWEEN 'a' AND 'z'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people LIMIT 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people LIMIT 1.5"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people LIMIT age"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people LIMIT ?"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE name COLLATE wibble = 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT * FROM people WHERE name COLLATE nocase = 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name, age) VALUES ('Ada', 36)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name, age) VALUES ('Ada')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES ('Ada', 36)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name, name) VALUES ('a', 'b')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (missing) VALUES (1)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (age) VALUES (36)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES (NULL)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name, age) VALUES ('Ada', 'abc')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name, age) VALUES ('Ada', '42')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people VALUES (1, 'Ada', 36, 100.0, 1, '2024-01-01', NULL)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people VALUES (1, 'Ada')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO posts (author_id, title) SELECT id, name FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO posts (author_id, title) SELECT id FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO posts (author_id, title) SELECT name, name FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES ('Ada') RETURNING id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES ('Ada') RETURNING missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES ('Ada') RETURNING count(*)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (name) VALUES ('Ada') RETURNING (SELECT max(id) FROM people)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (id, name) VALUES (1, 'Ada') ON CONFLICT (id) DO UPDATE SET name = excluded.name"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (id, name) VALUES (1, 'Ada') ON CONFLICT (missing) DO NOTHING"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (id, name) VALUES (1, 'Ada') ON CONFLICT DO UPDATE SET name = 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "INSERT INTO people (id, name) VALUES (1, 'Ada') ON CONFLICT (id) DO UPDATE SET missing = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET age = age + 1 WHERE id = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET missing = 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET name = NULL"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET age = 'abc'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET age = 1, age = 2"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET salary = data"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE posts SET likes = likes + 1 FROM people WHERE people.id = posts.author_id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "UPDATE people SET age = 1 RETURNING name, age"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DELETE FROM posts WHERE likes < 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DELETE FROM posts WHERE missing < 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DELETE FROM missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DELETE FROM posts USING people WHERE people.id = posts.author_id"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "INSERT INTO g (a) VALUES (1)"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "INSERT INTO g VALUES (1)"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "INSERT INTO g VALUES (1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "INSERT INTO g (a, b) VALUES (1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "UPDATE g SET b = 3"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "SELECT b FROM g"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON posts (author_id)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON posts (missing)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON missing (a)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON posts (author_id + 1)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON posts (author_id) WHERE likes > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE INDEX idx1 ON posts (author_id) WHERE author_id IN (SELECT id FROM people)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE VIEW v AS SELECT id, name FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE VIEW v AS SELECT missing FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE VIEW v (x) AS SELECT id, name FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 AS SELECT id FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE people (a INTEGER)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE IF NOT EXISTS people (a INTEGER, a TEXT)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER, a TEXT)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER CHECK (missing > 0))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER CHECK (a IN (SELECT id FROM people)))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER DEFAULT b)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER DEFAULT 'abc')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER, b INTEGER GENERATED ALWAYS AS (b + 1))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1), c INTEGER GENERATED ALWAYS AS (b + 1))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER REFERENCES missing (id))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER REFERENCES people (missing))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER, b INTEGER, FOREIGN KEY (a, b) REFERENCES people (id))"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER PRIMARY KEY, b INTEGER PRIMARY KEY)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a TEXT PRIMARY KEY AUTOINCREMENT)"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER) WITHOUT ROWID"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a VARCHAR) STRICT"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TABLE t2 (a INTEGER) STRICT"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TRIGGER trg AFTER INSERT ON people BEGIN SELECT 1; END"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TRIGGER trg AFTER UPDATE OF missing ON people BEGIN SELECT 1; END"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "CREATE TRIGGER trg AFTER INSERT ON missing BEGIN SELECT 1; END"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DROP TABLE people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DROP TABLE missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "DROP TABLE IF EXISTS missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN email TEXT"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN name TEXT"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN email TEXT NOT NULL"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN email TEXT NOT NULL DEFAULT 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN z INTEGER PRIMARY KEY"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people ADD COLUMN z INTEGER UNIQUE"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people DROP COLUMN age"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people DROP COLUMN missing"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people DROP COLUMN id"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people RENAME COLUMN age TO years"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people RENAME COLUMN age TO name"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people RENAME TO persons"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE people RENAME TO posts"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE missing ADD COLUMN x INTEGER"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "ALTER TABLE IF EXISTS missing ADD COLUMN x INTEGER"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n); CREATE VIEW v AS SELECT id, name FROM people;",
+  "sql": "SELECT * FROM v"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n); CREATE VIEW v AS SELECT id, name FROM people;",
+  "sql": "INSERT INTO v VALUES (1, 'x')"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n); CREATE VIEW v AS SELECT id, name FROM people;",
+  "sql": "DROP TABLE v"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n); CREATE VIEW v AS SELECT id, name FROM people;",
+  "sql": "DROP VIEW v"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n); CREATE VIEW v AS SELECT id, name FROM people;",
+  "sql": "CREATE INDEX iv ON v (id)"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER, a TEXT);",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER CHECK (a IN (SELECT 1)));",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER) WITHOUT ROWID;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a VARCHAR) STRICT;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER PRIMARY KEY);",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER); CREATE TABLE t (b INTEGER);",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER); ALTER TABLE t DROP COLUMN a;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER); ALTER TABLE t ADD COLUMN b TEXT NOT NULL;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER REFERENCES missing(id));",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER DEFAULT 'abc');",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE VIEW v AS SELECT missing FROM t;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INTEGER); CREATE INDEX i ON t (missing);",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT coalesce(max(age), 0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(sum(age)) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT coalesce(sum(age), 0) FROM people GROUP BY active"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(sum(age)) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(sum(age)) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(row_number() OVER ()) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(age) OVER (PARTITION BY sum(salary)) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(abs(sum(age))) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(row_number() OVER ()) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(lag(age) OVER ()) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(age) FILTER (WHERE max(age) > 0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(sum(age)) FROM people WHERE abs(sum(age)) > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(age) OVER (ORDER BY age ROWS BETWEEN sum(salary) PRECEDING AND CURRENT ROW) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT row_number() OVER w FROM people WINDOW w AS (PARTITION BY sum(age))"
+ }
+]

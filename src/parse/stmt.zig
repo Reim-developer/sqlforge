@@ -13,7 +13,6 @@ const Token = lexer.Token;
 const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const Error = parser_mod.Error;
-const Parser = parser_mod.Parser;
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 const Query = ast.Query;
@@ -21,7 +20,7 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub fn parseBegin(self: *Parser) Error!Statement {
+pub fn parseBegin(self: anytype) Error!Statement {
     const start = try self.expectKw(.begin, "BEGIN");
     var begin: ast.Begin = .{ .span = start.span };
     if (self.eatKw(.deferred)) {
@@ -73,7 +72,7 @@ pub fn parseBegin(self: *Parser) Error!Statement {
     return .{ .span = start.span, .kind = .{ .begin = begin } };
 }
 
-pub fn parseCommit(self: *Parser) Error!Statement {
+pub fn parseCommit(self: anytype) Error!Statement {
     const start = self.advance(); // COMMIT or END
     _ = self.eatKw(.transaction) or self.eatKw(.work);
     var chain = false;
@@ -89,7 +88,7 @@ pub fn parseCommit(self: *Parser) Error!Statement {
     return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .chain = chain } } };
 }
 
-pub fn parseRollback(self: *Parser) Error!Statement {
+pub fn parseRollback(self: anytype) Error!Statement {
     const start = try self.expectKw(.rollback, "ROLLBACK");
     _ = self.eatKw(.transaction) or self.eatKw(.work);
     var rb: ast.Rollback = .{ .span = start.span };
@@ -109,7 +108,7 @@ pub fn parseRollback(self: *Parser) Error!Statement {
     return .{ .span = start.span, .kind = .{ .rollback = rb } };
 }
 
-pub fn parseExplain(self: *Parser) Error!Statement {
+pub fn parseExplain(self: anytype) Error!Statement {
     const start = try self.expectKw(.explain, "EXPLAIN");
     var ex: ast.Explain = .{ .span = start.span, .statement = undefined };
     if (self.eatKw(.query)) {
@@ -118,7 +117,7 @@ pub fn parseExplain(self: *Parser) Error!Statement {
     }
     if (self.eatKw(.analyze)) ex.analyze = true;
     if (self.eat(.lparen)) {
-        ex.options = try self.parseCommaList(ast.Explain.Option, 2, Parser.parseExplainOption);
+        ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");
     }
     const inner = try self.parseStatement();
@@ -126,7 +125,7 @@ pub fn parseExplain(self: *Parser) Error!Statement {
     return .{ .span = start.span, .kind = .{ .explain = ex } };
 }
 
-pub fn parseExplainOption(self: *Parser) Error!ast.Explain.Option {
+pub fn parseExplainOption(self: anytype) Error!ast.Explain.Option {
     const name = try self.parseNameLoose();
     var value: ?[]const u8 = null;
     const t = self.cur();
@@ -137,7 +136,7 @@ pub fn parseExplainOption(self: *Parser) Error!ast.Explain.Option {
     return .{ .name = name, .value = value };
 }
 
-pub fn parsePragma(self: *Parser) Error!Statement {
+pub fn parsePragma(self: anytype) Error!Statement {
     const start = try self.expectKw(.pragma, "PRAGMA");
     const first = try self.parseNameLoose();
     var schema: ?Name = null;
@@ -164,7 +163,7 @@ pub fn parsePragma(self: *Parser) Error!Statement {
 /// are not expression primaries. Accept a loose name as a
 /// column expression; anything else goes through the expression
 /// grammar.
-pub fn parsePragmaValue(self: *Parser) Error!*Expr {
+pub fn parsePragmaValue(self: anytype) Error!*Expr {
     switch (self.cur().kind) {
         .word, .quoted_ident, .backtick_ident => {
             const qn = try self.parseQualifiedNameLoose();
@@ -174,7 +173,7 @@ pub fn parsePragmaValue(self: *Parser) Error!*Expr {
     }
 }
 
-pub fn parseVacuum(self: *Parser) Error!Statement {
+pub fn parseVacuum(self: anytype) Error!Statement {
     const start = try self.expectKw(.vacuum, "VACUUM");
     var vac: Statement.Vacuum = .{ .schema = null, .into = null };
     if (self.atLooseNameStart() and !self.atKw(.into)) {
@@ -187,7 +186,7 @@ pub fn parseVacuum(self: *Parser) Error!Statement {
     return .{ .span = start.span, .kind = .{ .vacuum = vac } };
 }
 
-pub fn parseAttach(self: *Parser) Error!Statement {
+pub fn parseAttach(self: anytype) Error!Statement {
     const start = try self.expectKw(.attach, "ATTACH");
     _ = self.eatKw(.database);
     const e = try self.parseExpr();

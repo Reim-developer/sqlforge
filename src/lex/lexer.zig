@@ -8,6 +8,7 @@
 const std = @import("std");
 const span_mod = @import("span");
 const errors = @import("diag");
+const mem = @import("mem");
 const Span = span_mod.Span;
 const Diagnostic = errors.Diagnostic;
 
@@ -403,7 +404,7 @@ fn isOpChar(c: u8) bool {
 const Lexer = struct {
     source: []const u8,
     pos: usize = 0,
-    tokens: std.ArrayList(Token) = .empty,
+    tokens: mem.SmallVector(Token, 64) = .{},
     diag: ?Diagnostic = null,
 
     fn span(self: *const Lexer, start: usize, end: usize) Span {
@@ -878,7 +879,7 @@ pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
     errdefer lexer.tokens.deinit(allocator);
     while (true) {
         try lexer.next(allocator);
-        const last = lexer.tokens.items[lexer.tokens.items.len - 1];
+        const last = lexer.tokens.constItems()[lexer.tokens.len - 1];
         if (last.kind == .eof) break;
         if (last.kind == .invalid) {
             try lexer.tokens.append(allocator, .{
@@ -889,8 +890,10 @@ pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
             break;
         }
     }
+    const tokens = try mem.finishSlice(allocator, Token, lexer.tokens.constItems());
+    lexer.tokens.deinit(allocator);
     return .{
-        .tokens = try lexer.tokens.toOwnedSlice(allocator),
+        .tokens = tokens,
         .diag = lexer.diag,
     };
 }

@@ -1,11 +1,13 @@
 # sqlforge API reference
 
-sqlforge parses SQL text into a typed abstract syntax tree (AST).
-This document specifies the public API: entry points, ownership
-rules, the error model, AST structure, printing, traversal, and
-the module layout. Supported syntax is specified in
-[grammar.md](grammar.md); benchmarking is specified in
-[performance.md](performance.md).
+sqlforge parses SQL text into a typed abstract syntax tree (AST)
+and validates statements against schemas derived from DDL. This
+document specifies the public API: entry points, ownership
+rules, the error model, AST structure, printing, traversal,
+schema checking, and the module layout. Supported syntax is
+specified in [grammar.md](grammar.md); schema checking is
+specified in [schema.md](schema.md); benchmarking is specified
+in [performance.md](performance.md).
 
 ## Entry points
 
@@ -172,6 +174,30 @@ an error, so callers can inspect partial token streams. Tokens
 borrow text slices from the source. `sqlforge.lex.classifyKeyword`
 maps identifier text to the `Keyword` enum case-insensitively.
 
+## Schema checking
+
+The `sqlforge.schema` module validates statements against a
+schema derived from DDL, at compile time for literals and at
+runtime for dynamic SQL. Entry points:
+
+| Function | Behavior |
+| --- | --- |
+| `schema.comptimeSchema(ddl)` | Derive a schema type from a DDL literal at compile time. |
+| `schema.comptimeSchemaWith(ddl, options)` | As above, with dialect and checker options. |
+| `S.check(sql)` | Validate a query literal at compile time; yields a checked-query type with comptime-known result columns, or a compile error. |
+| `S.tryCheck(sql)` | Validate at compile time without a compile error; returns the outcome. |
+| `schema.fromDdl(allocator, ddl, dialect)` | Derive a runtime `Schema` from DDL text. |
+| `schema.fromParsed(allocator, parsed, dialect)` | Derive a runtime `Schema` from a `Parsed` handle. |
+| `schema.check(allocator, schema, sql, options)` | Validate one statement at runtime; returns a `Report` with diagnostics, unchecked constructs, and result columns. |
+| `schema.checkStatement(allocator, schema, interner, source, stmt, options)` | Validate an already-parsed statement. |
+| `schema.Builder` | Programmatic schema construction. |
+
+The schema model, type classes, dialect rules, validation
+coverage, and unchecked constructs are specified in
+[schema.md](schema.md). Examples:
+[examples/schema_check.zig](../examples/schema_check.zig) and
+[examples/schema_runtime.zig](../examples/schema_runtime.zig).
+
 ## Module layout
 
 Source is grouped by subsystem under `src/`:
@@ -180,17 +206,19 @@ Source is grouped by subsystem under `src/`:
 | --- | --- |
 | `src/lex/` | Lexer (`lexer.zig`), keyword and token tables, string interner (`interner.zig`). |
 | `src/ast/` | AST node types (`ast.zig`), source spans (`span.zig`), traversal (`walk.zig`). |
-| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing (`parser.zig`). |
+| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing (`parser.zig`, with `expr.zig`, `query.zig`, `dml.zig`, `ddl.zig`, and `stmt.zig` sibling modules). |
 | `src/print/` | Canonical SQL printer (`printer.zig`). |
+| `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
 | `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
 | `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives. |
 | `src/root.zig` | Public barrel re-exporting the API. |
 
 Cross-subsystem imports go through named modules wired in
 `build.zig` (`span`, `mem`, `diag`, `lex`, `interner`, `ast`,
-`parser`, `printer`); files inside one subsystem import each
-other by relative path. The root module re-exports each
-subsystem as `sqlforge.span`, `sqlforge.mem`, `sqlforge.diag`,
-`sqlforge.lex`, `sqlforge.interner`, `sqlforge.ast`,
-`sqlforge.parse_mod`, `sqlforge.print_mod`, and `sqlforge.walk`,
-with `errors`, `lexer`, `parser`, and `printer` as aliases.
+`parser`, `printer`, `schema`); files inside one subsystem
+import each other by relative path. The root module re-exports
+each subsystem as `sqlforge.span`, `sqlforge.mem`,
+`sqlforge.diag`, `sqlforge.lex`, `sqlforge.interner`,
+`sqlforge.ast`, `sqlforge.parse_mod`, `sqlforge.print_mod`,
+`sqlforge.schema`, and `sqlforge.walk`, with `errors`,
+`lexer`, `parser`, and `printer` as aliases.

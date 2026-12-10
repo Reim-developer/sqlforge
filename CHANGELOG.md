@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Schema checking (`sqlforge.schema`): derive a schema from
+  DDL and validate statements against it. Compile-time
+  checking for literals (`comptimeSchema`, `S.check`) turns
+  unknown tables, unknown columns, arity errors, and type
+  mismatches into compile errors and exposes result-column
+  metadata at comptime; the runtime `check` returns
+  structured diagnostics for dynamic SQL. Both paths share
+  one validation core.
+- Type-class system (integer, real, numeric, text, blob,
+  boolean, datetime, any) with SQLite type-affinity mapping
+  by default and a strict PostgreSQL dialect. Dialect rules
+  sit behind one seam (`Dialect`), so further dialects plug
+  in without checker changes.
+- Validation coverage: table and column existence with
+  scoped CTEs and subqueries, star expansion, grouping and
+  aggregate placement, INSERT/UPDATE/DELETE targets and
+  types, `ON CONFLICT`, `RETURNING`, DDL validation during
+  derivation (constraints, foreign keys, generated
+  columns, ALTER, DROP), and a built-in function table
+  with arity and return-class rules. Constructs outside
+  coverage are reported as unchecked, never silently
+  passed.
+- Schema differential testing against SQLite
+  (`tools/schema_differential.py`).
+
+### Changed
+
+- The parser and schema checker run at compile time as well
+  as at runtime: the lexer, parser, interner, and small
+  containers gained comptime-capable paths. Runtime
+  behavior and the public parser API are unchanged.
+
 ## 0.1.0
 
 First release: the parser foundation.
