@@ -33,7 +33,6 @@ pub fn finishSlice(
     return alloc.dupe(T, items);
 }
 
-
 /// Bump allocator for comptime byte allocations. Standard
 /// allocators compute alignment from pointer addresses, which
 /// comptime evaluation cannot do; this allocator aligns by

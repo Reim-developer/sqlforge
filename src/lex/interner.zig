@@ -78,7 +78,6 @@ pub const Interner = struct {
     }
 };
 
-
 /// Interner for comptime evaluation. The runtime `Interner`
 /// stores entries in allocator-backed hash maps and blocks,
 /// whose typed storage cannot be dereferenced at comptime;
