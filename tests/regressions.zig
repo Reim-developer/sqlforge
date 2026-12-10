@@ -51,4 +51,7 @@ comptime {
     _ = @import("regressions/046_StringLiteralNames.zig");
     _ = @import("regressions/047_ExplainAnalyze.zig");
     _ = @import("regressions/048_DeferrableConstraint.zig");
+    _ = @import("regressions/049_FrameBoundOrder.zig");
+    _ = @import("regressions/050_ParenDefaultAssignment.zig");
+    _ = @import("regressions/051_GeneratedOnlyTable.zig");
 }

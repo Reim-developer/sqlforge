@@ -229,6 +229,15 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     if (ct.without_rowid and !pk_defined) {
         try self.fail(ct.span, .constraint_violation, display, "PRIMARY KEY missing on WITHOUT ROWID table: {s}", .{display});
     }
+    if (columns.len > 0) {
+        var has_stored_column = false;
+        for (columns.constItems()) |c| {
+            if (!c.generated) has_stored_column = true;
+        }
+        if (!has_stored_column) {
+            try self.fail(ct.span, .constraint_violation, display, "table must have at least one non-generated column: {s}", .{display});
+        }
+    }
     // Pass 2: expression-bearing constraints.
     const scope = try self.scopeFromColumns(display, key, columns.constItems());
     for (ct.columns.constItems(), 0..) |def, ci| {
