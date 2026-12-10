@@ -31,6 +31,7 @@ pub fn atOpclassStart(self: anytype) bool {
 }
 
 pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
+    const parenthesized = self.at(.lparen);
     const e = try self.parseExpr();
     var col: ast.IndexedColumn = .{ .span = e.span, .kind = undefined };
     var inner = e;
@@ -44,8 +45,12 @@ pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
         col.kind = .{ .expr = e };
         col.collate = null;
     }
-    // Optional operator class name (PostgreSQL).
-    if (self.atOpclassStart()) {
+    // Optional operator class name (PostgreSQL),
+    // after a column name or a parenthesized
+    // expression, or a function call only.
+    if ((col.kind == .column or parenthesized or inner.kind == .function_call) and
+        self.atOpclassStart())
+    {
         col.opclass = try self.parseQualifiedNameLoose();
     }
     try self.parseOrderNulls(&col.order, &col.nulls);
@@ -123,7 +128,11 @@ pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey
             fk.deferrable = .{ .initially_deferred = initially_deferred };
             continue;
         }
-        if (self.eatKw(.not)) {
+        // NOT starts NOT DEFERRABLE only; any other NOT
+        // belongs to the next column constraint (such as
+        // NOT NULL after a REFERENCES clause).
+        if (self.atKw(.not) and self.peekKw(1) == .deferrable) {
+            _ = self.advance(); // NOT
             _ = try self.expectKw(.deferrable, "DEFERRABLE");
             if (self.eatKw(.initially)) {
                 if (!self.eatKw(.deferred)) _ = try self.expectKw(.immediate, "IMMEDIATE");
@@ -205,10 +214,27 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
         },
         .collate => {
             _ = self.advance();
-            c.kind = .{ .collate = try self.parseNameLoose() };
+            c.kind = .{ .collate = try self.parseCollateName() };
         },
         .generated => {
+            // GENERATED ALWAYS AS is a column constraint;
+            // the bare GENERATED AS form must precede other
+            // constraints (handled in parseColumnDef).
+            if (self.peekKw(1) != .always and self.peekKw(1) != .by) {
+                return self.fail(.unexpected_token, "GENERATED ALWAYS AS");
+            }
+            // SQLite rejects a GENERATED ALWAYS form
+            // directly after a generated form that carried
+            // no STORED or VIRTUAL keyword.
+            if (self.prev_generated_implicit) {
+                return self.fail(.unexpected_token, "GENERATED ALWAYS AS");
+            }
             _ = self.advance();
+            c.kind = .{ .generated = try self.parseGenerated() };
+        },
+        .as => {
+            // SQLite short form without GENERATED:
+            // AS (expr) [STORED|VIRTUAL].
             c.kind = .{ .generated = try self.parseGenerated() };
         },
         else => return self.fail(.unexpected_token, "column constraint"),
@@ -217,46 +243,108 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
 }
 
 pub fn parseDefaultExpr(self: anytype) Error!*Expr {
-    // SQLite: signed number, literal, keyword constant, or a
-    // parenthesized expression. PostgreSQL: a b_expr. Parse a
-    // full expression; constraint keywords stop it naturally
-    // because they are not operators.
-    return try self.parseExprBp(0);
+    // SQLite column defaults are a signed literal, a
+    // literal, a keyword constant (TRUE, FALSE, NULL,
+    // CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP), or
+    // a parenthesized expression. Bare parameters, column
+    // references, function calls, and operators are syntax
+    // errors in SQLite, so they are rejected here; a
+    // general expression must be parenthesized.
+    const t = self.cur();
+    switch (t.kind) {
+        .lparen => {
+            _ = self.advance();
+            const e = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            return e;
+        },
+        .plus, .minus => {
+            const sign = self.advance();
+            const signed_ok = switch (self.cur().kind) {
+                .number, .string, .blob, .e_string, .dollar_string, .bit_string => true,
+                .word => self.atKw(.null) or self.atKw(.current_date) or
+                    self.atKw(.current_time) or self.atKw(.current_timestamp) or
+                    self.atKw(.current_user) or self.atKw(.session_user),
+                else => false,
+            };
+            if (!signed_ok) return self.fail(.expected_expression, "signed literal");
+            const num = try self.parsePrimary();
+            const op: ast.UnaryOp = if (sign.kind == .minus) .neg else .pos;
+            return try self.makeExpr(sign.span.join(num.span), .{ .unary = .{ .op = op, .expr = num } });
+        },
+        .number, .string, .blob, .e_string, .dollar_string, .bit_string => {
+            return try self.parsePrimary();
+        },
+        .word => {
+            // PostgreSQL also permits a function call, a
+            // typed literal, and CURRENT_USER or
+            // SESSION_USER as a bare default.
+            if (self.peek(1).kind == .lparen or self.peek(1).kind == .string) {
+                return try self.parseExprBp(90);
+            }
+            const kw = self.curKw() orelse {
+                // A bare word default is a string literal
+                // of the word text in SQLite.
+                const tok = self.advance();
+                return try self.makeExpr(tok.span, .{ .literal = .{ .string = try self.dupe(tok.text) } });
+            };
+            switch (kw) {
+                .true_, .false_, .null, .current_date, .current_time, .current_timestamp, .current_user, .session_user => {
+                    return try self.parsePrimary();
+                },
+                else => {
+                    if (@TypeOf(self.*).isHardReserved(kw) or isJoinKeyword(kw)) {
+                        return self.fail(.expected_expression, "literal or parenthesized expression");
+                    }
+                    const tok = self.advance();
+                    return try self.makeExpr(tok.span, .{ .literal = .{ .string = try self.dupe(tok.text) } });
+                },
+            }
+        },
+        else => return self.fail(.expected_expression, "literal or parenthesized expression"),
+    }
 }
 
 pub fn parseGenerated(self: anytype) Error!ast.ColumnConstraint.Generated {
-    if (self.curKw()) |gen_kw| switch (gen_kw) {
-        .always => {
-            _ = self.advance();
-            if (self.eatKw(.as)) {
-                if (self.eatKw(.identity)) {
-                    return .{ .identity_always = try self.parseSequenceOptions() };
-                }
-                _ = try self.expect(.lparen, "'('");
-                const e = try self.parseExpr();
-                _ = try self.expect(.rparen, "')'");
-                if (self.eatKw(.stored)) return .{ .stored = e };
-                if (self.eatKw(.virtual)) return .{ .virtual = e };
+    self.last_generated_explicit = false;
+    if (self.eatKw(.always)) {
+        if (self.eatKw(.as)) {
+            if (self.eatKw(.identity)) {
+                self.last_generated_explicit = true;
+                return .{ .identity_always = try self.parseSequenceOptions() };
+            }
+            _ = try self.expect(.lparen, "'('");
+            const e = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            if (self.eatKw(.stored)) {
+                self.last_generated_explicit = true;
+                return .{ .stored = e };
+            }
+            if (self.eatKw(.virtual)) {
+                self.last_generated_explicit = true;
                 return .{ .virtual = e };
             }
-            return self.fail(.unexpected_token, "AS");
-        },
-        .by => {
-            _ = self.advance();
-            _ = try self.expectKw(.default, "DEFAULT");
-            _ = try self.expectKw(.as, "AS");
-            _ = try self.expectKw(.identity, "IDENTITY");
-            return .{ .identity_by_default = try self.parseSequenceOptions() };
-        },
-        else => {},
-    };
+            return .{ .virtual = e };
+        }
+        return self.fail(.unexpected_token, "AS");
+    }
+    if (self.eatKw(.by)) {
+        _ = try self.expectKw(.default, "DEFAULT");
+        _ = try self.expectKw(.as, "AS");
+        _ = try self.expectKw(.identity, "IDENTITY");
+        self.last_generated_explicit = true;
+        return .{ .identity_by_default = try self.parseSequenceOptions() };
+    }
     // SQLite short form: AS (expr) [STORED|VIRTUAL].
     _ = try self.expectKw(.as, "AS");
     _ = try self.expect(.lparen, "'('");
     const e = try self.parseExpr();
     _ = try self.expect(.rparen, "')'");
-    if (self.eatKw(.stored)) return .{ .stored = e };
-    _ = self.eatKw(.virtual);
+    if (self.eatKw(.stored)) {
+        self.last_generated_explicit = true;
+        return .{ .stored = e };
+    }
+    if (self.eatKw(.virtual)) self.last_generated_explicit = true;
     return .{ .virtual = e };
 }
 
@@ -283,15 +371,28 @@ pub fn parseSequenceOptions(self: anytype) Error!?[]const u8 {
 }
 
 pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
-    const name = try self.parseName();
+    const name = try self.parseNameOrString();
     var def: ast.ColumnDef = .{ .span = name.span, .name = name, .type_name = null };
-    const ty = try self.parseTypeName(false);
+    const ty = try self.parseTypeName(false, .column_def);
     if (ty.names.len > 0) def.type_name = ty;
     var constraints: SmallVector(ast.ColumnConstraint, 2) = .{};
+    // The GENERATED form precedes other column
+    // constraints in SQLite; the AS short form is an
+    // ordinary constraint.
+    self.prev_generated_implicit = false;
+    if (self.atGeneratedClause()) {
+        _ = self.advance();
+        try constraints.append(self.arena, .{
+            .span = name.span,
+            .name = null,
+            .kind = .{ .generated = try self.parseGenerated() },
+        });
+        self.prev_generated_implicit = !self.last_generated_explicit;
+    }
     while (true) {
         var cname: ?Name = null;
         if (self.eatKw(.constraint)) {
-            cname = try self.parseNameLoose();
+            cname = try self.parseNameOrString();
         }
         const kw = self.curKw() orelse break;
         switch (kw) {
@@ -304,7 +405,13 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
             .references,
             .collate,
             .generated,
-            => try constraints.append(self.arena, try self.parseColumnConstraint(cname)),
+            .as,
+            => {
+                const c = try self.parseColumnConstraint(cname);
+                try constraints.append(self.arena, c);
+                self.prev_generated_implicit = c.kind == .generated and
+                    !self.last_generated_explicit;
+            },
             else => {
                 if (cname != null) return self.fail(.unexpected_token, "column constraint");
                 break;
@@ -338,7 +445,7 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
     const start = self.cur();
     var c: ast.TableConstraint = .{ .span = start.span, .kind = undefined };
     if (self.eatKw(.constraint)) {
-        c.name = try self.parseNameLoose();
+        c.name = try self.parseNameOrString();
     }
     switch (self.curKw() orelse return self.fail(.unexpected_token, "table constraint")) {
         .primary => {
@@ -403,7 +510,7 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         ct.if_not_exists = true;
     }
-    ct.name = try self.parseQualifiedName();
+    ct.name = try self.parseQualifiedNameOrString();
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
         const save = self.pos;
@@ -444,7 +551,7 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     var ok = true;
     while (true) {
         // If-return shape: comptime-safe (see expr.zig).
-        const name = self.parseNameLoose() catch |err| {
+        const name = self.parseName() catch |err| {
             if (err == error.OutOfMemory) return err;
             ok = false;
             break;
@@ -464,13 +571,29 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
 }
 
 pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
-    options: while (true) {
+    var state: enum { first, after_option, after_comma } = .first;
+    while (true) {
+        const at_option = self.atKw(.without) or self.atKw(.strict) or
+            self.atKw(.on) or self.atWord("tablespace");
+        switch (state) {
+            .first => if (!at_option) break,
+            .after_option => {
+                if (self.eat(.comma)) {
+                    state = .after_comma;
+                    continue;
+                }
+                break;
+            },
+            .after_comma => if (!at_option) {
+                return self.fail(.unexpected_token, "table option");
+            },
+        }
+        state = .after_option;
         if (self.eatWord("tablespace")) {
-            ct.tablespace = try self.parseNameLoose();
-            _ = self.eat(.comma);
+            ct.tablespace = try self.parseName();
             continue;
         }
-        switch (self.curKw() orelse break :options) {
+        switch (self.curKw() orelse return self.fail(.unexpected_token, "table option")) {
             .without => {
                 _ = self.advance();
                 _ = try self.expectKw(.rowid, "ROWID");
@@ -501,9 +624,8 @@ pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
                     else => return self.fail(.unexpected_token, "PRESERVE ROWS, DELETE ROWS, or DROP"),
                 }
             },
-            else => break :options,
+            else => return self.fail(.unexpected_token, "table option"),
         }
-        _ = self.eat(.comma);
     }
 }
 
@@ -523,12 +645,12 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         ci.if_not_exists = true;
     }
     if (!self.atKw(.on)) {
-        ci.name = try self.parseQualifiedName();
+        ci.name = try self.parseQualifiedNameOrString();
     }
     _ = try self.expectKw(.on, "ON");
     ci.table = try self.parseQualifiedName();
     if (self.eatKw(.using)) {
-        ci.method = try self.parseNameLoose();
+        ci.method = try self.parseName();
     }
     _ = try self.expect(.lparen, "'('");
     ci.columns = try self.parseIndexedColumnList();
@@ -558,7 +680,7 @@ pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         cv.if_not_exists = true;
     }
-    cv.name = try self.parseQualifiedName();
+    cv.name = try self.parseQualifiedNameOrString();
     if (self.eat(.lparen)) {
         cv.columns = try self.parseNameList(4);
         _ = try self.expect(.rparen, "')'");
@@ -585,8 +707,10 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         ct.if_not_exists = true;
     }
-    ct.name = try self.parseQualifiedName();
-    switch (self.curKw() orelse return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF")) {
+    ct.name = try self.parseQualifiedNameOrString();
+    // SQLite makes the timing optional: an event keyword
+    // directly after the name means BEFORE.
+    switch (self.curKw() orelse return self.fail(.unexpected_token, "BEFORE, AFTER, INSTEAD OF, or trigger event")) {
         .before => {
             _ = self.advance();
             ct.timing = .before;
@@ -600,7 +724,10 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
             _ = try self.expectKw(.of, "OF");
             ct.timing = .instead_of;
         },
-        else => return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF"),
+        .insert, .update, .delete => {
+            ct.timing = .before;
+        },
+        else => return self.fail(.unexpected_token, "BEFORE, AFTER, INSTEAD OF, or trigger event"),
     }
     var events: SmallVector(ast.CreateTrigger.Event, 2) = .{};
     while (true) {
@@ -667,15 +794,17 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
         } };
     } else {
         _ = try self.expectKw(.begin, "BEGIN");
+        const saved_trigger = self.in_trigger_body;
+        self.in_trigger_body = true;
+        defer self.in_trigger_body = saved_trigger;
         var stmts: SmallVector(Statement, 4) = .{};
         while (!self.atKw(.end)) {
-            while (self.eat(.semicolon)) {}
-            if (self.atKw(.end)) break;
             if (self.atEof()) return self.fail(.unexpected_eof, "END");
             try stmts.append(self.arena, try self.parseStatement());
-            if (!self.at(.semicolon) and !self.atKw(.end)) {
-                return self.fail(.unexpected_token, "';' or END");
-            }
+            _ = try self.expect(.semicolon, "';'");
+        }
+        if (stmts.len == 0) {
+            return self.fail(.unexpected_token, "trigger body statement");
         }
         _ = try self.expectKw(.end, "END");
         ct.body = .{ .statements = try self.finishList(Statement, 4, &stmts) };
@@ -818,7 +947,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         if (self.eatKw(.set)) {
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
-                const ty = try self.parseTypeName(true);
+                const ty = try self.parseTypeName(true, .cast_operator);
                 var using: ?*Expr = null;
                 if (self.eatKw(.using)) using = try self.parseExpr();
                 return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
@@ -843,7 +972,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             return self.fail(.unexpected_token, "DEFAULT or NOT NULL");
         }
         if (self.eatKw(.type)) {
-            const ty = try self.parseTypeName(true);
+            const ty = try self.parseTypeName(true, .cast_operator);
             var using: ?*Expr = null;
             if (self.eatKw(.using)) using = try self.parseExpr();
             return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
@@ -878,7 +1007,40 @@ pub fn parseTypeParam(self: anytype) Error!i64 {
     return value;
 }
 
-pub fn parseTypeName(self: anytype, required: bool) Error!ast.TypeName {
+/// How a type name's words are gated. In a column
+/// definition the name stops at constraint starters; in
+/// CAST and ALTER TYPE it follows SQLite's typename rule
+/// (a sequence of fallback identifiers); in typed-literal
+/// speculation only known type words continue the name, so
+/// an expression keyword such as LIKE is never swallowed.
+pub const TypeNameMode = enum { column_def, type_name, typed_literal, cast_operator };
+
+/// Keywords that start join syntax; SQLite's typename
+/// rule rejects them as type words, as it does for
+/// collation names.
+/// True when the current GENERATED starts a generated
+/// clause: GENERATED ALWAYS AS, GENERATED AS (, or
+/// GENERATED BY DEFAULT AS IDENTITY. Otherwise
+/// GENERATED is an ordinary type word.
+pub fn atGeneratedClause(self: anytype) bool {
+    if (!self.atKw(.generated)) return false;
+    if (self.peekKw(1) == .always) return self.peekKw(2) == .as;
+    if (self.peekKw(1) == .as) return self.peek(2).kind == .lparen;
+    if (self.peekKw(1) == .by) {
+        return self.peekKw(2) == .default and self.peekKw(3) == .as and
+            self.peekKw(4) == .identity;
+    }
+    return false;
+}
+
+fn isJoinKeyword(kw: lexer.Keyword) bool {
+    return switch (kw) {
+        .cross, .full, .indexed, .inner, .left, .natural, .outer, .right => true,
+        else => false,
+    };
+}
+
+pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!ast.TypeName {
     var names: SmallVector(Name, 2) = .{};
     var span: Span = self.cur().span;
     while (true) {
@@ -890,7 +1052,19 @@ pub fn parseTypeName(self: anytype, required: bool) Error!ast.TypeName {
             // type name, so expression keywords such as LIKE
             // are never swallowed by typed-literal speculation.
             if (self.curKw()) |kw| {
-                if (!isTypeWord(kw)) break;
+                const continues = switch (mode) {
+                    .typed_literal => isTypeWord(kw),
+                    .type_name => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(kw),
+                    .column_def => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(kw) and
+                        (kw != .generated or !self.atGeneratedClause()),
+                    // After :: the type name follows
+                    // PostgreSQL rules: plain type words
+                    // plus WITH, WITHOUT, and interval TO.
+                    // Other keywords end the name, so
+                    // "x::INT WINDOW ..." keeps its clause.
+                    .cast_operator => isTypeWord(kw) or kw == .to,
+                };
+                if (!continues) break;
             }
             if (names.len > 0 and self.atWord("array")) break;
             _ = self.advance();

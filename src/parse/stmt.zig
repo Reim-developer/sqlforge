@@ -142,6 +142,9 @@ pub fn parseExplain(self: anytype) Error!Statement {
         _ = try self.expect(.rparen, "')'");
     }
     const inner = try self.parseStatement();
+    if (inner.kind == .explain) {
+        return self.fail(.unexpected_token, "statement after EXPLAIN");
+    }
     ex.statement = try self.create(Statement, inner);
     return .{ .span = start.span, .kind = .{ .explain = ex } };
 }
@@ -159,12 +162,12 @@ pub fn parseExplainOption(self: anytype) Error!ast.Explain.Option {
 
 pub fn parsePragma(self: anytype) Error!Statement {
     const start = try self.expectKw(.pragma, "PRAGMA");
-    const first = try self.parseNameLoose();
+    const first = try self.parseName();
     var schema: ?Name = null;
     var name = first;
     if (self.eat(.dot)) {
         schema = first;
-        name = try self.parseNameLoose();
+        name = try self.parseName();
     }
     var arg: ast.Pragma.Arg = .none;
     switch (self.cur().kind) {
@@ -193,7 +196,17 @@ pub fn parsePragma(self: anytype) Error!Statement {
 pub fn parsePragmaValue(self: anytype) Error!*Expr {
     switch (self.cur().kind) {
         .word, .quoted_ident, .backtick_ident => {
-            const qn = try self.parseQualifiedNameLoose();
+            // ON, DELETE, and DEFAULT are pragma values
+            // although they are reserved elsewhere.
+            if (self.curKw()) |kw| {
+                if (kw == .on or kw == .delete or kw == .default) {
+                    const t = self.advance();
+                    var parts: SmallVector(Name, 2) = .{};
+                    try parts.append(self.arena, try self.internName(t.span, t.text));
+                    return try self.makeExpr(t.span, .{ .column = .{ .span = t.span, .parts = parts } });
+                }
+            }
+            const qn = try self.parseQualifiedName();
             return try self.makeExpr(qn.span, .{ .column = qn });
         },
         else => return try self.parseExpr(),
@@ -204,7 +217,7 @@ pub fn parseVacuum(self: anytype) Error!Statement {
     const start = try self.expectKw(.vacuum, "VACUUM");
     var vac: Statement.Vacuum = .{ .schema = null, .into = null };
     if (self.atLooseNameStart() and !self.atKw(.into)) {
-        vac.schema = try self.parseNameLoose();
+        vac.schema = try self.parseName();
     }
     if (self.eatKw(.into)) {
         const t = try self.expect(.string, "string literal");
@@ -218,7 +231,7 @@ pub fn parseAttach(self: anytype) Error!Statement {
     _ = self.eatKw(.database);
     const e = try self.parseExpr();
     _ = try self.expectKw(.as, "AS");
-    const name = try self.parseNameLoose();
+    const name = try self.parseName();
     var key: ?*Expr = null;
     if (self.eatKw(.key)) key = try self.parseExpr();
     return .{

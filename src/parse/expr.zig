@@ -119,6 +119,38 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
             left = try self.makeExpr(left.span.join(t.span), .{ .is_null = .{ .expr = left, .negated = negated } });
             continue;
         }
+        // SQLite two-word postfix: expr NOT NULL means
+        // IS NOT NULL. NOT before IN, LIKE, BETWEEN, and
+        // the other infix forms is handled below.
+        if (self.atKw(.not) and self.peekKw(1) == .null) {
+            if (30 <= min_bp) break;
+            _ = self.advance(); // NOT
+            const t = self.advance(); // NULL
+            left = try self.makeExpr(left.span.join(t.span), .{ .is_null = .{ .expr = left, .negated = true } });
+            continue;
+        }
+        // COLLATE is a postfix operator; the primary
+        // postfix chain handles it after primaries, and
+        // this arm handles it after the IS, IN, BETWEEN,
+        // and LIKE forms built in this loop.
+        if (self.atKw(.collate)) {
+            if (31 <= min_bp) break;
+            _ = self.advance();
+            const name = try self.parseCollateName();
+            left = try self.makeExpr(left.span.join(name.span), .{ .collate = .{ .expr = left, .name = name } });
+            continue;
+        }
+        // Cast operator after the IS, IN, BETWEEN, and
+        // LIKE forms built in this loop, as in
+        // "x IN (1, 2)::INT". The primary postfix chain
+        // handles :: after primaries.
+        if (self.at(.colon_colon)) {
+            if (31 <= min_bp) break;
+            _ = self.advance();
+            const ty = try self.parseTypeName(true, .cast_operator);
+            left = try self.makeExpr(left.span.join(ty.span), .{ .cast = .{ .expr = left, .type_name = ty } });
+            continue;
+        }
         // [NOT] BETWEEN / IN / LIKE family.
         var negated = false;
         var kw_pos: usize = 0;
@@ -140,9 +172,16 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
                     if (30 <= min_bp) break;
                     if (negated) _ = self.advance();
                     _ = self.advance(); // BETWEEN
-                    const low = try self.parseExprBp(31);
+                    // The low operand binds looser than the
+                    // comparison forms (it may contain =, IN,
+                    // IS, or a nested BETWEEN) and stops at
+                    // the AND separator; the high operand
+                    // stops at comparison forms, which then
+                    // apply to the BETWEEN result. This is
+                    // SQLite's precedence resolution.
+                    const low = try self.parseExprBp(20);
                     _ = try self.expectKw(.and_, "AND");
-                    const high = try self.parseExprBp(31);
+                    const high = try self.parseExprBp(30);
                     left = try self.makeExpr(left.span.join(high.span), .{ .between = .{ .expr = left, .negated = negated, .low = low, .high = high } });
                     continue;
                 },
@@ -156,6 +195,20 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
                 },
                 .like, .ilike, .glob, .regexp, .match, .similar => {
                     if (30 <= min_bp) break;
+                    // ILIKE and SIMILAR are PostgreSQL
+                    // operators; SQLite reads them as
+                    // identifiers. When no operand follows,
+                    // the word is an alias in SQLite, so the
+                    // expression ends here.
+                    if (!negated and (fk == .ilike or fk == .similar)) {
+                        const after = self.peek(1);
+                        if (after.kind == .comma or after.kind == .rparen or
+                            after.kind == .semicolon or after.kind == .eof or
+                            lexer.isKeyword(after, .from))
+                        {
+                            break;
+                        }
+                    }
                     if (negated) _ = self.advance();
                     _ = self.advance();
                     if (fk == .similar) _ = try self.expectKw(.to, "TO");
@@ -187,7 +240,7 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
                 _ = self.advance(); // operator
                 _ = self.advance(); // ANY/ALL/SOME
                 _ = self.advance(); // (
-                const right = if (self.atQueryStart()) blk: {
+                const right = if (self.atSubqueryStart()) blk: {
                     const query = try self.parseQuery();
                     break :blk try self.makeExpr(query.span, .{ .subquery = query });
                 } else try self.parseExpr();
@@ -236,7 +289,7 @@ pub fn parseIs(self: anytype, left: *Expr) Error!*Expr {
 
 pub fn parseInSource(self: anytype) Error!Expr.InSource {
     if (self.eat(.lparen)) {
-        if (self.atQueryStart()) {
+        if (self.atSubqueryStart()) {
             const q = try self.parseQuery();
             _ = try self.expect(.rparen, "')'");
             return .{ .query = q };
@@ -251,6 +304,14 @@ pub fn parseInSource(self: anytype) Error!Expr.InSource {
         return .{ .table_function = call };
     }
     return .{ .table = name };
+}
+
+fn isUnaryOpChain(text: []const u8) bool {
+    if (text.len < 2) return false;
+    for (text) |c| {
+        if (c != '~' and c != '+' and c != '-') return false;
+    }
+    return true;
 }
 
 pub fn parseUnary(self: anytype) Error!*Expr {
@@ -270,6 +331,26 @@ pub fn parseUnary(self: anytype) Error!*Expr {
         _ = self.advance();
         const operand = try self.parseExprBp(85);
         return try self.makeExpr(t.span.join(operand.span), .{ .unary = .{ .op = op, .expr = operand } });
+    }
+    // The lexer merges operator runs, so SQLite chained
+    // unary forms such as ~+x and -~x arrive as one
+    // custom operator token. A token made only of unary
+    // operator characters is a chain of unary operators.
+    if (t.kind == .custom_op and isUnaryOpChain(t.text)) {
+        _ = self.advance();
+        var operand = try self.parseExprBp(85);
+        var i = t.text.len;
+        while (i > 0) {
+            i -= 1;
+            const op: ast.UnaryOp = switch (t.text[i]) {
+                '~' => .bit_not,
+                '+' => .pos,
+                '-' => .neg,
+                else => unreachable,
+            };
+            operand = try self.makeExpr(t.span.join(operand.span), .{ .unary = .{ .op = op, .expr = operand } });
+        }
+        return operand;
     }
     if (self.atKw(.not)) {
         _ = self.advance();
@@ -310,7 +391,7 @@ pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
             // Plain names are consumed by qualified-name parsing;
             // a parenthesized name re-enters here, so extend it.
             _ = self.advance();
-            const name = try self.parseNameLoose();
+            const name = try self.parseName();
             if (base.kind == .column) {
                 var parts = base.kind.column.parts;
                 try parts.append(self.arena, name);
@@ -326,13 +407,13 @@ pub fn parsePostfix(self: anytype, base_in: *Expr) Error!*Expr {
         }
         if (self.at(.colon_colon)) {
             _ = self.advance();
-            const ty = try self.parseTypeName(true);
+            const ty = try self.parseTypeName(true, .cast_operator);
             base = try self.makeExpr(base.span.join(ty.span), .{ .cast = .{ .expr = base, .type_name = ty } });
             continue;
         }
         if (self.atKw(.collate)) {
             _ = self.advance();
-            const name = try self.parseNameLoose();
+            const name = try self.parseCollateName();
             base = try self.makeExpr(base.span.join(name.span), .{ .collate = .{ .expr = base, .name = name } });
             continue;
         }
@@ -406,7 +487,7 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
         },
         .lparen => {
             _ = self.advance();
-            if (self.atQueryStart()) {
+            if (self.atSubqueryStart()) {
                 const q = try self.parseQuery();
                 const close = try self.expect(.rparen, "')'");
                 return try self.makeExpr(t.span.join(close.span), .{ .subquery = q });
@@ -442,7 +523,7 @@ pub fn parseNameRest(self: anytype, first: Name) Error!*Expr {
     try parts.append(self.arena, first);
     while (self.at(.dot) and self.peek(1).kind != .star) {
         _ = self.advance();
-        try parts.append(self.arena, try self.parseNameLoose());
+        try parts.append(self.arena, try self.parseName());
     }
     const owned = parts;
     const qn: QualifiedName = .{
@@ -462,12 +543,22 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     if (kw) |k| {
         switch (k) {
             .true_ => {
-                _ = self.advance();
-                return try self.makeExpr(t.span, .{ .literal = .true_ });
+                // SQLite reads TRUE(a) and CURRENT_USER(a)
+                // as function calls; the literal form
+                // applies only without a following '('.
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    return try self.makeExpr(t.span, .{ .literal = .true_ });
+                }
             },
             .false_ => {
-                _ = self.advance();
-                return try self.makeExpr(t.span, .{ .literal = .false_ });
+                // SQLite reads TRUE(a) and CURRENT_USER(a)
+                // as function calls; the literal form
+                // applies only without a following '('.
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    return try self.makeExpr(t.span, .{ .literal = .false_ });
+                }
             },
             .null => {
                 _ = self.advance();
@@ -478,12 +569,22 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
                 return try self.makeExpr(t.span, .{ .literal = .current_date });
             },
             .current_user => {
-                _ = self.advance();
-                return try self.makeExpr(t.span, .{ .literal = .current_user });
+                // SQLite reads TRUE(a) and CURRENT_USER(a)
+                // as function calls; the literal form
+                // applies only without a following '('.
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    return try self.makeExpr(t.span, .{ .literal = .current_user });
+                }
             },
             .session_user => {
-                _ = self.advance();
-                return try self.makeExpr(t.span, .{ .literal = .session_user });
+                // SQLite reads TRUE(a) and CURRENT_USER(a)
+                // as function calls; the literal form
+                // applies only without a following '('.
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    return try self.makeExpr(t.span, .{ .literal = .session_user });
+                }
             },
             .current_time, .current_timestamp => {
                 _ = self.advance();
@@ -502,6 +603,7 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
                     .{ .current_timestamp = precision };
                 return try self.makeExpr(span, .{ .literal = lit });
             },
+            .raise => return try self.parseRaise(),
             .case => return try self.parseCase(),
             .cast => return try self.parseCast(),
             .exists => {
@@ -554,15 +656,64 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     }
     // Typed literal: type-name string, e.g. DATE '2020-01-01'.
     if (try self.tryParseTypedLiteral()) |e| return e;
-    // Function call: loose qualified name followed by '('.
+    // Function call: qualified name followed by '('.
     if (self.looksLikeFunctionCall()) {
-        const qn = try self.parseQualifiedNameLoose();
+        const qn = try self.parseQualifiedName();
         const call = try self.parseFunctionCallRest(qn);
         return try self.makeExpr(call.span, .{ .function_call = call });
     }
     // Column reference.
     const qn = try self.parseQualifiedName();
     return try self.makeExpr(qn.span, .{ .column = qn });
+}
+
+/// Parse SQLite's RAISE form. RAISE is not an ordinary
+/// function name or column reference in SQLite: it takes
+/// ABORT, ROLLBACK, or FAIL with a string message, or
+/// IGNORE alone, and a bare RAISE is a syntax error. The
+/// result is stored as a function call so printing and
+/// equality share the ordinary call machinery.
+pub fn parseRaise(self: anytype) Error!*Expr {
+    const start = self.advance(); // RAISE
+    if (!self.at(.lparen)) return self.fail(.expected_expression, "");
+    _ = self.advance();
+    const kw = self.curKw() orelse return self.fail(.unexpected_token, "ABORT, ROLLBACK, FAIL, or IGNORE");
+    switch (kw) {
+        .abort, .rollback, .fail, .ignore => {},
+        else => return self.fail(.unexpected_token, "ABORT, ROLLBACK, FAIL, or IGNORE"),
+    }
+    const action = self.advance();
+    var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
+    const action_name: QualifiedName = .{
+        .span = action.span,
+        .parts = blk: {
+            var p: SmallVector(Name, 2) = .{};
+            try p.append(self.arena, try self.internName(action.span, action.text));
+            break :blk p;
+        },
+    };
+    try args.append(self.arena, .{ .expr = try self.makeExpr(action.span, .{ .column = action_name }) });
+    if (kw != .ignore) {
+        _ = try self.expect(.comma, "','");
+        const t = self.cur();
+        if (t.kind != .string) return self.fail(.unexpected_token, "string literal");
+        _ = self.advance();
+        try args.append(self.arena, .{ .expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } }) });
+    }
+    const close = try self.expect(.rparen, "')'");
+    const name: QualifiedName = .{
+        .span = start.span,
+        .parts = blk: {
+            var p: SmallVector(Name, 2) = .{};
+            try p.append(self.arena, try self.internName(start.span, start.text));
+            break :blk p;
+        },
+    };
+    return try self.makeExpr(start.span.join(close.span), .{ .function_call = .{
+        .span = start.span.join(close.span),
+        .name = name,
+        .args = args,
+    } });
 }
 
 pub fn looksLikeFunctionCall(self: anytype) bool {
@@ -593,7 +744,7 @@ pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
     // keeps this speculation usable at comptime: Zig
     // rejects stores to comptime variables that are
     // control-dependent on an error switch.
-    const ty = self.parseTypeName(false) catch |err| {
+    const ty = self.parseTypeName(false, .typed_literal) catch |err| {
         if (err == error.OutOfMemory) return err;
         self.pos = save;
         self.diag = save_diag;
@@ -646,7 +797,7 @@ pub fn parseCast(self: anytype) Error!*Expr {
     _ = try self.expectKw(.as, "AS");
     // SQLite permits an empty type name in CAST; PostgreSQL
     // requires one. Accept empty to match SQLite.
-    const ty = try self.parseTypeName(false);
+    const ty = try self.parseTypeName(false, .type_name);
     const close = try self.expect(.rparen, "')'");
     return try self.makeExpr(start.span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
 }
@@ -659,7 +810,7 @@ pub fn parseExtract(self: anytype) Error!*Expr {
             const t = self.advance();
             break :blk try self.internName(t.span, try self.decodeString(t));
         }
-        break :blk try self.parseNameLoose();
+        break :blk try self.parseName();
     };
     _ = try self.expectKw(.from, "FROM");
     const source = try self.parseExpr();
@@ -779,7 +930,11 @@ pub fn parseFunctionCallRest(self: anytype, name: QualifiedName) Error!ast.Funct
         } else {
             _ = self.eatKw(.all);
         }
-        call.args = try self.parseCommaList(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseFunctionArg);
+        // SQLite parses DISTINCT with an empty argument
+        // list (arity is a semantic check, not syntax).
+        if (!self.at(.rparen)) {
+            call.args = try self.parseCommaList(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseFunctionArg);
+        }
         if (self.atKw(.order)) {
             call.order_by = try self.parseOrderBy();
         }
@@ -799,7 +954,7 @@ pub fn parseFunctionArg(self: anytype) Error!ast.FunctionCall.Arg {
     if (self.atLooseNameStart() and
         (self.peek(1).kind == .colon_eq or self.peek(1).kind == .fat_arrow))
     {
-        const name = try self.parseNameLoose();
+        const name = try self.parseName();
         const op = self.advance();
         const value = try self.parseExpr();
         return .{ .named = .{ .name = name, .value = value, .fat_arrow = op.kind == .fat_arrow } };
@@ -808,21 +963,27 @@ pub fn parseFunctionArg(self: anytype) Error!ast.FunctionCall.Arg {
 }
 
 pub fn parseCallSuffixes(self: anytype, call: *ast.FunctionCall) Error!void {
-    if (self.eatKw(.within)) {
+    // Suffix keywords start a suffix only in their construct
+    // form; otherwise they are fallback identifiers (an
+    // alias such as "sum(a) filter" in SQLite).
+    if (self.atKw(.within) and self.peekKw(1) == .group) {
+        _ = self.advance();
         _ = try self.expectKw(.group, "GROUP");
         _ = try self.expect(.lparen, "'('");
         call.within_group = try self.parseOrderBy();
         const close = try self.expect(.rparen, "')'");
         call.span = call.span.join(close.span);
     }
-    if (self.eatKw(.filter)) {
+    if (self.atKw(.filter) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
         _ = try self.expect(.lparen, "'('");
         _ = try self.expectKw(.where, "WHERE");
         call.filter = try self.parseExpr();
         const close = try self.expect(.rparen, "')'");
         call.span = call.span.join(close.span);
     }
-    if (self.eatKw(.over)) {
+    if (self.atKw(.over) and (self.peek(1).kind == .lparen or self.peekNameStart(1))) {
+        _ = self.advance();
         call.over = try self.parseWindow();
         call.span = call.span.join(call.over.?.span);
     }

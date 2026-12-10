@@ -41,10 +41,15 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         or_conflict = try self.parseConflictAlgo() orelse
             return self.fail(.unexpected_token, "conflict algorithm");
     }
-    _ = self.eatKw(.into); // INTO is optional in PostgreSQL.
+    if (replace) {
+        // REPLACE is SQLite-only and requires INTO.
+        _ = try self.expectKw(.into, "INTO");
+    } else {
+        _ = self.eatKw(.into); // INTO is optional in PostgreSQL.
+    }
     const table = try self.parseQualifiedName();
     var alias: ?Name = null;
-    if (self.eatKw(.as)) alias = try self.parseNameLoose();
+    if (self.eatKw(.as)) alias = try self.parseName();
     var columns: SmallVector(Name, 4) = .{};
     if (self.eat(.lparen)) {
         columns = try self.parseNameList(4);
@@ -58,7 +63,20 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             source = .default_values;
         },
         .values => {
-            source = .{ .values = try self.parseValuesRows() };
+            // A VALUES source may continue as a compound
+            // query (VALUES ... UNION ...); reparse as a
+            // query when a set operation or a query clause
+            // follows the rows.
+            const save = self.pos;
+            const rows = try self.parseValuesRows();
+            if (self.atKw(.union_) or self.atKw(.intersect) or
+                self.atKw(.except) or self.atKw(.order) or self.atKw(.limit))
+            {
+                self.pos = save;
+                source = .{ .query = try self.parseQuery() };
+            } else {
+                source = .{ .values = rows };
+            }
         },
         else => {
             source = .{ .query = try self.parseQuery() };
@@ -66,8 +84,34 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     } else {
         source = .{ .query = try self.parseQuery() };
     }
+    if (self.in_trigger_body and source == .default_values) {
+        return self.fail(.unexpected_token, "DEFAULT VALUES in a trigger body");
+    }
     var on_conflict: ?ast.Insert.OnConflict = null;
     if (self.atOnConflict()) {
+        // SQLite has no ON CONFLICT clause after DEFAULT
+        // VALUES or in a REPLACE statement.
+        if (replace or source == .default_values) {
+            return self.fail(.unexpected_token, "ON CONFLICT");
+        }
+        // After a SELECT source with a FROM clause and no
+        // WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, or
+        // LIMIT, SQLite reads ON as a join constraint and
+        // rejects the upsert clause; a WHERE clause (or a
+        // later clause) removes the ambiguity.
+        if (source == .query) {
+            const q = source.query;
+            if (rightmostCore(q.body)) |core| {
+                if (core.from.len > 0 and core.where == null and
+                    core.group_by.len == 0 and core.having == null and
+                    core.windows.len == 0 and q.order_by.len == 0 and
+                    q.limit == null and
+                    !endsWithConstrainedJoin(&core.from.constItems()[core.from.len - 1]))
+                {
+                    return self.fail(.unexpected_token, "ON CONFLICT after a SELECT source without WHERE");
+                }
+            }
+        }
         on_conflict = try self.parseOnConflict();
     }
     const returning = try self.parseReturning();
@@ -138,7 +182,7 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     if (self.atKw(.default)) {
         _ = self.advance();
         value = .default;
-    } else if (self.startsParenthesizedQuery()) {
+    } else if (self.atSubqueryStart()) {
         _ = self.advance();
         const q = try self.parseQuery();
         _ = try self.expect(.rparen, "')'");
@@ -153,6 +197,28 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
         .span = span,
         .columns = columns,
         .value = value,
+    };
+}
+
+/// The rightmost SELECT core of a query, following set
+/// operations and parentheses.
+fn rightmostCore(body: *const ast.QueryBody) ?ast.SelectCore {
+    return switch (body.kind) {
+        .select => |core| core,
+        .set_op => |op| rightmostCore(op.right),
+        .paren => |inner| rightmostCore(inner.body),
+        .values => null,
+    };
+}
+
+/// True when a table expression ends in a join with an
+/// ON or USING constraint, which makes a following ON
+/// CONFLICT unambiguous for SQLite.
+fn endsWithConstrainedJoin(expr: *const ast.TableExpr) bool {
+    return switch (expr.kind) {
+        .join => |j| j.constraint != null,
+        .paren => |inner| endsWithConstrainedJoin(inner),
+        else => false,
     };
 }
 
@@ -193,8 +259,13 @@ pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!voi
 }
 
 pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
-    const name = try self.parseQualifiedName();
+    const name = try self.parseQualifiedNameOrString();
     const alias = try self.parseOptionalTableAlias();
+    if (alias) |a| {
+        if (a.columns.len > 0) {
+            return self.fail(.unexpected_token, "alias column list");
+        }
+    }
     var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
     try self.parseIndexedSuffix(&ref);
     return ref;
@@ -208,6 +279,9 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
             return self.fail(.unexpected_token, "conflict algorithm");
     }
     const table = try self.parseTableRef();
+    if (self.in_trigger_body and table.alias != null) {
+        return self.fail(.unexpected_token, "table alias in a trigger body");
+    }
     _ = try self.expectKw(.set, "SET");
     const assignments = try self.parseAssignments();
     var upd: ast.Update = .{
@@ -219,6 +293,9 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
     };
     if (self.eatKw(.from)) upd.from = try self.parseTableExprList();
     if (self.eatKw(.where)) upd.where = try self.parseExpr();
+    if (self.in_trigger_body and self.atKw(.returning)) {
+        return self.fail(.unexpected_token, "RETURNING in a trigger body");
+    }
     upd.returning = try self.parseReturning();
     if (self.atKw(.order)) upd.order_by = try self.parseOrderBy();
     upd.limit = try self.parseLimitClause();
@@ -229,6 +306,9 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
     const start = try self.expectKw(.delete, "DELETE");
     _ = try self.expectKw(.from, "FROM");
     const table = try self.parseTableRef();
+    if (self.in_trigger_body and table.alias != null) {
+        return self.fail(.unexpected_token, "table alias in a trigger body");
+    }
     var del: ast.Delete = .{
         .span = start.span,
         .with = with,
@@ -236,6 +316,9 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
     };
     if (self.eatKw(.using)) del.using = try self.parseTableExprList();
     if (self.eatKw(.where)) del.where = try self.parseExpr();
+    if (self.in_trigger_body and self.atKw(.returning)) {
+        return self.fail(.unexpected_token, "RETURNING in a trigger body");
+    }
     del.returning = try self.parseReturning();
     if (self.atKw(.order)) del.order_by = try self.parseOrderBy();
     del.limit = try self.parseLimitClause();

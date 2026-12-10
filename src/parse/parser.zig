@@ -48,6 +48,14 @@ pub fn ParserType(comptime InternerT: type) type {
         depth: u32 = 0,
         diag: ?Diagnostic = null,
         allow_default: bool = false,
+        in_trigger_body: bool = false,
+        /// Set by parseGenerated: the generated form
+        /// carried an explicit STORED, VIRTUAL, or
+        /// IDENTITY keyword.
+        last_generated_explicit: bool = false,
+        /// The previous column constraint was a generated
+        /// form without an explicit STORED or VIRTUAL.
+        prev_generated_implicit: bool = false,
 
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
@@ -66,6 +74,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const tryParseTypedLiteral = expr_mod.tryParseTypedLiteral;
         pub const parseCase = expr_mod.parseCase;
         pub const parseCast = expr_mod.parseCast;
+        pub const parseRaise = expr_mod.parseRaise;
         pub const parseExtract = expr_mod.parseExtract;
         pub const parseSubstring = expr_mod.parseSubstring;
         pub const parseTrim = expr_mod.parseTrim;
@@ -79,6 +88,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseFrame = query_mod.parseFrame;
         pub const parseFrameBound = query_mod.parseFrameBound;
         pub const atQueryStart = query_mod.atQueryStart;
+        pub const atSubqueryStart = query_mod.atSubqueryStart;
         pub const parseOrderBy = query_mod.parseOrderBy;
         pub const parseOrderItem = query_mod.parseOrderItem;
         pub const parseWith = query_mod.parseWith;
@@ -116,6 +126,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
         pub const parseIndexedColumn = ddl_mod.parseIndexedColumn;
+        pub const atGeneratedClause = ddl_mod.atGeneratedClause;
         pub const atOpclassStart = ddl_mod.atOpclassStart;
         pub const parseIndexedColumnList = ddl_mod.parseIndexedColumnList;
         pub const parseFkAction = ddl_mod.parseFkAction;
@@ -414,114 +425,93 @@ pub fn ParserType(comptime InternerT: type) type {
 
         // -- names ----------------------------------------------------------
 
-        /// Keywords that can never be a bare identifier in strict
-        /// positions (expression primaries, first name components).
+        /// Keywords that can never be a bare identifier. This is
+        /// the SQLite reserved set: every other keyword falls
+        /// back to an identifier in name positions (SQLite's
+        /// %fallback mechanism), so "SELECT end FROM t" names a
+        /// column while "SELECT select FROM t" is a syntax
+        /// error. Construct keywords handled before name parsing
+        /// (CASE, CAST, EXISTS, literals) keep their dispatch in
+        /// expression primaries regardless of this table.
         pub fn isHardReserved(kw: Keyword) bool {
             return switch (kw) {
-                .select,
-                .from,
-                .where,
-                .having,
-                .and_,
-                .or_,
-                .not,
-                .as,
-                .on,
-                .using,
-                .join,
-                .inner,
-                .left,
-                .right,
-                .full,
-                .cross,
-                .natural,
-                .case,
-                .when,
-                .then,
-                .else_,
-                .end,
-                .between,
-                .in_,
-                .is,
-                .like,
-                .ilike,
-                .glob,
-                .regexp,
-                .match,
-                .similar,
-                .exists,
-                .distinct,
+                .add,
                 .all,
-                .union_,
-                .intersect,
-                .except,
-                .with,
-                .recursive,
-                .values,
-                .into,
-                .returning,
-                .fetch,
-                .window,
-                .over,
-                .partition,
-                .filter,
-                .collate,
-                .escape,
-                .asc,
-                .desc,
-                .nulls,
-                .first,
-                .last,
-                .next,
-                .only,
-                .preceding,
-                .following,
-                .unbounded,
-                .exclude,
-                .ties,
-                .others,
-                .groups,
-                .range,
-                .rows,
-                .within,
-                .materialized,
-                .isnull,
-                .notnull,
-                .true_,
-                .false_,
-                .null,
-                .unknown,
-                .current_date,
-                .current_time,
-                .current_timestamp,
-                .current_user,
-                .session_user,
-                .cast,
-                .insert,
-                .update,
-                .delete,
-                .create,
-                .drop,
                 .alter,
-                .begin,
+                .and_,
+                .as,
+                .autoincrement,
+                .between,
+                .case,
+                .check,
+                .collate,
                 .commit,
-                .rollback,
-                .savepoint,
-                .release,
-                .explain,
-                .pragma,
-                .vacuum,
-                .analyze,
-                .reindex,
-                .attach,
-                .detach,
-                .replace,
-                .do,
+                .constraint,
+                .create,
+                .default,
+                .deferrable,
+                .delete,
+                .distinct,
+                .drop,
+                .else_,
+                .escape,
+                .except,
+                .exists,
+                .foreign,
+                .from,
+                .group,
+                .having,
+                .in_,
+                .index,
+                .insert,
+                .intersect,
+                .into,
+                .is,
+                .isnull,
+                .join,
+                .limit,
+                .not,
+                .notnull,
                 .nothing,
-                .conflict,
+                .null,
+                .on,
+                .or_,
+                .order,
+                .primary,
+                .references,
+                .returning,
+                .select,
+                .set,
+                .table,
+                .then,
+                .to,
+                .transaction,
+                .union_,
+                .unique,
+                .update,
+                .using,
+                .values,
+                .when,
+                .where,
                 => true,
                 else => false,
             };
+        }
+
+        /// Parse a collation name. SQLite accepts fallback
+        /// keywords as collation names except the join-kind
+        /// keywords and INDEXED, which its grammar reserves in
+        /// this position.
+        pub fn parseCollateName(self: *@This()) Error!Name {
+            if (self.curKw()) |kw| {
+                switch (kw) {
+                    .cross, .full, .indexed, .inner, .left, .natural, .outer, .right => {
+                        return self.fail(.expected_identifier, "collation name");
+                    },
+                    else => {},
+                }
+            }
+            return try self.parseName();
         }
 
         pub fn unescapeQuoted(self: *@This(), tok: Token, quote: u8) Error![]const u8 {
@@ -590,6 +580,32 @@ pub fn ParserType(comptime InternerT: type) type {
             }
         }
 
+        /// Parse a name, also accepting a string literal as
+        /// SQLite's nm rule does in DDL and table positions.
+        pub fn parseNameOrString(self: *@This()) Error!Name {
+            const t = self.cur();
+            if (t.kind == .string) {
+                _ = self.advance();
+                return try self.internName(t.span, try self.decodeString(t));
+            }
+            return try self.parseName();
+        }
+
+        /// Parse a qualified name whose first part may be a
+        /// string literal.
+        pub fn parseQualifiedNameOrString(self: *@This()) Error!QualifiedName {
+            var parts: SmallVector(Name, 2) = .{};
+            const first = try self.parseNameOrString();
+            var span = first.span;
+            try parts.append(self.arena, first);
+            while (self.eat(.dot)) {
+                const part = try self.parseName();
+                span = span.join(part.span);
+                try parts.append(self.arena, part);
+            }
+            return .{ .span = span, .parts = parts };
+        }
+
         /// Parse an identifier in a loose position (after a dot, alias,
         /// function name): any word is accepted.
         pub fn parseNameLoose(self: *@This()) Error!Name {
@@ -612,6 +628,20 @@ pub fn ParserType(comptime InternerT: type) type {
             }
         }
 
+        /// True when the token at the given offset can start a
+        /// strict name (a non-reserved word or a quoted name).
+        pub fn peekNameStart(self: *const @This(), offset: usize) bool {
+            const t = self.peek(offset);
+            return switch (t.kind) {
+                .quoted_ident, .backtick_ident, .lbracket => true,
+                .word => {
+                    const kw = lexer.classifyKeyword(t.text) orelse return true;
+                    return !isHardReserved(kw);
+                },
+                else => false,
+            };
+        }
+
         pub fn atLooseNameStart(self: *const @This()) bool {
             return switch (self.cur().kind) {
                 .word, .quoted_ident, .backtick_ident, .lbracket => true,
@@ -630,7 +660,7 @@ pub fn ParserType(comptime InternerT: type) type {
                 // that allow qualified stars handle that themselves.
                 if (self.peek(1).kind == .star) break;
                 _ = self.advance();
-                try parts.append(self.arena, try self.parseNameLoose());
+                try parts.append(self.arena, try self.parseName());
             }
             const owned = parts;
             return .{
@@ -776,17 +806,18 @@ pub fn ParserType(comptime InternerT: type) type {
         const statement_handlers = blk: {
             var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
             const entries = .{
-                .{ .select, &stmtQuery },      .{ .values, &stmtQuery },
-                .{ .insert, &stmtInsert },     .{ .replace, &stmtReplace },
-                .{ .update, &stmtUpdate },     .{ .delete, &stmtDelete },
-                .{ .create, &stmtCreate },     .{ .drop, &stmtDrop },
-                .{ .alter, &stmtAlter },       .{ .begin, &stmtBegin },
-                .{ .commit, &stmtCommit },     .{ .end, &stmtCommit },
-                .{ .rollback, &stmtRollback }, .{ .savepoint, &stmtSavepoint },
-                .{ .release, &stmtRelease },   .{ .explain, &stmtExplain },
-                .{ .pragma, &stmtPragma },     .{ .vacuum, &stmtVacuum },
-                .{ .analyze, &stmtAnalyze },   .{ .reindex, &stmtReindex },
-                .{ .attach, &stmtAttach },     .{ .detach, &stmtDetach },
+                .{ .select, &stmtQuery },        .{ .values, &stmtQuery },
+                .{ .table, &stmtQuery },         .{ .insert, &stmtInsert },
+                .{ .replace, &stmtReplace },     .{ .update, &stmtUpdate },
+                .{ .delete, &stmtDelete },       .{ .create, &stmtCreate },
+                .{ .drop, &stmtDrop },           .{ .alter, &stmtAlter },
+                .{ .begin, &stmtBegin },         .{ .commit, &stmtCommit },
+                .{ .end, &stmtCommit },          .{ .rollback, &stmtRollback },
+                .{ .savepoint, &stmtSavepoint }, .{ .release, &stmtRelease },
+                .{ .explain, &stmtExplain },     .{ .pragma, &stmtPragma },
+                .{ .vacuum, &stmtVacuum },       .{ .analyze, &stmtAnalyze },
+                .{ .reindex, &stmtReindex },     .{ .attach, &stmtAttach },
+                .{ .detach, &stmtDetach },
             };
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -883,7 +914,7 @@ pub fn ParserType(comptime InternerT: type) type {
         fn stmtDetach(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             _ = self.eatKw(.database);
-            return .{ .span = start.span, .kind = .{ .detach = try self.parseNameLoose() } };
+            return .{ .span = start.span, .kind = .{ .detach = try self.parseName() } };
         }
 
         pub fn parseStatement(self: *@This()) Error!Statement {
@@ -896,6 +927,10 @@ pub fn ParserType(comptime InternerT: type) type {
                 if (self.curKw()) |kw| {
                     switch (kw) {
                         .insert, .replace, .update, .delete => {
+                            // SQLite trigger bodies allow WITH
+                            // only before SELECT.
+                            if (self.in_trigger_body)
+                                return self.fail(.unexpected_token, "WITH before INSERT, UPDATE, or DELETE in a trigger body");
                             return try statement_handlers[@backingInt(kw)].?(self, with);
                         },
                         else => {},

@@ -21,14 +21,44 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
+/// True when the current position starts a subquery
+/// expression. Unlike atQueryStart, a parenthesized
+/// query counts only when the query continues past the
+/// closing parenthesis (set operation, ORDER BY, or
+/// LIMIT): in "((SELECT 1), 2)" the inner query is a
+/// row element, not the start of a query operand.
+pub fn atSubqueryStart(self: anytype) bool {
+    if (!self.at(.lparen)) return self.atQueryStart();
+    if (!self.atQueryStart()) return false;
+    // Scan to the close paren matching the current one.
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        const kind = self.peek(i).kind;
+        if (kind == .eof) return false;
+        if (kind == .lparen) depth += 1;
+        if (kind == .rparen) {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        i += 1;
+    }
+    const next = self.peek(i + 1);
+    return lexer.isKeyword(next, .union_) or
+        lexer.isKeyword(next, .intersect) or
+        lexer.isKeyword(next, .except) or
+        lexer.isKeyword(next, .order) or
+        lexer.isKeyword(next, .limit);
+}
+
 pub fn atQueryStart(self: anytype) bool {
-    if (self.atKw(.select) or self.atKw(.with) or self.atKw(.values)) return true;
+    if (self.atKw(.select) or self.atKw(.with) or self.atKw(.values) or self.atKw(.table)) return true;
     if (self.at(.lparen)) {
         // Look past nested parens for a query keyword.
         var i: usize = 0;
         while (self.peek(i).kind == .lparen) i += 1;
         const t = self.peek(i);
-        return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values);
+        return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values) or lexer.isKeyword(t, .table);
     }
     return false;
 }
@@ -93,7 +123,7 @@ pub fn parseCte(self: anytype) Error!ast.Cte {
 }
 
 pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
-    return try self.parseCommaList(Name, N, @TypeOf(self.*).parseNameLoose);
+    return try self.parseCommaList(Name, N, @TypeOf(self.*).parseName);
 }
 
 pub fn parseQuery(self: anytype) Error!*Query {
@@ -220,6 +250,32 @@ pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
             .kind = .{ .values = rows },
         });
     }
+    if (self.atKw(.table)) {
+        // PostgreSQL TABLE command: TABLE name is
+        // SELECT * FROM name. ONLY and the inheritance
+        // star carry no AST distinction here.
+        const start = self.advance();
+        _ = self.eatKw(.only);
+        const name = try self.parseQualifiedName();
+        _ = self.eat(.star);
+        var items: SmallVector(ast.SelectItem, 4) = .{};
+        try items.append(self.arena, .{ .span = name.span, .kind = .star });
+        var from: SmallVector(ast.TableExpr, 2) = .{};
+        try from.append(self.arena, .{
+            .span = name.span,
+            .kind = .{ .table = .{ .name = name, .alias = null } },
+        });
+        const core: ast.SelectCore = .{
+            .span = start.span.join(name.span),
+            .distinct = .all,
+            .items = items,
+            .from = from,
+        };
+        return try self.create(QueryBody, .{
+            .span = core.span,
+            .kind = .{ .select = core },
+        });
+    }
     const core = try self.parseSelectCore();
     return try self.create(QueryBody, .{
         .span = core.span,
@@ -295,17 +351,19 @@ pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
 }
 
 pub fn parseGroupItem(self: anytype) Error!ast.GroupItem {
-    if (self.eatKw(.rollup)) {
+    if (self.atKw(.rollup) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
         _ = try self.expect(.lparen, "'('");
         const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
         return .{ .rollup = res.items };
     }
-    if (self.eatKw(.cube)) {
+    if (self.atKw(.cube) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
         _ = try self.expect(.lparen, "'('");
         const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
         return .{ .cube = res.items };
     }
-    if (self.atKw(.grouping)) {
+    if (self.atKw(.grouping) and self.peekKw(1) == .sets) {
         _ = self.advance();
         _ = try self.expectKw(.sets, "SETS");
         _ = try self.expect(.lparen, "'('");
@@ -354,7 +412,7 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
             self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star)
         {
             _ = self.advance(); // (
-            const qn = try self.parseQualifiedNameLoose();
+            const qn = try self.parseQualifiedName();
             _ = try self.expect(.rparen, "')'");
             _ = try self.expect(.dot, "'.'");
             const star = try self.expect(.star, "'*'");
@@ -383,7 +441,7 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
             break :scan;
         }
         if (is_star) {
-            const qn = try self.parseQualifiedNameLoose();
+            const qn = try self.parseQualifiedName();
             _ = try self.expect(.dot, "'.'");
             const star = try self.expect(.star, "'*'");
             return .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
@@ -403,7 +461,7 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             const t = self.advance();
             return try self.internName(t.span, try self.decodeString(t));
         }
-        return try self.parseNameLoose();
+        return try self.parseName();
     }
     if (self.at(.string)) {
         const t = self.advance();
@@ -418,11 +476,11 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             .from,
             .where,
             .having,
-            .window,
+
             .union_,
             .intersect,
             .except,
-            .fetch,
+
             .returning,
             .values,
             .join,
@@ -441,11 +499,7 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             .when,
             .then,
             .else_,
-            .end,
-            .over,
-            .filter,
-            .within,
-            .for_,
+
             .or_,
             .and_,
             .not,
@@ -455,17 +509,22 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             .between,
             .in_,
             .like,
-            .ilike,
+
             .glob,
             .regexp,
             .match,
-            .similar,
+
             .escape,
             .collate,
             .exists,
             .case,
-            .cast,
             => return null,
+            .window => {
+                // WINDOW name AS (...) starts the window
+                // clause; a bare WINDOW is an alias.
+                if (self.peekNameStart(1) and self.peekKw(2) == .as and
+                    self.peek(3).kind == .lparen) return null;
+            },
             .order, .group => {
                 if (self.peekKw(1) == .by) return null;
             },
@@ -476,11 +535,46 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             else => {},
         }
     }
-    return try self.parseNameLoose();
+    return try self.parseName();
 }
 
 pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
-    return try self.parseCommaList(ast.TableExpr, 2, @TypeOf(self.*).parseTableExpr);
+    var list: SmallVector(ast.TableExpr, 2) = .{};
+    while (true) {
+        const item = try self.parseTableExpr();
+        try list.append(self.arena, item);
+        // A comma join may carry an ON or USING
+        // constraint in SQLite.
+        if (list.len >= 2 and (self.atKw(.on) or self.atKw(.using))) {
+            const right = list.constItems()[list.len - 1];
+            const left = list.constItems()[list.len - 2];
+            list.len -= 2;
+            var constraint: ast.TableExpr.Constraint = undefined;
+            if (self.eatKw(.on)) {
+                constraint = .{ .on = try self.parseExpr() };
+            } else {
+                _ = try self.expectKw(.using, "USING");
+                _ = try self.expect(.lparen, "'('");
+                const cols = try self.parseNameList(2);
+                _ = try self.expect(.rparen, "')'");
+                constraint = .{ .using = cols };
+            }
+            const left_ptr = try self.create(ast.TableExpr, left);
+            const right_ptr = try self.create(ast.TableExpr, right);
+            try list.append(self.arena, .{
+                .span = left.span.join(right.span),
+                .kind = .{ .join = .{
+                    .left = left_ptr,
+                    .kind = .cross,
+                    .natural = false,
+                    .right = right_ptr,
+                    .constraint = constraint,
+                } },
+            });
+        }
+        if (!self.eat(.comma)) break;
+    }
+    return list;
 }
 
 pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
@@ -488,7 +582,7 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
     defer self.leave();
     var left = try self.parseTablePrimary();
     while (true) {
-        const natural = self.eatKw(.natural);
+        var natural = self.eatKw(.natural);
         var kind: ?ast.TableExpr.JoinKind = null;
         if (self.curKw()) |join_kw| switch (join_kw) {
             .cross => {
@@ -502,16 +596,19 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
             .left => {
                 _ = self.advance();
                 _ = self.eatKw(.outer);
+                if (self.eatKw(.natural)) natural = true;
                 kind = .left;
             },
             .right => {
                 _ = self.advance();
                 _ = self.eatKw(.outer);
+                if (self.eatKw(.natural)) natural = true;
                 kind = .right;
             },
             .full => {
                 _ = self.advance();
                 _ = self.eatKw(.outer);
+                if (self.eatKw(.natural)) natural = true;
                 kind = .full;
             },
             .join => kind = .inner,
@@ -524,7 +621,7 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
         _ = try self.expectKw(.join, "JOIN");
         const right = try self.parseTablePrimary();
         var constraint: ?ast.TableExpr.Constraint = null;
-        if (!natural and kind.? != .cross) {
+        if (!natural) {
             if (self.curKw()) |constraint_kw| switch (constraint_kw) {
                 .on => {
                     _ = self.advance();
@@ -560,7 +657,7 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
     const lateral = self.eatWord("lateral");
     if (self.at(.lparen)) {
         const open = self.advance();
-        if (self.atQueryStart()) {
+        if (self.atSubqueryStart()) {
             const q = try self.parseQuery();
             const close = try self.expect(.rparen, "')'");
             const alias = try self.parseOptionalTableAlias();
@@ -588,7 +685,7 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
             .kind = .{ .values = .{ .rows = rows, .alias = alias } },
         };
     }
-    const name = try self.parseQualifiedName();
+    const name = try self.parseQualifiedNameOrString();
     if (self.at(.lparen)) {
         const call = try self.parseFunctionCallRest(name);
         var with_ordinality = false;
@@ -616,7 +713,7 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
 pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     var name: Name = undefined;
     if (self.eatKw(.as)) {
-        name = try self.parseNameLoose();
+        name = try self.parseName();
     } else {
         if (!self.atLooseNameStart()) return null;
         if (self.curKw()) |k| {
@@ -639,7 +736,6 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
                 .natural,
                 .on,
                 .using,
-                .window,
                 .fetch,
                 .returning,
                 .values,
@@ -649,10 +745,14 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
                 .set,
                 .from,
                 => return null,
+                .window => {
+                    if (self.peekNameStart(1) and self.peekKw(2) == .as and
+                        self.peek(3).kind == .lparen) return null;
+                },
                 else => {},
             }
         }
-        name = try self.parseNameLoose();
+        name = try self.parseName();
     }
     var alias: ast.TableAlias = .{ .span = name.span, .name = name };
     if (self.eat(.lparen)) {
@@ -675,7 +775,7 @@ pub fn parseWindow(self: anytype) Error!ast.Window {
     if (self.atLooseNameStart() and !self.atKw(.partition) and !self.atKw(.order) and
         !self.atKw(.range) and !self.atKw(.rows) and !self.atKw(.groups))
     {
-        window.name = try self.parseNameLoose();
+        window.name = try self.parseName();
     }
     if (self.eatKw(.partition)) {
         _ = try self.expectKw(.by, "BY");
@@ -701,11 +801,11 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
     };
     var frame: ast.Window.Frame = .{ .unit = unit, .start = undefined, .end = null, .exclude = null };
     if (self.eatKw(.between)) {
-        frame.start = try self.parseFrameBound();
+        frame.start = try self.parseFrameBound(true);
         _ = try self.expectKw(.and_, "AND");
-        frame.end = try self.parseFrameBound();
+        frame.end = try self.parseFrameBound(false);
     } else {
-        frame.start = try self.parseFrameBound();
+        frame.start = try self.parseFrameBound(true);
     }
     if (self.eatKw(.exclude)) {
         switch (self.curKw() orelse return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS")) {
@@ -733,17 +833,19 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
     return frame;
 }
 
-pub fn parseFrameBound(self: anytype) Error!ast.Window.Bound {
+pub fn parseFrameBound(self: anytype, is_start: bool) Error!ast.Window.Bound {
     if (self.curKw()) |bound_kw| switch (bound_kw) {
         .unbounded => {
             _ = self.advance();
             switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
                 .preceding => {
                     _ = self.advance();
+                    if (!is_start) return self.fail(.unexpected_token, "frame end bound");
                     return .unbounded_preceding;
                 },
                 .following => {
                     _ = self.advance();
+                    if (is_start) return self.fail(.unexpected_token, "frame start bound");
                     return .unbounded_following;
                 },
                 else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
