@@ -1,0 +1,33 @@
+name: Feature or dialect request
+description: Request syntax support for a dialect or extension
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: dialect
+    attributes:
+      label: Dialect or extension
+      options:
+        - SQLite
+        - PostgreSQL core
+        - PostgreSQL extension
+        - Standard SQL
+        - Other engine
+    validations:
+      required: true
+  - type: textarea
+    id: syntax
+    attributes:
+      label: Syntax requested
+      description: Example statements that should parse
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: >
+        Link to the dialect documentation or grammar for this
+        syntax, and the engine version that supports it
+    validations:
+      required: true

@@ -36,8 +36,8 @@ are in [examples/](examples/).
 ## Requirements
 
 Zig 0.17.0. No runtime dependencies. The benchmark step uses
-zbench, vendored under `vendor/zbench` as a development-only
-dependency.
+zbench, declared as a development-only dependency in
+`build.zig.zon`.
 
 ## Verification
 
@@ -53,5 +53,5 @@ zig build bench         # zbench throughput + allocation counts
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`
 for the license text and `NOTICE` for attribution
-requirements. The vendored zbench copy under `vendor/zbench`
-is MIT-licensed; see `vendor/zbench/LICENSE`.
+requirements. The zbench development dependency is
+MIT-licensed.

@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a parse, print, or validation defect
+labels: [bug]
+body:
+  - type: textarea
+    id: sql
+    attributes:
+      label: SQL input
+      description: The smallest statement that reproduces the problem
+      render: sql
+    validations:
+      required: true
+  - type: dropdown
+    id: dialect
+    attributes:
+      label: Dialect the statement belongs to
+      options:
+        - SQLite
+        - PostgreSQL
+        - Standard SQL
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: >
+        What SQLite or PostgreSQL does with this statement
+        (accept/reject and, if accepted, the meaning)
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What sqlforge does instead, including the diagnostic
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: sqlforge version or commit
+    validations:
+      required: true
