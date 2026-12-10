@@ -31,6 +31,14 @@ fn walkValue(
     if (T == Node) visit(ctx, value);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
+            // SmallVector storage past `len` is uninitialized;
+            // walk the live elements only.
+            if (comptime @hasDecl(T, "is_small_vector")) {
+                for (value.constItems()) |*item| {
+                    walkValue(Node, T.Element, item, ctx, visit);
+                }
+                return;
+            }
             inline for (info.field_names) |field_name| {
                 walkValue(Node, @FieldType(T, field_name), &@field(value, field_name), ctx, visit);
             }

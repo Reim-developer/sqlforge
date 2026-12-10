@@ -8,6 +8,7 @@ const std = @import("std");
 const ast = @import("ast");
 const lexer = @import("lex");
 const interner_mod = @import("interner");
+const mem = @import("mem");
 const Interner = interner_mod.Interner;
 
 const Writer = std.Io.Writer;
@@ -68,7 +69,7 @@ pub fn printName(w: *Writer, interner: *const Interner, name: ast.Name) Writer.E
 
 /// Print a dotted name.
 pub fn printQualifiedName(w: *Writer, interner: *const Interner, qn: ast.QualifiedName) Writer.Error!void {
-    for (qn.parts, 0..) |part, i| {
+    for (qn.parts.constItems(), 0..) |part, i| {
         if (i > 0) try w.writeByte('.');
         try printName(w, interner, part);
     }
@@ -270,7 +271,7 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
             switch (n.source) {
                 .list => |items| {
                     try w.writeByte('(');
-                    for (items, 0..) |item, i| {
+                    for (items.constItems(), 0..) |item, i| {
                         if (i > 0) try w.writeAll(", ");
                         try writeExpr(w, interner, item, 0);
                     }
@@ -308,7 +309,7 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
                 try w.writeByte(' ');
                 try writeExpr(w, interner, operand, 0);
             }
-            for (c.whens) |when| {
+            for (c.whens.constItems()) |when| {
                 try w.writeAll(" WHEN ");
                 try writeExpr(w, interner, when.condition, 0);
                 try w.writeAll(" THEN ");
@@ -394,7 +395,7 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
         },
         .row => |items| {
             try w.writeByte('(');
-            for (items, 0..) |item, i| {
+            for (items.constItems(), 0..) |item, i| {
                 if (i > 0) try w.writeAll(", ");
                 try writeExpr(w, interner, item, 0);
             }
@@ -404,7 +405,7 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
             switch (a) {
                 .elements => |items| {
                     try w.writeAll("ARRAY[");
-                    for (items, 0..) |item, i| {
+                    for (items.constItems(), 0..) |item, i| {
                         if (i > 0) try w.writeAll(", ");
                         try writeExpr(w, interner, item, 0);
                     }
@@ -464,19 +465,19 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
 
 /// Print a type name.
 pub fn printTypeName(w: *Writer, interner: *const Interner, ty: *const ast.TypeName) Writer.Error!void {
-    for (ty.names, 0..) |name, i| {
+    for (ty.names.constItems(), 0..) |name, i| {
         if (i > 0) try w.writeByte(' ');
         try printName(w, interner, name);
     }
     if (ty.params.len > 0) {
         try w.writeByte('(');
-        for (ty.params, 0..) |p, i| {
+        for (ty.params.constItems(), 0..) |p, i| {
             if (i > 0) try w.writeAll(", ");
             try w.print("{d}", .{p});
         }
         try w.writeByte(')');
     }
-    for (ty.array_dims) |dim| {
+    for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');
         if (dim) |d| try w.print("{d}", .{d});
         try w.writeByte(']');
@@ -491,7 +492,7 @@ pub fn printFunctionCall(w: *Writer, interner: *const Interner, call: *const ast
         try w.writeByte('*');
     } else {
         if (call.distinct) try w.writeAll("DISTINCT ");
-        for (call.args, 0..) |arg, i| {
+        for (call.args.constItems(), 0..) |arg, i| {
             if (i > 0) try w.writeAll(", ");
             switch (arg) {
                 .expr => |e| try writeExpr(w, interner, e, 0),
@@ -504,13 +505,13 @@ pub fn printFunctionCall(w: *Writer, interner: *const Interner, call: *const ast
         }
         if (call.order_by.len > 0) {
             try w.writeByte(' ');
-            try printOrderBy(w, interner, call.order_by);
+            try printOrderBy(w, interner, call.order_by.constItems());
         }
     }
     try w.writeByte(')');
     if (call.within_group) |items| {
         try w.writeAll(" WITHIN GROUP (");
-        try printOrderBy(w, interner, items);
+        try printOrderBy(w, interner, items.constItems());
         try w.writeByte(')');
     }
     if (call.filter) |filter| {
@@ -541,7 +542,7 @@ pub fn printWindow(w: *Writer, interner: *const Interner, window: *const ast.Win
     if (window.partition_by.len > 0) {
         if (!first) try w.writeByte(' ');
         try w.writeAll("PARTITION BY ");
-        for (window.partition_by, 0..) |e, i| {
+        for (window.partition_by.constItems(), 0..) |e, i| {
             if (i > 0) try w.writeAll(", ");
             try writeExpr(w, interner, e, 0);
         }
@@ -549,7 +550,7 @@ pub fn printWindow(w: *Writer, interner: *const Interner, window: *const ast.Win
     }
     if (window.order_by.len > 0) {
         if (!first) try w.writeByte(' ');
-        try printOrderBy(w, interner, window.order_by);
+        try printOrderBy(w, interner, window.order_by.constItems());
         first = false;
     }
     if (window.frame) |frame| {
@@ -638,12 +639,12 @@ pub fn printQuery(w: *Writer, interner: *const Interner, q: *const ast.Query) Wr
     if (q.with) |with| {
         try w.writeAll("WITH ");
         if (with.recursive) try w.writeAll("RECURSIVE ");
-        for (with.ctes, 0..) |*cte, i| {
+        for (with.ctes.constItems(), 0..) |*cte, i| {
             if (i > 0) try w.writeAll(", ");
             try printName(w, interner, cte.name);
             if (cte.columns.len > 0) {
                 try w.writeAll(" (");
-                for (cte.columns, 0..) |col, j| {
+                for (cte.columns.constItems(), 0..) |col, j| {
                     if (j > 0) try w.writeAll(", ");
                     try printName(w, interner, col);
                 }
@@ -662,7 +663,7 @@ pub fn printQuery(w: *Writer, interner: *const Interner, q: *const ast.Query) Wr
     try printQueryBody(w, interner, q.body, 0);
     if (q.order_by.len > 0) {
         try w.writeByte(' ');
-        try printOrderBy(w, interner, q.order_by);
+        try printOrderBy(w, interner, q.order_by.constItems());
     }
     if (q.limit) |limit| try printLimit(w, interner, limit);
 }
@@ -709,12 +710,12 @@ fn printSetOp(w: *Writer, interner: *const Interner, so: *const ast.QueryBody.Se
     try printQueryBody(w, interner, so.right, prec + 1);
 }
 
-fn printValues(w: *Writer, interner: *const Interner, rows: []const []const *Expr) Writer.Error!void {
+fn printValues(w: *Writer, interner: *const Interner, rows: []const mem.SmallVector(*Expr, 4)) Writer.Error!void {
     try w.writeAll("VALUES ");
     for (rows, 0..) |row, i| {
         if (i > 0) try w.writeAll(", ");
         try w.writeByte('(');
-        for (row, 0..) |e, j| {
+        for (row.constItems(), 0..) |e, j| {
             if (j > 0) try w.writeAll(", ");
             try writeExpr(w, interner, e, 0);
         }
@@ -729,17 +730,17 @@ fn printSelectCore(w: *Writer, interner: *const Interner, core: *const ast.Selec
         .distinct => try w.writeAll("DISTINCT "),
         .distinct_on => |exprs| {
             try w.writeAll("DISTINCT ON (");
-            for (exprs, 0..) |e, i| {
+            for (exprs.constItems(), 0..) |e, i| {
                 if (i > 0) try w.writeAll(", ");
                 try writeExpr(w, interner, e, 0);
             }
             try w.writeAll(") ");
         },
     }
-    try printSelectList(w, interner, core.items);
+    try printSelectList(w, interner, core.items.constItems());
     if (core.from.len > 0) {
         try w.writeAll(" FROM ");
-        for (core.from, 0..) |*t, i| {
+        for (core.from.constItems(), 0..) |*t, i| {
             if (i > 0) try w.writeAll(", ");
             try printTableExpr(w, interner, t);
         }
@@ -750,7 +751,7 @@ fn printSelectCore(w: *Writer, interner: *const Interner, core: *const ast.Selec
     }
     if (core.group_by.len > 0) {
         try w.writeAll(" GROUP BY ");
-        for (core.group_by, 0..) |*item, i| {
+        for (core.group_by.constItems(), 0..) |*item, i| {
             if (i > 0) try w.writeAll(", ");
             try printGroupItem(w, interner, item);
         }
@@ -761,7 +762,7 @@ fn printSelectCore(w: *Writer, interner: *const Interner, core: *const ast.Selec
     }
     if (core.windows.len > 0) {
         try w.writeAll(" WINDOW ");
-        for (core.windows, 0..) |*def, i| {
+        for (core.windows.constItems(), 0..) |*def, i| {
             if (i > 0) try w.writeAll(", ");
             try printName(w, interner, def.name);
             try w.writeAll(" AS ");
@@ -775,7 +776,7 @@ fn printGroupItem(w: *Writer, interner: *const Interner, item: *const ast.GroupI
         .expr => |e| try writeExpr(w, interner, e, 0),
         .rollup => |exprs| {
             try w.writeAll("ROLLUP (");
-            for (exprs, 0..) |e, i| {
+            for (exprs.constItems(), 0..) |e, i| {
                 if (i > 0) try w.writeAll(", ");
                 try writeExpr(w, interner, e, 0);
             }
@@ -783,7 +784,7 @@ fn printGroupItem(w: *Writer, interner: *const Interner, item: *const ast.GroupI
         },
         .cube => |exprs| {
             try w.writeAll("CUBE (");
-            for (exprs, 0..) |e, i| {
+            for (exprs.constItems(), 0..) |e, i| {
                 if (i > 0) try w.writeAll(", ");
                 try writeExpr(w, interner, e, 0);
             }
@@ -827,7 +828,7 @@ fn printTableAlias(w: *Writer, interner: *const Interner, alias: ast.TableAlias)
     try printName(w, interner, alias.name);
     if (alias.columns.len > 0) {
         try w.writeAll(" (");
-        for (alias.columns, 0..) |col, i| {
+        for (alias.columns.constItems(), 0..) |col, i| {
             if (i > 0) try w.writeAll(", ");
             try printName(w, interner, col);
         }
@@ -884,7 +885,7 @@ pub fn printTableExpr(w: *Writer, interner: *const Interner, t: *const ast.Table
                     },
                     .using => |cols| {
                         try w.writeAll(" USING (");
-                        for (cols, 0..) |col, i| {
+                        for (cols.constItems(), 0..) |col, i| {
                             if (i > 0) try w.writeAll(", ");
                             try printName(w, interner, col);
                         }
@@ -915,10 +916,10 @@ fn printAssignments(w: *Writer, interner: *const Interner, assignments: []const 
     for (assignments, 0..) |*a, i| {
         if (i > 0) try w.writeAll(", ");
         if (a.columns.len == 1) {
-            try printName(w, interner, a.columns[0]);
+            try printName(w, interner, a.columns.constItems()[0]);
         } else {
             try w.writeByte('(');
-            for (a.columns, 0..) |col, j| {
+            for (a.columns.constItems(), 0..) |col, j| {
                 if (j > 0) try w.writeAll(", ");
                 try printName(w, interner, col);
             }
@@ -982,7 +983,7 @@ fn printForeignKey(w: *Writer, interner: *const Interner, fk: *const ast.Foreign
     try printQualifiedName(w, interner, fk.table);
     if (fk.columns.len > 0) {
         try w.writeAll(" (");
-        for (fk.columns, 0..) |col, i| {
+        for (fk.columns.constItems(), 0..) |col, i| {
             if (i > 0) try w.writeAll(", ");
             try printName(w, interner, col);
         }
@@ -1084,7 +1085,7 @@ fn printColumnDef(w: *Writer, interner: *const Interner, def: *const ast.ColumnD
         try w.writeByte(' ');
         try printTypeName(w, interner, ty);
     }
-    for (def.constraints) |*c| {
+    for (def.constraints.constItems()) |*c| {
         try w.writeByte(' ');
         try printColumnConstraint(w, interner, c);
     }
@@ -1099,7 +1100,7 @@ fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast.Tab
     switch (c.kind) {
         .primary_key => |*key| {
             try w.writeAll("PRIMARY KEY (");
-            for (key.columns, 0..) |*col, i| {
+            for (key.columns.constItems(), 0..) |*col, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printIndexedColumn(w, interner, col);
             }
@@ -1108,7 +1109,7 @@ fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast.Tab
         },
         .unique => |*key| {
             try w.writeAll("UNIQUE (");
-            for (key.columns, 0..) |*col, i| {
+            for (key.columns.constItems(), 0..) |*col, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printIndexedColumn(w, interner, col);
             }
@@ -1122,7 +1123,7 @@ fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast.Tab
         },
         .foreign_key => |*fkc| {
             try w.writeAll("FOREIGN KEY (");
-            for (fkc.columns, 0..) |col, i| {
+            for (fkc.columns.constItems(), 0..) |col, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printName(w, interner, col);
             }
@@ -1150,7 +1151,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             }
             if (ins.columns.len > 0) {
                 try w.writeAll(" (");
-                for (ins.columns, 0..) |col, i| {
+                for (ins.columns.constItems(), 0..) |col, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printName(w, interner, col);
                 }
@@ -1170,7 +1171,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                         try printName(w, interner, name);
                     } else if (target.columns.len > 0) {
                         try w.writeAll(" (");
-                        for (target.columns, 0..) |*col, i| {
+                        for (target.columns.constItems(), 0..) |*col, i| {
                             if (i > 0) try w.writeAll(", ");
                             try printIndexedColumn(w, interner, col);
                         }
@@ -1185,7 +1186,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                     .nothing => try w.writeAll(" DO NOTHING"),
                     .update => |*ua| {
                         try w.writeAll(" DO UPDATE SET ");
-                        try printAssignments(w, interner, ua.assignments);
+                        try printAssignments(w, interner, ua.assignments.constItems());
                         if (ua.where) |where| {
                             try w.writeAll(" WHERE ");
                             try writeExpr(w, interner, where, 0);
@@ -1195,7 +1196,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             }
             if (ins.returning.len > 0) {
                 try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, ins.returning);
+                try printSelectList(w, interner, ins.returning.constItems());
             }
         },
         .update => |*upd| {
@@ -1205,10 +1206,10 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             try w.writeByte(' ');
             try printTableRef(w, interner, &upd.table);
             try w.writeAll(" SET ");
-            try printAssignments(w, interner, upd.assignments);
+            try printAssignments(w, interner, upd.assignments.constItems());
             if (upd.from.len > 0) {
                 try w.writeAll(" FROM ");
-                for (upd.from, 0..) |*t, i| {
+                for (upd.from.constItems(), 0..) |*t, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printTableExpr(w, interner, t);
                 }
@@ -1219,11 +1220,11 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             }
             if (upd.returning.len > 0) {
                 try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, upd.returning);
+                try printSelectList(w, interner, upd.returning.constItems());
             }
             if (upd.order_by.len > 0) {
                 try w.writeByte(' ');
-                try printOrderBy(w, interner, upd.order_by);
+                try printOrderBy(w, interner, upd.order_by.constItems());
             }
             if (upd.limit) |limit| try printLimit(w, interner, limit);
         },
@@ -1233,7 +1234,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             try printTableRef(w, interner, &del.table);
             if (del.using.len > 0) {
                 try w.writeAll(" USING ");
-                for (del.using, 0..) |*t, i| {
+                for (del.using.constItems(), 0..) |*t, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printTableExpr(w, interner, t);
                 }
@@ -1244,11 +1245,11 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             }
             if (del.returning.len > 0) {
                 try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, del.returning);
+                try printSelectList(w, interner, del.returning.constItems());
             }
             if (del.order_by.len > 0) {
                 try w.writeByte(' ');
-                try printOrderBy(w, interner, del.order_by);
+                try printOrderBy(w, interner, del.order_by.constItems());
             }
             if (del.limit) |limit| try printLimit(w, interner, limit);
         },
@@ -1261,7 +1262,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             if (ct.as_query) |q| {
                 if (ct.as_columns.len > 0) {
                     try w.writeAll(" (");
-                    for (ct.as_columns, 0..) |col, i| {
+                    for (ct.as_columns.constItems(), 0..) |col, i| {
                         if (i > 0) try w.writeAll(", ");
                         try printName(w, interner, col);
                     }
@@ -1272,12 +1273,12 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             } else {
                 try w.writeAll(" (");
                 var first = true;
-                for (ct.columns) |*def| {
+                for (ct.columns.constItems()) |*def| {
                     if (!first) try w.writeAll(", ");
                     try printColumnDef(w, interner, def);
                     first = false;
                 }
-                for (ct.constraints) |*c| {
+                for (ct.constraints.constItems()) |*c| {
                     if (!first) try w.writeAll(", ");
                     try printTableConstraint(w, interner, c);
                     first = false;
@@ -1325,14 +1326,14 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                 try printName(w, interner, method);
             }
             try w.writeAll(" (");
-            for (ci.columns, 0..) |*col, i| {
+            for (ci.columns.constItems(), 0..) |*col, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printIndexedColumn(w, interner, col);
             }
             try w.writeByte(')');
             if (ci.include.len > 0) {
                 try w.writeAll(" INCLUDE (");
-                for (ci.include, 0..) |col, i| {
+                for (ci.include.constItems(), 0..) |col, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printName(w, interner, col);
                 }
@@ -1351,7 +1352,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             try printQualifiedName(w, interner, cv.name);
             if (cv.columns.len > 0) {
                 try w.writeAll(" (");
-                for (cv.columns, 0..) |col, i| {
+                for (cv.columns.constItems(), 0..) |col, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printName(w, interner, col);
                 }
@@ -1371,7 +1372,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                 .after => " AFTER ",
                 .instead_of => " INSTEAD OF ",
             });
-            for (ct.events, 0..) |*event, i| {
+            for (ct.events.constItems(), 0..) |*event, i| {
                 if (i > 0) try w.writeAll(" OR ");
                 switch (event.*) {
                     .insert => try w.writeAll("INSERT"),
@@ -1380,7 +1381,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                         try w.writeAll("UPDATE");
                         if (cols.len > 0) {
                             try w.writeAll(" OF ");
-                            for (cols, 0..) |col, j| {
+                            for (cols.constItems(), 0..) |col, j| {
                                 if (j > 0) try w.writeAll(", ");
                                 try printName(w, interner, col);
                             }
@@ -1414,7 +1415,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                     try w.writeAll(if (ex.procedure) " EXECUTE PROCEDURE " else " EXECUTE FUNCTION ");
                     try printQualifiedName(w, interner, ex.name);
                     try w.writeByte('(');
-                    for (ex.args, 0..) |e, i| {
+                    for (ex.args.constItems(), 0..) |e, i| {
                         if (i > 0) try w.writeAll(", ");
                         try writeExpr(w, interner, e, 0);
                     }
@@ -1431,7 +1432,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                 .trigger => "TRIGGER ",
             });
             if (d.if_exists) try w.writeAll("IF EXISTS ");
-            for (d.names, 0..) |*name, i| {
+            for (d.names.constItems(), 0..) |*name, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printQualifiedName(w, interner, name.*);
             }
@@ -1451,7 +1452,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             if (at.if_exists) try w.writeAll("IF EXISTS ");
             try printQualifiedName(w, interner, at.name);
             try w.writeByte(' ');
-            for (at.actions, 0..) |*action, i| {
+            for (at.actions.constItems(), 0..) |*action, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printAlterAction(w, interner, action);
             }
@@ -1518,7 +1519,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             if (ex.analyze) try w.writeAll(" ANALYZE");
             if (ex.options.len > 0) {
                 try w.writeAll(" (");
-                for (ex.options, 0..) |*opt, i| {
+                for (ex.options.constItems(), 0..) |*opt, i| {
                     if (i > 0) try w.writeAll(", ");
                     try printName(w, interner, opt.name);
                     if (opt.value) |value| {
@@ -1596,12 +1597,12 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
 fn printWithPrefix(w: *Writer, interner: *const Interner, with: *const ast.With) Writer.Error!void {
     try w.writeAll("WITH ");
     if (with.recursive) try w.writeAll("RECURSIVE ");
-    for (with.ctes, 0..) |*cte, i| {
+    for (with.ctes.constItems(), 0..) |*cte, i| {
         if (i > 0) try w.writeAll(", ");
         try printName(w, interner, cte.name);
         if (cte.columns.len > 0) {
             try w.writeAll(" (");
-            for (cte.columns, 0..) |col, j| {
+            for (cte.columns.constItems(), 0..) |col, j| {
                 if (j > 0) try w.writeAll(", ");
                 try printName(w, interner, col);
             }

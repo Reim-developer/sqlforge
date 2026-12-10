@@ -98,10 +98,10 @@ test "create table shape" {
     const ct = &parsed.statements[0].kind.create_table;
     try testing.expectEqual(@as(usize, 3), ct.columns.len);
     try testing.expectEqual(@as(usize, 1), ct.constraints.len);
-    try testing.expectEqualStrings("id", parsed.nameText(ct.columns[0].name));
-    try testing.expect(ct.columns[0].constraints[0].kind == .primary_key);
-    try testing.expect(ct.columns[1].constraints[0].kind == .not_null);
-    try testing.expect(ct.columns[2].constraints[0].kind == .references);
+    try testing.expectEqualStrings("id", parsed.nameText(ct.columns.constItems()[0].name));
+    try testing.expect(ct.columns.constItems()[0].constraints.constItems()[0].kind == .primary_key);
+    try testing.expect(ct.columns.constItems()[1].constraints.constItems()[0].kind == .not_null);
+    try testing.expect(ct.columns.constItems()[2].constraints.constItems()[0].kind == .references);
 }
 
 test "error span points at the offending token" {

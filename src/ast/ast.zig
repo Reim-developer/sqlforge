@@ -8,6 +8,8 @@
 const std = @import("std");
 const span_mod = @import("span");
 const interner_mod = @import("interner");
+const mem = @import("mem");
+const SmallVector = mem.SmallVector;
 pub const Span = span_mod.Span;
 pub const InternedId = interner_mod.InternedId;
 pub const walk = @import("walk.zig");
@@ -23,11 +25,11 @@ pub const Name = struct {
 /// A dotted name such as `t.col` or `schema.t.col`.
 pub const QualifiedName = struct {
     span: Span,
-    parts: []const Name,
+    parts: SmallVector(Name, 2),
 
     /// The final component.
     pub fn last(qn: QualifiedName) Name {
-        return qn.parts[qn.parts.len - 1];
+        return qn.parts.constItems()[qn.parts.len - 1];
     }
 };
 
@@ -148,7 +150,7 @@ pub const Expr = struct {
         overlay: Overlay,
         subquery: *Query,
         exists: *Query,
-        row: []*Expr,
+        row: SmallVector(*Expr, 4),
         array: Array,
         subscript: Subscript,
         field: Field,
@@ -171,7 +173,7 @@ pub const Expr = struct {
     pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
     pub const In = struct { expr: *Expr, negated: bool, source: InSource };
     pub const InSource = union(enum) {
-        list: []*Expr,
+        list: SmallVector(*Expr, 4),
         query: *Query,
         table: QualifiedName,
         table_function: FunctionCall,
@@ -185,7 +187,7 @@ pub const Expr = struct {
     };
     pub const Case = struct {
         operand: ?*Expr,
-        whens: []When,
+        whens: SmallVector(When, 4),
         else_: ?*Expr,
     };
     pub const When = struct { condition: *Expr, result: *Expr };
@@ -205,7 +207,7 @@ pub const Expr = struct {
         for_: ?*Expr,
     };
     pub const Array = union(enum) {
-        elements: []*Expr,
+        elements: SmallVector(*Expr, 4),
         query: *Query,
     };
     pub const Subscript = struct {
@@ -230,13 +232,13 @@ pub const Expr = struct {
 pub const FunctionCall = struct {
     span: Span,
     name: QualifiedName,
-    args: []Arg,
+    args: SmallVector(Arg, 4),
     star: bool = false,
     distinct: bool = false,
-    order_by: []OrderItem = &.{},
+    order_by: SmallVector(OrderItem, 2) = .{},
     filter: ?*Expr = null,
     over: ?Window = null,
-    within_group: ?[]OrderItem = null,
+    within_group: ?SmallVector(OrderItem, 2) = null,
 
     pub const Arg = union(enum) {
         expr: *Expr,
@@ -255,8 +257,8 @@ pub const FunctionCall = struct {
 pub const Window = struct {
     span: Span,
     name: ?Name,
-    partition_by: []*Expr = &.{},
-    order_by: []OrderItem = &.{},
+    partition_by: SmallVector(*Expr, 2) = .{},
+    order_by: SmallVector(OrderItem, 2) = .{},
     frame: ?Frame = null,
 
     pub const Frame = struct {
@@ -301,14 +303,14 @@ pub const Limit = struct {
 pub const With = struct {
     span: Span,
     recursive: bool,
-    ctes: []Cte,
+    ctes: SmallVector(Cte, 2),
 };
 
 /// One common table expression.
 pub const Cte = struct {
     span: Span,
     name: Name,
-    columns: []Name = &.{},
+    columns: SmallVector(Name, 4) = .{},
     materialized: ?bool = null,
     query: *Query,
 };
@@ -318,7 +320,7 @@ pub const Query = struct {
     span: Span,
     with: ?With,
     body: *QueryBody,
-    order_by: []OrderItem = &.{},
+    order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
 };
 
@@ -329,7 +331,7 @@ pub const QueryBody = struct {
 
     pub const Kind = union(enum) {
         select: SelectCore,
-        values: [][]*Expr,
+        values: []SmallVector(*Expr, 4),
         set_op: SetOp,
         paren: *Query,
     };
@@ -346,25 +348,27 @@ pub const QueryBody = struct {
 pub const SelectCore = struct {
     span: Span,
     distinct: Distinct,
-    items: []SelectItem,
-    from: []TableExpr = &.{},
+    items: SmallVector(SelectItem, 4),
+    from: SmallVector(TableExpr, 2) = .{},
     where: ?*Expr = null,
-    group_by: []GroupItem = &.{},
+    group_by: SmallVector(GroupItem, 2) = .{},
     having: ?*Expr = null,
-    windows: []WindowDef = &.{},
+    windows: SmallVector(WindowDef, 1) = .{},
 
     pub const Distinct = union(enum) {
         all,
         distinct,
-        distinct_on: []*Expr,
+        distinct_on: SmallVector(*Expr, 2),
     };
 };
 
 /// One GROUP BY element.
 pub const GroupItem = union(enum) {
     expr: *Expr,
-    rollup: []*Expr,
-    cube: []*Expr,
+    rollup: SmallVector(*Expr, 4),
+    cube: SmallVector(*Expr, 4),
+    // A slice, not a SmallVector: GroupItem is recursive, so
+    // inline storage would make the type infinitely sized.
     grouping_sets: []GroupItem,
     empty,
 };
@@ -390,7 +394,7 @@ pub const SelectItem = struct {
 pub const TableAlias = struct {
     span: Span,
     name: Name,
-    columns: []Name = &.{},
+    columns: SmallVector(Name, 4) = .{},
 };
 
 /// One FROM-clause table expression.
@@ -427,7 +431,7 @@ pub const TableExpr = struct {
     };
 
     pub const Values = struct {
-        rows: [][]*Expr,
+        rows: []SmallVector(*Expr, 4),
         alias: ?TableAlias,
     };
 
@@ -443,7 +447,7 @@ pub const TableExpr = struct {
 
     pub const Constraint = union(enum) {
         on: *Expr,
-        using: []Name,
+        using: SmallVector(Name, 2),
     };
 };
 
@@ -451,9 +455,9 @@ pub const TableExpr = struct {
 /// parameters, and array dimensions (null dimension = unsized).
 pub const TypeName = struct {
     span: Span,
-    names: []Name,
-    params: []i64 = &.{},
-    array_dims: []?i64 = &.{},
+    names: SmallVector(Name, 2),
+    params: SmallVector(i64, 2) = .{},
+    array_dims: SmallVector(?i64, 1) = .{},
 };
 
 /// SQLite conflict-resolution algorithms.
@@ -478,7 +482,7 @@ pub const IndexedColumn = struct {
 pub const ForeignKey = struct {
     span: Span,
     table: QualifiedName,
-    columns: []Name = &.{},
+    columns: SmallVector(Name, 4) = .{},
     on_delete: ?Action = null,
     on_update: ?Action = null,
     match: ?enum { full, partial, simple } = null,
@@ -527,7 +531,7 @@ pub const ColumnDef = struct {
     span: Span,
     name: Name,
     type_name: ?TypeName,
-    constraints: []ColumnConstraint = &.{},
+    constraints: SmallVector(ColumnConstraint, 2) = .{},
 };
 
 /// One table-level constraint.
@@ -544,12 +548,12 @@ pub const TableConstraint = struct {
     };
 
     pub const Key = struct {
-        columns: []IndexedColumn,
+        columns: SmallVector(IndexedColumn, 2),
         conflict: ?ConflictAlgo = null,
     };
 
     pub const ForeignKeyConstraint = struct {
-        columns: []Name,
+        columns: SmallVector(Name, 2),
         fk: ForeignKey,
     };
 };
@@ -560,14 +564,14 @@ pub const CreateTable = struct {
     temp: bool,
     if_not_exists: bool,
     name: QualifiedName,
-    columns: []ColumnDef = &.{},
-    constraints: []TableConstraint = &.{},
+    columns: SmallVector(ColumnDef, 8) = .{},
+    constraints: SmallVector(TableConstraint, 2) = .{},
     without_rowid: bool = false,
     strict: bool = false,
     on_commit: ?enum { preserve_rows, delete_rows, drop } = null,
     tablespace: ?Name = null,
     as_query: ?*Query = null,
-    as_columns: []Name = &.{},
+    as_columns: SmallVector(Name, 4) = .{},
 };
 
 /// CREATE INDEX.
@@ -578,8 +582,8 @@ pub const CreateIndex = struct {
     name: ?QualifiedName,
     table: QualifiedName,
     method: ?Name = null,
-    columns: []IndexedColumn,
-    include: []Name = &.{},
+    columns: SmallVector(IndexedColumn, 2),
+    include: SmallVector(Name, 2) = .{},
     where: ?*Expr = null,
 };
 
@@ -589,7 +593,7 @@ pub const CreateView = struct {
     temp: bool,
     if_not_exists: bool,
     name: QualifiedName,
-    columns: []Name = &.{},
+    columns: SmallVector(Name, 4) = .{},
     query: *Query,
 };
 
@@ -600,7 +604,7 @@ pub const CreateTrigger = struct {
     if_not_exists: bool,
     name: QualifiedName,
     timing: enum { before, after, instead_of },
-    events: []Event,
+    events: SmallVector(Event, 2),
     table: QualifiedName,
     for_each: ?enum { row, statement } = null,
     when: ?*Expr = null,
@@ -608,7 +612,7 @@ pub const CreateTrigger = struct {
 
     pub const Event = union(enum) {
         insert,
-        update: []Name,
+        update: SmallVector(Name, 2),
         delete,
     };
 
@@ -620,7 +624,7 @@ pub const CreateTrigger = struct {
     pub const Execute = struct {
         procedure: bool,
         name: QualifiedName,
-        args: []*Expr,
+        args: SmallVector(*Expr, 2),
     };
 };
 
@@ -629,7 +633,7 @@ pub const Drop = struct {
     span: Span,
     kind: enum { table, index, view, trigger },
     if_exists: bool,
-    names: []QualifiedName,
+    names: SmallVector(QualifiedName, 2),
     /// For DROP TRIGGER: the table the trigger belongs to.
     on_table: ?QualifiedName = null,
     behavior: ?enum { cascade, restrict } = null,
@@ -640,7 +644,7 @@ pub const AlterTable = struct {
     span: Span,
     if_exists: bool,
     name: QualifiedName,
-    actions: []Action,
+    actions: SmallVector(Action, 1),
 
     pub const Action = union(enum) {
         add_column: AddColumn,
@@ -683,13 +687,13 @@ pub const Insert = struct {
     or_conflict: ?ConflictAlgo,
     table: QualifiedName,
     alias: ?Name = null,
-    columns: []Name = &.{},
+    columns: SmallVector(Name, 4) = .{},
     source: Source,
     on_conflict: ?OnConflict = null,
-    returning: []SelectItem = &.{},
+    returning: SmallVector(SelectItem, 4) = .{},
 
     pub const Source = union(enum) {
-        values: [][]*Expr,
+        values: []SmallVector(*Expr, 4),
         query: *Query,
         default_values,
     };
@@ -700,7 +704,7 @@ pub const Insert = struct {
     };
 
     pub const Target = struct {
-        columns: []IndexedColumn = &.{},
+        columns: SmallVector(IndexedColumn, 2) = .{},
         constraint_name: ?Name = null,
         where: ?*Expr = null,
     };
@@ -711,7 +715,7 @@ pub const Insert = struct {
     };
 
     pub const UpdateAction = struct {
-        assignments: []Assignment,
+        assignments: SmallVector(Assignment, 4),
         where: ?*Expr,
     };
 };
@@ -719,7 +723,7 @@ pub const Insert = struct {
 /// One SET assignment.
 pub const Assignment = struct {
     span: Span,
-    columns: []Name,
+    columns: SmallVector(Name, 4),
     value: Value,
 
     pub const Value = union(enum) {
@@ -735,11 +739,11 @@ pub const Update = struct {
     with: ?With,
     or_conflict: ?ConflictAlgo,
     table: TableExpr.TableRef,
-    assignments: []Assignment,
-    from: []TableExpr = &.{},
+    assignments: SmallVector(Assignment, 4),
+    from: SmallVector(TableExpr, 2) = .{},
     where: ?*Expr = null,
-    returning: []SelectItem = &.{},
-    order_by: []OrderItem = &.{},
+    returning: SmallVector(SelectItem, 4) = .{},
+    order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
 };
 
@@ -748,10 +752,10 @@ pub const Delete = struct {
     span: Span,
     with: ?With,
     table: TableExpr.TableRef,
-    using: []TableExpr = &.{},
+    using: SmallVector(TableExpr, 2) = .{},
     where: ?*Expr = null,
-    returning: []SelectItem = &.{},
-    order_by: []OrderItem = &.{},
+    returning: SmallVector(SelectItem, 4) = .{},
+    order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
 };
 
@@ -782,7 +786,7 @@ pub const Explain = struct {
     span: Span,
     analyze: bool = false,
     query_plan: bool = false,
-    options: []Option = &.{},
+    options: SmallVector(Option, 2) = .{},
     statement: *Statement,
 
     pub const Option = struct {
@@ -862,6 +866,13 @@ pub fn eql(
     }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
+            if (comptime @hasDecl(T, "is_small_vector")) {
+                if (a.len != b.len) return false;
+                for (a.constItems(), b.constItems()) |x, y| {
+                    if (!eql(T.Element, a_interner, x, b_interner, y)) return false;
+                }
+                return true;
+            }
             inline for (info.field_names) |field_name| {
                 if (comptime std.mem.eql(u8, field_name, "span")) continue;
                 if (!eql(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name)))

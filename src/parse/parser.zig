@@ -9,6 +9,8 @@ const ast = @import("ast");
 const lexer = @import("lex");
 const errors = @import("diag");
 const interner_mod = @import("interner");
+const mem = @import("mem");
+const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Token = lexer.Token;
 const Keyword = lexer.Keyword;
@@ -169,11 +171,6 @@ pub const Parser = struct {
         return try self.arena.dupe(u8, text);
     }
 
-    fn list(self: *Parser, comptime T: type) std.ArrayList(T) {
-        _ = self;
-        return .empty;
-    }
-
     fn finishList(self: *Parser, comptime T: type, lst: *std.ArrayList(T)) Error![]T {
         return try lst.toOwnedSlice(self.arena);
     }
@@ -303,7 +300,7 @@ pub const Parser = struct {
     /// components are loose.
     fn parseQualifiedName(self: *Parser) Error!QualifiedName {
         const first = try self.parseName();
-        var parts: std.ArrayList(Name) = .empty;
+        var parts: SmallVector(Name, 2) = .{};
         try parts.append(self.arena, first);
         while (self.at(.dot)) {
             // Do not consume a dot that introduces a star; callers
@@ -312,9 +309,9 @@ pub const Parser = struct {
             _ = self.advance();
             try parts.append(self.arena, try self.parseNameLoose());
         }
-        const owned = try self.finishList(Name, &parts);
+        const owned = parts;
         return .{
-            .span = owned[0].span.join(owned[owned.len - 1].span),
+            .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
             .parts = owned,
         };
     }
@@ -322,15 +319,15 @@ pub const Parser = struct {
     /// Parse a dotted name with all components loose (function names).
     fn parseQualifiedNameLoose(self: *Parser) Error!QualifiedName {
         const first = try self.parseNameLoose();
-        var parts: std.ArrayList(Name) = .empty;
+        var parts: SmallVector(Name, 2) = .{};
         try parts.append(self.arena, first);
         while (self.at(.dot) and self.peek(1).kind != .star) {
             _ = self.advance();
             try parts.append(self.arena, try self.parseNameLoose());
         }
-        const owned = try self.finishList(Name, &parts);
+        const owned = parts;
         return .{
-            .span = owned[0].span.join(owned[owned.len - 1].span),
+            .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
             .parts = owned,
         };
     }
@@ -689,7 +686,7 @@ pub const Parser = struct {
                 _ = try self.expect(.rparen, "')'");
                 return .{ .query = q };
             }
-            var items: std.ArrayList(*Expr) = .empty;
+            var items: SmallVector(*Expr, 4) = .{};
             if (!self.at(.rparen)) {
                 while (true) {
                     try items.append(self.arena, try self.parseExpr());
@@ -697,7 +694,7 @@ pub const Parser = struct {
                 }
             }
             _ = try self.expect(.rparen, "')'");
-            return .{ .list = try self.finishList(*Expr, &items) };
+            return .{ .list = items };
         }
         // SQLite: IN table-name or IN table-function(args).
         const name = try self.parseQualifiedName();
@@ -779,10 +776,9 @@ pub const Parser = struct {
                 _ = self.advance();
                 const name = try self.parseNameLoose();
                 if (base.kind == .column) {
-                    var parts: std.ArrayList(Name) = .empty;
-                    for (base.kind.column.parts) |p| try parts.append(self.arena, p);
+                    var parts = base.kind.column.parts;
                     try parts.append(self.arena, name);
-                    const owned = try self.finishList(Name, &parts);
+                    const owned = parts;
                     base = try self.makeExpr(base.span.join(name.span), .{ .column = .{
                         .span = base.span.join(name.span),
                         .parts = owned,
@@ -881,14 +877,14 @@ pub const Parser = struct {
                 }
                 const first = try self.parseExpr();
                 if (self.eat(.comma)) {
-                    var items: std.ArrayList(*Expr) = .empty;
+                    var items: SmallVector(*Expr, 4) = .{};
                     try items.append(self.arena, first);
                     while (true) {
                         try items.append(self.arena, try self.parseExpr());
                         if (!self.eat(.comma)) break;
                     }
                     const close = try self.expect(.rparen, "')'");
-                    return try self.makeExpr(t.span.join(close.span), .{ .row = try self.finishList(*Expr, &items) });
+                    return try self.makeExpr(t.span.join(close.span), .{ .row = items });
                 }
                 _ = try self.expect(.rparen, "')'");
                 return first;
@@ -909,15 +905,15 @@ pub const Parser = struct {
     /// Continue after a leading name: qualified column, function
     /// call, or plain column.
     fn parseNameRest(self: *Parser, first: Name) Error!*Expr {
-        var parts: std.ArrayList(Name) = .empty;
+        var parts: SmallVector(Name, 2) = .{};
         try parts.append(self.arena, first);
         while (self.at(.dot) and self.peek(1).kind != .star) {
             _ = self.advance();
             try parts.append(self.arena, try self.parseNameLoose());
         }
-        const owned = try self.finishList(Name, &parts);
+        const owned = parts;
         const qn: QualifiedName = .{
-            .span = owned[0].span.join(owned[owned.len - 1].span),
+            .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
             .parts = owned,
         };
         if (self.at(.lparen)) {
@@ -1012,7 +1008,7 @@ pub const Parser = struct {
             if (self.peek(1).kind == .lbracket) {
                 _ = self.advance();
                 _ = self.advance();
-                var elems: std.ArrayList(*Expr) = .empty;
+                var elems: SmallVector(*Expr, 4) = .{};
                 if (!self.at(.rbracket)) {
                     while (true) {
                         try elems.append(self.arena, try self.parseExpr());
@@ -1020,7 +1016,7 @@ pub const Parser = struct {
                     }
                 }
                 const close = try self.expect(.rbracket, "']'");
-                return try self.makeExpr(t.span.join(close.span), .{ .array = .{ .elements = try self.finishList(*Expr, &elems) } });
+                return try self.makeExpr(t.span.join(close.span), .{ .array = .{ .elements = elems } });
             }
             if (self.peek(1).kind == .lparen) {
                 _ = self.advance();
@@ -1094,20 +1090,20 @@ pub const Parser = struct {
         const start = self.advance(); // CASE
         var operand: ?*Expr = null;
         if (!self.atKw(.when)) operand = try self.parseExpr();
-        var whens: std.ArrayList(Expr.When) = .empty;
+        var whens: SmallVector(Expr.When, 4) = .{};
         while (self.eatKw(.when)) {
             const cond = try self.parseExpr();
             _ = try self.expectKw(.then, "THEN");
             const result = try self.parseExpr();
             try whens.append(self.arena, .{ .condition = cond, .result = result });
         }
-        if (whens.items.len == 0) return self.fail(.unexpected_token, "WHEN");
+        if (whens.len == 0) return self.fail(.unexpected_token, "WHEN");
         var else_: ?*Expr = null;
         if (self.eatKw(.else_)) else_ = try self.parseExpr();
         const end_tok = try self.expectKw(.end, "END");
         return try self.makeExpr(start.span.join(end_tok.span), .{ .case_ = .{
             .operand = operand,
-            .whens = try self.finishList(Expr.When, &whens),
+            .whens = whens,
             .else_ = else_,
         } });
     }
@@ -1157,7 +1153,7 @@ pub const Parser = struct {
             return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = null, .for_ = for_ } });
         }
         // Comma form: an ordinary function call.
-        var args: std.ArrayList(ast.FunctionCall.Arg) = .empty;
+        var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
         try args.append(self.arena, .{ .expr = string });
         while (self.eat(.comma)) {
             try args.append(self.arena, .{ .expr = try self.parseExpr() });
@@ -1165,12 +1161,16 @@ pub const Parser = struct {
         const close = try self.expect(.rparen, "')'");
         const name: QualifiedName = .{
             .span = start.span,
-            .parts = try self.arena.dupe(Name, &.{try self.internName(start.span, "substring")}),
+            .parts = blk: {
+                var p: SmallVector(Name, 2) = .{};
+                try p.append(self.arena, try self.internName(start.span, "substring"));
+                break :blk p;
+            },
         };
         var call: ast.FunctionCall = .{
             .span = start.span.join(close.span),
             .name = name,
-            .args = try self.finishList(ast.FunctionCall.Arg, &args),
+            .args = args,
         };
         try self.parseCallSuffixes(&call);
         return try self.makeExpr(call.span, .{ .function_call = call });
@@ -1238,7 +1238,7 @@ pub const Parser = struct {
         var call: ast.FunctionCall = .{
             .span = name.span,
             .name = name,
-            .args = &.{},
+            .args = .{},
         };
         if (self.eat(.star)) {
             call.star = true;
@@ -1248,12 +1248,12 @@ pub const Parser = struct {
             } else {
                 _ = self.eatKw(.all);
             }
-            var args: std.ArrayList(ast.FunctionCall.Arg) = .empty;
+            var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
             while (true) {
                 try args.append(self.arena, try self.parseFunctionArg());
                 if (!self.eat(.comma)) break;
             }
-            call.args = try self.finishList(ast.FunctionCall.Arg, &args);
+            call.args = args;
             if (self.atKw(.order)) {
                 call.order_by = try self.parseOrderBy();
             }
@@ -1312,12 +1312,12 @@ pub const Parser = struct {
         }
         if (self.eatKw(.partition)) {
             _ = try self.expectKw(.by, "BY");
-            var parts: std.ArrayList(*Expr) = .empty;
+            var parts: SmallVector(*Expr, 2) = .{};
             while (true) {
                 try parts.append(self.arena, try self.parseExpr());
                 if (!self.eat(.comma)) break;
             }
-            window.partition_by = try self.finishList(*Expr, &parts);
+            window.partition_by = parts;
         }
         if (self.atKw(.order)) {
             window.order_by = try self.parseOrderBy();
@@ -1379,15 +1379,15 @@ pub const Parser = struct {
         return self.fail(.unexpected_token, "PRECEDING or FOLLOWING");
     }
 
-    fn parseOrderBy(self: *Parser) Error![]ast.OrderItem {
+    fn parseOrderBy(self: *Parser) Error!SmallVector(ast.OrderItem, 2) {
         _ = try self.expectKw(.order, "ORDER");
         _ = try self.expectKw(.by, "BY");
-        var items: std.ArrayList(ast.OrderItem) = .empty;
+        var items: SmallVector(ast.OrderItem, 2) = .{};
         while (true) {
             try items.append(self.arena, try self.parseOrderItem());
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(ast.OrderItem, &items);
+        return items;
     }
 
     fn parseOrderItem(self: *Parser) Error!ast.OrderItem {
@@ -1426,7 +1426,7 @@ pub const Parser = struct {
     /// Parse a type name. When `required` is false an empty type
     /// (zero words) is returned instead of an error.
     fn parseTypeName(self: *Parser, required: bool) Error!ast.TypeName {
-        var names: std.ArrayList(Name) = .empty;
+        var names: SmallVector(Name, 2) = .{};
         var span: Span = self.cur().span;
         while (true) {
             const t = self.cur();
@@ -1439,10 +1439,10 @@ pub const Parser = struct {
                 if (self.curKw()) |kw| {
                     if (!isTypeWord(kw)) break;
                 }
-                if (names.items.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
+                if (names.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
                 _ = self.advance();
                 try names.append(self.arena, try self.internName(t.span, t.text));
-                span = if (names.items.len == 1) t.span else span.join(t.span);
+                span = if (names.len == 1) t.span else span.join(t.span);
                 if (self.at(.dot) and (self.peek(1).kind == .word or
                     self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
                 {
@@ -1452,16 +1452,16 @@ pub const Parser = struct {
             }
             if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
                 try names.append(self.arena, try self.parseName());
-                span = span.join(names.items[names.items.len - 1].span);
+                span = span.join(names.constItems()[names.len - 1].span);
                 continue;
             }
             break;
         }
-        if (names.items.len == 0) {
+        if (names.len == 0) {
             if (required) return self.fail(.expected_identifier, "type name");
-            return .{ .span = self.cur().span, .names = &.{} };
+            return .{ .span = self.cur().span, .names = .{} };
         }
-        var params: std.ArrayList(i64) = .empty;
+        var params: SmallVector(i64, 2) = .{};
         if (self.eat(.lparen)) {
             while (true) {
                 const neg = self.eat(.minus);
@@ -1476,7 +1476,7 @@ pub const Parser = struct {
             const close = try self.expect(.rparen, "')'");
             span = span.join(close.span);
         }
-        var dims: std.ArrayList(?i64) = .empty;
+        var dims: SmallVector(?i64, 1) = .{};
         while (true) {
             if (self.at(.lbracket)) {
                 _ = self.advance();
@@ -1509,9 +1509,9 @@ pub const Parser = struct {
         }
         return .{
             .span = span,
-            .names = try self.finishList(Name, &names),
-            .params = try self.finishList(i64, &params),
-            .array_dims = try self.finishList(?i64, &dims),
+            .names = names,
+            .params = params,
+            .array_dims = dims,
         };
     }
 
@@ -1520,12 +1520,12 @@ pub const Parser = struct {
     fn parseWith(self: *Parser) Error!ast.With {
         const start = try self.expectKw(.with, "WITH");
         const recursive = self.eatKw(.recursive);
-        var ctes: std.ArrayList(ast.Cte) = .empty;
+        var ctes: SmallVector(ast.Cte, 2) = .{};
         while (true) {
             const name = try self.parseName();
-            var columns: []Name = &.{};
+            var columns: SmallVector(Name, 4) = .{};
             if (self.eat(.lparen)) {
-                columns = try self.parseNameList();
+                columns = try self.parseNameList(4);
                 _ = try self.expect(.rparen, "')'");
             }
             _ = try self.expectKw(.as, "AS");
@@ -1548,21 +1548,21 @@ pub const Parser = struct {
             });
             if (!self.eat(.comma)) break;
         }
-        const owned = try self.finishList(ast.Cte, &ctes);
+        const owned = ctes;
         return .{
-            .span = start.span.join(owned[owned.len - 1].span),
+            .span = start.span.join(owned.constItems()[owned.len - 1].span),
             .recursive = recursive,
             .ctes = owned,
         };
     }
 
-    fn parseNameList(self: *Parser) Error![]Name {
-        var names: std.ArrayList(Name) = .empty;
+    fn parseNameList(self: *Parser, comptime N: usize) Error!SmallVector(Name, N) {
+        var names: SmallVector(Name, N) = .{};
         while (true) {
             try names.append(self.arena, try self.parseNameLoose());
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(Name, &names);
+        return names;
     }
 
     pub fn parseQuery(self: *Parser) Error!*Query {
@@ -1583,7 +1583,7 @@ pub const Parser = struct {
         if (with) |w| q.span = w.span.join(body.span);
         if (self.atKw(.order)) {
             q.order_by = try self.parseOrderBy();
-            q.span = q.span.join(q.order_by[q.order_by.len - 1].span);
+            q.span = q.span.join(q.order_by.constItems()[q.order_by.len - 1].span);
         }
         q.limit = try self.parseLimitClause();
         if (q.limit) |l| q.span = q.span.join(l.span);
@@ -1696,12 +1696,12 @@ pub const Parser = struct {
         });
     }
 
-    fn parseValuesRows(self: *Parser) Error![][]*Expr {
+    fn parseValuesRows(self: *Parser) Error![]SmallVector(*Expr, 4) {
         _ = try self.expectKw(.values, "VALUES");
-        var rows: std.ArrayList([]*Expr) = .empty;
+        var rows: std.ArrayList(SmallVector(*Expr, 4)) = .empty;
         while (true) {
             _ = try self.expect(.lparen, "'('");
-            var row: std.ArrayList(*Expr) = .empty;
+            var row: SmallVector(*Expr, 4) = .{};
             const saved = self.allow_default;
             self.allow_default = true;
             while (true) {
@@ -1710,10 +1710,10 @@ pub const Parser = struct {
             }
             self.allow_default = saved;
             _ = try self.expect(.rparen, "')'");
-            try rows.append(self.arena, try self.finishList(*Expr, &row));
+            try rows.append(self.arena, row);
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList([]*Expr, &rows);
+        return try self.finishList(SmallVector(*Expr, 4), &rows);
     }
 
     fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
@@ -1721,18 +1721,18 @@ pub const Parser = struct {
         var core: ast.SelectCore = .{
             .span = start.span,
             .distinct = .all,
-            .items = &.{},
+            .items = .{},
         };
         if (self.eatKw(.distinct)) {
             if (self.eatKw(.on)) {
                 _ = try self.expect(.lparen, "'('");
-                var exprs: std.ArrayList(*Expr) = .empty;
+                var exprs: SmallVector(*Expr, 2) = .{};
                 while (true) {
                     try exprs.append(self.arena, try self.parseExpr());
                     if (!self.eat(.comma)) break;
                 }
                 _ = try self.expect(.rparen, "')'");
-                core.distinct = .{ .distinct_on = try self.finishList(*Expr, &exprs) };
+                core.distinct = .{ .distinct_on = exprs };
             } else {
                 core.distinct = .distinct;
             }
@@ -1740,7 +1740,7 @@ pub const Parser = struct {
             _ = self.eatKw(.all);
         }
         core.items = try self.parseSelectList();
-        core.span = start.span.join(core.items[core.items.len - 1].span);
+        core.span = start.span.join(core.items.constItems()[core.items.len - 1].span);
         if (self.eatKw(.from)) {
             core.from = try self.parseTableExprList();
         }
@@ -1750,18 +1750,18 @@ pub const Parser = struct {
         if (self.atKw(.group)) {
             _ = self.advance();
             _ = try self.expectKw(.by, "BY");
-            var items: std.ArrayList(ast.GroupItem) = .empty;
+            var items: SmallVector(ast.GroupItem, 2) = .{};
             while (true) {
                 try items.append(self.arena, try self.parseGroupItem());
                 if (!self.eat(.comma)) break;
             }
-            core.group_by = try self.finishList(ast.GroupItem, &items);
+            core.group_by = items;
         }
         if (self.eatKw(.having)) {
             core.having = try self.parseExpr();
         }
         if (self.eatKw(.window)) {
-            var defs: std.ArrayList(ast.WindowDef) = .empty;
+            var defs: SmallVector(ast.WindowDef, 1) = .{};
             while (true) {
                 const name = try self.parseName();
                 _ = try self.expectKw(.as, "AS");
@@ -1773,7 +1773,7 @@ pub const Parser = struct {
                 });
                 if (!self.eat(.comma)) break;
             }
-            core.windows = try self.finishList(ast.WindowDef, &defs);
+            core.windows = defs;
         }
         return core;
     }
@@ -1781,7 +1781,7 @@ pub const Parser = struct {
     fn parseGroupItem(self: *Parser) Error!ast.GroupItem {
         if (self.eatKw(.rollup)) {
             _ = try self.expect(.lparen, "'('");
-            var exprs: std.ArrayList(*Expr) = .empty;
+            var exprs: SmallVector(*Expr, 4) = .{};
             if (!self.at(.rparen)) {
                 while (true) {
                     try exprs.append(self.arena, try self.parseExpr());
@@ -1789,11 +1789,11 @@ pub const Parser = struct {
                 }
             }
             _ = try self.expect(.rparen, "')'");
-            return .{ .rollup = try self.finishList(*Expr, &exprs) };
+            return .{ .rollup = exprs };
         }
         if (self.eatKw(.cube)) {
             _ = try self.expect(.lparen, "'('");
-            var exprs: std.ArrayList(*Expr) = .empty;
+            var exprs: SmallVector(*Expr, 4) = .{};
             if (!self.at(.rparen)) {
                 while (true) {
                     try exprs.append(self.arena, try self.parseExpr());
@@ -1801,7 +1801,7 @@ pub const Parser = struct {
                 }
             }
             _ = try self.expect(.rparen, "')'");
-            return .{ .cube = try self.finishList(*Expr, &exprs) };
+            return .{ .cube = exprs };
         }
         if (self.atKw(.grouping)) {
             _ = self.advance();
@@ -1823,13 +1823,13 @@ pub const Parser = struct {
         return .{ .expr = try self.parseExpr() };
     }
 
-    fn parseSelectList(self: *Parser) Error![]ast.SelectItem {
-        var items: std.ArrayList(ast.SelectItem) = .empty;
+    fn parseSelectList(self: *Parser) Error!SmallVector(ast.SelectItem, 4) {
+        var items: SmallVector(ast.SelectItem, 4) = .{};
         while (true) {
             try items.append(self.arena, try self.parseSelectItem());
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(ast.SelectItem, &items);
+        return items;
     }
 
     fn parseSelectItem(self: *Parser) Error!ast.SelectItem {
@@ -1944,13 +1944,13 @@ pub const Parser = struct {
         return try self.parseNameLoose();
     }
 
-    fn parseTableExprList(self: *Parser) Error![]ast.TableExpr {
-        var tables: std.ArrayList(ast.TableExpr) = .empty;
+    fn parseTableExprList(self: *Parser) Error!SmallVector(ast.TableExpr, 2) {
+        var tables: SmallVector(ast.TableExpr, 2) = .{};
         while (true) {
             try tables.append(self.arena, try self.parseTableExpr());
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(ast.TableExpr, &tables);
+        return tables;
     }
 
     fn parseTableExpr(self: *Parser) Error!ast.TableExpr {
@@ -1988,7 +1988,7 @@ pub const Parser = struct {
                     constraint = .{ .on = try self.parseExpr() };
                 } else if (self.eatKw(.using)) {
                     _ = try self.expect(.lparen, "'('");
-                    const cols = try self.parseNameList();
+                    const cols = try self.parseNameList(2);
                     _ = try self.expect(.rparen, "')'");
                     constraint = .{ .using = cols };
                 }
@@ -2097,7 +2097,7 @@ pub const Parser = struct {
         }
         var alias: ast.TableAlias = .{ .span = name.span, .name = name };
         if (self.eat(.lparen)) {
-            alias.columns = try self.parseNameList();
+            alias.columns = try self.parseNameList(4);
             const close = try self.expect(.rparen, "')'");
             alias.span = name.span.join(close.span);
         }
@@ -2115,8 +2115,8 @@ pub const Parser = struct {
         return null;
     }
 
-    fn parseReturning(self: *Parser) Error![]ast.SelectItem {
-        if (!self.eatKw(.returning)) return &.{};
+    fn parseReturning(self: *Parser) Error!SmallVector(ast.SelectItem, 4) {
+        if (!self.eatKw(.returning)) return .{};
         return try self.parseSelectList();
     }
 
@@ -2131,9 +2131,9 @@ pub const Parser = struct {
         const table = try self.parseQualifiedName();
         var alias: ?Name = null;
         if (self.eatKw(.as)) alias = try self.parseNameLoose();
-        var columns: []Name = &.{};
+        var columns: SmallVector(Name, 4) = .{};
         if (self.eat(.lparen)) {
-            columns = try self.parseNameList();
+            columns = try self.parseNameList(4);
             _ = try self.expect(.rparen, "')'");
         }
         var source: ast.Insert.Source = undefined;
@@ -2174,13 +2174,13 @@ pub const Parser = struct {
         var target: ?ast.Insert.Target = null;
         if (self.eat(.lparen)) {
             var t: ast.Insert.Target = .{};
-            var cols: std.ArrayList(ast.IndexedColumn) = .empty;
+            var cols: SmallVector(ast.IndexedColumn, 2) = .{};
             while (true) {
                 try cols.append(self.arena, try self.parseIndexedColumn());
                 if (!self.eat(.comma)) break;
             }
             _ = try self.expect(.rparen, "')'");
-            t.columns = try self.finishList(ast.IndexedColumn, &cols);
+            t.columns = cols;
             if (self.eatKw(.where)) t.where = try self.parseExpr();
             target = t;
         } else if (self.eatKw(.on)) {
@@ -2202,22 +2202,21 @@ pub const Parser = struct {
         };
     }
 
-    fn parseAssignments(self: *Parser) Error![]ast.Assignment {
-        var assignments: std.ArrayList(ast.Assignment) = .empty;
+    fn parseAssignments(self: *Parser) Error!SmallVector(ast.Assignment, 4) {
+        var assignments: SmallVector(ast.Assignment, 4) = .{};
         while (true) {
             const first = try self.parseAssignment();
             try assignments.append(self.arena, first);
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(ast.Assignment, &assignments);
+        return assignments;
     }
 
     fn parseAssignment(self: *Parser) Error!ast.Assignment {
-        var columns: std.ArrayList(Name) = .empty;
+        var columns: SmallVector(Name, 4) = .{};
         var span: Span = self.cur().span;
         if (self.eat(.lparen)) {
-            const cols = try self.parseNameList();
-            for (cols) |c| try columns.append(self.arena, c);
+            columns = try self.parseNameList(4);
             const close = try self.expect(.rparen, "')'");
             span = span.join(close.span);
         } else {
@@ -2243,7 +2242,7 @@ pub const Parser = struct {
         }
         return .{
             .span = span,
-            .columns = try self.finishList(Name, &columns),
+            .columns = columns,
             .value = value,
         };
     }
@@ -2320,7 +2319,7 @@ pub const Parser = struct {
             inner = e.kind.collate.expr;
         }
         if (inner.kind == .column and inner.kind.column.parts.len == 1) {
-            col.kind = .{ .column = inner.kind.column.parts[0] };
+            col.kind = .{ .column = inner.kind.column.parts.constItems()[0] };
         } else {
             col.kind = .{ .expr = e };
             col.collate = null;
@@ -2348,13 +2347,13 @@ pub const Parser = struct {
         return col;
     }
 
-    fn parseIndexedColumnList(self: *Parser) Error![]ast.IndexedColumn {
-        var cols: std.ArrayList(ast.IndexedColumn) = .empty;
+    fn parseIndexedColumnList(self: *Parser) Error!SmallVector(ast.IndexedColumn, 2) {
+        var cols: SmallVector(ast.IndexedColumn, 2) = .{};
         while (true) {
             try cols.append(self.arena, try self.parseIndexedColumn());
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(ast.IndexedColumn, &cols);
+        return cols;
     }
 
     fn parseFkAction(self: *Parser) Error!ast.ForeignKey.Action {
@@ -2376,7 +2375,7 @@ pub const Parser = struct {
         const table = try self.parseQualifiedName();
         var fk: ast.ForeignKey = .{ .span = start_span, .table = table };
         if (self.eat(.lparen)) {
-            fk.columns = try self.parseNameList();
+            fk.columns = try self.parseNameList(4);
             _ = try self.expect(.rparen, "')'");
         }
         while (true) {
@@ -2549,7 +2548,7 @@ pub const Parser = struct {
         var def: ast.ColumnDef = .{ .span = name.span, .name = name, .type_name = null };
         const ty = try self.parseTypeName(false);
         if (ty.names.len > 0) def.type_name = ty;
-        var constraints: std.ArrayList(ast.ColumnConstraint) = .empty;
+        var constraints: SmallVector(ast.ColumnConstraint, 2) = .{};
         while (true) {
             var cname: ?Name = null;
             if (self.eatKw(.constraint)) {
@@ -2566,7 +2565,7 @@ pub const Parser = struct {
                 },
             }
         }
-        def.constraints = try self.finishList(ast.ColumnConstraint, &constraints);
+        def.constraints = constraints;
         return def;
     }
 
@@ -2626,7 +2625,7 @@ pub const Parser = struct {
         } else if (self.eatKw(.foreign)) {
             _ = try self.expectKw(.key, "KEY");
             _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseNameList();
+            const cols = try self.parseNameList(2);
             _ = try self.expect(.rparen, "')'");
             _ = try self.expectKw(.references, "REFERENCES");
             const fk = try self.parseForeignKeyRest(start.span);
@@ -2659,8 +2658,8 @@ pub const Parser = struct {
             }
             self.pos = save;
             _ = self.advance(); // (
-            var columns: std.ArrayList(ast.ColumnDef) = .empty;
-            var constraints: std.ArrayList(ast.TableConstraint) = .empty;
+            var columns: SmallVector(ast.ColumnDef, 8) = .{};
+            var constraints: SmallVector(ast.TableConstraint, 2) = .{};
             while (true) {
                 if (self.atTableConstraintStart()) {
                     try constraints.append(self.arena, try self.parseTableConstraint());
@@ -2670,8 +2669,8 @@ pub const Parser = struct {
                 if (!self.eat(.comma)) break;
             }
             _ = try self.expect(.rparen, "')'");
-            ct.columns = try self.finishList(ast.ColumnDef, &columns);
-            ct.constraints = try self.finishList(ast.TableConstraint, &constraints);
+            ct.columns = columns;
+            ct.constraints = constraints;
             try self.parseTableOptions(&ct);
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
@@ -2687,7 +2686,7 @@ pub const Parser = struct {
         const save = self.pos;
         const save_diag = self.diag;
         _ = self.advance(); // (
-        var names: std.ArrayList(Name) = .empty;
+        var names: SmallVector(Name, 4) = .{};
         var ok = true;
         while (true) {
             const name = self.parseNameLoose() catch {
@@ -2702,7 +2701,7 @@ pub const Parser = struct {
         }
         if (ok and self.eat(.rparen) and self.atKw(.as)) {
             _ = self.advance();
-            ct.as_columns = try self.finishList(Name, &names);
+            ct.as_columns = names;
             ct.as_query = try self.parseQuery();
             return true;
         }
@@ -2749,7 +2748,7 @@ pub const Parser = struct {
             .if_not_exists = false,
             .name = null,
             .table = undefined,
-            .columns = &.{},
+            .columns = .{},
         };
         if (self.eatKw(.if_)) {
             _ = try self.expectKw(.not, "NOT");
@@ -2769,7 +2768,7 @@ pub const Parser = struct {
         _ = try self.expect(.rparen, "')'");
         if (self.eatKw(.include)) {
             _ = try self.expect(.lparen, "'('");
-            ci.include = try self.parseNameList();
+            ci.include = try self.parseNameList(2);
             _ = try self.expect(.rparen, "')'");
         }
         if (self.eatKw(.where)) {
@@ -2794,7 +2793,7 @@ pub const Parser = struct {
         }
         cv.name = try self.parseQualifiedName();
         if (self.eat(.lparen)) {
-            cv.columns = try self.parseNameList();
+            cv.columns = try self.parseNameList(4);
             _ = try self.expect(.rparen, "')'");
         }
         _ = try self.expectKw(.as, "AS");
@@ -2810,7 +2809,7 @@ pub const Parser = struct {
             .if_not_exists = false,
             .name = undefined,
             .timing = undefined,
-            .events = &.{},
+            .events = .{},
             .table = undefined,
             .body = undefined,
         };
@@ -2830,22 +2829,22 @@ pub const Parser = struct {
         } else {
             return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF");
         }
-        var events: std.ArrayList(ast.CreateTrigger.Event) = .empty;
+        var events: SmallVector(ast.CreateTrigger.Event, 2) = .{};
         while (true) {
             if (self.eatKw(.insert)) {
                 try events.append(self.arena, .insert);
             } else if (self.eatKw(.delete)) {
                 try events.append(self.arena, .delete);
             } else if (self.eatKw(.update)) {
-                var cols: []Name = &.{};
-                if (self.eatKw(.of)) cols = try self.parseNameList();
+                var cols: SmallVector(Name, 2) = .{};
+                if (self.eatKw(.of)) cols = try self.parseNameList(2);
                 try events.append(self.arena, .{ .update = cols });
             } else {
                 return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE");
             }
             if (!self.eatKw(.or_)) break;
         }
-        ct.events = try self.finishList(ast.CreateTrigger.Event, &events);
+        ct.events = events;
         _ = try self.expectKw(.on, "ON");
         ct.table = try self.parseQualifiedName();
         if (self.eatKw(.for_)) {
@@ -2872,7 +2871,7 @@ pub const Parser = struct {
             }
             const fname = try self.parseQualifiedName();
             _ = try self.expect(.lparen, "'('");
-            var args: std.ArrayList(*Expr) = .empty;
+            var args: SmallVector(*Expr, 2) = .{};
             if (!self.at(.rparen)) {
                 while (true) {
                     try args.append(self.arena, try self.parseExpr());
@@ -2883,7 +2882,7 @@ pub const Parser = struct {
             ct.body = .{ .execute = .{
                 .procedure = procedure,
                 .name = fname,
-                .args = try self.finishList(*Expr, &args),
+                .args = args,
             } };
         } else {
             _ = try self.expectKw(.begin, "BEGIN");
@@ -2935,7 +2934,7 @@ pub const Parser = struct {
             _ = try self.expectKw(.exists, "EXISTS");
             if_exists = true;
         }
-        var names: std.ArrayList(QualifiedName) = .empty;
+        var names: SmallVector(QualifiedName, 2) = .{};
         while (true) {
             try names.append(self.arena, try self.parseQualifiedName());
             if (!self.eat(.comma)) break;
@@ -2956,7 +2955,7 @@ pub const Parser = struct {
                 .span = start.span,
                 .kind = kind,
                 .if_exists = if_exists,
-                .names = try self.finishList(QualifiedName, &names),
+                .names = names,
                 .on_table = on_table,
                 .behavior = behavior,
             } },
@@ -2972,7 +2971,7 @@ pub const Parser = struct {
             if_exists = true;
         }
         const name = try self.parseQualifiedName();
-        var actions: std.ArrayList(ast.AlterTable.Action) = .empty;
+        var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
         while (true) {
             try actions.append(self.arena, try self.parseAlterAction());
             if (!self.eat(.comma)) break;
@@ -2983,7 +2982,7 @@ pub const Parser = struct {
                 .span = start.span,
                 .if_exists = if_exists,
                 .name = name,
-                .actions = try self.finishList(ast.AlterTable.Action, &actions),
+                .actions = actions,
             } },
         };
     }
@@ -3184,7 +3183,7 @@ pub const Parser = struct {
         }
         if (self.eatKw(.analyze)) ex.analyze = true;
         if (self.eat(.lparen)) {
-            var options: std.ArrayList(ast.Explain.Option) = .empty;
+            var options: SmallVector(ast.Explain.Option, 2) = .{};
             while (true) {
                 const name = try self.parseNameLoose();
                 var value: ?[]const u8 = null;
@@ -3197,7 +3196,7 @@ pub const Parser = struct {
                 if (!self.eat(.comma)) break;
             }
             _ = try self.expect(.rparen, "')'");
-            ex.options = try self.finishList(ast.Explain.Option, &options);
+            ex.options = options;
         }
         const inner = try self.parseStatement();
         ex.statement = try self.create(Statement, inner);

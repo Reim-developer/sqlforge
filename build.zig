@@ -59,6 +59,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "diag", .module = diag_mod },
             .{ .name = "interner", .module = interner_mod },
+            .{ .name = "mem", .module = mem_mod },
         },
     });
     const printer_mod = b.createModule(.{
@@ -69,6 +70,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "interner", .module = interner_mod },
+            .{ .name = "mem", .module = mem_mod },
         },
     });
 
