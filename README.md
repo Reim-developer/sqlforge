@@ -5,12 +5,29 @@ core SQL into a typed abstract syntax tree with source spans on
 every node, positioned error diagnostics, and a canonical
 printer with a parse/print/parse round-trip guarantee.
 
-The parser is the foundation for compile-time schema-checked
-query validation: a schema derived from DDL at compile time
-against which queries are checked, so unknown tables, unknown
-columns, and type mismatches fail at compile time instead of at
-runtime. Version 0.1.0 ships the parser; the schema layer
-builds on its AST.
+On top of the parser, the schema layer derives a schema from
+DDL at compile time and checks queries against it, so unknown
+tables, unknown columns, arity errors, and type mismatches
+fail at compile time instead of at runtime:
+
+```zig
+const schema = sqlforge.schema;
+const People = schema.comptimeSchema(
+    "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+);
+const Q = People.check("SELECT id, name FROM people WHERE id = 1");
+// Q.result_columns is known at comptime; Q.parse(allocator)
+// re-parses the query at runtime for execution.
+```
+
+The same validation core serves runtime checking of dynamic
+SQL, returning structured diagnostics. Constructs the checker
+does not validate are reported as unchecked, never silently
+passed. Checking follows SQLite type-affinity semantics by
+default, with a strict PostgreSQL dialect available; the
+dialect rules sit behind one seam so further dialects plug in
+without checker changes. See
+[docs/schema.md](docs/schema.md).
 
 ## Usage
 
@@ -29,7 +46,8 @@ Parse failures return `error.ParseError`; the `WithDiagnostic`
 entry points also produce a positioned diagnostic that renders
 against the source text. The full API is specified in
 [docs/api.md](docs/api.md), the supported grammar in
-[docs/grammar.md](docs/grammar.md), and benchmarking in
+[docs/grammar.md](docs/grammar.md), schema checking in
+[docs/schema.md](docs/schema.md), and benchmarking in
 [docs/performance.md](docs/performance.md). Runnable examples
 are in [examples/](examples/).
 
@@ -46,6 +64,7 @@ zig build test          # unit, corpus, round-trip, fuzz, regression tests
 zig build examples      # build and run the examples
 zig build check-tool    # differential check tool
 python3 tools/differential.py   # accept/reject vs real SQLite
+python3 tools/schema_differential.py  # schema verdicts vs real SQLite
 zig build bench         # zbench throughput + allocation counts
 ```
 
