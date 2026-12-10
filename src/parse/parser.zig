@@ -455,69 +455,41 @@ pub const Parser = struct {
         return try self.parseExprBp(0);
     }
 
-    fn infixBp(op: ast.BinaryOp) u8 {
-        return switch (op) {
-            .or_ => 10,
-            .and_ => 20,
-            .eq, .ne => 30,
-            .lt, .le, .gt, .ge => 40,
-            .contains, .contained_by, .json_path, .json_path_text,
-            .key_exists, .key_exists_any, .key_exists_all,
-            .regex_match, .regex_imatch, .regex_not_match,
-            .regex_not_imatch, .starts_with, .at_at, .custom,
-            => 45,
-            .bit_and, .bit_or, .shift_left, .shift_right => 50,
-            .add, .sub => 60,
-            .mul, .div, .mod => 70,
-            .pow => 75,
-            .concat, .json_arrow, .json_arrow_text => 80,
+    /// Token kind to binary operator, indexed by token kind.
+    /// Custom operators carry their text and are handled apart.
+    const token_binary_ops = blk: {
+        var table: [@typeInfo(lexer.Kind).@"enum".field_names.len]?ast.BinaryOp = @splat(null);
+        const pairs = .{
+            .{ .plus, .add },          .{ .minus, .sub },
+            .{ .star, .mul },          .{ .slash, .div },
+            .{ .percent, .mod },       .{ .concat, .concat },
+            .{ .eq, .eq },             .{ .ne, .ne },
+            .{ .lt, .lt },             .{ .le, .le },
+            .{ .gt, .gt },             .{ .ge, .ge },
+            .{ .amp, .bit_and },       .{ .pipe, .bit_or },
+            .{ .shift_left, .shift_left }, .{ .shift_right, .shift_right },
+            .{ .caret, .pow },         .{ .arrow, .json_arrow },
+            .{ .arrow_text, .json_arrow_text },
+            .{ .hash_arrow, .json_path }, .{ .hash_arrow_text, .json_path_text },
+            .{ .at_gt, .contains },    .{ .lt_at, .contained_by },
+            .{ .question, .key_exists }, .{ .question_pipe, .key_exists_any },
+            .{ .question_amp, .key_exists_all },
+            .{ .tilde, .regex_match }, .{ .tilde_star, .regex_imatch },
+            .{ .bang_tilde, .regex_not_match },
+            .{ .bang_tilde_star, .regex_not_imatch },
+            .{ .caret_at, .starts_with }, .{ .at_at, .at_at },
         };
-    }
-
-    fn isComparisonOp(op: ast.BinaryOp) bool {
-        return switch (op) {
-            .eq, .ne, .lt, .le, .gt, .ge => true,
-            else => false,
-        };
-    }
+        for (pairs) |pair| {
+            table[@intFromEnum(@field(lexer.Kind, @tagName(pair[0])))] = @field(ast.BinaryOp, @tagName(pair[1]));
+        }
+        break :blk table;
+    };
 
     fn tokenBinaryOp(self: *Parser, tok: Token) ?ast.BinaryOp {
-        return switch (tok.kind) {
-            .plus => .add,
-            .minus => .sub,
-            .star => .mul,
-            .slash => .div,
-            .percent => .mod,
-            .concat => .concat,
-            .eq => .eq,
-            .ne => .ne,
-            .lt => .lt,
-            .le => .le,
-            .gt => .gt,
-            .ge => .ge,
-            .amp => .bit_and,
-            .pipe => .bit_or,
-            .shift_left => .shift_left,
-            .shift_right => .shift_right,
-            .caret => .pow,
-            .arrow => .json_arrow,
-            .arrow_text => .json_arrow_text,
-            .hash_arrow => .json_path,
-            .hash_arrow_text => .json_path_text,
-            .at_gt => .contains,
-            .lt_at => .contained_by,
-            .question => .key_exists,
-            .question_pipe => .key_exists_any,
-            .question_amp => .key_exists_all,
-            .tilde => .regex_match,
-            .tilde_star => .regex_imatch,
-            .bang_tilde => .regex_not_match,
-            .bang_tilde_star => .regex_not_imatch,
-            .caret_at => .starts_with,
-            .at_at => .at_at,
-            .custom_op => .{ .custom = self.dupe(tok.text) catch return null },
-            else => null,
-        };
+        if (tok.kind == .custom_op) {
+            return .{ .custom = self.dupe(tok.text) catch return null };
+        }
+        return token_binary_ops[@intFromEnum(tok.kind)];
     }
 
     fn parseExprBp(self: *Parser, min_bp: u8) Error!*Expr {
@@ -612,10 +584,10 @@ pub const Parser = struct {
             }
             // Operator tokens.
             const op = self.tokenBinaryOp(self.cur()) orelse break;
-            const bp = infixBp(op);
+            const bp = op.bindingPower();
             if (bp <= min_bp) break;
             // Quantified comparison: op ANY|ALL|SOME ( ... ).
-            if (isComparisonOp(op) and self.peek(1).kind == .word and
+            if (op.isComparison() and self.peek(1).kind == .word and
                 self.peek(2).kind == .lparen)
             {
                 const word = self.peek(1).text;
@@ -3269,64 +3241,144 @@ pub const Parser = struct {
 
     // -- statement dispatch --------------------------------------------------
 
+    /// Statement handlers dispatched by leading keyword.
+    const StatementHandler = *const fn (*Parser, ?ast.With) Error!Statement;
+
+    const statement_handlers = blk: {
+        var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
+        const entries = .{
+            .{ .select, &stmtQuery },     .{ .values, &stmtQuery },
+            .{ .insert, &stmtInsert },    .{ .replace, &stmtReplace },
+            .{ .update, &stmtUpdate },    .{ .delete, &stmtDelete },
+            .{ .create, &stmtCreate },    .{ .drop, &stmtDrop },
+            .{ .alter, &stmtAlter },      .{ .begin, &stmtBegin },
+            .{ .commit, &stmtCommit },    .{ .end, &stmtCommit },
+            .{ .rollback, &stmtRollback }, .{ .savepoint, &stmtSavepoint },
+            .{ .release, &stmtRelease },  .{ .explain, &stmtExplain },
+            .{ .pragma, &stmtPragma },    .{ .vacuum, &stmtVacuum },
+            .{ .analyze, &stmtAnalyze },  .{ .reindex, &stmtReindex },
+            .{ .attach, &stmtAttach },    .{ .detach, &stmtDetach },
+        };
+        for (entries) |entry| {
+            table[@intFromEnum(@field(Keyword, @tagName(entry[0])))] = entry[1];
+        }
+        break :blk table;
+    };
+
+    fn stmtQuery(self: *Parser, with: ?ast.With) Error!Statement {
+        const q = if (with) |w| try self.parseQueryWith(w) else try self.parseQuery();
+        return .{ .span = q.span, .kind = .{ .query = q } };
+    }
+
+    fn stmtInsert(self: *Parser, with: ?ast.With) Error!Statement {
+        return try self.parseInsert(with, false);
+    }
+
+    fn stmtReplace(self: *Parser, with: ?ast.With) Error!Statement {
+        return try self.parseInsert(with, true);
+    }
+
+    fn stmtUpdate(self: *Parser, with: ?ast.With) Error!Statement {
+        return try self.parseUpdate(with);
+    }
+
+    fn stmtDelete(self: *Parser, with: ?ast.With) Error!Statement {
+        return try self.parseDelete(with);
+    }
+
+    fn stmtCreate(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseCreate();
+    }
+
+    fn stmtDrop(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseDrop();
+    }
+
+    fn stmtAlter(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseAlterTable();
+    }
+
+    fn stmtBegin(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseBegin();
+    }
+
+    fn stmtCommit(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseCommit();
+    }
+
+    fn stmtRollback(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseRollback();
+    }
+
+    fn stmtSavepoint(self: *Parser, _: ?ast.With) Error!Statement {
+        const start = self.advance();
+        return .{ .span = start.span, .kind = .{ .savepoint = try self.parseName() } };
+    }
+
+    fn stmtRelease(self: *Parser, _: ?ast.With) Error!Statement {
+        const start = self.advance();
+        _ = self.eatKw(.savepoint);
+        return .{ .span = start.span, .kind = .{ .release = try self.parseName() } };
+    }
+
+    fn stmtExplain(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseExplain();
+    }
+
+    fn stmtPragma(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parsePragma();
+    }
+
+    fn stmtVacuum(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseVacuum();
+    }
+
+    fn stmtAnalyze(self: *Parser, _: ?ast.With) Error!Statement {
+        const start = self.advance();
+        var name: ?QualifiedName = null;
+        if (self.atNameStart()) name = try self.parseQualifiedName();
+        return .{ .span = start.span, .kind = .{ .analyze = .{ .name = name } } };
+    }
+
+    fn stmtReindex(self: *Parser, _: ?ast.With) Error!Statement {
+        const start = self.advance();
+        var name: ?QualifiedName = null;
+        if (self.atNameStart()) name = try self.parseQualifiedName();
+        return .{ .span = start.span, .kind = .{ .reindex = .{ .name = name } } };
+    }
+
+    fn stmtAttach(self: *Parser, _: ?ast.With) Error!Statement {
+        return try self.parseAttach();
+    }
+
+    fn stmtDetach(self: *Parser, _: ?ast.With) Error!Statement {
+        const start = self.advance();
+        _ = self.eatKw(.database);
+        return .{ .span = start.span, .kind = .{ .detach = try self.parseNameLoose() } };
+    }
+
     pub fn parseStatement(self: *Parser) Error!Statement {
         try self.enter();
         defer self.leave();
         if (self.at(.invalid)) return self.fail(.unexpected_token, "");
         if (self.atKw(.with)) {
             const with = try self.parseWith();
-            if (self.atKw(.insert)) return try self.parseInsert(with, false);
-            if (self.atKw(.replace)) return try self.parseInsert(with, true);
-            if (self.atKw(.update)) return try self.parseUpdate(with);
-            if (self.atKw(.delete)) return try self.parseDelete(with);
-            const q = try self.parseQueryWith(with);
-            return .{ .span = q.span, .kind = .{ .query = q } };
+            // After WITH, only DML and query handlers are valid.
+            if (self.curKw()) |kw| {
+                switch (kw) {
+                    .insert, .replace, .update, .delete => {
+                        return try statement_handlers[@intFromEnum(kw)].?(self, with);
+                    },
+                    else => {},
+                }
+            }
+            return try stmtQuery(self, with);
         }
-        if (self.atKw(.select) or self.atKw(.values) or self.at(.lparen)) {
-            const q = try self.parseQuery();
-            return .{ .span = q.span, .kind = .{ .query = q } };
-        }
-        if (self.atKw(.insert)) return try self.parseInsert(null, false);
-        if (self.atKw(.replace)) return try self.parseInsert(null, true);
-        if (self.atKw(.update)) return try self.parseUpdate(null);
-        if (self.atKw(.delete)) return try self.parseDelete(null);
-        if (self.atKw(.create)) return try self.parseCreate();
-        if (self.atKw(.drop)) return try self.parseDrop();
-        if (self.atKw(.alter)) return try self.parseAlterTable();
-        if (self.atKw(.begin)) return try self.parseBegin();
-        if (self.atKw(.commit) or self.atKw(.end)) return try self.parseCommit();
-        if (self.atKw(.rollback)) return try self.parseRollback();
-        if (self.atKw(.savepoint)) {
-            const start = self.advance();
-            return .{ .span = start.span, .kind = .{ .savepoint = try self.parseName() } };
-        }
-        if (self.atKw(.release)) {
-            const start = self.advance();
-            _ = self.eatKw(.savepoint);
-            return .{ .span = start.span, .kind = .{ .release = try self.parseName() } };
-        }
-        if (self.atKw(.explain)) return try self.parseExplain();
-        if (self.atKw(.pragma)) return try self.parsePragma();
-        if (self.atKw(.vacuum)) return try self.parseVacuum();
-        if (self.atKw(.analyze)) {
-            const start = self.advance();
-            var name: ?QualifiedName = null;
-            if (self.atNameStart()) name = try self.parseQualifiedName();
-            return .{ .span = start.span, .kind = .{ .analyze = .{ .name = name } } };
-        }
-        if (self.atKw(.reindex)) {
-            const start = self.advance();
-            var name: ?QualifiedName = null;
-            if (self.atNameStart()) name = try self.parseQualifiedName();
-            return .{ .span = start.span, .kind = .{ .reindex = .{ .name = name } } };
-        }
-        if (self.atKw(.attach)) return try self.parseAttach();
-        if (self.atKw(.detach)) {
-            const start = self.advance();
-            _ = self.eatKw(.database);
-            return .{ .span = start.span, .kind = .{ .detach = try self.parseNameLoose() } };
-        }
-        return self.fail(.expected_statement, "");
+        if (self.at(.lparen)) return try stmtQuery(self, null);
+        const kw = self.curKw() orelse return self.fail(.expected_statement, "");
+        const handler = statement_handlers[@intFromEnum(kw)] orelse
+            return self.fail(.expected_statement, "");
+        return try handler(self, null);
     }
 
     /// Parse all statements in the input. Empty statements (stray

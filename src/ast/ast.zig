@@ -110,6 +110,53 @@ pub const BinaryOp = union(enum) {
     starts_with,
     at_at,
     custom: []const u8,
+
+    const Tag = std.meta.Tag(BinaryOp);
+
+    /// Binding powers (higher binds tighter), indexed by tag.
+    /// The parser's Pratt loop and the printer's parenthesization
+    /// share this table so the two cannot drift apart.
+    const binding_powers = blk: {
+        var table: [@typeInfo(Tag).@"enum".field_names.len]u8 = undefined;
+        for (@typeInfo(Tag).@"enum".field_names, 0..) |name, i| {
+            table[i] = switch (@field(Tag, name)) {
+                .or_ => 10,
+                .and_ => 20,
+                .eq, .ne => 30,
+                .lt, .le, .gt, .ge => 40,
+                .contains, .contained_by, .json_path, .json_path_text,
+                .key_exists, .key_exists_any, .key_exists_all,
+                .regex_match, .regex_imatch, .regex_not_match,
+                .regex_not_imatch, .starts_with, .at_at, .custom,
+                => 45,
+                .bit_and, .bit_or, .shift_left, .shift_right => 50,
+                .add, .sub => 60,
+                .mul, .div, .mod => 70,
+                .pow => 75,
+                .concat, .json_arrow, .json_arrow_text => 80,
+            };
+        }
+        break :blk table;
+    };
+
+    const comparisons = blk: {
+        var table: [@typeInfo(Tag).@"enum".field_names.len]bool = @splat(false);
+        for ([_]Tag{ .eq, .ne, .lt, .le, .gt, .ge }) |tag| {
+            table[@intFromEnum(tag)] = true;
+        }
+        break :blk table;
+    };
+
+    /// Pratt binding power of this operator.
+    pub fn bindingPower(op: BinaryOp) u8 {
+        return binding_powers[@intFromEnum(std.meta.activeTag(op))];
+    }
+
+    /// True for the six comparison operators (the ones that may
+    /// take ANY/ALL/SOME quantifiers).
+    pub fn isComparison(op: BinaryOp) bool {
+        return comparisons[@intFromEnum(std.meta.activeTag(op))];
+    }
 };
 
 /// Prefix operators.

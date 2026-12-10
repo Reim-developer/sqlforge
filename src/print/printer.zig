@@ -127,68 +127,61 @@ fn printParameter(w: *Writer, interner: *const Interner, param: ast.Parameter) W
     }
 }
 
-fn binaryOpText(op: ast.BinaryOp) []const u8 {
-    return switch (op) {
-        .add => "+",
-        .sub => "-",
-        .mul => "*",
-        .div => "/",
-        .mod => "%",
-        .concat => "||",
-        .eq => "=",
-        .ne => "<>",
-        .lt => "<",
-        .le => "<=",
-        .gt => ">",
-        .ge => ">=",
-        .and_ => "AND",
-        .or_ => "OR",
-        .bit_and => "&",
-        .bit_or => "|",
-        .shift_left => "<<",
-        .shift_right => ">>",
-        .pow => "^",
-        .json_arrow => "->",
-        .json_arrow_text => "->>",
-        .json_path => "#>",
-        .json_path_text => "#>>",
-        .contains => "@>",
-        .contained_by => "<@",
-        .key_exists => "?",
-        .key_exists_any => "?|",
-        .key_exists_all => "?&",
-        .regex_match => "~",
-        .regex_imatch => "~*",
-        .regex_not_match => "!~",
-        .regex_not_imatch => "!~*",
-        .starts_with => "^@",
-        .at_at => "@@",
-        .custom => |text| text,
-    };
-}
+/// Canonical operator spellings, indexed by operator tag.
+/// Custom operators print their stored text.
+const binary_op_texts = blk: {
+    const Tag = std.meta.Tag(ast.BinaryOp);
+    var table: [@typeInfo(Tag).@"enum".field_names.len][]const u8 = undefined;
+    for (@typeInfo(Tag).@"enum".field_names, 0..) |name, i| {
+        table[i] = switch (@field(Tag, name)) {
+            .add => "+",
+            .sub => "-",
+            .mul => "*",
+            .div => "/",
+            .mod => "%",
+            .concat => "||",
+            .eq => "=",
+            .ne => "<>",
+            .lt => "<",
+            .le => "<=",
+            .gt => ">",
+            .ge => ">=",
+            .and_ => "AND",
+            .or_ => "OR",
+            .bit_and => "&",
+            .bit_or => "|",
+            .shift_left => "<<",
+            .shift_right => ">>",
+            .pow => "^",
+            .json_arrow => "->",
+            .json_arrow_text => "->>",
+            .json_path => "#>",
+            .json_path_text => "#>>",
+            .contains => "@>",
+            .contained_by => "<@",
+            .key_exists => "?",
+            .key_exists_any => "?|",
+            .key_exists_all => "?&",
+            .regex_match => "~",
+            .regex_imatch => "~*",
+            .regex_not_match => "!~",
+            .regex_not_imatch => "!~*",
+            .starts_with => "^@",
+            .at_at => "@@",
+            .custom => "",
+        };
+    }
+    break :blk table;
+};
 
-fn binaryBp(op: ast.BinaryOp) u8 {
-    return switch (op) {
-        .or_ => 10,
-        .and_ => 20,
-        .eq, .ne => 30,
-        .lt, .le, .gt, .ge => 40,
-        .contains, .contained_by, .json_path, .json_path_text,
-        .key_exists, .key_exists_any, .key_exists_all,
-        .regex_match, .regex_imatch, .regex_not_match,
-        .regex_not_imatch, .starts_with, .at_at, .custom,
-        => 45,
-        .bit_and, .bit_or, .shift_left, .shift_right => 50,
-        .add, .sub => 60,
-        .mul, .div, .mod => 70,
-        .pow => 75,
-        .concat, .json_arrow, .json_arrow_text => 80,
-    };
+fn binaryOpText(op: ast.BinaryOp) []const u8 {
+    if (op == .custom) return op.custom;
+    return binary_op_texts[@intFromEnum(std.meta.activeTag(op))];
 }
 
 fn exprBp(e: *const Expr) u8 {
     return switch (e.kind) {
-        .binary => |b| binaryBp(b.op),
+        .binary => |b| b.op.bindingPower(),
         .unary => |u| if (u.op == .not_) 25 else 85,
         .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified => 30,
         else => 100,
@@ -229,7 +222,7 @@ fn writeExprInner(w: *Writer, interner: *const Interner, e: *const Expr) Writer.
             try writeExpr(w, interner, u.expr, if (u.op == .not_) 25 else 86);
         },
         .binary => |b| {
-            const bp = binaryBp(b.op);
+            const bp = b.op.bindingPower();
             if (b.op == .pow) {
                 try writeExpr(w, interner, b.left, bp + 1);
                 try w.print(" {s} ", .{binaryOpText(b.op)});
