@@ -52,6 +52,7 @@ pub fn ParserType(comptime InternerT: type) type {
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
         pub const parseExpr = expr_mod.parseExpr;
+        pub const startsQuantifiedComparison = expr_mod.startsQuantifiedComparison;
         pub const tokenBinaryOp = expr_mod.tokenBinaryOp;
         pub const parseExprBp = expr_mod.parseExprBp;
         pub const parseIs = expr_mod.parseIs;
@@ -109,9 +110,13 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseAssignment = dml_mod.parseAssignment;
         pub const peekQueryStart = dml_mod.peekQueryStart;
         pub const parseTableRef = dml_mod.parseTableRef;
+        pub const parseIndexedSuffix = dml_mod.parseIndexedSuffix;
+        pub const atOnConflict = dml_mod.atOnConflict;
+        pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
         pub const parseIndexedColumn = ddl_mod.parseIndexedColumn;
+        pub const atOpclassStart = ddl_mod.atOpclassStart;
         pub const parseIndexedColumnList = ddl_mod.parseIndexedColumnList;
         pub const parseFkAction = ddl_mod.parseFkAction;
         pub const parseForeignKeyRest = ddl_mod.parseForeignKeyRest;
@@ -136,6 +141,7 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseTypeName = ddl_mod.parseTypeName;
         pub const parseBegin = stmt_mod.parseBegin;
         pub const parseCommit = stmt_mod.parseCommit;
+        pub const parseAndChain = stmt_mod.parseAndChain;
         pub const parseRollback = stmt_mod.parseRollback;
         pub const parseExplain = stmt_mod.parseExplain;
         pub const parsePragma = stmt_mod.parsePragma;
@@ -217,6 +223,65 @@ pub fn ParserType(comptime InternerT: type) type {
                 return true;
             }
             return false;
+        }
+
+        /// True when the current token is the given word,
+        /// compared case-insensitively. For words outside
+        /// the keyword table (array, lateral, tablespace).
+        pub fn atWord(self: *const @This(), word: []const u8) bool {
+            const t = self.cur();
+            return t.kind == .word and std.ascii.eqlIgnoreCase(t.text, word);
+        }
+
+        pub fn eatWord(self: *@This(), word: []const u8) bool {
+            if (self.atWord(word)) {
+                _ = self.advance();
+                return true;
+            }
+            return false;
+        }
+
+        /// Parse the optional sort-order and nulls-order
+        /// enum fields.
+        pub fn parseOrderNulls(self: *@This(), order: anytype, nulls: anytype) Error!void {
+            switch (self.curKw() orelse return) {
+                .asc => {
+                    _ = self.advance();
+                    order.* = .asc;
+                },
+                .desc => {
+                    _ = self.advance();
+                    order.* = .desc;
+                },
+                else => {},
+            }
+            if (!self.eatKw(.nulls)) return;
+            switch (self.curKw() orelse return self.fail(.unexpected_token, "FIRST or LAST")) {
+                .first => {
+                    _ = self.advance();
+                    nulls.* = .first;
+                },
+                .last => {
+                    _ = self.advance();
+                    nulls.* = .last;
+                },
+                else => return self.fail(.unexpected_token, "FIRST or LAST"),
+            }
+        }
+
+        /// (CASCADE or RESTRICT) into the caller's field.
+        pub fn parseOptBehavior(self: *@This(), out: anytype) void {
+            switch (self.curKw() orelse return) {
+                .cascade => {
+                    _ = self.advance();
+                    out.* = .cascade;
+                },
+                .restrict => {
+                    _ = self.advance();
+                    out.* = .restrict;
+                },
+                else => {},
+            }
         }
 
         // -- errors --------------------------------------------------------

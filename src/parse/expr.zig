@@ -25,6 +25,29 @@ pub fn makeExpr(self: anytype, span: Span, kind: Expr.Kind) Error!*Expr {
     return try self.create(Expr, .{ .span = span, .kind = kind });
 }
 
+/// True when a quantified comparison starts at the
+/// current operator: a comparison operator followed by
+/// a quantifier word and an opening parenthesis.
+pub fn startsQuantifiedComparison(self: anytype, op: ast.BinaryOp) bool {
+    return op.isComparison() and self.peek(1).kind == .word and
+        self.peek(2).kind == .lparen;
+}
+
+/// The quantifier named by a word, if any. ANY, SOME,
+/// and ALL are not reserved keywords, so they are
+/// matched by text against this table.
+pub fn quantifierOf(word: []const u8) ?@FieldType(Expr.Quantified, "quantifier") {
+    const table = [_]struct { []const u8, @FieldType(Expr.Quantified, "quantifier") }{
+        .{ "any", .any },
+        .{ "some", .some },
+        .{ "all", .all },
+    };
+    for (table) |entry| {
+        if (std.ascii.eqlIgnoreCase(word, entry[0])) return entry[1];
+    }
+    return null;
+}
+
 pub fn parseExpr(self: anytype) Error!*Expr {
     return try self.parseExprBp(0);
 }
@@ -159,20 +182,8 @@ pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
         const bp = op.bindingPower();
         if (bp <= min_bp) break;
         // Quantified comparison: op ANY|ALL|SOME ( ... ).
-        if (op.isComparison() and self.peek(1).kind == .word and
-            self.peek(2).kind == .lparen)
-        {
-            const word = self.peek(1).text;
-            const quantifier: ?@FieldType(Expr.Quantified, "quantifier") =
-                if (std.ascii.eqlIgnoreCase(word, "any"))
-                    .any
-                else if (std.ascii.eqlIgnoreCase(word, "some"))
-                    .some
-                else if (std.ascii.eqlIgnoreCase(word, "all"))
-                    .all
-                else
-                    null;
-            if (quantifier) |q| {
+        if (self.startsQuantifiedComparison(op)) {
+            if (quantifierOf(self.peek(1).text)) |q| {
                 _ = self.advance(); // operator
                 _ = self.advance(); // ANY/ALL/SOME
                 _ = self.advance(); // (
@@ -526,7 +537,7 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
         }
     }
     // ARRAY[...] and ARRAY(subquery).
-    if (std.ascii.eqlIgnoreCase(t.text, "array")) {
+    if (self.atWord("array")) {
         if (self.peek(1).kind == .lbracket) {
             _ = self.advance();
             _ = self.advance();

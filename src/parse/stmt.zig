@@ -23,48 +23,74 @@ const QualifiedName = ast.QualifiedName;
 pub fn parseBegin(self: anytype) Error!Statement {
     const start = try self.expectKw(.begin, "BEGIN");
     var begin: ast.Begin = .{ .span = start.span };
-    if (self.eatKw(.deferred)) {
-        begin.mode = .deferred;
-    } else if (self.eatKw(.immediate)) {
-        begin.mode = .immediate;
-    } else if (self.eatKw(.exclusive)) {
-        begin.mode = .exclusive;
-    }
+    if (self.curKw()) |mode_kw| switch (mode_kw) {
+        .deferred => {
+            _ = self.advance();
+            begin.mode = .deferred;
+        },
+        .immediate => {
+            _ = self.advance();
+            begin.mode = .immediate;
+        },
+        .exclusive => {
+            _ = self.advance();
+            begin.mode = .exclusive;
+        },
+        else => {},
+    };
     _ = self.eatKw(.transaction) or self.eatKw(.work);
     // PostgreSQL transaction modes.
-    while (true) {
-        if (self.eatKw(.isolation)) {
-            _ = try self.expectKw(.level, "LEVEL");
-            if (self.eatKw(.read)) {
-                if (self.eatKw(.uncommitted)) {
-                    begin.isolation = .read_uncommitted;
-                } else {
-                    _ = try self.expectKw(.committed, "COMMITTED");
-                    begin.isolation = .read_committed;
+    modes: while (true) {
+        switch (self.curKw() orelse break :modes) {
+            .isolation => {
+                _ = self.advance();
+                _ = try self.expectKw(.level, "LEVEL");
+                switch (self.curKw() orelse return self.fail(.unexpected_token, "isolation level")) {
+                    .read => {
+                        _ = self.advance();
+                        if (self.eatKw(.uncommitted)) {
+                            begin.isolation = .read_uncommitted;
+                        } else {
+                            _ = try self.expectKw(.committed, "COMMITTED");
+                            begin.isolation = .read_committed;
+                        }
+                    },
+                    .repeatable => {
+                        _ = self.advance();
+                        _ = try self.expectKw(.read, "READ");
+                        begin.isolation = .repeatable_read;
+                    },
+                    .serializable => {
+                        _ = self.advance();
+                        begin.isolation = .serializable;
+                    },
+                    else => return self.fail(.unexpected_token, "isolation level"),
                 }
-            } else if (self.eatKw(.repeatable)) {
-                _ = try self.expectKw(.read, "READ");
-                begin.isolation = .repeatable_read;
-            } else if (self.eatKw(.serializable)) {
-                begin.isolation = .serializable;
-            } else {
-                return self.fail(.unexpected_token, "isolation level");
-            }
-        } else if (self.eatKw(.read)) {
-            if (self.eatKw(.only)) {
-                begin.access = .read_only;
-            } else if (self.eatKw(.write)) {
-                begin.access = .read_write;
-            } else {
-                return self.fail(.unexpected_token, "ONLY or WRITE");
-            }
-        } else if (self.eatKw(.not)) {
-            _ = try self.expectKw(.deferrable, "DEFERRABLE");
-            begin.deferrable = false;
-        } else if (self.eatKw(.deferrable)) {
-            begin.deferrable = true;
-        } else {
-            break;
+            },
+            .read => {
+                _ = self.advance();
+                switch (self.curKw() orelse return self.fail(.unexpected_token, "ONLY or WRITE")) {
+                    .only => {
+                        _ = self.advance();
+                        begin.access = .read_only;
+                    },
+                    .write => {
+                        _ = self.advance();
+                        begin.access = .read_write;
+                    },
+                    else => return self.fail(.unexpected_token, "ONLY or WRITE"),
+                }
+            },
+            .not => {
+                _ = self.advance();
+                _ = try self.expectKw(.deferrable, "DEFERRABLE");
+                begin.deferrable = false;
+            },
+            .deferrable => {
+                _ = self.advance();
+                begin.deferrable = true;
+            },
+            else => break :modes,
         }
         // Modes may be comma-separated or space-separated.
         _ = self.eat(.comma);
@@ -72,19 +98,22 @@ pub fn parseBegin(self: anytype) Error!Statement {
     return .{ .span = start.span, .kind = .{ .begin = begin } };
 }
 
+/// Parse the optional AND [NO] CHAIN suffix of COMMIT
+/// and ROLLBACK. Returns true for AND CHAIN.
+pub fn parseAndChain(self: anytype) Error!bool {
+    if (!self.eatKw(.and_)) return false;
+    if (self.eatKw(.no)) {
+        _ = try self.expectKw(.chain, "CHAIN");
+        return false;
+    }
+    _ = try self.expectKw(.chain, "CHAIN");
+    return true;
+}
+
 pub fn parseCommit(self: anytype) Error!Statement {
     const start = self.advance(); // COMMIT or END
     _ = self.eatKw(.transaction) or self.eatKw(.work);
-    var chain = false;
-    if (self.eatKw(.and_)) {
-        if (self.eatKw(.no)) {
-            _ = try self.expectKw(.chain, "CHAIN");
-            chain = false;
-        } else {
-            _ = try self.expectKw(.chain, "CHAIN");
-            chain = true;
-        }
-    }
+    const chain = try self.parseAndChain();
     return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .chain = chain } } };
 }
 
@@ -96,15 +125,7 @@ pub fn parseRollback(self: anytype) Error!Statement {
         _ = self.eatKw(.savepoint);
         rb.to_savepoint = try self.parseName();
     }
-    if (self.eatKw(.and_)) {
-        if (self.eatKw(.no)) {
-            _ = try self.expectKw(.chain, "CHAIN");
-            rb.chain = false;
-        } else {
-            _ = try self.expectKw(.chain, "CHAIN");
-            rb.chain = true;
-        }
-    }
+    rb.chain = try self.parseAndChain();
     return .{ .span = start.span, .kind = .{ .rollback = rb } };
 }
 
@@ -146,12 +167,18 @@ pub fn parsePragma(self: anytype) Error!Statement {
         name = try self.parseNameLoose();
     }
     var arg: ast.Pragma.Arg = .none;
-    if (self.eat(.eq)) {
-        arg = .{ .eq = try self.parsePragmaValue() };
-    } else if (self.eat(.lparen)) {
-        const e = try self.parsePragmaValue();
-        _ = try self.expect(.rparen, "')'");
-        arg = .{ .paren = e };
+    switch (self.cur().kind) {
+        .eq => {
+            _ = self.advance();
+            arg = .{ .eq = try self.parsePragmaValue() };
+        },
+        .lparen => {
+            _ = self.advance();
+            const e = try self.parsePragmaValue();
+            _ = try self.expect(.rparen, "')'");
+            arg = .{ .paren = e };
+        },
+        else => {},
     }
     return .{
         .span = start.span,

@@ -761,6 +761,20 @@ const Lexer = struct {
         try self.emit(alloc, kind, start, i);
     }
 
+    const PrefixedLiteral = enum { e_string, blob, bit_string };
+
+    /// The prefixed literal starting at the current
+    /// position, if any: E'...', X'...', or B'...'.
+    fn prefixedLiteral(self: *const Lexer, c: u8) ?PrefixedLiteral {
+        if (self.peekByte(1) != '\'') return null;
+        return switch (std.ascii.toLower(c)) {
+            'e' => .e_string,
+            'x' => .blob,
+            'b' => .bit_string,
+            else => null,
+        };
+    }
+
     fn next(self: *Lexer, alloc: std.mem.Allocator) !void {
         if (!try self.skipSpaceAndComments(alloc)) return;
         const start = self.pos;
@@ -794,20 +808,21 @@ const Lexer = struct {
                 try self.emit(alloc, .dot, start, start + 1);
             },
             ':' => {
-                const n = self.peekByte(1);
-                if (n == ':') {
-                    try self.emit(alloc, .colon_colon, start, start + 2);
-                } else if (n == '=') {
-                    try self.emit(alloc, .colon_eq, start, start + 2);
-                } else if (n != null and isIdentStart(n.?)) {
-                    self.pos += 1;
-                    while (self.peekByte(0)) |ch| {
-                        if (!isIdentCont(ch)) break;
-                        self.pos += 1;
-                    }
-                    try self.emit(alloc, .colon_param, start, self.pos);
-                } else {
-                    try self.emit(alloc, .colon, start, start + 1);
+                switch (self.peekByte(1) orelse 0) {
+                    ':' => try self.emit(alloc, .colon_colon, start, start + 2),
+                    '=' => try self.emit(alloc, .colon_eq, start, start + 2),
+                    else => |n| {
+                        if (n != 0 and isIdentStart(n)) {
+                            self.pos += 1;
+                            while (self.peekByte(0)) |ch| {
+                                if (!isIdentCont(ch)) break;
+                                self.pos += 1;
+                            }
+                            try self.emit(alloc, .colon_param, start, self.pos);
+                        } else {
+                            try self.emit(alloc, .colon, start, start + 1);
+                        }
+                    },
                 }
             },
             '=' => {
@@ -839,20 +854,13 @@ const Lexer = struct {
                 if (std.ascii.isDigit(c)) {
                     try self.lexNumber(alloc);
                 } else if (isIdentStart(c)) {
-                    // Prefixed literals: E'...', X'...', B'...'.
-                    if ((c == 'e' or c == 'E') and self.peekByte(1) == '\'') {
+                    if (self.prefixedLiteral(c)) |kind| {
                         self.pos += 1;
-                        try self.lexEString(alloc);
-                        return;
-                    }
-                    if ((c == 'x' or c == 'X') and self.peekByte(1) == '\'') {
-                        self.pos += 1;
-                        try self.lexBlob(alloc);
-                        return;
-                    }
-                    if ((c == 'b' or c == 'B') and self.peekByte(1) == '\'') {
-                        self.pos += 1;
-                        try self.lexBitString(alloc);
+                        switch (kind) {
+                            .e_string => try self.lexEString(alloc),
+                            .blob => try self.lexBlob(alloc),
+                            .bit_string => try self.lexBitString(alloc),
+                        }
                         return;
                     }
                     self.pos += 1;
