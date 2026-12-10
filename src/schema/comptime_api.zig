@@ -229,6 +229,8 @@ fn materializeSchema(comptime tables: []const model.Table, comptime dialect: Dia
             .without_rowid = t.without_rowid,
             .strict = t.strict,
             .is_view = t.is_view,
+            .virtual = t.virtual,
+            .module = if (t.module) |m| constStr(m) else null,
         };
     }
     const const_tables: [tables.len]model.Table = out;

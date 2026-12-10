@@ -198,6 +198,8 @@ pub const Builder = struct {
         without_rowid: bool = false,
         strict: bool = false,
         is_view: bool = false,
+        virtual: bool = false,
+        module: ?[]const u8 = null,
     };
 
     pub const ColumnSpec = struct {
@@ -259,6 +261,25 @@ pub const Builder = struct {
         try self.tables.append(self.alloc, tb);
     }
 
+    /// Add a virtual table. Its columns are defined by
+    /// the module and are not modeled; column references
+    /// against it resolve as unchecked.
+    pub fn addVirtualTable(self: *Builder, name: []const u8, module: []const u8) Error!void {
+        var key_buf: [256]u8 = undefined;
+        const key = self.dialect.nameKey(name, false, &key_buf);
+        for (self.tables.constItems()) |t| {
+            var tbuf: [256]u8 = undefined;
+            if (std.mem.eql(u8, self.dialect.nameKey(t.name, false, &tbuf), key)) {
+                return error.DuplicateTable;
+            }
+        }
+        try self.tables.append(self.alloc, .{
+            .name = name,
+            .virtual = true,
+            .module = module,
+        });
+    }
+
     /// Finish the schema. The returned schema owns an arena
     /// holding its tables and keys; column name and declared
     /// slices borrow from the specs passed to `addTable`.
@@ -281,6 +302,8 @@ pub const Builder = struct {
                 .without_rowid = tb.without_rowid,
                 .strict = tb.strict,
                 .is_view = tb.is_view,
+                .virtual = tb.virtual,
+                .module = tb.module,
             });
         }
         return .{

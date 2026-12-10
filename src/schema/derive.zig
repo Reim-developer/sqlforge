@@ -285,6 +285,8 @@ pub fn deriveCore(
             .without_rowid = t.without_rowid,
             .strict = t.strict,
             .is_view = t.is_view,
+            .virtual = t.virtual,
+            .module = if (t.module) |m| try alloc.dupe(u8, m) else null,
         });
     }
     return .{
