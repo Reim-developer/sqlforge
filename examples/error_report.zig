@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
             for (1..lc.col) |_| try w.writeByte(' ');
             try w.writeAll("^\n");
         },
-        error.OutOfMemory => return err,
+        error.OutOfMemory, error.NotImplemented => return err,
     };
     try w.flush();
 }
