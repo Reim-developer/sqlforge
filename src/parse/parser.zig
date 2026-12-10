@@ -23,8 +23,18 @@ const stmt_mod = @import("stmt.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
 
-/// Maximum nesting depth for expressions and statements.
+/// Maximum expression nesting depth. Expression recursion
+/// spends few frames per level, so this budget stays
+/// generous; real corpora nest expressions deeply.
 pub const max_depth: u32 = 256;
+
+/// Maximum query nesting depth, counted separately:
+/// each subquery level recurses through roughly nine
+/// parser frames, so this budget is sized for the
+/// smallest common thread stack (1 MiB on Windows).
+/// Two units are spent per subquery level (query and
+/// table expression), giving 32 nested subqueries.
+pub const max_query_depth: u32 = 64;
 
 const Expr = ast.Expr;
 const Statement = ast.Statement;
@@ -46,6 +56,7 @@ pub fn ParserType(comptime InternerT: type) type {
         interner: *InternerT,
         pos: usize = 0,
         depth: u32 = 0,
+        query_depth: u32 = 0,
         diag: ?Diagnostic = null,
         allow_default: bool = false,
         in_trigger_body: bool = false,
@@ -338,6 +349,15 @@ pub fn ParserType(comptime InternerT: type) type {
 
         pub fn leave(self: *@This()) void {
             self.depth -= 1;
+        }
+
+        pub fn enterQuery(self: *@This()) Error!void {
+            self.query_depth += 1;
+            if (self.query_depth > max_query_depth) return self.fail(.too_deep, "");
+        }
+
+        pub fn leaveQuery(self: *@This()) void {
+            self.query_depth -= 1;
         }
 
         // -- allocation helpers ---------------------------------------------

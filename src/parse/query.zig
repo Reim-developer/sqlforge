@@ -127,8 +127,8 @@ pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N
 }
 
 pub fn parseQuery(self: anytype) Error!*Query {
-    try self.enter();
-    defer self.leave();
+    try self.enterQuery();
+    defer self.leaveQuery();
     var with: ?ast.With = null;
     if (self.atKw(.with)) with = try self.parseWith();
     return try self.parseQueryWith(with);
@@ -578,8 +578,8 @@ pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
 }
 
 pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
-    try self.enter();
-    defer self.leave();
+    try self.enterQuery();
+    defer self.leaveQuery();
     var left = try self.parseTablePrimary();
     while (true) {
         var natural = self.eatKw(.natural);
