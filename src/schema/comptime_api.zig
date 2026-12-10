@@ -181,7 +181,75 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     if (outcome.diagnostics.len > 0) {
         @compileError(formatDiagnostics(ddl, outcome.diagnostics));
     }
-    return .{ .tables = outcome.tables, .dialect = dialect, .arena = null };
+    return materializeSchema(outcome.tables, dialect);
+}
+
+/// Copy a comptime string into const storage so it can be
+/// captured by type declarations and runtime constants.
+/// Slices into comptime vars (allocator buffers, typed
+/// pools) cannot escape comptime evaluation directly.
+fn constStr(comptime s: []const u8) []const u8 {
+    const arr: [s.len]u8 = s[0..s.len].*;
+    return &arr;
+}
+
+fn materializeSchema(comptime tables: []const model.Table, comptime dialect: Dialect) Schema {
+    comptime var out: [tables.len]model.Table = undefined;
+    inline for (tables, 0..) |t, i| {
+        comptime var cols: [t.columns.len]model.Column = undefined;
+        inline for (t.columns, 0..) |c, j| {
+            cols[j] = .{
+                .name = constStr(c.name),
+                .key = constStr(c.key),
+                .declared = constStr(c.declared),
+                .class = c.class,
+                .nullable = c.nullable,
+                .primary_key = c.primary_key,
+                .generated = c.generated,
+                .has_default = c.has_default,
+            };
+        }
+        const const_cols: [t.columns.len]model.Column = cols;
+        out[i] = .{
+            .name = constStr(t.name),
+            .key = constStr(t.key),
+            .columns = &const_cols,
+            .without_rowid = t.without_rowid,
+            .strict = t.strict,
+            .is_view = t.is_view,
+        };
+    }
+    const const_tables: [tables.len]model.Table = out;
+    return .{ .tables = &const_tables, .dialect = dialect, .arena = null };
+}
+
+fn materializeOutcome(comptime outcome: Outcome) Outcome {
+    comptime var diags: [outcome.diagnostics.len]Diagnostic = undefined;
+    inline for (outcome.diagnostics, 0..) |d, i| {
+        diags[i] = .{
+            .span = d.span,
+            .kind = d.kind,
+            .name = constStr(d.name),
+            .message = constStr(d.message),
+        };
+    }
+    const const_diags: [outcome.diagnostics.len]Diagnostic = diags;
+    comptime var unchecked: [outcome.unchecked.len]Unchecked = undefined;
+    inline for (outcome.unchecked, 0..) |u, i| {
+        unchecked[i] = .{ .span = u.span, .construct = constStr(u.construct) };
+    }
+    const const_unchecked: [outcome.unchecked.len]Unchecked = unchecked;
+    comptime var cols: [outcome.result_columns.len]ResultColumn = undefined;
+    inline for (outcome.result_columns, 0..) |c, i| {
+        cols[i] = .{ .name = constStr(c.name), .class = c.class, .nullable = c.nullable };
+    }
+    const const_cols: [outcome.result_columns.len]ResultColumn = cols;
+    return .{
+        .diagnostics = &const_diags,
+        .unchecked = &const_unchecked,
+        .result_columns = &const_cols,
+        .statement_kind = outcome.statement_kind,
+    };
 }
 
 fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime copts: ComptimeOptions) Outcome {
@@ -198,7 +266,7 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
         error.ParseError => {
             const d = p.diag orelse @compileError("sqlforge: query parse failed");
             const lc = span_mod.lineCol(sql, d.span.start);
-            const message = std.fmt.comptimePrint("parse error at {d}:{d}", .{ lc.line, lc.col });
+            const message = std.fmt.comptimePrint("parse error at {d}:{d}: {s}", .{ lc.line, lc.col, check_mod.parseDiagText(d) });
             return .{
                 .diagnostics = &.{.{ .span = d.span, .kind = .parse_error, .message = message }},
                 .statement_kind = .other,
@@ -215,7 +283,7 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
             .statement_kind = .other,
         };
     }
-    return check_mod.runCheck(
+    const outcome = check_mod.runCheck(
         interner_mod.ComptimeInterner,
         alloc,
         schema_val.dialect,
@@ -225,6 +293,7 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
         &statements[0],
         copts.options,
     ) catch @compileError("sqlforge: comptime query checking exceeded its memory limit");
+    return materializeOutcome(outcome);
 }
 
 fn formatDiagnostics(comptime source: []const u8, comptime diags: []const Diagnostic) []const u8 {

@@ -31,39 +31,70 @@ pub const DeriveError = error{ OutOfMemory, DeriveFailed };
 /// Derive a schema from DDL text under `dialect`. The
 /// schema owns an arena; call `deinit`.
 pub fn fromDdl(alloc: std.mem.Allocator, ddl: []const u8, dialect: Dialect) DeriveError!Schema {
-    var report: Report = undefined;
+    var report: Report = emptyReport();
+    defer report.deinit();
     return fromDdlWithDiagnostic(alloc, ddl, dialect, &report);
+}
+
+fn emptyReport() Report {
+    return .{
+        .status = .failed,
+        .diagnostics = &.{},
+        .unchecked = &.{},
+        .result_columns = &.{},
+        .statement_kind = .ddl,
+        .arena = null,
+    };
 }
 
 /// Like `fromDdl`, filling `out_report` with the collected
 /// diagnostics and unchecked notes (on success and on
-/// failure). The report owns its own arena; call `deinit`
-/// on it in both cases.
+/// failure). Arena ownership: on success the schema owns
+/// the arena and the report borrows from it (valid until
+/// the schema is deinitialized; `report.deinit` is then a
+/// no-op for the arena). On `DeriveFailed` the report owns
+/// the arena; call `deinit` on it. On `OutOfMemory` the
+/// report is left as an empty failed report.
 pub fn fromDdlWithDiagnostic(
     alloc: std.mem.Allocator,
     ddl: []const u8,
     dialect: Dialect,
     out_report: *Report,
 ) DeriveError!Schema {
+    out_report.* = emptyReport();
     const arena = try alloc.create(std.heap.ArenaAllocator);
-    errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
     const a = arena.allocator();
 
     var parse_diag: errors.Diagnostic = undefined;
     var parsed = parseAll(a, ddl, &parse_diag) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+        error.OutOfMemory => {
+            arena.deinit();
+            alloc.destroy(arena);
+            return error.OutOfMemory;
+        },
         error.ParseError => {
             const lc = span_mod.lineCol(ddl, parse_diag.span.start);
-            const message = try std.fmt.allocPrint(a, "parse error at {d}:{d}: {s}", .{
+            const message = std.fmt.allocPrint(a, "parse error at {d}:{d}: {s}", .{
                 lc.line, lc.col, diagText(parse_diag.kind),
-            });
+            }) catch {
+                arena.deinit();
+                alloc.destroy(arena);
+                return error.OutOfMemory;
+            };
             var diags: mem.SmallVector(Diagnostic, 1) = .{};
-            try diags.append(a, .{ .span = parse_diag.span, .kind = .parse_error, .message = message });
+            diags.append(a, .{ .span = parse_diag.span, .kind = .parse_error, .message = message }) catch {
+                arena.deinit();
+                alloc.destroy(arena);
+                return error.OutOfMemory;
+            };
             out_report.* = .{
                 .status = .failed,
-                .diagnostics = try mem.finishSlice(a, Diagnostic, diags.constItems()),
+                .diagnostics = mem.finishSlice(a, Diagnostic, diags.constItems()) catch {
+                    arena.deinit();
+                    alloc.destroy(arena);
+                    return error.OutOfMemory;
+                },
                 .unchecked = &.{},
                 .result_columns = &.{},
                 .statement_kind = .ddl,
@@ -93,12 +124,14 @@ pub fn fromParsed(
     statements: []const ast.Statement,
     dialect: Dialect,
 ) DeriveError!Schema {
-    var report: Report = undefined;
+    var report: Report = emptyReport();
+    defer report.deinit();
     return fromParsedWithDiagnostic(alloc, interner, source, statements, dialect, &report);
 }
 
 /// Like `fromParsed`, filling `out_report` with the
-/// collected diagnostics and unchecked notes.
+/// collected diagnostics and unchecked notes. Arena
+/// ownership matches `fromDdlWithDiagnostic`.
 pub fn fromParsedWithDiagnostic(
     alloc: std.mem.Allocator,
     interner: *const interner_mod.Interner,
@@ -107,10 +140,9 @@ pub fn fromParsedWithDiagnostic(
     dialect: Dialect,
     out_report: *Report,
 ) DeriveError!Schema {
+    out_report.* = emptyReport();
     const arena = try alloc.create(std.heap.ArenaAllocator);
-    errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
     return deriveInto(interner_mod.Interner, arena, interner, source, statements, dialect, out_report);
 }
 
@@ -124,9 +156,14 @@ fn deriveInto(
     out_report: *Report,
 ) DeriveError!Schema {
     const a = arena.allocator();
-    const outcome = try deriveCore(InternerT, a, interner, source, statements, dialect);
+    const outcome = deriveCore(InternerT, a, interner, source, statements, dialect) catch |err| {
+        arena.deinit();
+        arena.child_allocator.destroy(arena);
+        return err;
+    };
+    const failed = outcome.diagnostics.len > 0;
     out_report.* = .{
-        .status = if (outcome.diagnostics.len > 0)
+        .status = if (failed)
             .failed
         else if (outcome.unchecked.len > 0)
             .ok_with_unchecked
@@ -136,9 +173,11 @@ fn deriveInto(
         .unchecked = @constCast(outcome.unchecked),
         .result_columns = &.{},
         .statement_kind = .ddl,
-        .arena = arena,
+        // Exactly one owner: the report on failure, the
+        // schema on success.
+        .arena = if (failed) arena else null,
     };
-    if (outcome.diagnostics.len > 0) return error.DeriveFailed;
+    if (failed) return error.DeriveFailed;
     return .{
         .tables = outcome.tables,
         .dialect = dialect,

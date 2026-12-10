@@ -217,7 +217,7 @@ fn parseOne(alloc: std.mem.Allocator, sql: []const u8, out_diag: *errors.Diagnos
     return .{ .arena = arena, .interner = interner_state, .statements = statements };
 }
 
-fn parseDiagText(diag: errors.Diagnostic) []const u8 {
+pub fn parseDiagText(diag: errors.Diagnostic) []const u8 {
     return switch (diag.kind) {
         .unexpected_token => "unexpected token",
         .unexpected_eof => "unexpected end of input",
@@ -293,7 +293,10 @@ fn validDateLiteral(text: []const u8) bool {
 /// coalesce. Returns null when the classes cannot join.
 fn joinClasses(dialect: Dialect, a: TypeClass, b: TypeClass) ?TypeClass {
     if (a == b) return a;
-    if (a == .any or b == .any) return .any;
+    // An unknown class (parameter, untyped literal) adopts
+    // the other side's class.
+    if (a == .any) return b;
+    if (b == .any) return a;
     if (a.isNumericFamily() and b.isNumericFamily()) return numericJoin(a, b);
     const a_texty = a == .text or a == .datetime;
     const b_texty = b == .text or b == .datetime;
@@ -2482,7 +2485,15 @@ pub fn Ctx(comptime InternerT: type) type {
             return item.expr.span.slice(self.source);
         }
 
-        fn expandStar(self: *Self, result: *SmallVector(ResultColumn, 8), scope: *Scope, only: ?*Binding, span: Span) CheckError!void {
+        fn expandStar(
+            self: *Self,
+            result: *SmallVector(ResultColumn, 8),
+            col_refs: *SmallVector(?Resolved, 8),
+            col_info: *SmallVector(?usize, 8),
+            scope: *Scope,
+            only: ?*Binding,
+            span: Span,
+        ) CheckError!void {
             var expanded_any = false;
             for (scope.bindings.items()) |*b| {
                 if (only) |o| {
@@ -2492,7 +2503,7 @@ pub fn Ctx(comptime InternerT: type) type {
                     try self.noteUnchecked(span, "star over a relation with unknown columns");
                     continue;
                 }
-                for (b.cols) |c| {
+                for (b.cols, 0..) |c, ci| {
                     if (c.hidden) continue;
                     expanded_any = true;
                     try result.append(self.alloc, .{
@@ -2500,6 +2511,8 @@ pub fn Ctx(comptime InternerT: type) type {
                         .class = c.class,
                         .nullable = c.nullable or b.nullable_side,
                     });
+                    try col_refs.append(self.alloc, bindingCol(b, ci));
+                    try col_info.append(self.alloc, null);
                 }
             }
             if (!expanded_any and only == null) {
@@ -2520,17 +2533,25 @@ pub fn Ctx(comptime InternerT: type) type {
             infos: []const ExprInfo,
             item_exprs: []const *const Expr,
             aliases: []const AliasEntry,
+            /// Per result column: the info index of the item
+            /// that produced it (null for star columns), and
+            /// the plain column reference it denotes, when
+            /// any. GROUP BY ordinals resolve through these.
+            col_info: []const ?usize,
+            col_refs: []const ?Resolved,
             has_agg: bool,
         } {
             var result: SmallVector(ResultColumn, 8) = .{};
             var infos: SmallVector(ExprInfo, 8) = .{};
             var item_exprs: SmallVector(*const Expr, 8) = .{};
             var aliases: SmallVector(AliasEntry, 8) = .{};
+            var col_info: SmallVector(?usize, 8) = .{};
+            var col_refs: SmallVector(?Resolved, 8) = .{};
             var has_agg = false;
             for (items) |item| {
                 switch (item.kind) {
                     .star => {
-                        try self.expandStar(&result, scope, null, item.span);
+                        try self.expandStar(&result, &col_refs, &col_info, scope, null, item.span);
                     },
                     .qualified_star => |qn| {
                         const parts = qn.parts.constItems();
@@ -2539,7 +2560,7 @@ pub fn Ctx(comptime InternerT: type) type {
                             try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
                             continue;
                         };
-                        try self.expandStar(&result, scope, binding, item.span);
+                        try self.expandStar(&result, &col_refs, &col_info, scope, binding, item.span);
                     },
                     .expr => |aliased| {
                         const info = try self.checkExpr(aliased.expr, scope, ectx);
@@ -2550,6 +2571,8 @@ pub fn Ctx(comptime InternerT: type) type {
                             .class = info.class,
                             .nullable = info.nullable,
                         });
+                        try col_info.append(self.alloc, infos.len);
+                        try col_refs.append(self.alloc, info.col_ref);
                         try infos.append(self.alloc, info);
                         try item_exprs.append(self.alloc, aliased.expr);
                         if (aliased.alias) |alias| {
@@ -2569,6 +2592,8 @@ pub fn Ctx(comptime InternerT: type) type {
                 .infos = try self.finish(ExprInfo, 8, &infos),
                 .item_exprs = try self.finish(*const Expr, 8, &item_exprs),
                 .aliases = try self.finish(AliasEntry, 8, &aliases),
+                .col_info = try self.finish(?usize, 8, &col_info),
+                .col_refs = try self.finish(?Resolved, 8, &col_refs),
                 .has_agg = has_agg,
             };
         }
@@ -2690,17 +2715,14 @@ pub fn Ctx(comptime InternerT: type) type {
                     }
                     // The ordinal groups by the referenced
                     // select item: its refs and structural key.
-                    const item_index = ordinal - 1;
-                    var info_index: usize = 0;
-                    for (items.cols, 0..) |_, ci| {
-                        if (ci == item_index) break;
-                        info_index += 1;
-                    }
-                    if (info_index < items.infos.len) {
+                    const col_index = ordinal - 1;
+                    if (items.col_info[col_index]) |info_index| {
                         for (items.infos[info_index].refs.constItems()) |ref| {
                             try group.cols.append(self.alloc, ref);
                         }
                         try group.expr_keys.append(self.alloc, try self.exprKey(items.item_exprs[info_index]));
+                    } else if (items.col_refs[col_index]) |ref| {
+                        try group.cols.append(self.alloc, .{ .resolved = ref, .in_agg = false });
                     }
                     return;
                 }
@@ -2720,8 +2742,8 @@ pub fn Ctx(comptime InternerT: type) type {
             if (expr.kind == .column and expr.kind.column.parts.len == 1) {
                 const key = try self.nameKey(expr.kind.column.parts.constItems()[0]);
                 if (self.findAlias(key)) |entry| {
-                    if (entry.index < items.item_exprs.len) {
-                        try group.expr_keys.append(self.alloc, try self.exprKey(items.item_exprs[entry.index]));
+                    if (items.col_info[entry.index]) |info_index| {
+                        try group.expr_keys.append(self.alloc, try self.exprKey(items.item_exprs[info_index]));
                     }
                 }
             }
@@ -3096,12 +3118,31 @@ pub fn Ctx(comptime InternerT: type) type {
         };
 
         fn checkDdlExpr(self: *Self, expr: *const Expr, scope: *Scope, rules: DdlExprRules) CheckError!ExprInfo {
+            const before = self.diags.len;
             const info = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
             if (info.has_subquery) {
                 try self.fail(expr.span, .constraint_violation, "", "subquery not allowed in {s}", .{rules.what});
             }
-            if (!rules.allow_column_refs and info.refs.len > 0) {
-                try self.fail(expr.span, .constraint_violation, "", "column reference not allowed in {s}", .{rules.what});
+            if (!rules.allow_column_refs) {
+                // A column reference here is a constraint
+                // violation; resolution failures against the
+                // table scope would only add noise, so drop
+                // unknown-column diagnostics from this expr
+                // and report the violation once.
+                var saw_ref = info.refs.len > 0;
+                var kept: SmallVector(Diagnostic, 4) = .{};
+                for (self.diags.constItems()[before..]) |d| {
+                    if (d.kind == .unknown_column) {
+                        saw_ref = true;
+                    } else {
+                        try kept.append(self.alloc, d);
+                    }
+                }
+                if (saw_ref) {
+                    self.diags.len = before;
+                    for (kept.constItems()) |d| try self.diags.append(self.alloc, d);
+                    try self.fail(expr.span, .constraint_violation, "", "column reference not allowed in {s}", .{rules.what});
+                }
             }
             return info;
         }
