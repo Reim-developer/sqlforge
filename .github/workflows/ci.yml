@@ -55,6 +55,32 @@ jobs:
       - name: Build check tool
         run: zig build check-tool
       - name: Differential vs SQLite
-        run: python3 tools/differential.py
+        run: python3 tools/differential.py --dialect sqlite
       - name: Schema differential vs SQLite
         run: python3 tools/schema_differential.py
+
+  fuzz:
+    name: fuzz (mutation and corpora)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Build check tool
+        run: zig build check-tool
+      - name: Mutation fuzzing
+        run: zig build fuzz-scale -Dfuzz-count=5000000
+      - name: TCL corpus differential
+        run: python3 tools/corpus_differential.py --corpus tests/corpus/sqlite_tcl --divergences tools/tcl_divergences.txt
+      - name: SQLsmith corpus differential
+        run: python3 tools/corpus_differential.py --corpus tests/corpus/sqlsmith --divergences tools/sqlsmith_divergences.txt
+      - name: SQLancer corpus differential
+        run: python3 tools/corpus_differential.py --corpus tests/corpus/sqlancer --divergences tools/sqlancer_divergences.txt
