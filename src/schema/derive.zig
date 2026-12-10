@@ -1,0 +1,300 @@
+//! Schema derivation: build a `Schema` from DDL statements.
+//!
+//! Statements apply in order: CREATE TABLE/VIEW add tables,
+//! ALTER TABLE mutates them, DROP removes them. Validation
+//! is shared with the checker (check.zig): a statement that
+//! fails validation contributes diagnostics and derivation
+//! fails. Non-DDL statements are ignored with an unchecked
+//! note (transaction control is a silent no-op).
+
+const std = @import("std");
+const ast = @import("ast");
+const span_mod = @import("span");
+const errors = @import("diag");
+const mem = @import("mem");
+const lexer = @import("lex");
+const parser_mod = @import("parser");
+const interner_mod = @import("interner");
+const model = @import("model.zig");
+const check_mod = @import("check.zig");
+
+const Schema = model.Schema;
+const Table = model.Table;
+const Column = model.Column;
+const Report = model.Report;
+const Dialect = model.Dialect;
+const Diagnostic = model.Diagnostic;
+const Unchecked = model.Unchecked;
+
+pub const DeriveError = error{ OutOfMemory, DeriveFailed };
+
+/// Derive a schema from DDL text under `dialect`. The
+/// schema owns an arena; call `deinit`.
+pub fn fromDdl(alloc: std.mem.Allocator, ddl: []const u8, dialect: Dialect) DeriveError!Schema {
+    var report: Report = undefined;
+    return fromDdlWithDiagnostic(alloc, ddl, dialect, &report);
+}
+
+/// Like `fromDdl`, filling `out_report` with the collected
+/// diagnostics and unchecked notes (on success and on
+/// failure). The report owns its own arena; call `deinit`
+/// on it in both cases.
+pub fn fromDdlWithDiagnostic(
+    alloc: std.mem.Allocator,
+    ddl: []const u8,
+    dialect: Dialect,
+    out_report: *Report,
+) DeriveError!Schema {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+
+    var parse_diag: errors.Diagnostic = undefined;
+    var parsed = parseAll(a, ddl, &parse_diag) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseError => {
+            const lc = span_mod.lineCol(ddl, parse_diag.span.start);
+            const message = try std.fmt.allocPrint(a, "parse error at {d}:{d}: {s}", .{
+                lc.line, lc.col, diagText(parse_diag.kind),
+            });
+            var diags: mem.SmallVector(Diagnostic, 1) = .{};
+            try diags.append(a, .{ .span = parse_diag.span, .kind = .parse_error, .message = message });
+            out_report.* = .{
+                .status = .failed,
+                .diagnostics = try mem.finishSlice(a, Diagnostic, diags.constItems()),
+                .unchecked = &.{},
+                .result_columns = &.{},
+                .statement_kind = .ddl,
+                .arena = arena,
+            };
+            return error.DeriveFailed;
+        },
+    };
+    defer parsed.deinit();
+    return deriveInto(
+        interner_mod.Interner,
+        arena,
+        &parsed.interner,
+        ddl,
+        parsed.statements,
+        dialect,
+        out_report,
+    );
+}
+
+/// Derive a schema from already-parsed statements. Names
+/// resolve through `interner`; spans index into `source`.
+pub fn fromParsed(
+    alloc: std.mem.Allocator,
+    interner: *const interner_mod.Interner,
+    source: []const u8,
+    statements: []const ast.Statement,
+    dialect: Dialect,
+) DeriveError!Schema {
+    var report: Report = undefined;
+    return fromParsedWithDiagnostic(alloc, interner, source, statements, dialect, &report);
+}
+
+/// Like `fromParsed`, filling `out_report` with the
+/// collected diagnostics and unchecked notes.
+pub fn fromParsedWithDiagnostic(
+    alloc: std.mem.Allocator,
+    interner: *const interner_mod.Interner,
+    source: []const u8,
+    statements: []const ast.Statement,
+    dialect: Dialect,
+    out_report: *Report,
+) DeriveError!Schema {
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    return deriveInto(interner_mod.Interner, arena, interner, source, statements, dialect, out_report);
+}
+
+fn deriveInto(
+    comptime InternerT: type,
+    arena: *std.heap.ArenaAllocator,
+    interner: *const InternerT,
+    source: []const u8,
+    statements: []const ast.Statement,
+    dialect: Dialect,
+    out_report: *Report,
+) DeriveError!Schema {
+    const a = arena.allocator();
+    const outcome = try deriveCore(InternerT, a, interner, source, statements, dialect);
+    out_report.* = .{
+        .status = if (outcome.diagnostics.len > 0)
+            .failed
+        else if (outcome.unchecked.len > 0)
+            .ok_with_unchecked
+        else
+            .ok,
+        .diagnostics = @constCast(outcome.diagnostics),
+        .unchecked = @constCast(outcome.unchecked),
+        .result_columns = &.{},
+        .statement_kind = .ddl,
+        .arena = arena,
+    };
+    if (outcome.diagnostics.len > 0) return error.DeriveFailed;
+    return .{
+        .tables = outcome.tables,
+        .dialect = dialect,
+        .arena = arena,
+    };
+}
+
+/// The outcome of a derivation run: the tables built so far
+/// plus collected diagnostics and unchecked notes. Strings
+/// are deep-copied into `alloc` memory, so the result does
+/// not borrow from the parse.
+pub const DeriveOutcome = struct {
+    tables: []const Table,
+    diagnostics: []const Diagnostic,
+    unchecked: []const Unchecked,
+};
+
+/// The shared derivation core, generic over the interner
+/// implementation for the comptime layer.
+pub fn deriveCore(
+    comptime InternerT: type,
+    alloc: std.mem.Allocator,
+    interner: *const InternerT,
+    source: []const u8,
+    statements: []const ast.Statement,
+    dialect: Dialect,
+) DeriveError!DeriveOutcome {
+    var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, &.{}, interner, source, .{});
+    var tables: mem.SmallVector(Table, 4) = .{};
+    for (statements) |*stmt| {
+        ctx.tables = tables.constItems();
+        switch (stmt.kind) {
+            .create_table => |*ct| {
+                if (try ctx.deriveCreateTable(ct)) |table| {
+                    try tables.append(alloc, table);
+                }
+            },
+            .create_view => |*cv| {
+                if (try ctx.deriveCreateView(cv)) |table| {
+                    try tables.append(alloc, table);
+                }
+            },
+            .create_index => |*ci| try ctx.checkCreateIndex(ci),
+            .create_trigger => |*ct| try ctx.checkCreateTrigger(ct),
+            .drop => |*drop| {
+                try ctx.checkDrop(drop);
+                if (drop.kind == .table or drop.kind == .view) {
+                    for (drop.names.constItems()) |qn| {
+                        const parts = qn.parts.constItems();
+                        const key = try ctx.nameKey(parts[parts.len - 1]);
+                        var kept: mem.SmallVector(Table, 4) = .{};
+                        for (tables.constItems()) |t| {
+                            const matches = std.mem.eql(u8, t.key, key);
+                            const kind_matches = (drop.kind == .table and !t.is_view) or
+                                (drop.kind == .view and t.is_view);
+                            if (!(matches and kind_matches)) {
+                                try kept.append(alloc, t);
+                            }
+                        }
+                        tables = kept;
+                    }
+                }
+            },
+            .alter_table => |*alter| {
+                const parts = alter.name.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                if (try ctx.applyAlter(alter)) |mutated| {
+                    for (tables.items()) |*t| {
+                        if (std.mem.eql(u8, t.key, key)) t.* = mutated;
+                    }
+                }
+            },
+            .begin, .commit, .rollback, .savepoint, .release => {},
+            else => {
+                try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
+            },
+        }
+    }
+    // Deep-copy strings so the schema does not borrow from
+    // the parse's interner.
+    var owned: mem.SmallVector(Table, 4) = .{};
+    for (tables.constItems()) |t| {
+        var cols: mem.SmallVector(Column, 8) = .{};
+        for (t.columns) |c| {
+            try cols.append(alloc, .{
+                .name = try alloc.dupe(u8, c.name),
+                .key = try alloc.dupe(u8, c.key),
+                .declared = try alloc.dupe(u8, c.declared),
+                .class = c.class,
+                .nullable = c.nullable,
+                .primary_key = c.primary_key,
+                .generated = c.generated,
+                .has_default = c.has_default,
+            });
+        }
+        try owned.append(alloc, .{
+            .name = try alloc.dupe(u8, t.name),
+            .key = try alloc.dupe(u8, t.key),
+            .columns = try mem.finishSlice(alloc, Column, cols.constItems()),
+            .without_rowid = t.without_rowid,
+            .strict = t.strict,
+            .is_view = t.is_view,
+        });
+    }
+    return .{
+        .tables = try mem.finishSlice(alloc, Table, owned.constItems()),
+        .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
+        .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
+    };
+}
+
+const ParsedAll = struct {
+    arena: std.heap.ArenaAllocator,
+    interner: interner_mod.Interner,
+    statements: []ast.Statement,
+
+    fn deinit(self: *ParsedAll) void {
+        self.interner.deinit();
+        self.arena.deinit();
+    }
+};
+
+fn parseAll(alloc: std.mem.Allocator, source: []const u8, out_diag: *errors.Diagnostic) !ParsedAll {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    var interner_state = interner_mod.Interner.init(alloc);
+    errdefer interner_state.deinit();
+    const lexed = try lexer.lex(a, source);
+    var p = parser_mod.Parser.init(a, &interner_state, source, lexed);
+    const statements = p.parseStatements() catch |err| {
+        if (p.diag) |pd| out_diag.* = pd;
+        return err;
+    };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements };
+}
+
+fn diagText(kind: errors.Kind) []const u8 {
+    return switch (kind) {
+        .unexpected_token => "unexpected token",
+        .unexpected_eof => "unexpected end of input",
+        .unterminated_string => "unterminated string literal",
+        .unterminated_quoted_ident => "unterminated quoted identifier",
+        .unterminated_comment => "unterminated comment",
+        .unterminated_dollar_string => "unterminated dollar-quoted string",
+        .invalid_number => "invalid numeric literal",
+        .invalid_character => "invalid character",
+        .invalid_escape => "invalid escape sequence",
+        .invalid_blob => "invalid blob literal",
+        .expected_expression => "expected expression",
+        .expected_identifier => "expected identifier",
+        .expected_statement => "expected statement",
+        .empty_input => "empty input",
+        .trailing_input => "unexpected trailing input",
+        .too_deep => "nesting too deep",
+        .invalid_parameter => "invalid parameter",
+        .unsupported => "unsupported construct",
+    };
+}
