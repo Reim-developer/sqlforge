@@ -269,7 +269,23 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
     if (alias) |a| {
         key = try self.nameKey(a.name);
         display = self.nameText(a.name);
-        finished = try self.applyAliasCols(cols, a);
+        if (table != null and table.?.virtual and a.columns.len > 0) {
+            // The module-defined columns are unmodeled, so
+            // an alias column list names them directly
+            // instead of renaming modeled columns.
+            var named: SmallVector(ColInfo, 8) = .{};
+            for (a.columns.constItems()) |col_name| {
+                try named.append(self.alloc, .{
+                    .name = self.nameText(col_name),
+                    .key = try self.nameKey(col_name),
+                    .class = .any,
+                    .nullable = true,
+                });
+            }
+            finished = try self.finish(ColInfo, 8, &named);
+        } else {
+            finished = try self.applyAliasCols(cols, a);
+        }
     }
     return self.makeBinding(key, display, finished, table);
 }

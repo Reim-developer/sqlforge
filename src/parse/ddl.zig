@@ -812,14 +812,118 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_trigger = ct } };
 }
 
+pub fn parseCreateVirtualTable(self: anytype) Error!Statement {
+    const start = try self.expectKw(.virtual, "VIRTUAL");
+    _ = try self.expectKw(.table, "TABLE");
+    var vt: ast.CreateVirtualTable = .{
+        .span = start.span,
+        .if_not_exists = false,
+        .name = undefined,
+        .module = undefined,
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        vt.if_not_exists = true;
+    }
+    vt.name = try self.parseQualifiedNameOrString();
+    _ = try self.expectKw(.using, "USING");
+    vt.module = try self.parseNameOrString();
+    if (self.eat(.lparen)) {
+        vt.args_present = true;
+        vt.args = try self.parseVirtualTableArgs();
+    }
+    return .{ .span = start.span, .kind = .{ .create_virtual_table = vt } };
+}
+
+/// Scan the parenthesized module argument list of a CREATE
+/// VIRTUAL TABLE. SQLite passes the arguments to the module
+/// as strings, so the content is an arbitrary balanced
+/// token sequence: top-level commas split arguments, and
+/// each argument is stored as the raw source slice from its
+/// first token to its last token (empty when the segment
+/// holds no token). The opening parenthesis is already
+/// consumed; the closing one is consumed here.
+pub fn parseVirtualTableArgs(self: anytype) Error!SmallVector(ast.CreateVirtualTable.Arg, 4) {
+    var args: SmallVector(ast.CreateVirtualTable.Arg, 4) = .{};
+    var depth: usize = 0;
+    var first: ?Token = null;
+    var last: ?Token = null;
+    while (true) {
+        const t = self.cur();
+        switch (t.kind) {
+            .eof => return self.fail(.unexpected_token, "')'"),
+            .rparen => {
+                if (depth == 0) {
+                    _ = self.advance();
+                    try appendVirtualTableArg(self, &args, first, last, t.span);
+                    return args;
+                }
+                depth -= 1;
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+            .lparen => {
+                depth += 1;
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+            .comma => {
+                if (depth == 0) {
+                    _ = self.advance();
+                    try appendVirtualTableArg(self, &args, first, last, t.span);
+                    first = null;
+                    last = null;
+                } else {
+                    if (first == null) first = t;
+                    last = t;
+                    _ = self.advance();
+                }
+            },
+            else => {
+                if (first == null) first = t;
+                last = t;
+                _ = self.advance();
+            },
+        }
+    }
+}
+
+fn appendVirtualTableArg(
+    self: anytype,
+    args: *SmallVector(ast.CreateVirtualTable.Arg, 4),
+    first: ?Token,
+    last: ?Token,
+    empty_span: Span,
+) Error!void {
+    if (first) |f| {
+        const l = last.?;
+        try args.append(self.arena, .{
+            .span = f.span.join(l.span),
+            .text = self.source[f.span.start..l.span.end()],
+        });
+    } else {
+        try args.append(self.arena, .{ .span = empty_span, .text = "" });
+    }
+}
+
 pub fn parseCreate(self: anytype) Error!Statement {
     _ = try self.expectKw(.create, "CREATE");
-    _ = self.eatKw(.global) or self.eatKw(.local);
+    const scoped = self.eatKw(.global) or self.eatKw(.local);
     var temp = false;
     if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
     if (self.atKw(.table)) return try self.parseCreateTable(temp);
     if (self.atKw(.view)) return try self.parseCreateView(temp);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
+    if (self.atKw(.virtual)) {
+        // SQLite rejects CREATE TEMP VIRTUAL TABLE; a
+        // temporary virtual table is created through the
+        // temp schema qualifier instead.
+        if (temp or scoped) return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
+        return try self.parseCreateVirtualTable();
+    }
     const unique = self.eatKw(.unique);
     if (self.atKw(.index)) return try self.parseCreateIndex(unique);
     return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");

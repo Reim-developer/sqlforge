@@ -56,6 +56,36 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
     const cols = try self.tableCols(table);
     const strict_table = table.strict;
 
+    if (table.virtual) {
+        // The target columns are defined by the module
+        // and are not modeled: column lists, arity, and
+        // assignability are unchecked, while source
+        // expressions and the query shape still validate.
+        try self.noteUnchecked(ins.span, "INSERT into virtual table");
+        const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
+        switch (ins.source) {
+            .values => |rows| {
+                for (rows) |row| {
+                    for (row.constItems()) |expr| {
+                        _ = try self.checkExpr(expr, ctes, ectx);
+                    }
+                }
+            },
+            .query => |q| {
+                _ = try self.checkQuery(q, ctes);
+            },
+            .default_values => {},
+        }
+        const target_scope = try self.newScope(ctes);
+        const alias_key = if (ins.alias) |a| try self.nameKey(a) else table.key;
+        const alias_display = if (ins.alias) |a| self.nameText(a) else table.name;
+        try target_scope.bindings.append(self.alloc, self.makeBinding(alias_key, alias_display, cols, table));
+        if (ins.on_conflict) |oc| {
+            try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
+        }
+        return self.checkReturning(ins.returning.constItems(), target_scope);
+    }
+
     // Target columns.
     var targets: SmallVector(usize, 8) = .{};
     if (ins.columns.len > 0) {
@@ -200,6 +230,22 @@ pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *
 }
 
 pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope, table: *const Table, cols: []const ColInfo, strict_table: bool) CheckError!void {
+    if (table.virtual) {
+        // Assignment targets are module-defined columns:
+        // unchecked, while the assigned expressions still
+        // validate against the scope.
+        try self.noteUnchecked(assignment.span, "assignment to virtual table column");
+        switch (assignment.value) {
+            .default => {},
+            .expr => |expr| {
+                _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
+            },
+            .query => |q| {
+                _ = try self.checkQuery(q, scope);
+            },
+        }
+        return;
+    }
     var targets: SmallVector(usize, 4) = .{};
     for (assignment.columns.constItems()) |col_name| {
         const key = try self.nameKey(col_name);
@@ -216,7 +262,6 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
         }
         try targets.append(self.alloc, found.?);
     }
-    _ = table;
     switch (assignment.value) {
         .default => {
             for (targets.constItems()) |ti| {

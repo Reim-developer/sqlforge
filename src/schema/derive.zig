@@ -220,6 +220,11 @@ pub fn deriveCore(
                     try tables.append(alloc, table);
                 }
             },
+            .create_virtual_table => |*vt| {
+                if (try ctx.deriveCreateVirtualTable(vt)) |table| {
+                    try tables.append(alloc, table);
+                }
+            },
             .create_index => |*ci| try ctx.checkCreateIndex(ci),
             .create_trigger => |*ct| try ctx.checkCreateTrigger(ct),
             .drop => |*drop| {

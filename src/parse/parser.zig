@@ -154,6 +154,8 @@ pub fn ParserType(comptime InternerT: type) type {
         pub const parseTableOptions = ddl_mod.parseTableOptions;
         pub const parseCreateIndex = ddl_mod.parseCreateIndex;
         pub const parseCreateView = ddl_mod.parseCreateView;
+        pub const parseCreateVirtualTable = ddl_mod.parseCreateVirtualTable;
+        pub const parseVirtualTableArgs = ddl_mod.parseVirtualTableArgs;
         pub const parseCreateTrigger = ddl_mod.parseCreateTrigger;
         pub const parseCreate = ddl_mod.parseCreate;
         pub const parseDrop = ddl_mod.parseDrop;

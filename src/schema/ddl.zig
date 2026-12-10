@@ -429,10 +429,50 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     };
 }
 
+/// Derive the table shape of a CREATE VIRTUAL TABLE. The
+/// columns are defined by the module and cannot be derived
+/// from the statement in general, so the table registers
+/// with no modeled columns and `virtual` set; column
+/// references against it resolve as unchecked.
+pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable) CheckError!?Table {
+    const parts = vt.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    if (parts.len == 2) {
+        const schema_key = try self.nameKey(parts[0]);
+        if (!self.dialect.isKnownSchema(schema_key)) {
+            try self.fail(vt.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            return null;
+        }
+    } else if (parts.len >= 3) {
+        try self.noteUnchecked(vt.name.span, "three-part table name");
+    }
+    if (self.findTable(key) != null) {
+        if (vt.if_not_exists) {
+            try self.noteUnchecked(vt.span, "CREATE VIRTUAL TABLE IF NOT EXISTS on an existing relation");
+            return null;
+        }
+        try self.fail(vt.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
+        return null;
+    }
+    try self.noteUnchecked(vt.span, "virtual table columns are defined by the module");
+    return .{
+        .name = display,
+        .key = key,
+        .columns = &.{},
+        .virtual = true,
+        .module = self.nameText(vt.module),
+    };
+}
+
 pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!void {
     const table = try self.resolveTable(ci.table) orelse return;
     if (table.is_view) {
         try self.fail(ci.span, .constraint_violation, table.name, "cannot create index on view: {s}", .{table.name});
+        return;
+    }
+    if (table.virtual) {
+        try self.fail(ci.span, .constraint_violation, table.name, "virtual tables may not be indexed: {s}", .{table.name});
         return;
     }
     if (ci.method != null) {
@@ -457,6 +497,10 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!vo
 
 pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckError!void {
     const table = try self.resolveTable(ct.table) orelse return;
+    if (table.virtual) {
+        try self.fail(ct.span, .constraint_violation, table.name, "cannot create triggers on virtual tables: {s}", .{table.name});
+        return;
+    }
     for (ct.events.constItems()) |event| {
         switch (event) {
             .update => |cols| {
@@ -530,6 +574,17 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
     var name = table.name;
     var table_key = table.key;
     for (alter.actions.constItems()) |action| {
+        if (table.virtual and action != .rename_to) {
+            // SQLite permits only RENAME TO on a virtual
+            // table; every other alteration is rejected.
+            const message: []const u8 = switch (action) {
+                .rename_column => "cannot rename columns of virtual table",
+                .drop_column => "cannot drop column from virtual table",
+                else => "virtual tables may not be altered",
+            };
+            try self.fail(alter.span, .constraint_violation, table.name, "{s}: {s}", .{ message, table.name });
+            continue;
+        }
         switch (action) {
             .add_column => |add| {
                 const ckey = try self.nameKey(add.column.name);
@@ -727,6 +782,8 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         .without_rowid = table.without_rowid,
         .strict = table.strict,
         .is_view = table.is_view,
+        .virtual = table.virtual,
+        .module = table.module,
     };
 }
 
@@ -769,6 +826,11 @@ pub fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]co
             if (try self.deriveCreateView(cv)) |table| {
                 return self.tableResultColumns(table);
             }
+            return &.{};
+        },
+        .create_virtual_table => |*vt| {
+            self.statement_kind = .ddl;
+            _ = try self.deriveCreateVirtualTable(vt);
             return &.{};
         },
         .create_index => |*ci| {

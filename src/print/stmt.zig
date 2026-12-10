@@ -246,6 +246,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
         .create_table => |*ct| try printCreateTable(w, interner, ct),
         .create_index => |*ci| try printCreateIndex(w, interner, ci),
         .create_view => |*cv| try printCreateView(w, interner, cv),
+        .create_virtual_table => |*vt| try printCreateVirtualTable(w, interner, vt),
         .create_trigger => |*ct| try printCreateTrigger(w, interner, ct),
         .drop => |*d| try printDrop(w, interner, d),
         .alter_table => |*at| try printAlterTable(w, interner, at),
@@ -415,6 +416,22 @@ fn printCreateView(w: *Writer, interner: *const Interner, cv: *const ast.CreateV
     try printOptParenList(w, interner, " (", cv.columns, printName);
     try w.writeAll(" AS ");
     try printQuery(w, interner, cv.query);
+}
+
+fn printCreateVirtualTable(w: *Writer, interner: *const Interner, vt: *const ast.CreateVirtualTable) Writer.Error!void {
+    try w.writeAll("CREATE VIRTUAL TABLE ");
+    if (vt.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printQualifiedName(w, interner, vt.name);
+    try w.writeAll(" USING ");
+    try printName(w, interner, vt.module);
+    if (vt.args_present) {
+        try w.writeByte('(');
+        for (vt.args.constItems(), 0..) |arg, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.writeAll(arg.text);
+        }
+        try w.writeByte(')');
+    }
 }
 
 fn printCreateTrigger(w: *Writer, interner: *const Interner, ct: *const ast.CreateTrigger) Writer.Error!void {

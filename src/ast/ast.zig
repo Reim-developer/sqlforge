@@ -654,6 +654,26 @@ pub const CreateView = struct {
     query: *Query,
 };
 
+/// CREATE VIRTUAL TABLE. The module arguments are an
+/// arbitrary token sequence in SQLite, passed as strings to
+/// the module; each argument is stored as its raw source
+/// text (the slice from its first token to its last token)
+/// with its span.
+pub const CreateVirtualTable = struct {
+    span: Span,
+    if_not_exists: bool,
+    name: QualifiedName,
+    module: Name,
+    /// True when the parenthesized argument list was present.
+    args_present: bool = false,
+    args: SmallVector(Arg, 4) = .{},
+
+    pub const Arg = struct {
+        span: Span,
+        text: []const u8,
+    };
+};
+
 /// CREATE TRIGGER.
 pub const CreateTrigger = struct {
     span: Span,
@@ -879,6 +899,7 @@ pub const Statement = struct {
         create_table: CreateTable,
         create_index: CreateIndex,
         create_view: CreateView,
+        create_virtual_table: CreateVirtualTable,
         create_trigger: CreateTrigger,
         drop: Drop,
         alter_table: AlterTable,

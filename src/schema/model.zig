@@ -40,6 +40,12 @@ pub const Table = struct {
     without_rowid: bool = false,
     strict: bool = false,
     is_view: bool = false,
+    /// True for a virtual table. Its columns are defined
+    /// by the module and are not modeled: `columns` is
+    /// empty and column references resolve as unchecked.
+    virtual: bool = false,
+    /// The virtual table module name, when virtual.
+    module: ?[]const u8 = null,
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
