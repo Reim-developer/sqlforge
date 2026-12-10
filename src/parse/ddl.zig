@@ -48,7 +48,8 @@ pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
     // Optional operator class name (PostgreSQL),
     // after a column name or a parenthesized
     // expression, or a function call only.
-    if ((col.kind == .column or parenthesized or inner.kind == .function_call) and
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        (col.kind == .column or parenthesized or inner.kind == .function_call) and
         self.atOpclassStart())
     {
         col.opclass = try self.parseQualifiedNameLoose();
@@ -180,7 +181,7 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
                 pk.conflict = try self.parseConflictAlgo() orelse
                     return self.fail(.unexpected_token, "conflict algorithm");
             }
-            if (self.eatKw(.autoincrement)) pk.autoincrement = true;
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.autoincrement)) pk.autoincrement = true;
             c.kind = .{ .primary_key = pk };
         },
         .not => {
@@ -547,7 +548,9 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
         const save = self.pos;
-        if (try self.tryParseAsColumns(&ct)) {
+        // A column-name list before AS SELECT is a
+        // PostgreSQL form.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and try self.tryParseAsColumns(&ct)) {
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
         self.pos = save;
@@ -606,8 +609,9 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
 pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
     var state: enum { first, after_option, after_comma } = .first;
     while (true) {
-        const at_option = self.atKw(.without) or self.atKw(.strict) or
-            self.atKw(.on) or self.atWord("tablespace");
+        const desc = @TypeOf(self.*).dialect_desc;
+        const at_option = (desc.sqlite_fragments and (self.atKw(.without) or self.atKw(.strict))) or
+            (desc.pg_fragments and (self.atKw(.on) or self.atWord("tablespace")));
         switch (state) {
             .first => if (!at_option) break,
             .after_option => {
@@ -682,13 +686,15 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
     }
     _ = try self.expectKw(.on, "ON");
     ci.table = try self.parseQualifiedNameOrString();
-    if (self.eatKw(.using)) {
+    // Index access methods are a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) {
         ci.method = try self.parseName();
     }
     _ = try self.expect(.lparen, "'('");
     ci.columns = try self.parseIndexedColumnList();
     _ = try self.expect(.rparen, "')'");
-    if (self.eatKw(.include)) {
+    // INCLUDE columns are a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.include)) {
         _ = try self.expect(.lparen, "'('");
         ci.include = try self.parseNameList(2);
         _ = try self.expect(.rparen, "')'");
@@ -794,6 +800,9 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
                 ct.for_each = .row;
             },
             .statement => {
+                // FOR EACH STATEMENT is a PostgreSQL form.
+                if (!@TypeOf(self.*).dialect_desc.pg_fragments)
+                    return self.fail(.unexpected_token, "ROW");
                 _ = self.advance();
                 ct.for_each = .statement;
             },
@@ -803,7 +812,9 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     if (self.eatKw(.when)) {
         ct.when = try self.parseExpr();
     }
-    if (self.eatKw(.execute)) {
+    // EXECUTE FUNCTION bodies are a PostgreSQL form;
+    // statement bodies are a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.execute)) {
         var procedure = false;
         switch (self.curKw() orelse return self.fail(.unexpected_token, "FUNCTION or PROCEDURE")) {
             .function => {
@@ -826,6 +837,8 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
             .args = args,
         } };
     } else {
+        if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+            return self.fail(.unexpected_token, "EXECUTE");
         _ = try self.expectKw(.begin, "BEGIN");
         const saved_trigger = self.in_trigger_body;
         self.in_trigger_body = true;
@@ -950,7 +963,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
     if (self.atKw(.table)) return try self.parseCreateTable(temp);
     if (self.atKw(.view)) return try self.parseCreateView(temp);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
-    if (self.atKw(.virtual)) {
+    // CREATE VIRTUAL TABLE is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.atKw(.virtual)) {
         // SQLite rejects CREATE TEMP VIRTUAL TABLE; a
         // temporary virtual table is created through the
         // temp schema qualifier instead.
@@ -991,11 +1005,13 @@ pub fn parseDrop(self: anytype) Error!Statement {
     }
     const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
-    if (kind == .trigger and self.eatKw(.on)) {
+    // DROP TRIGGER ... ON table is a PostgreSQL form.
+    if (kind == .trigger and @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.on)) {
         on_table = try self.parseQualifiedNameOrString();
     }
     var behavior: @FieldType(ast.Drop, "behavior") = null;
-    self.parseOptBehavior(&behavior);
+    // CASCADE / RESTRICT behaviors are PostgreSQL forms.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) self.parseOptBehavior(&behavior);
     return .{
         .span = start.span,
         .kind = .{ .drop = .{
@@ -1013,7 +1029,8 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
     const start = try self.expectKw(.alter, "ALTER");
     _ = try self.expectKw(.table, "TABLE");
     var if_exists = false;
-    if (self.eatKw(.if_)) {
+    // ALTER TABLE IF EXISTS is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
@@ -1032,12 +1049,13 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
 
 pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     if (self.eatKw(.add)) {
-        if (self.atTableConstraintStart()) {
+        // ADD table-constraint is a PostgreSQL form.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atTableConstraintStart()) {
             return .{ .add_constraint = try self.parseTableConstraint() };
         }
         _ = self.eatKw(.column);
         var if_not_exists = false;
-        if (self.eatKw(.if_)) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
             _ = try self.expectKw(.not, "NOT");
             _ = try self.expectKw(.exists, "EXISTS");
             if_not_exists = true;
@@ -1046,7 +1064,8 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         return .{ .add_column = .{ .if_not_exists = if_not_exists, .column = col } };
     }
     if (self.eatKw(.drop)) {
-        if (self.eatKw(.constraint)) {
+        // DROP CONSTRAINT is a PostgreSQL form.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.constraint)) {
             var if_exists = false;
             if (self.eatKw(.if_)) {
                 _ = try self.expectKw(.exists, "EXISTS");
@@ -1059,13 +1078,13 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         }
         _ = self.eatKw(.column);
         var if_exists = false;
-        if (self.eatKw(.if_)) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
             _ = try self.expectKw(.exists, "EXISTS");
             if_exists = true;
         }
         const cname = try self.parseNameOrString();
         var behavior: @FieldType(ast.AlterTable.DropColumn, "behavior") = null;
-        self.parseOptBehavior(&behavior);
+        if (@TypeOf(self.*).dialect_desc.pg_fragments) self.parseOptBehavior(&behavior);
         return .{ .drop_column = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
     }
     if (self.eatKw(.rename)) {
@@ -1078,7 +1097,8 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         const to = try self.parseNameOrString();
         return .{ .rename_column = .{ .from = from, .to = to } };
     }
-    if (self.eatKw(.alter)) {
+    // ALTER COLUMN actions are PostgreSQL forms.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.alter)) {
         _ = self.eatKw(.column);
         const cname = try self.parseName();
         if (self.eatKw(.set)) {
@@ -1240,7 +1260,9 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         span = span.join(close.span);
     }
     var dims: SmallVector(?i64, 1) = .{};
-    while (true) {
+    // Array dimensions are a PostgreSQL type form;
+    // SQLite type names stop at the bracket.
+    while (@TypeOf(self.*).dialect_desc.pg_fragments) {
         if (self.at(.lbracket)) {
             _ = self.advance();
             var dim: ?i64 = null;

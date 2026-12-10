@@ -10,6 +10,7 @@ const lexer = @import("lex");
 const errors = @import("diag");
 const interner_mod = @import("interner");
 const mem = @import("mem");
+const dialect_mod = @import("dialect");
 const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Token = lexer.Token;
@@ -43,12 +44,34 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// The parser, generic over the interner implementation: the
-/// runtime `Parser` uses the allocator-backed `Interner`,
-/// while comptime evaluation uses `ComptimeInterner`. The
-/// grammar logic is shared; only name storage differs.
-pub fn ParserType(comptime InternerT: type) type {
+/// The parser, generic over the interner implementation
+/// and the dialect descriptor: the runtime `Parser` uses
+/// the allocator-backed `Interner`, while comptime
+/// evaluation uses `ComptimeInterner`. The grammar logic
+/// is shared; the descriptor (see the dialect module)
+/// selects operator tables, binding powers, fragment
+/// gates, and clause hooks at comptime, so a disabled
+/// fragment costs nothing at runtime. SQLite is the
+/// base dialect: core grammar code is SQLite-shaped,
+/// and other dialects plug in through the descriptor's
+/// hooks.
+pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) type {
     return struct {
+        /// The dialect descriptor this parser runs.
+        pub const dialect_desc = desc;
+        /// The dialect hooks type.
+        pub const Hooks = desc.Hooks;
+
+        /// Binding power of an operator in this dialect.
+        pub fn bindingPower(self: *const @This(), op: ast.BinaryOp) u8 {
+            _ = self;
+            return desc.bindingPower(op);
+        }
+
+        /// The hook context handed to dialect hooks.
+        pub fn hookCtx(self: *@This()) dialect_mod.HookCtx(@This()) {
+            return .{ .p = self };
+        }
         source: []const u8,
         tokens: []const Token,
         lex_diag: ?Diagnostic,
@@ -571,7 +594,10 @@ pub fn ParserType(comptime InternerT: type) type {
 
         pub fn atNameStart(self: *const @This()) bool {
             return switch (self.cur().kind) {
-                .quoted_ident, .backtick_ident, .lbracket => true,
+                .quoted_ident => true,
+                // Backtick and bracket identifiers are
+                // SQLite forms.
+                .backtick_ident, .lbracket => desc.sqlite_fragments,
                 .word => {
                     const kw = self.curKw() orelse return true;
                     return !isHardReserved(kw);
@@ -596,10 +622,14 @@ pub fn ParserType(comptime InternerT: type) type {
                     return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
                 },
                 .backtick_ident => {
+                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
                     _ = self.advance();
                     return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
                 },
-                .lbracket => return try self.parseBracketName(),
+                .lbracket => {
+                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
+                    return try self.parseBracketName();
+                },
                 else => return self.fail(.expected_identifier, ""),
             }
         }
@@ -608,7 +638,8 @@ pub fn ParserType(comptime InternerT: type) type {
         /// SQLite's nm rule does in DDL and table positions.
         pub fn parseNameOrString(self: *@This()) Error!Name {
             const t = self.cur();
-            if (t.kind == .string) {
+            // String-literal names are a SQLite form.
+            if (t.kind == .string and desc.sqlite_fragments) {
                 _ = self.advance();
                 return try self.internName(t.span, try self.decodeString(t));
             }
@@ -644,10 +675,14 @@ pub fn ParserType(comptime InternerT: type) type {
                     return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
                 },
                 .backtick_ident => {
+                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
                     _ = self.advance();
                     return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
                 },
-                .lbracket => return try self.parseBracketName(),
+                .lbracket => {
+                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
+                    return try self.parseBracketName();
+                },
                 else => return self.fail(.expected_identifier, ""),
             }
         }
@@ -657,7 +692,8 @@ pub fn ParserType(comptime InternerT: type) type {
         pub fn peekNameStart(self: *const @This(), offset: usize) bool {
             const t = self.peek(offset);
             return switch (t.kind) {
-                .quoted_ident, .backtick_ident, .lbracket => true,
+                .quoted_ident => true,
+                .backtick_ident, .lbracket => desc.sqlite_fragments,
                 .word => {
                     const kw = lexer.classifyKeyword(t.text) orelse return true;
                     return !isHardReserved(kw);
@@ -668,7 +704,8 @@ pub fn ParserType(comptime InternerT: type) type {
 
         pub fn atLooseNameStart(self: *const @This()) bool {
             return switch (self.cur().kind) {
-                .word, .quoted_ident, .backtick_ident, .lbracket => true,
+                .word, .quoted_ident => true,
+                .backtick_ident, .lbracket => desc.sqlite_fragments,
                 else => false,
             };
         }
@@ -829,24 +866,46 @@ pub fn ParserType(comptime InternerT: type) type {
         /// Statement handlers dispatched by leading keyword.
         const StatementHandler = *const fn (*@This(), ?ast.With) Error!Statement;
 
+        /// Adapt a dialect hook handler (which takes a
+        /// hook context) to the core handler signature.
+        fn hookHandler(comptime handler: anytype) StatementHandler {
+            const SelfType = @This();
+            return &struct {
+                fn call(self: *SelfType, _: ?ast.With) Error!Statement {
+                    var ctx = self.hookCtx();
+                    return handler(&ctx);
+                }
+            }.call;
+        }
+
         const statement_handlers = blk: {
             var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
             const entries = .{
                 .{ .select, &stmtQuery },        .{ .values, &stmtQuery },
-                .{ .table, &stmtQuery },         .{ .insert, &stmtInsert },
-                .{ .replace, &stmtReplace },     .{ .update, &stmtUpdate },
+                .{ .insert, &stmtInsert },       .{ .update, &stmtUpdate },
                 .{ .delete, &stmtDelete },       .{ .create, &stmtCreate },
                 .{ .drop, &stmtDrop },           .{ .alter, &stmtAlter },
                 .{ .begin, &stmtBegin },         .{ .commit, &stmtCommit },
                 .{ .end, &stmtCommit },          .{ .rollback, &stmtRollback },
                 .{ .savepoint, &stmtSavepoint }, .{ .release, &stmtRelease },
-                .{ .explain, &stmtExplain },     .{ .pragma, &stmtPragma },
-                .{ .vacuum, &stmtVacuum },       .{ .analyze, &stmtAnalyze },
-                .{ .reindex, &stmtReindex },     .{ .attach, &stmtAttach },
-                .{ .detach, &stmtDetach },
+                .{ .explain, &stmtExplain },     .{ .vacuum, &stmtVacuum },
+                .{ .analyze, &stmtAnalyze },
             };
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+            }
+            if (desc.sqlite_fragments) {
+                const sqlite_entries = .{
+                    .{ .replace, &stmtReplace }, .{ .pragma, &stmtPragma },
+                    .{ .reindex, &stmtReindex }, .{ .attach, &stmtAttach },
+                    .{ .detach, &stmtDetach },
+                };
+                for (sqlite_entries) |entry| {
+                    table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+                }
+            }
+            for (Hooks.statement_handlers) |entry| {
+                table[@backingInt(@field(Keyword, @tagName(entry[0])))] = hookHandler(entry[1]);
             }
             break :blk table;
         };
@@ -999,8 +1058,13 @@ pub fn ParserType(comptime InternerT: type) type {
 }
 
 /// The runtime parser: `ParserType` over the allocator-backed
-/// interner.
-pub const Parser = ParserType(interner_mod.Interner);
+/// interner in the unified dialect.
+pub const Parser = ParserType(interner_mod.Interner, dialect_mod.descForMode(.unified));
+
+/// The parser type for a dialect mode.
+pub fn ParserFor(comptime mode: dialect_mod.Mode) type {
+    return ParserType(interner_mod.Interner, dialect_mod.descForMode(mode));
+}
 
 test "parser runs at comptime" {
     const ok = comptime blk: {
@@ -1012,7 +1076,7 @@ test "parser runs at comptime" {
         const src = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); " ++
             "SELECT name FROM people WHERE id = 1 AND name <> 'x'";
         const lexed = try lexer.lex(alloc, src);
-        var p = ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, src, lexed);
+        var p = ParserType(interner_mod.ComptimeInterner, dialect_mod.descForMode(.unified)).init(alloc, &interner_state, src, lexed);
         const stmts = try p.parseStatements();
         const col = stmts[0].kind.create_table.columns.constItems()[1];
         break :blk stmts.len == 2 and

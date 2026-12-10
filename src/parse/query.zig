@@ -52,13 +52,15 @@ pub fn atSubqueryStart(self: anytype) bool {
 }
 
 pub fn atQueryStart(self: anytype) bool {
-    if (self.atKw(.select) or self.atKw(.with) or self.atKw(.values) or self.atKw(.table)) return true;
+    // The TABLE command is a PostgreSQL form.
+    const table_ok = @TypeOf(self.*).dialect_desc.pg_fragments;
+    if (self.atKw(.select) or self.atKw(.with) or self.atKw(.values) or (table_ok and self.atKw(.table))) return true;
     if (self.at(.lparen)) {
         // Look past nested parens for a query keyword.
         var i: usize = 0;
         while (self.peek(i).kind == .lparen) i += 1;
         const t = self.peek(i);
-        return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values) or lexer.isKeyword(t, .table);
+        return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values) or (table_ok and lexer.isKeyword(t, .table));
     }
     return false;
 }
@@ -111,14 +113,17 @@ pub fn parseCte(self: anytype) Error!ast.Cte {
         else => {},
     };
     _ = try self.expect(.lparen, "'('");
-    const q = try self.parseQuery();
+    // The CTE body kind is a dialect hook: PostgreSQL
+    // admits data-modifying bodies.
+    var ctx = self.hookCtx();
+    const body = try @TypeOf(self.*).Hooks.parseCteBody(&ctx);
     const close = try self.expect(.rparen, "')'");
     return .{
         .span = name.span.join(close.span),
         .name = name,
         .columns = columns,
         .materialized = materialized,
-        .body = .{ .query = q },
+        .body = body,
     };
 }
 
@@ -165,7 +170,8 @@ pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
         if (self.atKw(.limit)) {
             const start = self.advance();
             seen = true;
-            if (self.eatKw(.all)) {
+            // LIMIT ALL is a PostgreSQL form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.all)) {
                 limit.count = null;
             } else {
                 const first = try self.parseExpr();
@@ -187,21 +193,13 @@ pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
             limit.span = start.span.join(limit.offset.?.span);
             continue;
         }
-        if (self.atKw(.fetch)) {
-            const start = self.advance();
-            seen = true;
-            if (!self.eatKw(.first) and !self.eatKw(.next))
-                return self.fail(.unexpected_token, "FIRST or NEXT");
-            if (self.atKw(.row) or self.atKw(.rows)) {
-                limit.count = try self.makeExpr(self.cur().span, .{ .literal = .{ .number = "1" } });
-            } else {
-                limit.count = try self.parseExpr();
+        // FETCH FIRST is a dialect hook (PostgreSQL).
+        {
+            var ctx = self.hookCtx();
+            if (try @TypeOf(self.*).Hooks.tryParseFetch(&ctx, &limit)) {
+                seen = true;
+                continue;
             }
-            if (!self.eatKw(.row) and !self.eatKw(.rows))
-                return self.fail(.unexpected_token, "ROW or ROWS");
-            _ = try self.expectKw(.only, "ONLY");
-            limit.span = start.span.join(limit.count.?.span);
-            continue;
         }
         break;
     }
@@ -256,31 +254,10 @@ pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
             .kind = .{ .values = rows },
         });
     }
-    if (self.atKw(.table)) {
-        // PostgreSQL TABLE command: TABLE name is
-        // SELECT * FROM name. ONLY and the inheritance
-        // star carry no AST distinction here.
-        const start = self.advance();
-        _ = self.eatKw(.only);
-        const name = try self.parseQualifiedName();
-        _ = self.eat(.star);
-        var items: SmallVector(ast.SelectItem, 4) = .{};
-        try items.append(self.arena, .{ .span = name.span, .kind = .star });
-        var from: SmallVector(ast.TableExpr, 2) = .{};
-        try from.append(self.arena, .{
-            .span = name.span,
-            .kind = .{ .table = .{ .name = name, .alias = null } },
-        });
-        const core: ast.SelectCore = .{
-            .span = start.span.join(name.span),
-            .distinct = .all,
-            .items = items,
-            .from = from,
-        };
-        return try self.create(QueryBody, .{
-            .span = core.span,
-            .kind = .{ .select = core },
-        });
+    // The TABLE command is a dialect hook (PostgreSQL).
+    {
+        var ctx = self.hookCtx();
+        if (try @TypeOf(self.*).Hooks.tryParseTableCommand(&ctx)) |body| return body;
     }
     const core = try self.parseSelectCore();
     return try self.create(QueryBody, .{
@@ -311,19 +288,20 @@ pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
         .distinct = .all,
         .items = .{},
     };
-    if (self.eatKw(.distinct)) {
-        if (self.eatKw(.on)) {
-            _ = try self.expect(.lparen, "'('");
-            const exprs = try self.parseCommaList(*Expr, 2, @TypeOf(self.*).parseExpr);
-            _ = try self.expect(.rparen, "')'");
-            core.distinct = .{ .distinct_on = exprs };
-        } else {
-            core.distinct = .distinct;
-        }
-    } else {
-        _ = self.eatKw(.all);
+    // DISTINCT forms are a dialect hook (PostgreSQL
+    // adds DISTINCT ON).
+    {
+        var ctx = self.hookCtx();
+        core.distinct = try @TypeOf(self.*).Hooks.parseDistinct(&ctx);
     }
     core.items = try self.parseSelectList();
+    // Clause extension point after the select list
+    // (PostgreSQL SELECT INTO).
+    {
+        var ctx = self.hookCtx();
+        try @TypeOf(self.*).Hooks.afterSelectList(&ctx, &core);
+    }
+    if (core.into) |into| core.span = start.span.join(into.span);
     core.span = start.span.join(core.items.constItems()[core.items.len - 1].span);
     if (self.eatKw(.from)) {
         core.from = try self.parseTableExprList();
@@ -360,31 +338,10 @@ pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
 }
 
 pub fn parseGroupItem(self: anytype) Error!ast.GroupItem {
-    if (self.atKw(.rollup) and self.peek(1).kind == .lparen) {
-        _ = self.advance();
-        _ = try self.expect(.lparen, "'('");
-        const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
-        return .{ .rollup = res.items };
-    }
-    if (self.atKw(.cube) and self.peek(1).kind == .lparen) {
-        _ = self.advance();
-        _ = try self.expect(.lparen, "'('");
-        const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
-        return .{ .cube = res.items };
-    }
-    if (self.atKw(.grouping) and self.peekKw(1) == .sets) {
-        _ = self.advance();
-        _ = try self.expectKw(.sets, "SETS");
-        _ = try self.expect(.lparen, "'('");
-        const items = try self.parseCommaListAlloc(ast.GroupItem, @TypeOf(self.*).parseGroupItem);
-        _ = try self.expect(.rparen, "')'");
-        return .{ .grouping_sets = items };
-    }
-    if (self.at(.lparen) and self.peek(1).kind == .rparen) {
-        _ = self.advance();
-        _ = self.advance();
-        return .empty;
-    }
+    // ROLLUP, CUBE, GROUPING SETS, and the empty
+    // grouping set are a dialect hook (PostgreSQL).
+    var ctx = self.hookCtx();
+    if (try @TypeOf(self.*).Hooks.tryParseGroupItem(&ctx)) |item| return item;
     return .{ .expr = try self.parseExpr() };
 }
 
@@ -466,13 +423,14 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
 /// literal is accepted as an alias (SQLite).
 pub fn parseOptionalAlias(self: anytype) Error!?Name {
     if (self.eatKw(.as)) {
-        if (self.at(.string)) {
+        // String-literal aliases are a SQLite form.
+        if (self.at(.string) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
             const t = self.advance();
             return try self.internName(t.span, try self.decodeString(t));
         }
         return try self.parseName();
     }
-    if (self.at(.string)) {
+    if (self.at(.string) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
         const t = self.advance();
         return try self.internName(t.span, try self.decodeString(t));
     }
@@ -663,7 +621,8 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
 }
 
 pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
-    const lateral = self.eatWord("lateral");
+    // LATERAL is a PostgreSQL form.
+    const lateral = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("lateral");
     if (self.at(.lparen)) {
         const open = self.advance();
         if (self.atSubqueryStart()) {
@@ -685,7 +644,9 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
             .kind = .{ .paren = inner_ptr },
         };
     }
-    if (self.atKw(.values)) {
+    // A bare VALUES table expression is a PostgreSQL
+    // form; SQLite requires parentheses.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.values)) {
         const rows = try self.parseValuesRows();
         const alias = try self.parseOptionalTableAlias();
         return .{
@@ -698,7 +659,8 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
     if (self.at(.lparen)) {
         const call = try self.parseFunctionCallRest(name);
         var with_ordinality = false;
-        if (self.eatKw(.with)) {
+        // WITH ORDINALITY is a PostgreSQL form.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.with)) {
             _ = try self.expectKw(.ordinality, "ORDINALITY");
             with_ordinality = true;
         }

@@ -23,7 +23,9 @@ const QualifiedName = ast.QualifiedName;
 pub fn parseBegin(self: anytype) Error!Statement {
     const start = try self.expectKw(.begin, "BEGIN");
     var begin: ast.Begin = .{ .span = start.span };
-    if (self.curKw()) |mode_kw| switch (mode_kw) {
+    // DEFERRED / IMMEDIATE / EXCLUSIVE modes are SQLite
+    // forms.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) if (self.curKw()) |mode_kw| switch (mode_kw) {
         .deferred => {
             _ = self.advance();
             begin.mode = .deferred;
@@ -40,6 +42,8 @@ pub fn parseBegin(self: anytype) Error!Statement {
     };
     _ = self.eatKw(.transaction) or self.eatKw(.work);
     // PostgreSQL transaction modes.
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments)
+        return .{ .span = start.span, .kind = .{ .begin = begin } };
     modes: while (true) {
         switch (self.curKw() orelse break :modes) {
             .isolation => {
@@ -132,18 +136,20 @@ pub fn parseRollback(self: anytype) Error!Statement {
 pub fn parseExplain(self: anytype) Error!Statement {
     const start = try self.expectKw(.explain, "EXPLAIN");
     var ex: ast.Explain = .{ .span = start.span, .statement = undefined };
-    if (self.eatKw(.query)) {
+    // EXPLAIN QUERY PLAN is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.query)) {
         _ = try self.expectKw(.plan, "PLAN");
         ex.query_plan = true;
     }
     // ANALYZE is the PostgreSQL option only when a
     // statement follows it; otherwise it is the SQLite
     // ANALYZE statement itself (EXPLAIN ANALYZE [name]).
-    if (self.atKw(.analyze) and self.peekStatementStart(1)) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.analyze) and self.peekStatementStart(1)) {
         _ = self.advance();
         ex.analyze = true;
     }
-    if (self.eat(.lparen)) {
+    // EXPLAIN option lists are a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
         ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");
     }
@@ -225,7 +231,8 @@ pub fn parseVacuum(self: anytype) Error!Statement {
     if (self.atLooseNameStart() and !self.atKw(.into)) {
         vac.schema = try self.parseName();
     }
-    if (self.eatKw(.into)) {
+    // VACUUM INTO is a SQLite form.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.into)) {
         vac.into = try self.parseExpr();
     }
     return .{ .span = start.span, .kind = .{ .vacuum = vac } };

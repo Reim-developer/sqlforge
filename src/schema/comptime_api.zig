@@ -170,7 +170,7 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     var interner_state = interner_mod.ComptimeInterner.init();
     const lexed = lexer.lex(alloc, ddl) catch
         @compileError("sqlforge: comptime schema derivation exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, ddl, lexed);
+    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, @import("dialect").descForMode(.unified)).init(alloc, &interner_state, ddl, lexed);
     const statements = p.parseStatements() catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime schema derivation exceeded its memory limit"),
         error.ParseError => {
@@ -274,7 +274,7 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     var interner_state = interner_mod.ComptimeInterner.init();
     const lexed = lexer.lex(alloc, sql) catch
         @compileError("sqlforge: comptime query checking exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, sql, lexed);
+    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, @import("dialect").descForMode(.unified)).init(alloc, &interner_state, sql, lexed);
     const statements = p.parseStatements() catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime query checking exceeded its memory limit"),
         error.ParseError => {

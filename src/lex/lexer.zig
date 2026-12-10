@@ -382,6 +382,19 @@ pub const Result = struct {
     diag: ?Diagnostic,
 };
 
+/// Dialect-dependent lexing switches. The defaults are
+/// the unified grammar; explicit dialect modes turn off
+/// the constructs their dialect does not have, so the
+/// tokens never form.
+pub const Options = struct {
+    /// Dollar-quoted strings ($tag$...$tag$). Without
+    /// it, `$tag` lexes as a named parameter.
+    dollar_quoting: bool = true,
+    /// E'...' escape strings. Without it, E lexes as a
+    /// word and the string as a string token.
+    e_strings: bool = true,
+};
+
 fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c;
 }
@@ -406,6 +419,7 @@ fn isOpChar(c: u8) bool {
 
 const Lexer = struct {
     source: []const u8,
+    options: Options = .{},
     pos: usize = 0,
     tokens: mem.SmallVector(Token, 64) = .{},
     diag: ?Diagnostic = null,
@@ -617,6 +631,17 @@ const Lexer = struct {
             i += 1;
             while (i < self.source.len and (isIdentCont(self.source[i]) and self.source[i] != '$')) i += 1;
         }
+        if (!self.options.dollar_quoting) {
+            // No dollar quoting in this dialect: $tag is
+            // a named parameter.
+            if (i > self.pos) {
+                self.pos = i;
+                try self.emit(alloc, .dollar_param, start, self.pos);
+                return;
+            }
+            try self.fail(alloc, .invalid_character, start, self.pos);
+            return;
+        }
         if (i >= self.source.len or self.source[i] != '$') {
             // No closing $: a SQLite-style named parameter $name
             // when an identifier follows, otherwise invalid.
@@ -785,7 +810,7 @@ const Lexer = struct {
     fn prefixedLiteral(self: *const Lexer, c: u8) ?PrefixedLiteral {
         if (self.peekByte(1) != '\'') return null;
         return switch (std.ascii.toLower(c)) {
-            'e' => .e_string,
+            'e' => if (self.options.e_strings) .e_string else null,
             'x' => .blob,
             'b' => .bit_string,
             else => null,
@@ -900,7 +925,12 @@ const Lexer = struct {
 /// prefix, an `invalid` token at the failure point, and `eof`; the
 /// diagnostic describes the failure.
 pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
-    var lexer: Lexer = .{ .source = source };
+    return lexWithOptions(allocator, source, .{});
+}
+
+/// Lex with dialect-dependent switches.
+pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options: Options) !Result {
+    var lexer: Lexer = .{ .source = source, .options = options };
     errdefer lexer.tokens.deinit(allocator);
     while (true) {
         try lexer.next(allocator);
