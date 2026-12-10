@@ -23,7 +23,18 @@ pub const parse_mod = @import("parser");
 pub const print_mod = @import("printer");
 pub const interner = @import("interner");
 pub const schema = @import("schema");
+pub const dialect = @import("dialect");
 pub const walk = ast.walk;
+
+/// The dialect mode a parse runs in: `unified` (the
+/// default; SQLite base plus PostgreSQL fragments),
+/// `sqlite`, or `postgres`. See docs/grammar.md.
+pub const DialectMode = dialect.Mode;
+
+/// Options for the parse entry points.
+pub const ParseOptions = struct {
+    dialect: DialectMode = .unified,
+};
 
 // Descriptive aliases for the subsystem modules.
 pub const errors = diag;
@@ -55,6 +66,9 @@ pub const Parsed = struct {
     arena: std.heap.ArenaAllocator,
     interner: Interner,
     statements: []Statement,
+    /// The dialect mode this parse ran in. Printing
+    /// uses the same mode, so round-trips stay stable.
+    dialect: DialectMode = .unified,
 
     /// Release the arena, the interner, and everything they hold.
     pub fn deinit(self: *Parsed) void {
@@ -69,14 +83,14 @@ pub const Parsed = struct {
 
     /// Print one statement of this parse in canonical form.
     pub fn printStatement(self: *const Parsed, writer: *std.Io.Writer, stmt: *const Statement) !void {
-        try printer.printStatement(writer, &self.interner, stmt);
+        try printer.printStatement(writer, .{ .interner = &self.interner, .mode = self.dialect }, stmt);
     }
 
     /// Print all statements of this parse into a new string.
     pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, &self.interner, self.statements);
+        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
         return try aw.toOwnedSlice();
     }
 
@@ -101,18 +115,65 @@ pub fn parseWithDiagnostic(
     source: []const u8,
     out_diag: *Diagnostic,
 ) Error!Parsed {
+    return parseWithOptionsDiagnostic(allocator, source, .{}, out_diag);
+}
+
+/// Parse all statements in `source` with parse options
+/// (dialect mode selection).
+pub fn parseWithOptions(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+) Error!Parsed {
+    var d: Diagnostic = undefined;
+    return parseWithOptionsDiagnostic(allocator, source, options, &d);
+}
+
+/// Parse all statements in `source` in an explicit
+/// dialect mode.
+pub fn parseWithDialect(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    mode: DialectMode,
+) Error!Parsed {
+    return parseWithOptions(allocator, source, .{ .dialect = mode });
+}
+
+/// Parse with options, writing the positioned
+/// diagnostic to `out_diag` on failure.
+pub fn parseWithOptionsDiagnostic(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    return switch (options.dialect) {
+        inline else => |mode| try parseMode(mode, allocator, source, out_diag),
+    };
+}
+
+fn parseMode(
+    comptime mode: DialectMode,
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    const desc = dialect.descForMode(mode);
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const alloc = arena.allocator();
     var interner_state = Interner.init(allocator);
     errdefer interner_state.deinit();
-    const lexed = try lexer.lex(alloc, source);
-    var p = parser.Parser.init(alloc, &interner_state, source, lexed);
+    const lexed = try lexer.lexWithOptions(alloc, source, .{
+        .dollar_quoting = desc.dollar_quoting,
+        .e_strings = desc.e_strings,
+    });
+    var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = mode };
 }
 
 /// Parse exactly one statement. Zero statements is an `empty_input`
@@ -122,13 +183,35 @@ pub fn parseOne(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
     return parseOneWithDiagnostic(allocator, source, &d);
 }
 
+/// Parse exactly one statement in an explicit dialect
+/// mode.
+pub fn parseOneWithDialect(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    mode: DialectMode,
+) Error!Parsed {
+    var d: Diagnostic = undefined;
+    return parseOneWithOptionsDiagnostic(allocator, source, .{ .dialect = mode }, &d);
+}
+
 /// Parse exactly one statement, writing the diagnostic on failure.
 pub fn parseOneWithDiagnostic(
     allocator: std.mem.Allocator,
     source: []const u8,
     out_diag: *Diagnostic,
 ) Error!Parsed {
-    var parsed = try parseWithDiagnostic(allocator, source, out_diag);
+    return parseOneWithOptionsDiagnostic(allocator, source, .{}, out_diag);
+}
+
+/// Parse exactly one statement with options, writing
+/// the diagnostic on failure.
+pub fn parseOneWithOptionsDiagnostic(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    options: ParseOptions,
+    out_diag: *Diagnostic,
+) Error!Parsed {
+    var parsed = try parseWithOptionsDiagnostic(allocator, source, options, out_diag);
     if (parsed.statements.len == 0) {
         out_diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
         parsed.deinit();
@@ -149,14 +232,26 @@ pub fn parseOneWithDiagnostic(
 /// Print one statement in canonical form. Names resolve through
 /// the interner of the parse that produced the statement.
 pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, stmt: *const Statement) !void {
-    try printer.printStatement(writer, interner_, stmt);
+    try printer.printStatement(writer, .{ .interner = interner_ }, stmt);
+}
+
+/// Print one statement in canonical form for a dialect
+/// mode (precedence and spellings of that mode).
+pub fn printStatementMode(writer: *std.Io.Writer, interner_: *const Interner, mode: DialectMode, stmt: *const Statement) !void {
+    try printer.printStatement(writer, .{ .interner = interner_, .mode = mode }, stmt);
 }
 
 /// Print all statements, semicolon-separated, into a new string.
 pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, stmts: []const Statement) ![]u8 {
+    return printStatementsAllocMode(allocator, interner_, .unified, stmts);
+}
+
+/// Print all statements for a dialect mode into a new
+/// string.
+pub fn printStatementsAllocMode(allocator: std.mem.Allocator, interner_: *const Interner, mode: DialectMode, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
-    try printer.printStatements(&aw.writer, interner_, stmts);
+    try printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = mode }, stmts);
     return try aw.toOwnedSlice();
 }
 
