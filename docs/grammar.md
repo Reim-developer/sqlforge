@@ -2,10 +2,10 @@
 
 sqlforge parses the core SQL of SQLite and PostgreSQL, plus
 standard SQL where the two agree. This document specifies the
-supported syntax, dialect notes, and known limitations. The
-parser accepts what real applications write in either dialect;
-where the dialects disagree on accept/reject, the disagreement
-is recorded below and in the differential test corpus.
+supported syntax, the points where the dialects disagree, and
+the known limitations. Every disagreement on accept/reject
+verdicts is recorded below and classified in the differential
+test corpus.
 
 ## Lexical structure
 
@@ -87,7 +87,7 @@ Expression forms:
 - Literals: numbers, strings, blobs, `TRUE`, `FALSE`, `NULL`,
   typed literals (`DATE '2026-01-01'`, `INTERVAL '1 day'`),
   `ARRAY[...]`, row values `(a, b)`.
-- Column references (up to three name parts), `table.*`.
+- Column references (dotted name parts), `table.*`.
 - Function calls: qualified names, `DISTINCT` / `ALL` argument
   modes, named notation (`name => value`), `FILTER`,
   `WITHIN GROUP`, `OVER`. Special forms: `EXTRACT(field FROM x)`,
@@ -163,8 +163,8 @@ Expression forms:
 ## Dialect notes
 
 - `||` binding: SQLite binds `||` tighter than `+`/`-`;
-  PostgreSQL binds it looser. sqlforge follows SQLite (the
-  differential oracle). `a || b + c` parses as `a || (b + c)`.
+  PostgreSQL binds it looser. sqlforge follows SQLite:
+  `a || b + c` parses as `a || (b + c)`.
 - Nested block comments follow PostgreSQL; SQLite ends a block
   comment at the first `*/`. `/* /* */ SELECT 1` is a comment
   then a statement in SQLite, an unterminated comment in
@@ -173,13 +173,15 @@ Expression forms:
   PostgreSQL dollar-quoted string. SQLite reads `$tag$` as a
   parameter followed by `$...`; sqlforge reads the
   dollar-quoted string.
-- PostgreSQL-only constructs SQLite rejects (accepted by
-  sqlforge, classified in the differential corpus):
+- PostgreSQL-only constructs that SQLite rejects are
+  accepted by sqlforge and classified in the differential
+  corpus:
   `CREATE TABLE t (cols) AS SELECT`, table aliases with
   column-name lists, parenthesized set-operation operands.
 - `x 'y'` (identifier followed by a string) parses as a
-  PostgreSQL typed literal. SQLite reads a column with a string
-  alias; accept/reject verdicts agree, AST shapes differ.
+  PostgreSQL typed literal. SQLite reads a column with a
+  string alias. Accept/reject verdicts agree; AST shapes
+  differ.
 - `CAST(x AS)` with an empty type name is accepted (SQLite).
 - `IN ()` with an empty list is accepted (SQLite).
 - `@name` lexes as a parameter (SQLite). `@ x` with intervening

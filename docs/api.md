@@ -24,10 +24,11 @@ All entry points are exported from the `sqlforge` module
 | `printStatementsAlloc(allocator, interner, stmts)` | Print statements, semicolon-separated, into a new string owned by the caller. |
 | `eqlStatement(a_interner, a, b_interner, b)` | Structural equality of two statements, ignoring spans. |
 
-`Parsed` provides method forms of printing and equality that use
-its own interner: `printStatement`, `printStatementsAlloc`, and
-`eqlStatement`. Prefer the methods; the free functions exist for
-statements held outside a `Parsed` handle.
+`Parsed` provides method forms of printing and equality that
+use its own interner: `printStatement`, `printStatementsAlloc`,
+and `eqlStatement`. The free functions apply to statements
+held outside a `Parsed` handle and take the interner
+explicitly.
 
 Example: [examples/parse_inspect.zig](../examples/parse_inspect.zig)
 parses a query and reads typed fields from the AST.
@@ -65,8 +66,8 @@ parses, compare resolved text (the equality functions do this).
 
 Interned text is the decoded identifier: quoting is removed and
 doubled quote escapes are folded. `"a""b"` interns as `a"b`.
-Case is preserved as written; case folding for name resolution
-is left to later layers.
+Case is preserved as written; the parser performs no case
+folding.
 
 ### Child lists
 
@@ -128,7 +129,7 @@ the source). Node types are tagged unions and structs in
 | `TableExpr` | table, subquery, VALUES, function call, join (kind, left, right, ON/USING/NATURAL), parenthesized. |
 | `Expr` | `span`, `kind`: literal, column, parameter, unary, binary, function call, CASE, CAST, subquery, EXISTS, IN, BETWEEN, LIKE family, IS NULL / truth / distinct-from, quantified comparison, row, array, subscript, field access, collate, window application, aggregate FILTER. |
 | `Name` | `span`, interned `id`. |
-| `QualifiedName` | one to three name parts (schema.table.column forms). |
+| `QualifiedName` | one or more dotted name parts. |
 | `TypeName` | name parts, integer parameters, array dimensions. |
 
 `BinaryOp` exposes `bindingPower()` and `isComparison()`, backed
@@ -206,11 +207,11 @@ Source is grouped by subsystem under `src/`:
 | --- | --- |
 | `src/lex/` | Lexer (`lexer.zig`), keyword and token tables, string interner (`interner.zig`). |
 | `src/ast/` | AST node types (`ast.zig`), source spans (`span.zig`), traversal (`walk.zig`). |
-| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing (`parser.zig`, with `expr.zig`, `query.zig`, `dml.zig`, `ddl.zig`, and `stmt.zig` sibling modules). |
-| `src/print/` | Canonical SQL printer (`printer.zig`). |
+| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing: core (`parser.zig`) and sibling modules by node family (`expr.zig`, `query.zig`, `dml.zig`, `ddl.zig`, `stmt.zig`). |
+| `src/print/` | Canonical SQL printer: core (`printer.zig`) and sibling modules by node family (`expr.zig`, `stmt.zig`, `query.zig`). |
 | `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
 | `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
-| `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives. |
+| `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives (`small_vector.zig`, `sso_string.zig`, barrel `mem.zig`). |
 | `src/root.zig` | Public barrel re-exporting the API. |
 
 Cross-subsystem imports go through named modules wired in
