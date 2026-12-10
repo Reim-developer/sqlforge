@@ -67,4 +67,16 @@ comptime {
     _ = @import("regressions/062_JoinWordForms.zig");
     _ = @import("regressions/063_BracketTypeName.zig");
     _ = @import("regressions/064_AutoincrementInTablePk.zig");
+    _ = @import("regressions/065_SetOpArmClauses.zig");
+    _ = @import("regressions/066_StandaloneOffset.zig");
+    _ = @import("regressions/067_EofComment.zig");
+    _ = @import("regressions/068_NumericUnderscores.zig");
+    _ = @import("regressions/069_DefaultQuotedString.zig");
+    _ = @import("regressions/070_CommaLessTableConstraints.zig");
+    _ = @import("regressions/071_StringQualifiedName.zig");
+    _ = @import("regressions/072_RaiseArgForms.zig");
+    _ = @import("regressions/073_BracketNames.zig");
+    _ = @import("regressions/074_TableOptions.zig");
+    _ = @import("regressions/075_MultipleOnConflict.zig");
+    _ = @import("regressions/076_ParameterNames.zig");
 }

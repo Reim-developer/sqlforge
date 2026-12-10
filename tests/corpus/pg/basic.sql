@@ -130,3 +130,4 @@ SELECT id FROM accounts WHERE balance <> ALL (SELECT balance FROM accounts);
 CREATE TABLE ctas2 (p, q) AS SELECT 1, 2;
 SELECT * FROM (SELECT id FROM people) AS sub (uid);
 SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v (n, s);
+(SELECT 1) UNION (SELECT 2);

@@ -24,7 +24,7 @@ fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip
         sqlforge.parseWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)
     else
         sqlforge.parseOneWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)) catch |err| switch (err) {
-        error.ParseError => {
+        error.ParseError, error.NotImplemented => {
             try diag.render(source, out);
             try out.writeByte('\n');
             return false;
@@ -36,7 +36,7 @@ fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip
         const printed = try parsed.printStatementsAlloc(alloc);
         defer alloc.free(printed);
         var reparsed = sqlforge.parseWithOptionsDiagnostic(alloc, printed, .{ .dialect = mode }, &diag) catch |err| switch (err) {
-            error.ParseError => {
+            error.ParseError, error.NotImplemented => {
                 try out.writeAll("roundtrip reparse failed: ");
                 try diag.render(printed, out);
                 try out.writeByte('\n');
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
         return schemaCheck(init, alloc, ddl_path, source);
     }
     const dialect_mode = mode orelse {
-        std.debug.print("--dialect is required (sqlite, postgres, or unified)\n", .{});
+        std.debug.print("--dialect is required (sqlite or postgres)\n", .{});
         std.process.exit(2);
     };
 
@@ -161,7 +161,7 @@ fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []con
         .statement_kind = .ddl,
     };
     var derived = schema.fromDdlWithDiagnostic(alloc, ddl, schema.sqlite, &derive_report) catch |err| switch (err) {
-        error.OutOfMemory => return err,
+        error.OutOfMemory, error.NotImplemented => return err,
         error.DeriveFailed => {
             try w.writeAll("DDL-REJECT\n");
             for (derive_report.diagnostics) |d| {

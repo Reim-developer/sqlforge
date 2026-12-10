@@ -212,7 +212,10 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
     if (self.at(.lparen)) {
         const open = self.advance();
         if (self.atSubqueryStart()) {
+            const saved_paren = self.paren_query_ok;
+            self.paren_query_ok = true;
             const q = try self.parseQuery();
+            self.paren_query_ok = saved_paren;
             const close = try self.expect(.rparen, "')'");
             const alias = try self.parseOptionalTableAlias();
             return .{

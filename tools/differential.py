@@ -166,14 +166,14 @@ def sqlite_verdict_multi(con: sqlite3.Connection, text: str) -> tuple[bool, str]
     return True, semantic if semantic is not None else "ok"
 
 
-def sqlforge_verdict(check_bin: str, stmt: str, dialect: str = "unified") -> tuple[bool, str]:
+def sqlforge_verdict(check_bin: str, stmt: str, dialect: str = "sqlite") -> tuple[bool, str]:
     proc = subprocess.run(
         [check_bin, "--dialect", dialect], input=stmt.encode(), capture_output=True, timeout=30
     )
     return proc.returncode == 0, proc.stdout.decode().strip()
 
 
-def sqlforge_verdict_multi(check_bin: str, stmt: str, dialect: str = "unified") -> tuple[bool, str]:
+def sqlforge_verdict_multi(check_bin: str, stmt: str, dialect: str = "sqlite") -> tuple[bool, str]:
     """Multi-statement verdict matching sqlite_verdict_multi:
     corpus chunks may hold several statements."""
     proc = subprocess.run(
@@ -186,7 +186,7 @@ def sqlforge_verdict_multi(check_bin: str, stmt: str, dialect: str = "unified") 
 
 
 def sqlforge_verdicts(
-    check_bin: str, stmts: list[str], dialect: str = "unified"
+    check_bin: str, stmts: list[str], dialect: str = "sqlite"
 ) -> list[tuple[bool, str]]:
     """Batch sqlforge verdicts through one check-tool process
     per slice. Statements are joined with the corpus --#
@@ -247,7 +247,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
     parser.add_argument("--full", action="store_true", help="use the full SQLLogicTest shard set")
-    parser.add_argument("--dialect", choices=("unified", "sqlite", "postgres"), default="sqlite", help="sqlforge dialect mode")
+    parser.add_argument("--dialect", choices=("sqlite", "postgres"), default="sqlite", help="sqlforge dialect mode")
     args = parser.parse_args()
 
     print(f"sqlite3 library version: {sqlite3.sqlite_version}")

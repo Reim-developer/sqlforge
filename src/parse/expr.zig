@@ -304,7 +304,10 @@ pub fn parseIs(self: anytype, left: *Expr) Error!*Expr {
 pub fn parseInSource(self: anytype) Error!Expr.InSource {
     if (self.eat(.lparen)) {
         if (self.atSubqueryStart()) {
+            const saved_paren = self.paren_query_ok;
+            self.paren_query_ok = true;
             const q = try self.parseQuery();
+            self.paren_query_ok = saved_paren;
             _ = try self.expect(.rparen, "')'");
             return .{ .query = q };
         }
@@ -528,7 +531,10 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
         .lparen => {
             _ = self.advance();
             if (self.atSubqueryStart()) {
+                const saved_paren = self.paren_query_ok;
+                self.paren_query_ok = true;
                 const q = try self.parseQuery();
+                self.paren_query_ok = saved_paren;
                 const close = try self.expect(.rparen, "')'");
                 return try self.makeExpr(t.span.join(close.span), .{ .subquery = q });
             }

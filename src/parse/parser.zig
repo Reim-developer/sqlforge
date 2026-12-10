@@ -89,6 +89,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         query_depth: u32 = 0,
         diag: ?Diagnostic = null,
         allow_default: bool = false,
+        /// A parenthesized query body is permitted in
+        /// this position (SQLite admits it only inside
+        /// expression and table parentheses, not as a
+        /// compound arm or a bare statement body).
+        paren_query_ok: bool = false,
         in_trigger_body: bool = false,
         /// Set by parseGenerated: the generated form
         /// carried an explicit STORED, VIRTUAL, or

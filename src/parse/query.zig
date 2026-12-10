@@ -153,6 +153,18 @@ pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
         .body = body,
     };
     if (with) |w| q.span = w.span.join(body.span);
+    // SQLite attaches ORDER BY and LIMIT to a compound
+    // only when its last arm is a SELECT core; a VALUES
+    // tail takes neither. A parenthesized body takes
+    // neither either.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and bodyEndsInValues(body)) {
+        return try self.create(Query, q);
+    }
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and body.kind == .paren and
+        (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
+    {
+        return self.fail(.unexpected_token, "')'");
+    }
     if (self.atKw(.order)) {
         q.order_by = try self.parseOrderBy();
         q.span = q.span.join(q.order_by.constItems()[q.order_by.len - 1].span);
@@ -160,6 +172,15 @@ pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
     q.limit = try self.parseLimitClause();
     if (q.limit) |l| q.span = q.span.join(l.span);
     return try self.create(Query, q);
+}
+
+fn bodyEndsInValues(body: *const QueryBody) bool {
+    return switch (body.kind) {
+        .values => true,
+        .set_op => |so| bodyEndsInValues(so.right),
+        .paren => |q| bodyEndsInValues(q.body),
+        .select => false,
+    };
 }
 
 pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
@@ -222,26 +243,22 @@ pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"),
 
 pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
     var left = try self.parseQueryBodyPrimary();
-    // SQLite parses ORDER BY and LIMIT before a set
-    // operation and rejects the combination
-    // semantically; the clauses ride on a
-    // parenthesized arm.
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
-        (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
-    {
-        const save = self.pos;
-        var arm: Query = .{ .span = left.span, .with = null, .body = left };
-        if (self.atKw(.order)) {
-            arm.order_by = try self.parseOrderBy();
+    // SQLite rejects ORDER BY and LIMIT on a compound
+    // arm: the clauses belong after the set operation.
+    // A parenthesized arm is likewise rejected.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+        if (left.kind == .paren and self.setOpPrec() != null) {
+            return self.fail(.unexpected_token, "SELECT");
         }
-        arm.limit = try self.parseLimitClause();
-        if (self.setOpPrec() != null) {
-            const q = try self.create(Query, arm);
-            left = try self.create(QueryBody, .{
-                .span = left.span,
-                .kind = .{ .paren = q },
-            });
-        } else {
+        if (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)) {
+            const save = self.pos;
+            if (self.atKw(.order)) {
+                _ = try self.parseOrderBy();
+            }
+            _ = try self.parseLimitClause();
+            if (self.setOpPrec() != null) {
+                return self.fail(.unsupported, "ORDER BY or LIMIT after the set operation");
+            }
             self.pos = save;
         }
     }
@@ -265,6 +282,9 @@ pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
 
 pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
     if (self.at(.lparen)) {
+        if (@TypeOf(self.*).dialect_desc.sqlite_fragments and !self.paren_query_ok) {
+            return self.fail(.unexpected_token, "SELECT");
+        }
         const open = self.advance();
         const q = try self.parseQuery();
         const close = try self.expect(.rparen, "')'");
@@ -412,13 +432,13 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
         }
     }
     // Qualified star: name (. name)* . *
-    if (self.atLooseNameStart()) {
+    if (self.atLooseNameStart() or self.at(.string)) {
         var i: usize = 0;
         var is_star = false;
         scan: while (true) {
             const t = self.peek(i);
             switch (t.kind) {
-                .word, .quoted_ident, .backtick_ident => {},
+                .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
                 else => break :scan,
             }
             i += 1;
@@ -433,7 +453,10 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
             break :scan;
         }
         if (is_star) {
-            const qn = try self.parseQualifiedName();
+            const qn = if (self.at(.string))
+                try self.parseQualifiedNameOrString()
+            else
+                try self.parseQualifiedName();
             _ = try self.expect(.dot, "'.'");
             const star = try self.expect(.star, "'*'");
             return .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };

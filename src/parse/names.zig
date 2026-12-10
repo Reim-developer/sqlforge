@@ -191,5 +191,5 @@ pub fn parseQualifiedNameLoose(self: anytype) Error!QualifiedName {
 /// Parse a qualified name whose parts may be string
 /// literals, as SQLite's nm rule allows.
 pub fn parseQualifiedNameOrString(self: anytype) Error!QualifiedName {
-    return parseQualifiedImpl(self, parseNameOrString, parseNameOrString, false);
+    return parseQualifiedImpl(self, parseNameOrString, parseNameOrString, true);
 }

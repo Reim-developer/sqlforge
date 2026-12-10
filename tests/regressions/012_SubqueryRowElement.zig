@@ -27,13 +27,23 @@ test "regression 012: subquery row elements parse" {
         "SELECT (1, 2) IN (((SELECT 1), 2))",
         "SELECT a IN ((SELECT 1), (2)) FROM t",
         "SELECT avg(DISTINCT (a) IN ((SELECT 1), (2))) FROM t",
-        "SELECT ((SELECT 1) UNION (SELECT 2))",
-        "SELECT ((SELECT 1) ORDER BY 1)",
         "SELECT ((SELECT 1))",
         "SELECT (x, (SELECT 1)) FROM t",
-        "SELECT * FROM ((SELECT 1) UNION (SELECT 2))",
         "SELECT a = ANY ((SELECT 1)) FROM t",
     };
+    // Parenthesized compound arms are a PostgreSQL
+    // form; SQLite rejects them.
+    const reject = [_][]const u8{
+        "SELECT ((SELECT 1) UNION (SELECT 2))",
+        "SELECT ((SELECT 1) ORDER BY 1)",
+        "SELECT * FROM ((SELECT 1) UNION (SELECT 2))",
+    };
+    for (reject) |sql| {
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
+    }
     for (cases) |sql| {
         var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
