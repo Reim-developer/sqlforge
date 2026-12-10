@@ -35,11 +35,14 @@ pub const Interner = struct {
     }
 
     /// Return the id for `s`, interning it on first sight.
+    /// On allocation failure the interner is left unchanged:
+    /// no id is consumed and nothing leaks.
     pub fn intern(self: *Interner, s: []const u8) std.mem.Allocator.Error!InternedId {
         if (self.map.get(s)) |id| return id;
         const id: InternedId = @intCast(self.count);
         const slot = try self.nextSlot();
         slot.* = try mem.SsoString.init(self.alloc, s);
+        errdefer slot.deinit(self.alloc);
         try self.map.put(self.alloc, slot.str(), id);
         self.count += 1;
         return id;
@@ -67,6 +70,7 @@ pub const Interner = struct {
         const idx = self.count;
         if (idx / 64 == self.blocks.items.len) {
             const block = try self.alloc.create(Block);
+            errdefer self.alloc.destroy(block);
             for (block) |*slot| slot.* = .{};
             try self.blocks.append(self.alloc, block);
         }

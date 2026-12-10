@@ -1035,10 +1035,13 @@ pub const Parser = struct {
         // literal follows. Restore the position otherwise.
         const save = self.pos;
         const save_diag = self.diag;
-        const ty = self.parseTypeName(false) catch {
-            self.pos = save;
-            self.diag = save_diag;
-            return null;
+        const ty = self.parseTypeName(false) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.ParseError => {
+                self.pos = save;
+                self.diag = save_diag;
+                return null;
+            },
         };
         if (ty.names.len == 0) {
             self.pos = save;
@@ -2661,14 +2664,14 @@ pub const Parser = struct {
         var names: SmallVector(Name, 4) = .{};
         var ok = true;
         while (true) {
-            const name = self.parseNameLoose() catch {
-                ok = false;
-                break;
+            const name = self.parseNameLoose() catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.ParseError => {
+                    ok = false;
+                    break;
+                },
             };
-            names.append(self.arena, name) catch {
-                ok = false;
-                break;
-            };
+            names.append(self.arena, name) catch |err| return err;
             if (!self.eat(.comma)) break;
         }
         if (ok and self.eat(.rparen) and self.atKw(.as)) {
