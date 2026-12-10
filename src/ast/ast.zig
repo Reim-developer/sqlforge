@@ -917,7 +917,7 @@ pub const Statement = struct {
         detach: Name,
     };
 
-    pub const Vacuum = struct { schema: ?Name, into: ?[]const u8 };
+    pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
     pub const Analyze = struct { name: ?QualifiedName };
     pub const Reindex = struct { name: ?QualifiedName };
     pub const Attach = struct { expr: *Expr, name: Name, key: ?*Expr };

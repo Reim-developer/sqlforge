@@ -888,7 +888,15 @@ pub fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]co
             }
             return &.{};
         },
-        .begin, .commit, .rollback, .savepoint, .release, .vacuum, .detach => {
+        .vacuum => |v| {
+            self.statement_kind = .other;
+            if (v.into) |into| {
+                const scope = try self.newScope(null);
+                _ = try self.checkExpr(into, scope, .{ .allow_agg = false, .allow_window = false });
+            }
+            return &.{};
+        },
+        .begin, .commit, .rollback, .savepoint, .release, .detach => {
             self.statement_kind = .other;
             return &.{};
         },

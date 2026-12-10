@@ -558,7 +558,7 @@ fn printVacuum(w: *Writer, interner: *const Interner, v: *const ast.Statement.Va
     }
     if (v.into) |into| {
         try w.writeAll(" INTO ");
-        try printStringLiteral(w, into);
+        try writeExpr(w, interner, into, 0);
     }
 }
 

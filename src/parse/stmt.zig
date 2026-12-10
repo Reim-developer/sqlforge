@@ -220,8 +220,7 @@ pub fn parseVacuum(self: anytype) Error!Statement {
         vac.schema = try self.parseName();
     }
     if (self.eatKw(.into)) {
-        const t = try self.expect(.string, "string literal");
-        vac.into = try self.decodeString(t);
+        vac.into = try self.parseExpr();
     }
     return .{ .span = start.span, .kind = .{ .vacuum = vac } };
 }
