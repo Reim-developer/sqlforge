@@ -1,0 +1,3 @@
+# Statements from statements.sql that sqlforge rejects, one
+# per line, exact text. Each entry needs a matching
+# classification in tools/divergences.txt.

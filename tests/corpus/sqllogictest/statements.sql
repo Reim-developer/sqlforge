@@ -1,0 +1,4 @@
+-- SQLLogicTest statements extracted by
+-- tools/extract_sqllogictest.py. Do not edit by hand.
+-- Regenerate with:
+--   python3 tools/extract_sqllogictest.py <sqllogictest-test-dir>

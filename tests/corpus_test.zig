@@ -17,6 +17,70 @@ const reject_files = [_][]const u8{
     @embedFile("corpus/reject/basic.sql"),
 };
 
+const sqllogictest_statements = @embedFile("corpus/sqllogictest/statements.sql");
+const sqllogictest_known_reject = @embedFile("corpus/sqllogictest/known_reject.txt");
+
+fn normalize(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    var first = true;
+    while (it.next()) |word| {
+        if (!first) try out.append(allocator, ' ');
+        first = false;
+        try out.appendSlice(allocator, word);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+test "sqllogictest corpus parses and round-trips" {
+    var known: std.StringHashMapUnmanaged(void) = .empty;
+    defer known.deinit(testing.allocator);
+    var lines = std.mem.splitScalar(u8, sqllogictest_known_reject, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0 or trimmed[0] == '#') continue;
+        try known.put(testing.allocator, trimmed, {});
+    }
+
+    var chunks = std.mem.splitSequence(u8, sqllogictest_statements, "\n--#\n");
+    var total: usize = 0;
+    var rejected: usize = 0;
+    while (chunks.next()) |chunk| {
+        const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+        if (trimmed.len == 0) continue;
+        // Skip the file header chunk (comments only).
+        if (std.mem.startsWith(u8, trimmed, "-- SQLLogicTest")) continue;
+        total += 1;
+        var diag: sqlforge.Diagnostic = undefined;
+        var parsed = sqlforge.parseWithDiagnostic(testing.allocator, trimmed, &diag) catch |err| {
+            if (err != error.ParseError) return err;
+            var body = trimmed;
+            if (std.mem.startsWith(u8, body, "-- source:")) {
+                if (std.mem.indexOfScalar(u8, body, '\n')) |nl| body = body[nl + 1 ..];
+            }
+            const norm = try normalize(testing.allocator, body);
+            defer testing.allocator.free(norm);
+            if (!known.contains(norm)) {
+                std.debug.print("unclassified sqllogictest rejection:\\n{s}\\n", .{trimmed});
+                return error.UnclassifiedRejection;
+            }
+            rejected += 1;
+            continue;
+        };
+        defer parsed.deinit();
+        const printed = try parsed.printStatementsAlloc(testing.allocator);
+        defer testing.allocator.free(printed);
+        var reparsed = try sqlforge.parse(testing.allocator, printed);
+        defer reparsed.deinit();
+        try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
+        for (parsed.statements, reparsed.statements) |*a, *b| {
+            try testing.expect(parsed.eqlStatement(a, &reparsed, b));
+        }
+    }
+    try testing.expectEqual(@as(usize, known.count()), rejected);
+    try testing.expect(total >= rejected);
+}
+
 fn expectParses(source: []const u8) !usize {
     var diag: sqlforge.Diagnostic = undefined;
     var parsed = sqlforge.parseWithDiagnostic(testing.allocator, source, &diag) catch |err| {
