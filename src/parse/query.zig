@@ -815,6 +815,14 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
     } else {
         frame.start = try self.parseFrameBound(true);
     }
+    // The start bound must not follow the end bound in
+    // frame order; a single-bound frame ends at CURRENT
+    // ROW. SQLite rejects out-of-order bounds.
+    const start_rank = frameBoundRank(frame.start);
+    const end_rank = if (frame.end) |end| frameBoundRank(end) else frameBoundRank(.current_row);
+    if (start_rank > end_rank) {
+        return self.fail(.unexpected_token, if (frame.end != null) "frame end bound" else "frame start bound");
+    }
     if (self.eatKw(.exclude)) {
         switch (self.curKw() orelse return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS")) {
             .current => {
@@ -839,6 +847,18 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
         }
     }
     return frame;
+}
+
+/// Position of a frame bound in frame order, from
+/// earliest to latest.
+fn frameBoundRank(bound: ast.Window.Bound) u8 {
+    return switch (bound) {
+        .unbounded_preceding => 0,
+        .preceding => 1,
+        .current_row => 2,
+        .following => 3,
+        .unbounded_following => 4,
+    };
 }
 
 pub fn parseFrameBound(self: anytype, is_start: bool) Error!ast.Window.Bound {
