@@ -125,7 +125,7 @@ pub fn printForeignKey(w: *Writer, interner: *const Interner, fk: *const ast.For
     }
 }
 
-pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const ast.ColumnConstraint) Writer.Error!void {
+pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const ast.ColumnConstraint, is_first: bool) Writer.Error!void {
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
         try printName(w, interner, name);
@@ -151,8 +151,22 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
         },
         .check => |e| try printKeywordParenExpr(w, interner, "CHECK (", e),
         .default => |e| {
+            // Column defaults re-parse only as a literal, a
+            // signed number literal, or a parenthesized expression.
             try w.writeAll("DEFAULT ");
-            try writeExpr(w, interner, e, 0);
+            const bare = switch (e.kind) {
+                .literal => true,
+                .unary => |u| (u.op == .neg or u.op == .pos) and
+                    u.expr.kind == .literal and u.expr.kind.literal == .number,
+                else => false,
+            };
+            if (bare) {
+                try writeExpr(w, interner, e, 0);
+            } else {
+                try w.writeByte('(');
+                try writeExpr(w, interner, e, 0);
+                try w.writeByte(')');
+            }
         },
         .references => |*fk| {
             try w.writeAll("REFERENCES ");
@@ -160,13 +174,17 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
         },
         .collate => |name| try printOptKeywordName(w, interner, "COLLATE ", name),
         .generated => |g| {
+            // The GENERATED form re-parses only as the
+            // first, unnamed constraint; elsewhere the
+            // AS short form is required.
+            const long_form = c.name == null and is_first;
             switch (g) {
                 .stored => |e| {
-                    try printKeywordParenExpr(w, interner, "GENERATED ALWAYS AS (", e);
+                    try printKeywordParenExpr(w, interner, if (long_form) "GENERATED ALWAYS AS (" else "AS (", e);
                     try w.writeAll(" STORED");
                 },
                 .virtual => |e| {
-                    try printKeywordParenExpr(w, interner, "GENERATED ALWAYS AS (", e);
+                    try printKeywordParenExpr(w, interner, if (long_form) "GENERATED ALWAYS AS (" else "AS (", e);
                     try w.writeAll(" VIRTUAL");
                 },
                 .identity_always => |opts| {
@@ -188,9 +206,9 @@ pub fn printColumnDef(w: *Writer, interner: *const Interner, def: *const ast.Col
         try w.writeByte(' ');
         try printTypeName(w, interner, ty);
     }
-    for (def.constraints.constItems()) |*c| {
+    for (def.constraints.constItems(), 0..) |*c, i| {
         try w.writeByte(' ');
-        try printColumnConstraint(w, interner, c);
+        try printColumnConstraint(w, interner, c, i == 0);
     }
 }
 

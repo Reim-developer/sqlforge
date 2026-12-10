@@ -211,7 +211,15 @@ fn printUnaryExpr(w: *Writer, interner: *const Interner, u: Expr.Unary) Writer.E
         .sqrt = "|/",
         .cbrt = "||/",
     }));
-    try writeExpr(w, interner, u.expr, if (u.op == .not_) 25 else 86);
+    if (u.op == .abs) {
+        // "@x" lexes as a parameter, so the operand
+        // always prints parenthesized.
+        try w.writeByte('(');
+        try writeExpr(w, interner, u.expr, 0);
+        try w.writeByte(')');
+    } else {
+        try writeExpr(w, interner, u.expr, if (u.op == .not_) 25 else 86);
+    }
 }
 
 fn printBinaryExpr(w: *Writer, interner: *const Interner, b: Expr.Binary) Writer.Error!void {
