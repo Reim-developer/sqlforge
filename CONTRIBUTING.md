@@ -16,6 +16,7 @@ zig build test          # unit, corpus, round-trip, fuzz, and regression tests
 zig build examples      # build and run the examples
 zig build check-tool    # build the differential check tool
 python3 tools/differential.py   # accept/reject verdicts vs real SQLite
+python3 tools/schema_differential.py  # schema checker vs real SQLite
 zig build bench         # benchmarks (see docs/performance.md)
 ```
 
