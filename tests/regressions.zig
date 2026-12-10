@@ -82,4 +82,5 @@ comptime {
     _ = @import("regressions/077_FieldAccessOnLiteral.zig");
     _ = @import("regressions/078_DoubleJoinConstraint.zig");
     _ = @import("regressions/079_TrueFalseQualifiedName.zig");
+    _ = @import("regressions/080_RadixUnderscorePlacement.zig");
 }

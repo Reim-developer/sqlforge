@@ -372,6 +372,10 @@ const Lexer = struct {
                 try self.fail(alloc, .invalid_number, start, i + 1);
                 return;
             }
+            if (!validRadixUnderscores(src[start + 2 .. i], radix)) {
+                try self.fail(alloc, .invalid_number, start, i);
+                return;
+            }
             try self.emit(alloc, .number, start, i);
             return;
         }
@@ -410,6 +414,19 @@ const Lexer = struct {
             if (c != '_') continue;
             if (idx == 0 or idx + 1 >= text.len) return false;
             if (!std.ascii.isDigit(text[idx - 1]) or !std.ascii.isDigit(text[idx + 1])) return false;
+        }
+        return true;
+    }
+
+    /// The same rule for radix-prefixed literals: an
+    /// underscore must sit between two digits valid in
+    /// the radix (hex letters count for 0x).
+    fn validRadixUnderscores(text: []const u8, radix: u8) bool {
+        for (text, 0..) |c, idx| {
+            if (c != '_') continue;
+            if (idx == 0 or idx + 1 >= text.len) return false;
+            _ = std.fmt.charToDigit(text[idx - 1], radix) catch return false;
+            _ = std.fmt.charToDigit(text[idx + 1], radix) catch return false;
         }
         return true;
     }

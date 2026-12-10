@@ -5,3 +5,5 @@
 # the oracle is the system SQLite 3.45.1 library.
 [0-9]_[0-9] :: numeric literal underscore separators (SQLite 3.47+; the 3.45.1 oracle rejects them)
 NULLS (FIRST|LAST).{0,80}WITHOUT ROWID :: NULLS ordering in a WITHOUT ROWID primary key is a semantic restriction, not grammar
+0[xX][0-9A-Fa-f_]*__[0-9A-Fa-f_]* :: doubled underscore in a hex literal (the 3.45.1 oracle accepts it loosely; the 3.50.4 corpus expects rejection)
+0[xX][0-9A-Fa-f_]*_(?![0-9A-Fa-f]) :: trailing underscore in a hex literal (the 3.45.1 oracle accepts it loosely; the 3.50.4 corpus expects rejection)
