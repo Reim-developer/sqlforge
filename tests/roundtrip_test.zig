@@ -28,6 +28,11 @@ fn expectRoundTrip(source: []const u8) !void {
     }
 }
 
+fn expectRoundTripCase(source: []const u8) !void {
+    errdefer std.debug.print("failing case: {s}\n", .{source});
+    try expectRoundTrip(source);
+}
+
 test "accept corpus round-trips" {
     try expectRoundTrip(@embedFile("corpus/accept/basic.sql"));
 }
@@ -87,10 +92,5 @@ test "precedence round-trips" {
         "CREATE UNIQUE INDEX i ON t (a COLLATE nocase DESC NULLS LAST, (b + 1)) WHERE a > 0",
         "SELECT a FROM t ORDER BY a COLLATE nocase DESC NULLS FIRST LIMIT 1 + 2 OFFSET 3",
     };
-    for (cases) |source| {
-        expectRoundTrip(source) catch |err| {
-            std.debug.print("failing case: {s}\n", .{source});
-            return err;
-        };
-    }
+    for (cases) |source| try expectRoundTripCase(source);
 }
