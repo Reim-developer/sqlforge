@@ -123,7 +123,7 @@ pub fn parseRollback(self: anytype) Error!Statement {
     var rb: ast.Rollback = .{ .span = start.span };
     if (self.eatKw(.to)) {
         _ = self.eatKw(.savepoint);
-        rb.to_savepoint = try self.parseName();
+        rb.to_savepoint = try self.parseNameOrString();
     }
     rb.chain = try self.parseAndChain();
     return .{ .span = start.span, .kind = .{ .rollback = rb } };
@@ -162,12 +162,12 @@ pub fn parseExplainOption(self: anytype) Error!ast.Explain.Option {
 
 pub fn parsePragma(self: anytype) Error!Statement {
     const start = try self.expectKw(.pragma, "PRAGMA");
-    const first = try self.parseName();
+    const first = try self.parseNameOrString();
     var schema: ?Name = null;
     var name = first;
     if (self.eat(.dot)) {
         schema = first;
-        name = try self.parseName();
+        name = try self.parseNameOrString();
     }
     var arg: ast.Pragma.Arg = .none;
     switch (self.cur().kind) {
@@ -230,7 +230,7 @@ pub fn parseAttach(self: anytype) Error!Statement {
     _ = self.eatKw(.database);
     const e = try self.parseExpr();
     _ = try self.expectKw(.as, "AS");
-    const name = try self.parseName();
+    const name = try self.parseNameOrString();
     var key: ?*Expr = null;
     if (self.eatKw(.key)) key = try self.parseExpr();
     return .{

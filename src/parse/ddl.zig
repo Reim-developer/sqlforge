@@ -77,10 +77,10 @@ pub fn parseFkAction(self: anytype) Error!ast.ForeignKey.Action {
 }
 
 pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey {
-    const table = try self.parseQualifiedName();
+    const table = try self.parseQualifiedNameOrString();
     var fk: ast.ForeignKey = .{ .span = start_span, .table = table };
     if (self.eat(.lparen)) {
-        fk.columns = try self.parseNameList(4);
+        fk.columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     while (true) {
@@ -486,7 +486,7 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
             _ = self.advance();
             _ = try self.expectKw(.key, "KEY");
             _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseNameList(2);
+            const cols = try self.parseNameListOrString(2);
             _ = try self.expect(.rparen, "')'");
             _ = try self.expectKw(.references, "REFERENCES");
             const fk = try self.parseForeignKeyRest(start.span);
@@ -648,7 +648,7 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         ci.name = try self.parseQualifiedNameOrString();
     }
     _ = try self.expectKw(.on, "ON");
-    ci.table = try self.parseQualifiedName();
+    ci.table = try self.parseQualifiedNameOrString();
     if (self.eatKw(.using)) {
         ci.method = try self.parseName();
     }
@@ -682,7 +682,7 @@ pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
     }
     cv.name = try self.parseQualifiedNameOrString();
     if (self.eat(.lparen)) {
-        cv.columns = try self.parseNameList(4);
+        cv.columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     _ = try self.expectKw(.as, "AS");
@@ -743,7 +743,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
             .update => {
                 _ = self.advance();
                 var cols: SmallVector(Name, 2) = .{};
-                if (self.eatKw(.of)) cols = try self.parseNameList(2);
+                if (self.eatKw(.of)) cols = try self.parseNameListOrString(2);
                 try events.append(self.arena, .{ .update = cols });
             },
             else => return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE"),
@@ -752,7 +752,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     }
     ct.events = events;
     _ = try self.expectKw(.on, "ON");
-    ct.table = try self.parseQualifiedName();
+    ct.table = try self.parseQualifiedNameOrString();
     if (self.eatKw(.for_)) {
         _ = try self.expectKw(.each, "EACH");
         switch (self.curKw() orelse return self.fail(.unexpected_token, "ROW or STATEMENT")) {
@@ -956,10 +956,10 @@ pub fn parseDrop(self: anytype) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
+    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
     if (kind == .trigger and self.eatKw(.on)) {
-        on_table = try self.parseQualifiedName();
+        on_table = try self.parseQualifiedNameOrString();
     }
     var behavior: @FieldType(ast.Drop, "behavior") = null;
     self.parseOptBehavior(&behavior);
@@ -984,7 +984,7 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    const name = try self.parseQualifiedName();
+    const name = try self.parseQualifiedNameOrString();
     const actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
     return .{
         .span = start.span,
@@ -1030,19 +1030,19 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             _ = try self.expectKw(.exists, "EXISTS");
             if_exists = true;
         }
-        const cname = try self.parseName();
+        const cname = try self.parseNameOrString();
         var behavior: @FieldType(ast.AlterTable.DropColumn, "behavior") = null;
         self.parseOptBehavior(&behavior);
         return .{ .drop_column = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
     }
     if (self.eatKw(.rename)) {
         if (self.eatKw(.to)) {
-            return .{ .rename_to = try self.parseName() };
+            return .{ .rename_to = try self.parseNameOrString() };
         }
         _ = self.eatKw(.column);
-        const from = try self.parseName();
+        const from = try self.parseNameOrString();
         _ = try self.expectKw(.to, "TO");
-        const to = try self.parseName();
+        const to = try self.parseNameOrString();
         return .{ .rename_column = .{ .from = from, .to = to } };
     }
     if (self.eatKw(.alter)) {
@@ -1183,6 +1183,14 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         }
         if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
             try names.append(self.arena, try self.parseName());
+            span = span.join(names.constItems()[names.len - 1].span);
+            continue;
+        }
+        if (t.kind == .string and mode != .typed_literal) {
+            // SQLite type names are nm sequences, and nm
+            // includes string literals. A typed literal
+            // keeps its string as the literal value.
+            try names.append(self.arena, try self.parseNameOrString());
             span = span.join(names.constItems()[names.len - 1].span);
             continue;
         }

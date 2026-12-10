@@ -90,10 +90,10 @@ pub fn parseWith(self: anytype) Error!ast.With {
 }
 
 pub fn parseCte(self: anytype) Error!ast.Cte {
-    const name = try self.parseName();
+    const name = try self.parseNameOrString();
     var columns: SmallVector(Name, 4) = .{};
     if (self.eat(.lparen)) {
-        columns = try self.parseNameList(4);
+        columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
     _ = try self.expectKw(.as, "AS");
@@ -124,6 +124,12 @@ pub fn parseCte(self: anytype) Error!ast.Cte {
 
 pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
     return try self.parseCommaList(Name, N, @TypeOf(self.*).parseName);
+}
+
+/// A comma-separated name list whose entries may be
+/// string literals (SQLite nm positions).
+pub fn parseNameListOrString(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
+    return try self.parseCommaList(Name, N, @TypeOf(self.*).parseNameOrString);
 }
 
 pub fn parseQuery(self: anytype) Error!*Query {
@@ -340,7 +346,7 @@ pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
 }
 
 pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
-    const name = try self.parseName();
+    const name = try self.parseNameOrString();
     _ = try self.expectKw(.as, "AS");
     const window = try self.parseWindow();
     return .{
@@ -522,7 +528,7 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             .window => {
                 // WINDOW name AS (...) starts the window
                 // clause; a bare WINDOW is an alias.
-                if (self.peekNameStart(1) and self.peekKw(2) == .as and
+                if ((self.peekNameStart(1) or self.peek(1).kind == .string) and self.peekKw(2) == .as and
                     self.peek(3).kind == .lparen) return null;
             },
             .order, .group => {
@@ -713,7 +719,9 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
 pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     var name: Name = undefined;
     if (self.eatKw(.as)) {
-        name = try self.parseName();
+        name = try self.parseNameOrString();
+    } else if (self.at(.string)) {
+        name = try self.parseNameOrString();
     } else {
         if (!self.atLooseNameStart()) return null;
         if (self.curKw()) |k| {
@@ -746,7 +754,7 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
                 .from,
                 => return null,
                 .window => {
-                    if (self.peekNameStart(1) and self.peekKw(2) == .as and
+                    if ((self.peekNameStart(1) or self.peek(1).kind == .string) and self.peekKw(2) == .as and
                         self.peek(3).kind == .lparen) return null;
                 },
                 else => {},
@@ -767,15 +775,15 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
 
 pub fn parseWindow(self: anytype) Error!ast.Window {
     if (!self.at(.lparen)) {
-        const name = try self.parseName();
+        const name = try self.parseNameOrString();
         return .{ .span = name.span, .name = name };
     }
     const open = self.advance();
     var window: ast.Window = .{ .span = open.span, .name = null };
-    if (self.atLooseNameStart() and !self.atKw(.partition) and !self.atKw(.order) and
+    if ((self.atLooseNameStart() or self.at(.string)) and !self.atKw(.partition) and !self.atKw(.order) and
         !self.atKw(.range) and !self.atKw(.rows) and !self.atKw(.groups))
     {
-        window.name = try self.parseName();
+        window.name = try self.parseNameOrString();
     }
     if (self.eatKw(.partition)) {
         _ = try self.expectKw(.by, "BY");

@@ -48,4 +48,5 @@ comptime {
     _ = @import("regressions/043_WindowsStackDepth.zig");
     _ = @import("regressions/044_ReplaceOnConflict.zig");
     _ = @import("regressions/045_VacuumIntoExpr.zig");
+    _ = @import("regressions/046_StringLiteralNames.zig");
 }
