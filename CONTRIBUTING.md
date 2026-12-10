@@ -30,7 +30,9 @@ A pull request is mergeable when all of the following hold:
 - The round-trip invariant holds: parse, print, and re-parse
   yield structurally equal ASTs.
 - Bug fixes include a regression test under
-  `tests/regressions/` that fails without the fix.
+  `tests/regressions/` that fails without the fix, registered
+  in `tests/regressions.zig` so the aggregated regressions
+  target runs it.
 
 ## Dialect discipline
 
