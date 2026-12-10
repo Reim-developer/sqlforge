@@ -4,9 +4,11 @@
     .fingerprint = 0x47f2ec9532afb245,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        // Benchmark-only dependency, vendored because this
-        // environment cannot reach the package registry.
-        .zbench = .{ .path = "vendor/zbench" },
+        // Benchmark-only dependency.
+        .zbench = .{
+            .url = "https://github.com/hendriknielaender/zbench/archive/refs/tags/v0.14.1.tar.gz",
+            .hash = "zbench-0.14.1-YTdc781OAQCR6wxqkgAwm9bG4TnFGzm8c9aE-ZPiTAU1",
+        },
     },
     .paths = .{
         "build.zig",
@@ -17,10 +19,6 @@
         "tests",
         "tools",
         "docs",
-        "vendor/zbench/src",
-        "vendor/zbench/build.zig",
-        "vendor/zbench/build.zig.zon",
-        "vendor/zbench/LICENSE",
         "LICENSE",
         "NOTICE",
         "README.md",
