@@ -13,6 +13,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const mem_mod = b.createModule(.{
+        .root_source_file = b.path("src/mem/mem.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const diag_mod = b.createModule(.{
         .root_source_file = b.path("src/diag/errors.zig"),
         .target = target,
@@ -25,6 +30,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
+            .{ .name = "mem", .module = mem_mod },
             .{ .name = "diag", .module = diag_mod },
         },
     });
@@ -32,7 +38,10 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ast/ast.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "span", .module = span_mod }},
+        .imports = &.{
+            .{ .name = "span", .module = span_mod },
+            .{ .name = "mem", .module = mem_mod },
+        },
     });
     const parser_mod = b.createModule(.{
         .root_source_file = b.path("src/parse/parser.zig"),
@@ -60,6 +69,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
+            .{ .name = "mem", .module = mem_mod },
             .{ .name = "diag", .module = diag_mod },
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "ast", .module = ast_mod },
@@ -72,7 +82,7 @@ pub fn build(b: *std.Build) void {
 
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
-        span_mod, diag_mod, lex_mod, ast_mod, parser_mod, printer_mod, mod,
+        span_mod, mem_mod, diag_mod, lex_mod, ast_mod, parser_mod, printer_mod, mod,
     };
     for (unit_modules) |unit_mod| {
         const t = b.addTest(.{ .root_module = unit_mod });

@@ -15,6 +15,7 @@ const std = @import("std");
 // named modules (wired in build.zig); files inside a subsystem
 // import each other by relative path.
 pub const span = @import("span");
+pub const mem = @import("mem");
 pub const diag = @import("diag");
 pub const lex = @import("lex");
 pub const ast = @import("ast");
