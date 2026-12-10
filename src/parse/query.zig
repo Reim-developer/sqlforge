@@ -42,20 +42,7 @@ pub fn parseOrderBy(self: anytype) Error!SmallVector(ast.OrderItem, 2) {
 pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
     const e = try self.parseExpr();
     var item: ast.OrderItem = .{ .span = e.span, .expr = e };
-    if (self.eatKw(.asc)) {
-        item.order = .asc;
-    } else if (self.eatKw(.desc)) {
-        item.order = .desc;
-    }
-    if (self.eatKw(.nulls)) {
-        if (self.eatKw(.first)) {
-            item.nulls = .first;
-        } else if (self.eatKw(.last)) {
-            item.nulls = .last;
-        } else {
-            return self.fail(.unexpected_token, "FIRST or LAST");
-        }
-    }
+    try self.parseOrderNulls(&item.order, &item.nulls);
     return item;
 }
 
@@ -81,12 +68,18 @@ pub fn parseCte(self: anytype) Error!ast.Cte {
     }
     _ = try self.expectKw(.as, "AS");
     var materialized: ?bool = null;
-    if (self.eatKw(.materialized)) {
-        materialized = true;
-    } else if (self.eatKw(.not)) {
-        _ = try self.expectKw(.materialized, "MATERIALIZED");
-        materialized = false;
-    }
+    if (self.curKw()) |mat_kw| switch (mat_kw) {
+        .materialized => {
+            _ = self.advance();
+            materialized = true;
+        },
+        .not => {
+            _ = self.advance();
+            _ = try self.expectKw(.materialized, "MATERIALIZED");
+            materialized = false;
+        },
+        else => {},
+    };
     _ = try self.expect(.lparen, "'('");
     const q = try self.parseQuery();
     const close = try self.expect(.rparen, "')'");
@@ -497,22 +490,33 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
     while (true) {
         const natural = self.eatKw(.natural);
         var kind: ?ast.TableExpr.JoinKind = null;
-        if (self.eatKw(.cross)) {
-            kind = .cross;
-        } else if (self.eatKw(.inner)) {
-            kind = .inner;
-        } else if (self.eatKw(.left)) {
-            _ = self.eatKw(.outer);
-            kind = .left;
-        } else if (self.eatKw(.right)) {
-            _ = self.eatKw(.outer);
-            kind = .right;
-        } else if (self.eatKw(.full)) {
-            _ = self.eatKw(.outer);
-            kind = .full;
-        } else if (self.atKw(.join)) {
-            kind = .inner;
-        }
+        if (self.curKw()) |join_kw| switch (join_kw) {
+            .cross => {
+                _ = self.advance();
+                kind = .cross;
+            },
+            .inner => {
+                _ = self.advance();
+                kind = .inner;
+            },
+            .left => {
+                _ = self.advance();
+                _ = self.eatKw(.outer);
+                kind = .left;
+            },
+            .right => {
+                _ = self.advance();
+                _ = self.eatKw(.outer);
+                kind = .right;
+            },
+            .full => {
+                _ = self.advance();
+                _ = self.eatKw(.outer);
+                kind = .full;
+            },
+            .join => kind = .inner,
+            else => {},
+        };
         if (kind == null) {
             if (natural) return self.fail(.unexpected_token, "JOIN");
             break;
@@ -521,14 +525,20 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
         const right = try self.parseTablePrimary();
         var constraint: ?ast.TableExpr.Constraint = null;
         if (!natural and kind.? != .cross) {
-            if (self.eatKw(.on)) {
-                constraint = .{ .on = try self.parseExpr() };
-            } else if (self.eatKw(.using)) {
-                _ = try self.expect(.lparen, "'('");
-                const cols = try self.parseNameList(2);
-                _ = try self.expect(.rparen, "')'");
-                constraint = .{ .using = cols };
-            }
+            if (self.curKw()) |constraint_kw| switch (constraint_kw) {
+                .on => {
+                    _ = self.advance();
+                    constraint = .{ .on = try self.parseExpr() };
+                },
+                .using => {
+                    _ = self.advance();
+                    _ = try self.expect(.lparen, "'('");
+                    const cols = try self.parseNameList(2);
+                    _ = try self.expect(.rparen, "')'");
+                    constraint = .{ .using = cols };
+                },
+                else => {},
+            };
         }
         const left_ptr = try self.create(ast.TableExpr, left);
         const right_ptr = try self.create(ast.TableExpr, right);
@@ -547,11 +557,7 @@ pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
 }
 
 pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
-    var lateral = false;
-    if (self.cur().kind == .word and std.ascii.eqlIgnoreCase(self.cur().text, "lateral")) {
-        _ = self.advance();
-        lateral = true;
-    }
+    const lateral = self.eatWord("lateral");
     if (self.at(.lparen)) {
         const open = self.advance();
         if (self.atQueryStart()) {
@@ -599,13 +605,7 @@ pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
     }
     const alias = try self.parseOptionalTableAlias();
     var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
-    if (self.eatKw(.indexed)) {
-        _ = try self.expectKw(.by, "BY");
-        ref.indexed_by = try self.parseName();
-    } else if (self.eatKw(.not)) {
-        _ = try self.expectKw(.indexed, "INDEXED");
-        ref.not_indexed = true;
-    }
+    try self.parseIndexedSuffix(&ref);
     return .{
         .span = name.span,
         .lateral = lateral,
@@ -708,35 +708,64 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
         frame.start = try self.parseFrameBound();
     }
     if (self.eatKw(.exclude)) {
-        if (self.eatKw(.current)) {
-            _ = try self.expectKw(.row, "ROW");
-            frame.exclude = .current_row;
-        } else if (self.eatKw(.group)) {
-            frame.exclude = .group;
-        } else if (self.eatKw(.ties)) {
-            frame.exclude = .ties;
-        } else if (self.eatKw(.no)) {
-            _ = try self.expectKw(.others, "OTHERS");
-            frame.exclude = .no_others;
-        } else {
-            return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS");
+        switch (self.curKw() orelse return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS")) {
+            .current => {
+                _ = self.advance();
+                _ = try self.expectKw(.row, "ROW");
+                frame.exclude = .current_row;
+            },
+            .group => {
+                _ = self.advance();
+                frame.exclude = .group;
+            },
+            .ties => {
+                _ = self.advance();
+                frame.exclude = .ties;
+            },
+            .no => {
+                _ = self.advance();
+                _ = try self.expectKw(.others, "OTHERS");
+                frame.exclude = .no_others;
+            },
+            else => return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS"),
         }
     }
     return frame;
 }
 
 pub fn parseFrameBound(self: anytype) Error!ast.Window.Bound {
-    if (self.eatKw(.unbounded)) {
-        if (self.eatKw(.preceding)) return .unbounded_preceding;
-        if (self.eatKw(.following)) return .unbounded_following;
-        return self.fail(.unexpected_token, "PRECEDING or FOLLOWING");
-    }
-    if (self.eatKw(.current)) {
-        _ = try self.expectKw(.row, "ROW");
-        return .current_row;
-    }
+    if (self.curKw()) |bound_kw| switch (bound_kw) {
+        .unbounded => {
+            _ = self.advance();
+            switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
+                .preceding => {
+                    _ = self.advance();
+                    return .unbounded_preceding;
+                },
+                .following => {
+                    _ = self.advance();
+                    return .unbounded_following;
+                },
+                else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
+            }
+        },
+        .current => {
+            _ = self.advance();
+            _ = try self.expectKw(.row, "ROW");
+            return .current_row;
+        },
+        else => {},
+    };
     const e = try self.parseExpr();
-    if (self.eatKw(.preceding)) return .{ .preceding = e };
-    if (self.eatKw(.following)) return .{ .following = e };
-    return self.fail(.unexpected_token, "PRECEDING or FOLLOWING");
+    switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
+        .preceding => {
+            _ = self.advance();
+            return .{ .preceding = e };
+        },
+        .following => {
+            _ = self.advance();
+            return .{ .following = e };
+        },
+        else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
+    }
 }

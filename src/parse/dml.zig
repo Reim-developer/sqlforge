@@ -51,17 +51,23 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         _ = try self.expect(.rparen, "')'");
     }
     var source: ast.Insert.Source = undefined;
-    if (self.atKw(.default)) {
-        _ = self.advance();
-        _ = try self.expectKw(.values, "VALUES");
-        source = .default_values;
-    } else if (self.atKw(.values)) {
-        source = .{ .values = try self.parseValuesRows() };
+    if (self.curKw()) |source_kw| switch (source_kw) {
+        .default => {
+            _ = self.advance();
+            _ = try self.expectKw(.values, "VALUES");
+            source = .default_values;
+        },
+        .values => {
+            source = .{ .values = try self.parseValuesRows() };
+        },
+        else => {
+            source = .{ .query = try self.parseQuery() };
+        },
     } else {
         source = .{ .query = try self.parseQuery() };
     }
     var on_conflict: ?ast.Insert.OnConflict = null;
-    if (self.atKw(.on) and self.peekKw(1) == .conflict) {
+    if (self.atOnConflict()) {
         on_conflict = try self.parseOnConflict();
     }
     const returning = try self.parseReturning();
@@ -132,7 +138,7 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     if (self.atKw(.default)) {
         _ = self.advance();
         value = .default;
-    } else if (self.at(.lparen) and self.peekQueryStart(1)) {
+    } else if (self.startsParenthesizedQuery()) {
         _ = self.advance();
         const q = try self.parseQuery();
         _ = try self.expect(.rparen, "')'");
@@ -155,17 +161,42 @@ pub fn peekQueryStart(self: anytype, off: usize) bool {
     return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values);
 }
 
+/// True when an ON CONFLICT clause starts here. The
+/// two-keyword lookahead distinguishes it from a join
+/// ON condition.
+pub fn atOnConflict(self: anytype) bool {
+    return self.atKw(.on) and self.peekKw(1) == .conflict;
+}
+
+/// True when a parenthesized query starts here, as in
+/// an assignment value `= (SELECT ...)`.
+pub fn startsParenthesizedQuery(self: anytype) bool {
+    return self.at(.lparen) and self.peekQueryStart(1);
+}
+
+/// Parse the optional INDEXED BY / NOT INDEXED suffix
+/// of a table reference.
+pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!void {
+    switch (self.curKw() orelse return) {
+        .indexed => {
+            _ = self.advance();
+            _ = try self.expectKw(.by, "BY");
+            ref.indexed_by = try self.parseName();
+        },
+        .not => {
+            _ = self.advance();
+            _ = try self.expectKw(.indexed, "INDEXED");
+            ref.not_indexed = true;
+        },
+        else => {},
+    }
+}
+
 pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
     const name = try self.parseQualifiedName();
     const alias = try self.parseOptionalTableAlias();
     var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
-    if (self.eatKw(.indexed)) {
-        _ = try self.expectKw(.by, "BY");
-        ref.indexed_by = try self.parseName();
-    } else if (self.eatKw(.not)) {
-        _ = try self.expectKw(.indexed, "INDEXED");
-        ref.not_indexed = true;
-    }
+    try self.parseIndexedSuffix(&ref);
     return ref;
 }
 
