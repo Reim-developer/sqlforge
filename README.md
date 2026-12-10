@@ -1,9 +1,11 @@
 # sqlforge
 
-A SQL parser for Zig. sqlforge parses SQLite and PostgreSQL
-core SQL into a typed abstract syntax tree with source spans on
-every node, positioned error diagnostics, and a canonical
-printer with a parse/print/parse round-trip guarantee.
+sqlforge is a SQL parser library for Zig. It parses SQLite and
+PostgreSQL core SQL into a typed abstract syntax tree (AST)
+with a source span on every node, reports syntax failures as
+positioned diagnostics, and prints any accepted statement in
+a canonical form with a parse/print/parse round-trip
+guarantee.
 
 On top of the parser, the schema layer derives a schema from
 DDL at compile time and checks queries against it, so unknown
@@ -28,6 +30,18 @@ default, with a strict PostgreSQL dialect available; the
 dialect rules sit behind one seam so further dialects plug in
 without checker changes. See
 [docs/schema.md](docs/schema.md).
+## Scope
+
+- Dialects: SQLite and PostgreSQL core SQL in one grammar.
+  Supported syntax, dialect differences, and limitations are
+  specified in [docs/grammar.md](docs/grammar.md).
+- Output: a typed AST (queries, data manipulation, data
+  definition, transaction control, and utility statements)
+  and schema-checked queries, specified in
+  [docs/api.md](docs/api.md) and [docs/schema.md](docs/schema.md).
+- Errors: `error.ParseError` with an optional positioned
+  diagnostic. Malformed input never panics.
+- Dependencies: none at runtime. Zig 0.17.0 is required.
 
 ## Usage
 
@@ -39,7 +53,7 @@ defer parsed.deinit();
 
 const stmt = &parsed.statements[0];
 const core = stmt.kind.query.body.kind.select;
-// core.items, core.from, core.where, ... are typed AST nodes.
+// core.items, core.from, core.where are typed AST nodes.
 ```
 
 Parse failures return `error.ParseError`; the `WithDiagnostic`
@@ -57,11 +71,15 @@ are in [examples/](examples/).
 Zig 0.17.0. No runtime dependencies. The benchmark step uses
 zbench, declared as a development-only dependency in
 `build.zig.zon`.
+The `WithDiagnostic` entry points additionally produce a
+positioned diagnostic that renders against the source text.
+The full API is specified in [docs/api.md](docs/api.md).
+Runnable examples are in [examples/](examples/).
 
 ## Verification
 
 ```sh
-zig build test          # unit, corpus, round-trip, fuzz, regression tests
+zig build test          # unit, corpus, round-trip, fuzz, and regression tests
 zig build examples      # build and run the examples
 zig build check-tool    # differential check tool
 python3 tools/differential.py   # accept/reject vs real SQLite
@@ -69,11 +87,17 @@ python3 tools/schema_differential.py  # schema verdicts vs real SQLite
 python3 tools/gen_differential.py   # generated SQL vs real SQLite
 zig build fuzz-scale    # seeded mutation fuzzing at scale
 zig build bench         # zbench throughput + allocation counts
+zig build check-tool    # build the differential check tool
+python3 tools/differential.py   # accept/reject verdicts vs real SQLite
+zig build bench         # benchmarks (see docs/performance.md)
 ```
+
+Contribution requirements are specified in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`
 for the license text and `NOTICE` for attribution
-requirements. The zbench development dependency is
-MIT-licensed.
+requirements. The zbench development dependency, used only by
+the benchmark step, is MIT-licensed.
