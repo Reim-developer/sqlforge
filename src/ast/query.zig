@@ -1,0 +1,205 @@
+//! Query node types: WITH clauses, query bodies,
+//! select cores, and table expressions.
+
+const std = @import("std");
+const span_mod = @import("span");
+const interner_mod = @import("interner");
+const mem = @import("mem");
+const SmallVector = mem.SmallVector;
+const ast = @import("ast.zig");
+const Span = ast.Span;
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+
+const Expr = ast.Expr;
+const FunctionCall = ast.FunctionCall;
+const OrderItem = ast.OrderItem;
+const Limit = ast.Limit;
+const WindowDef = ast.WindowDef;
+const Insert = ast.Insert;
+const Update = ast.Update;
+const Delete = ast.Delete;
+
+/// A WITH clause.
+pub const With = struct {
+    span: Span,
+    recursive: bool,
+    ctes: SmallVector(Cte, 2),
+};
+
+/// One common table expression. The body is a superset
+/// union: dialects whose grammar has data-modifying CTEs
+/// (PostgreSQL) produce the DML variants; other dialects
+/// produce only the query variant.
+pub const Cte = struct {
+    span: Span,
+    name: Name,
+    columns: SmallVector(Name, 4) = .{},
+    materialized: ?bool = null,
+    body: Body,
+
+    // DML variants are pointers: Insert/Update/Delete
+    // carry an optional With, so by-value storage would
+    // make Cte infinitely sized.
+    pub const Body = union(enum) {
+        query: *Query,
+        insert: *Insert,
+        update: *Update,
+        delete: *Delete,
+    };
+
+    /// The query body, or null for a data-modifying body.
+    pub fn asQuery(self: *const Cte) ?*Query {
+        return switch (self.body) {
+            .query => |q| q,
+            else => null,
+        };
+    }
+};
+
+/// A query: optional WITH, a body, and trailing ORDER BY / LIMIT.
+pub const Query = struct {
+    span: Span,
+    with: ?With,
+    body: *QueryBody,
+    order_by: SmallVector(OrderItem, 2) = .{},
+    limit: ?Limit = null,
+};
+
+/// The body of a query.
+pub const QueryBody = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        select: SelectCore,
+        values: []SmallVector(*Expr, 4),
+        set_op: SetOp,
+        paren: *Query,
+    };
+
+    pub const SetOp = struct {
+        op: enum { union_, intersect, except },
+        all: bool,
+        left: *QueryBody,
+        right: *QueryBody,
+    };
+};
+
+/// A SELECT core without trailing ORDER BY / LIMIT.
+pub const SelectCore = struct {
+    span: Span,
+    distinct: Distinct,
+    items: SmallVector(SelectItem, 4),
+    /// SELECT INTO target (PostgreSQL). Null in dialects
+    /// without the construct.
+    into: ?IntoTarget = null,
+    from: SmallVector(TableExpr, 2) = .{},
+    where: ?*Expr = null,
+    group_by: SmallVector(GroupItem, 2) = .{},
+    having: ?*Expr = null,
+    windows: SmallVector(WindowDef, 1) = .{},
+
+    pub const Distinct = union(enum) {
+        all,
+        distinct,
+        distinct_on: SmallVector(*Expr, 2),
+    };
+
+    /// The table a SELECT INTO creates.
+    pub const IntoTarget = struct {
+        span: Span,
+        temp: bool = false,
+        unlogged: bool = false,
+        name: QualifiedName,
+    };
+};
+
+/// One GROUP BY element.
+pub const GroupItem = union(enum) {
+    expr: *Expr,
+    rollup: SmallVector(*Expr, 4),
+    cube: SmallVector(*Expr, 4),
+    // A slice, not a SmallVector: GroupItem is recursive, so
+    // inline storage would make the type infinitely sized.
+    grouping_sets: []GroupItem,
+    empty,
+};
+
+/// One item of a select list.
+pub const SelectItem = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        star,
+        qualified_star: QualifiedName,
+        expr: AliasedExpr,
+    };
+
+    pub const AliasedExpr = struct {
+        expr: *Expr,
+        alias: ?Name,
+    };
+};
+
+/// A table alias with optional column aliases.
+pub const TableAlias = struct {
+    span: Span,
+    name: Name,
+    columns: SmallVector(Name, 4) = .{},
+};
+
+/// One FROM-clause table expression.
+pub const TableExpr = struct {
+    span: Span,
+    lateral: bool = false,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        table: TableRef,
+        subquery: Subquery,
+        function: Function,
+        values: Values,
+        join: Join,
+        paren: *TableExpr,
+    };
+
+    pub const TableRef = struct {
+        name: QualifiedName,
+        alias: ?TableAlias,
+        indexed_by: ?Name = null,
+        not_indexed: bool = false,
+    };
+
+    pub const Subquery = struct {
+        query: *Query,
+        alias: ?TableAlias,
+    };
+
+    pub const Function = struct {
+        call: FunctionCall,
+        alias: ?TableAlias,
+        with_ordinality: bool = false,
+    };
+
+    pub const Values = struct {
+        rows: []SmallVector(*Expr, 4),
+        alias: ?TableAlias,
+    };
+
+    pub const Join = struct {
+        left: *TableExpr,
+        kind: JoinKind,
+        natural: bool,
+        right: *TableExpr,
+        constraint: ?Constraint,
+    };
+
+    pub const JoinKind = enum { cross, inner, left, right, full };
+
+    pub const Constraint = union(enum) {
+        on: *Expr,
+        using: SmallVector(Name, 2),
+    };
+};

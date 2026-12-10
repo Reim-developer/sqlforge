@@ -1,0 +1,341 @@
+//! Expression node types: literals, operators, and
+//! the expression tree.
+
+const std = @import("std");
+const span_mod = @import("span");
+const interner_mod = @import("interner");
+const mem = @import("mem");
+const SmallVector = mem.SmallVector;
+const ast = @import("ast.zig");
+const Span = ast.Span;
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+const InternedId = ast.InternedId;
+
+const Query = ast.Query;
+const TypeName = ast.TypeName;
+const SelectItem = ast.SelectItem;
+const TableExpr = ast.TableExpr;
+
+/// A literal value.
+pub const Literal = union(enum) {
+    null,
+    true_,
+    false_,
+    /// Raw numeric text as written (for example "1.5e3" or "0x1F").
+    number: []const u8,
+    /// Decoded string bytes.
+    string: []const u8,
+    /// Decoded blob bytes.
+    blob: []const u8,
+    /// Bit string digits ("0" and "1" characters).
+    bit_string: []const u8,
+    current_date,
+    /// Optional fractional-seconds precision.
+    current_time: ?u32,
+    /// Optional fractional-seconds precision.
+    current_timestamp: ?u32,
+    current_user,
+    session_user,
+};
+
+/// A parameter placeholder.
+pub const Parameter = union(enum) {
+    /// Bare `?`.
+    anonymous,
+    /// `?NNN`.
+    indexed: u32,
+    /// `$n`.
+    dollar: u32,
+    /// `:name` or `@name`.
+    named: Named,
+
+    pub const Named = struct {
+        sigil: u8, // ':', '@', or '$'
+        name: InternedId,
+    };
+};
+
+/// Binary operators. `custom` carries the raw operator text for
+/// operators outside the built-in set.
+pub const BinaryOp = union(enum) {
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    concat,
+    eq,
+    ne,
+    lt,
+    le,
+    gt,
+    ge,
+    and_,
+    or_,
+    bit_and,
+    bit_or,
+    shift_left,
+    shift_right,
+    pow,
+    json_arrow,
+    json_arrow_text,
+    json_path,
+    json_path_text,
+    contains,
+    contained_by,
+    key_exists,
+    key_exists_any,
+    key_exists_all,
+    regex_match,
+    regex_imatch,
+    regex_not_match,
+    regex_not_imatch,
+    starts_with,
+    at_at,
+    custom: []const u8,
+
+    const Tag = std.meta.Tag(BinaryOp);
+
+    /// Binding powers (higher binds tighter), indexed by tag.
+    /// The parser's Pratt loop and the printer's parenthesization
+    /// share this table so the two cannot drift apart.
+    const binding_powers = blk: {
+        var table: [@typeInfo(Tag).@"enum".field_names.len]u8 = undefined;
+        for (@typeInfo(Tag).@"enum".field_names, 0..) |name, i| {
+            table[i] = switch (@field(Tag, name)) {
+                .or_ => 10,
+                .and_ => 20,
+                .eq, .ne => 30,
+                .lt, .le, .gt, .ge => 40,
+                .contains,
+                .contained_by,
+                .json_path,
+                .json_path_text,
+                .key_exists,
+                .key_exists_any,
+                .key_exists_all,
+                .regex_match,
+                .regex_imatch,
+                .regex_not_match,
+                .regex_not_imatch,
+                .starts_with,
+                .at_at,
+                .custom,
+                => 45,
+                .bit_and, .bit_or, .shift_left, .shift_right => 50,
+                .add, .sub => 60,
+                .mul, .div, .mod => 70,
+                .pow => 75,
+                .concat, .json_arrow, .json_arrow_text => 80,
+            };
+        }
+        break :blk table;
+    };
+
+    const comparisons = blk: {
+        var table: [@typeInfo(Tag).@"enum".field_names.len]bool = @splat(false);
+        for ([_]Tag{ .eq, .ne, .lt, .le, .gt, .ge }) |tag| {
+            table[@backingInt(tag)] = true;
+        }
+        break :blk table;
+    };
+
+    /// Pratt binding power of this operator.
+    pub fn bindingPower(op: BinaryOp) u8 {
+        return binding_powers[@backingInt(std.meta.activeTag(op))];
+    }
+
+    /// True for the six comparison operators (the ones that may
+    /// take ANY/ALL/SOME quantifiers).
+    pub fn isComparison(op: BinaryOp) bool {
+        return comparisons[@backingInt(std.meta.activeTag(op))];
+    }
+};
+
+/// Prefix operators.
+pub const UnaryOp = enum {
+    neg,
+    pos,
+    not_,
+    bit_not,
+    abs,
+    sqrt,
+    cbrt,
+};
+
+/// One expression node.
+pub const Expr = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        literal: Literal,
+        column: QualifiedName,
+        parameter: Parameter,
+        unary: Unary,
+        binary: Binary,
+        is_null: IsNull,
+        is_truth: IsTruth,
+        is_distinct_from: IsDistinctFrom,
+        between: Between,
+        in_: In,
+        like: Like,
+        case_: Case,
+        cast: Cast,
+        function_call: FunctionCall,
+        extract: Extract,
+        substring: Substring,
+        trim: Trim,
+        position: Position,
+        overlay: Overlay,
+        subquery: *Query,
+        exists: *Query,
+        row: SmallVector(*Expr, 4),
+        array: Array,
+        subscript: Subscript,
+        field: Field,
+        collate: Collate,
+        typed_literal: TypedLiteral,
+        quantified: Quantified,
+        /// The DEFAULT keyword in VALUES rows and SET assignments.
+        default,
+    };
+
+    pub const Unary = struct { op: UnaryOp, expr: *Expr };
+    pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
+    pub const IsNull = struct { expr: *Expr, negated: bool };
+    pub const IsTruth = struct {
+        expr: *Expr,
+        negated: bool,
+        value: enum { true_, false_, unknown },
+    };
+    pub const IsDistinctFrom = struct { left: *Expr, right: *Expr, negated: bool };
+    pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
+    pub const In = struct { expr: *Expr, negated: bool, source: InSource };
+    pub const InSource = union(enum) {
+        list: SmallVector(*Expr, 4),
+        query: *Query,
+        table: QualifiedName,
+        table_function: FunctionCall,
+    };
+    pub const Like = struct {
+        expr: *Expr,
+        negated: bool,
+        op: enum { like, ilike, glob, regexp, match, similar },
+        pattern: *Expr,
+        escape: ?*Expr,
+    };
+    pub const Case = struct {
+        operand: ?*Expr,
+        whens: SmallVector(When, 4),
+        else_: ?*Expr,
+    };
+    pub const When = struct { condition: *Expr, result: *Expr };
+    pub const Cast = struct { expr: *Expr, type_name: TypeName };
+    pub const Extract = struct { field: Name, source: *Expr };
+    pub const Substring = struct { string: *Expr, from: ?*Expr, for_: ?*Expr };
+    pub const Trim = struct {
+        mode: enum { both, leading, trailing },
+        chars: ?*Expr,
+        source: *Expr,
+    };
+    pub const Position = struct { substring: *Expr, string: *Expr };
+    pub const Overlay = struct {
+        string: *Expr,
+        placing: *Expr,
+        from: *Expr,
+        for_: ?*Expr,
+    };
+    pub const Array = union(enum) {
+        elements: SmallVector(*Expr, 4),
+        query: *Query,
+    };
+    pub const Subscript = struct {
+        base: *Expr,
+        index: ?*Expr,
+        slice: ?Slice,
+    };
+    pub const Slice = struct { lower: ?*Expr, upper: ?*Expr };
+    pub const Field = struct { base: *Expr, name: Name };
+    pub const Collate = struct { expr: *Expr, name: Name };
+    pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
+    /// `left op ANY|ALL|SOME (right)` quantified comparison.
+    pub const Quantified = struct {
+        op: BinaryOp,
+        quantifier: enum { any, some, all },
+        left: *Expr,
+        right: *Expr,
+    };
+};
+
+/// A function call.
+pub const FunctionCall = struct {
+    span: Span,
+    name: QualifiedName,
+    args: SmallVector(Arg, 4),
+    star: bool = false,
+    distinct: bool = false,
+    order_by: SmallVector(OrderItem, 2) = .{},
+    filter: ?*Expr = null,
+    over: ?Window = null,
+    within_group: ?SmallVector(OrderItem, 2) = null,
+
+    pub const Arg = union(enum) {
+        expr: *Expr,
+        named: Named,
+
+        pub const Named = struct {
+            name: Name,
+            value: *Expr,
+            /// True for `=>`, false for `:=`.
+            fat_arrow: bool,
+        };
+    };
+};
+
+/// A window specification for OVER.
+pub const Window = struct {
+    span: Span,
+    name: ?Name,
+    partition_by: SmallVector(*Expr, 2) = .{},
+    order_by: SmallVector(OrderItem, 2) = .{},
+    frame: ?Frame = null,
+
+    pub const Frame = struct {
+        unit: enum { rows, range, groups },
+        start: Bound,
+        end: ?Bound,
+        exclude: ?enum { current_row, group, ties, no_others },
+    };
+
+    pub const Bound = union(enum) {
+        unbounded_preceding,
+        unbounded_following,
+        current_row,
+        preceding: *Expr,
+        following: *Expr,
+    };
+};
+
+/// A named window definition in a WINDOW clause.
+pub const WindowDef = struct {
+    span: Span,
+    name: Name,
+    window: Window,
+};
+
+/// One ORDER BY item.
+pub const OrderItem = struct {
+    span: Span,
+    expr: *Expr,
+    order: ?enum { asc, desc } = null,
+    nulls: ?enum { first, last } = null,
+};
+
+/// A LIMIT/OFFSET pair. A null count means ALL (or OFFSET only).
+pub const Limit = struct {
+    span: Span,
+    count: ?*Expr,
+    offset: ?*Expr,
+};
