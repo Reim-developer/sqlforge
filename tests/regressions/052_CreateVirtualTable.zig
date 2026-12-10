@@ -48,7 +48,8 @@ test "regression 052: CREATE VIRTUAL TABLE forms parse and round-trip" {
 test "regression 052: module arguments keep raw text" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "CREATE VIRTUAL TABLE docs USING fts5(title, tokenize = 'porter unicode61')", .unified,
+        "CREATE VIRTUAL TABLE docs USING fts5(title, tokenize = 'porter unicode61')",
+        .unified,
     );
     defer parsed.deinit();
     const vt = parsed.statements[0].kind.create_virtual_table;

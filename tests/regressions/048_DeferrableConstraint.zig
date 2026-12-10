@@ -40,7 +40,8 @@ test "regression 048: DEFERRABLE column constraints parse" {
 test "regression 048: table CHECK takes ON CONFLICT" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "CREATE TABLE t9 (a INT, CHECK (a > 0) ON CONFLICT ABORT)", .unified,
+        "CREATE TABLE t9 (a INT, CHECK (a > 0) ON CONFLICT ABORT)",
+        .unified,
     );
     defer parsed.deinit();
     const stmt = parsed.statements[0];

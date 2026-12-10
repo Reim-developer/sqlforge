@@ -1,7 +1,7 @@
 // Regression 019: SQLite trigger body restrictions.
 //
-// Bug: trigger bodies accepted DEFAULT VALUES inserts,
-// RETURNING on UPDATE and DELETE, table aliases on
+// Bug: trigger bodies accepted RETURNING on UPDATE
+// and DELETE, table aliases on
 // UPDATE and DELETE, and WITH before data-modifying
 // statements.
 // Failing behavior: "CREATE TRIGGER tr AFTER INSERT ON
@@ -17,7 +17,6 @@ const testing = std.testing;
 
 test "regression 019: restricted trigger body forms reject" {
     const cases = [_][]const u8{
-        "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO u DEFAULT VALUES; END",
         "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE u SET x = 1 RETURNING x; END",
         "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM u RETURNING x; END",
         "CREATE TRIGGER tr AFTER INSERT ON t BEGIN DELETE FROM u AS p WHERE x = 1; END",
@@ -39,6 +38,9 @@ test "regression 019: valid trigger bodies parse" {
         "CREATE TRIGGER tr AFTER INSERT ON t BEGIN WITH c AS (SELECT 1 AS x) SELECT x FROM c; END",
         "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT raise(abort, 'x'); END",
         "INSERT INTO u DEFAULT VALUES",
+        // Regression 060: DEFAULT VALUES inserts are
+        // valid in trigger bodies (SQLite TCL corpus).
+        "CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO u DEFAULT VALUES; END",
         "DELETE FROM u AS p WHERE x = 1 RETURNING x",
     };
     for (cases) |sql| {

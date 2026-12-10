@@ -46,7 +46,8 @@ test "regression 011: BETWEEN operand precedence" {
 test "regression 011: BETWEEN low operand holds comparison" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT a BETWEEN b = c AND d FROM t", .unified,
+        "SELECT a BETWEEN b = c AND d FROM t",
+        .unified,
     );
     defer parsed.deinit();
     const item = parsed.statements[0].kind.query.body.kind.select.items.items()[0];
@@ -59,7 +60,8 @@ test "regression 011: BETWEEN low operand holds comparison" {
 test "regression 011: comparison after BETWEEN applies outside" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT 2 BETWEEN 0 AND 1 = 0", .unified,
+        "SELECT 2 BETWEEN 0 AND 1 = 0",
+        .unified,
     );
     defer parsed.deinit();
     const item = parsed.statements[0].kind.query.body.kind.select.items.items()[0];

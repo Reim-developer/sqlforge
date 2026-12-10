@@ -46,7 +46,8 @@ test "regression 004: trigger timing defaults to BEFORE" {
 test "regression 004: explicit timing still parses" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "CREATE TRIGGER tr AFTER INSERT ON t1 BEGIN SELECT 1; END;", .unified,
+        "CREATE TRIGGER tr AFTER INSERT ON t1 BEGIN SELECT 1; END;",
+        .unified,
     );
     defer parsed.deinit();
     try testing.expectEqual(

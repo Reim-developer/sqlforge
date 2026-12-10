@@ -43,7 +43,8 @@ test "regression 006: chained unary operators parse" {
 test "regression 006: infix custom operators unaffected" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT a @> b FROM t WHERE c ~ 'x'", .unified,
+        "SELECT a @> b FROM t WHERE c ~ 'x'",
+        .unified,
     );
     defer parsed.deinit();
 }

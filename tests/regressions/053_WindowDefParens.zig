@@ -38,7 +38,8 @@ test "regression 053: bare WINDOW definition rejects" {
         error.ParseError,
         sqlforge.parseOne(
             testing.allocator,
-            "SELECT sum(age) OVER w FROM people WHERE age > 0 WINDOW w AS PAge", .unified,
+            "SELECT sum(age) OVER w FROM people WHERE age > 0 WINDOW w AS PAge",
+            .unified,
         ),
     );
 }
@@ -46,7 +47,8 @@ test "regression 053: bare WINDOW definition rejects" {
 test "regression 053: bare OVER reference still parses" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT sum(age) OVER w FROM people WINDOW w AS (PARTITION BY age)", .unified,
+        "SELECT sum(age) OVER w FROM people WINDOW w AS (PARTITION BY age)",
+        .unified,
     );
     defer parsed.deinit();
 }

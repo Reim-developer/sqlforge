@@ -56,4 +56,15 @@ comptime {
     _ = @import("regressions/051_GeneratedOnlyTable.zig");
     _ = @import("regressions/052_CreateVirtualTable.zig");
     _ = @import("regressions/053_WindowDefParens.zig");
+    _ = @import("regressions/054_EqEqOperator.zig");
+    _ = @import("regressions/055_ZeroArgAggregateOrderBy.zig");
+    _ = @import("regressions/056_ParenTableListAlias.zig");
+    _ = @import("regressions/057_BareConstraintName.zig");
+    _ = @import("regressions/058_AttachDetachForms.zig");
+    _ = @import("regressions/059_TransactionNames.zig");
+    _ = @import("regressions/060_TriggerBodyForms.zig");
+    _ = @import("regressions/061_SqliteOperatorLexing.zig");
+    _ = @import("regressions/062_JoinWordForms.zig");
+    _ = @import("regressions/063_BracketTypeName.zig");
+    _ = @import("regressions/064_AutoincrementInTablePk.zig");
 }
