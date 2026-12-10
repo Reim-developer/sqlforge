@@ -49,10 +49,10 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
         while (true) {
             if (self.atTableConstraintStart()) {
                 try constraints.append(self.arena, try self.parseTableConstraint());
-                // A CONSTRAINT name may follow a table
-                // constraint without a comma (it names
-                // the next constraint, or stands alone).
-                while (self.atKw(.constraint)) {
+                // Further table constraints may follow
+                // without a comma (a trailing CONSTRAINT
+                // name, or a second constraint).
+                while (self.atTableConstraintStart()) {
                     try constraints.append(self.arena, try self.parseTableConstraint());
                 }
             } else {
@@ -105,7 +105,10 @@ pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
     var state: enum { first, after_option, after_comma } = .first;
     while (true) {
         const desc = @TypeOf(self.*).dialect_desc;
-        const at_option = (desc.sqlite_fragments and (self.atKw(.without) or self.atKw(.strict))) or
+        // SQLite table options are names; an unknown
+        // option is a semantic error, not a syntax
+        // error, so any name starts an option.
+        const at_option = (desc.sqlite_fragments and self.atNameStart()) or
             (desc.pg_fragments and (self.atKw(.on) or self.atWord("tablespace")));
         switch (state) {
             .first => if (!at_option) break,
@@ -121,15 +124,22 @@ pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
             },
         }
         state = .after_option;
-        if (self.eatWord("tablespace")) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("tablespace")) {
             ct.tablespace = try self.parseName();
             continue;
         }
-        switch (self.curKw() orelse return self.fail(.unexpected_token, "table option")) {
+        switch (self.curKw() orelse {
+            // An unknown bare table option: SQLite
+            // reports it semantically.
+            _ = try self.parseName();
+            continue;
+        }) {
             .without => {
                 _ = self.advance();
-                _ = try self.expectKw(.rowid, "ROWID");
-                ct.without_rowid = true;
+                const opt_name = try self.parseName();
+                if (std.ascii.eqlIgnoreCase(self.interner.str(opt_name.id), "rowid")) {
+                    ct.without_rowid = true;
+                }
             },
             .strict => {
                 _ = self.advance();
@@ -156,7 +166,11 @@ pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
                     else => return self.fail(.unexpected_token, "PRESERVE ROWS, DELETE ROWS, or DROP"),
                 }
             },
-            else => return self.fail(.unexpected_token, "table option"),
+            else => {
+                // An unknown table option name.
+                if (!desc.sqlite_fragments) return self.fail(.unexpected_token, "table option");
+                _ = try self.parseName();
+            },
         }
     }
 }

@@ -3,20 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-INSERT INTO people VALUES('Elaine','student',177);
---#
-INSERT INTO people VALUES('Frazier','student',159);
---#
-INSERT INTO people VALUES('Grace','student',179);
---#
-INSERT INTO people VALUES('Horace','student',166);
---#
-SELECT stat FROM sqlite_stat1 WHERE idx='people_idx1';
---#
-INSERT INTO people VALUES('Ingrad','student',155);
---#
-INSERT INTO people VALUES('Jacob','student',179);
---#
 CREATE TABLE peoplew(
     name TEXT PRIMARY KEY,
     role TEXT NOT NULL,
@@ -11160,3 +11146,27 @@ CREATE TRIGGER temp.r301 AFTER INSERT ON t300 BEGIN
     END;
 --#
 CREATE TABLE db2.log(z);
+--#
+CREATE TRIGGER db2.trig AFTER INSERT ON db2.t2 BEGIN
+      INSERT INTO log(z) VALUES(new.y);
+    END;
+--#
+INSERT INTO t2 VALUES(234);
+--#
+INSERT INTO t1 VALUES(5,5);
+--#
+INSERT INTO sqlite_master VALUES('trigger', 'tr1', 't1', 0,
+    'CREATE TRIGGER tr1 AFTER INSERT ON t1 BEGIN 
+        INSERT INTO t2 VALUES(?1, ?2); 
+     END'
+  );
+--#
+INSERT INTO sqlite_master VALUES('trigger', 'tr2', 't3', 0,
+    'CREATE TRIGGER tr2 AFTER INSERT ON t3 WHEN ?1 IS NULL BEGIN
+        UPDATE t2 SET c=d WHERE c IS ?2;
+     END'
+  );
+--#
+INSERT INTO t2 VALUES(NULL, 'z');
+--#
+drop trigger tr1

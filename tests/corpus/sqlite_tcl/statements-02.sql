@@ -3,13 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-SELECT t2.a FROM t2 NATURAL JOIN t1
-     WHERE t1.rowid <= -36028797018963969 ORDER BY t1.a DESC
---#
-SELECT t1.a FROM t1 JOIN t2 ON t1.rowid <= t2.r
-     WHERE t2.a=2
-     ORDER BY t1.rowid
---#
 SELECT t1.a FROM t1 JOIN t2 ON t1.rowid <= t2.r
      WHERE t2.a=2
      ORDER BY t1.rowid DESC
@@ -4756,6 +4749,8 @@ PRAGMA journal_mode=PERSIST;
 --#
 PRAGMA journal_mode=MEMORY;
 --#
+INSERT INTO t1 VALUES(7, 8, 9);
+--#
 PRAGMA writable_schema=on; PRAGMA integrity_check
 --#
 SELECT pgno, quote(substr(data,1,5)) FROM sqlite_dbpage('main') ORDER BY pgno;
@@ -5752,13 +5747,9 @@ EXPLAIN
    'x','x','x','x','x','x','x','x','x','x',
    'x','x','x','x';
 --#
-EXPLAIN  CREATE  TABLE t2 AS  SELECT  DISTINCT ':memory:', 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7 ORDER  BY '%J%j%w%s', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', '%J%j%w%s', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 42e-300, 'unixepoch', 'unixepoch', 'unixepoch' LIMIT 0xda;
---#
 CREATE  TABLE t0 AS  SELECT  DISTINCT 0xda, 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 0xda-0xda-42e-300, 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0', 'lit0' ORDER  BY '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%Y-%m-%d', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', 'lit0', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', 'auto', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', ':memory:', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '%%', '';
 --#
 SELECT count(*) FROM t0;
---#
-CREATE  TABLE t2 AS  SELECT  DISTINCT ':memory:', 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0.0*7/0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7 ORDER  BY '%J%j%w%s', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', '%J%j%w%s', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 'unixepoch', 42e-300, 'unixepoch', 'unixepoch', 'unixepoch' LIMIT 0xda;
 --#
 DROP INDEX IF EXISTS i1
 --#
@@ -7287,15 +7278,11 @@ SELECT 'abc%xyz' LIKE 'ABC\%x%' ESCAPE '\'
 --#
 PRAGMA case_sensitive_like = 1
 --#
-SELECT 'abc%xyz' LIKE 'ABC\%X%' ESCAPE '\'
---#
 SELECT 'ABCxyz' LIKE 'ABC%'
 --#
 SELECT 'ABC%xyz' LIKE 'ABC\%x%' ESCAPE '\'
 --#
 PRAGMA case_sensitive_like = 0
---#
-SELECT 'ABC%xyz' LIKE 'ABC\%X%' ESCAPE '\'
 --#
 SELECT 'abcxyz' GLOB 'abc%'
 --#
@@ -9173,3 +9160,13 @@ INSERT INTO f1 VALUES(12, 'l');
 INSERT INTO f1 VALUES(11, 'k');
 --#
 INSERT INTO f1 VALUES(10, 'j');
+--#
+INSERT INTO f1 VALUES(9, 'i');
+--#
+INSERT INTO f1 VALUES(8, 'h');
+--#
+INSERT INTO f1 VALUES(7, 'g');
+--#
+INSERT INTO f1 VALUES(6, 'f');
+--#
+INSERT INTO f1 VALUES(5, 'e');

@@ -455,6 +455,12 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             return try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
         },
         .string => {
+            // A string followed by a dot starts a
+            // qualified name under SQLite's nm rule.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.peek(1).kind == .dot) {
+                const qn = try self.parseQualifiedNameOrString();
+                return try self.makeExpr(qn.span, .{ .column = qn });
+            }
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
         },
@@ -544,7 +550,7 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             const name = try self.parseBracketName();
             return try self.parseNameRest(name);
         },
-        .quoted_ident, .backtick_ident => {
+        .quoted_ident, .backtick_ident, .bracket_ident => {
             const name = try self.parseName();
             return try self.parseNameRest(name);
         },

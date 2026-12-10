@@ -51,10 +51,19 @@ pub fn parseRaise(self: anytype) Error!*Expr {
     try args.append(self.arena, .{ .expr = try self.makeExpr(action.span, .{ .column = action_name }) });
     if (kw != .ignore) {
         _ = try self.expect(.comma, "','");
-        // The message is a string literal in valid
-        // programs; SQLite's parser accepts any
-        // expression and rejects others semantically.
-        try args.append(self.arena, .{ .expr = try self.parseExpr() });
+        // The message is a string literal; SQLite's
+        // parser also accepts a bare identifier and
+        // rejects other expressions syntactically.
+        const t = self.cur();
+        if (t.kind == .string) {
+            _ = self.advance();
+            try args.append(self.arena, .{ .expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } }) });
+        } else if (t.kind == .word and self.peek(1).kind != .lparen and self.peek(1).kind != .dot) {
+            _ = self.advance();
+            try args.append(self.arena, .{ .expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.dupe(t.text) } }) });
+        } else {
+            return self.fail(.unexpected_token, "string literal");
+        }
     }
     const close = try self.expect(.rparen, "')'");
     const name: QualifiedName = .{

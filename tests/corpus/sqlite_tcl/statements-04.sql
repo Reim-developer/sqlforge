@@ -3,16 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-SELECT round( asin(0.2), 7);
---#
-SELECT asin('foo');
---#
-SELECT round( atan(2), 7), round( atan(-2), 7);
---#
-SELECT round( atan2(-2,2), 7), round( atan2(pi(),0), 7);
---#
-SELECT ceiling(1.23), ceiling(-1.23);
---#
 SELECT cos(pi());
 --#
 SELECT degrees(pi()), degrees(pi()/2);
@@ -10107,3 +10097,13 @@ SELECT t1.a, t3.b
       FROM t1 LEFT JOIN t2 ON t1.a=t2.a LEFT JOIN t3 ON t1.a=t3.a;
 --#
 CREATE TABLE t2(y,z);
+--#
+CREATE TABLE t3(x,z);
+--#
+INSERT INTO t2 VALUES(2,3);
+--#
+INSERT INTO t2 VALUES(4,5);
+--#
+INSERT INTO t3 VALUES(1,3);
+--#
+INSERT INTO t3 VALUES(3,5);

@@ -3,30 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-CREATE TRIGGER db2.trig AFTER INSERT ON db2.t2 BEGIN
-      INSERT INTO log(z) VALUES(new.y);
-    END;
---#
-INSERT INTO t2 VALUES(234);
---#
-INSERT INTO t1 VALUES(5,5);
---#
-INSERT INTO sqlite_master VALUES('trigger', 'tr1', 't1', 0,
-    'CREATE TRIGGER tr1 AFTER INSERT ON t1 BEGIN 
-        INSERT INTO t2 VALUES(?1, ?2); 
-     END'
-  );
---#
-INSERT INTO sqlite_master VALUES('trigger', 'tr2', 't3', 0,
-    'CREATE TRIGGER tr2 AFTER INSERT ON t3 WHEN ?1 IS NULL BEGIN
-        UPDATE t2 SET c=d WHERE c IS ?2;
-     END'
-  );
---#
-INSERT INTO t2 VALUES(NULL, 'z');
---#
-drop trigger tr1
---#
 CREATE TABLE t1(a INT PRIMARY KEY, b) WITHOUT ROWID;
 --#
 INSERT OR REPLACE INTO t1 VALUES(2, 'three');
@@ -1412,26 +1388,6 @@ UPDATE t5 SET b=1 FROM t5;
 --#
 UPDATE t5 AS apples SET b=1 FROM t5 AS apples;
 --#
-CREATE TABLE log(t TEXT);
---#
-CREATE TABLE t1(x PRIMARY KEY, y, z UNIQUE) %WO%;
---#
-INSERT INTO t1 VALUES(1, 'i',   'one');
---#
-INSERT INTO t1 VALUES(2, 'ii',  'two');
---#
-INSERT INTO t1 VALUES(3, 'iii', 'three');
---#
-INSERT INTO t1 VALUES(4, 'iv',  'four');
---#
-CREATE TRIGGER tr1 BEFORE UPDATE ON t1 BEGIN
-      INSERT INTO log VALUES(old.z || '->' || new.z);
-    END;
---#
-CREATE TRIGGER tr2 AFTER UPDATE ON t1 BEGIN
-      INSERT INTO log VALUES(old.y || '->' || new.y);
-    END;
---#
 WITH data(k, v) AS (
       VALUES(3, 'thirty'), (1, 'ten')
     )
@@ -1463,26 +1419,6 @@ WITH data(k, v) AS (
     )
     UPDATE v1 SET z=v FROM data WHERE x=k;
 --#
-CREATE TABLE o1(w, x, y, z UNIQUE, PRIMARY KEY(w, x)) %WO%;
---#
-CREATE INDEX o1y ON t1(y);
---#
-INSERT INTO o1 VALUES(0, 0, 'i', 'one');
---#
-INSERT INTO o1 VALUES(0, 1, 'ii', 'two');
---#
-INSERT INTO o1 VALUES(1, 0, 'iii', 'three');
---#
-INSERT INTO o1 VALUES(1, 1, 'iv', 'four');
---#
-CREATE TRIGGER tro1 BEFORE UPDATE ON o1 BEGIN
-      INSERT INTO log VALUES(old.z || '->' || new.z);
-    END;
---#
-CREATE TRIGGER tro2 AFTER UPDATE ON o1 BEGIN
-      INSERT INTO log VALUES(old.y || '->' || new.y);
-    END;
---#
 WITH data(k, v) AS (
       VALUES(3, 'thirty'), (1, 'ten')
     )
@@ -1510,12 +1446,6 @@ WITH data(k, v) AS (
 --#
 SELECT * FROM w1;
 --#
-CREATE TABLE x1(a INTEGER PRIMARY KEY, b) %WO%;
---#
-INSERT INTO x1 VALUES
-        (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four'),
-        (5, 'five'), (6, 'six'), (7, 'seven'), (8, 'eight');
---#
 CREATE TABLE data1(x, y);
 --#
 INSERT INTO data1 VALUES
@@ -1525,14 +1455,6 @@ INSERT INTO data1 VALUES
 UPDATE x1 SET b=y FROM data1 WHERE a=x ORDER BY a LIMIT 3;
 --#
 UPDATE x1 SET b=b||y FROM data1 WHERE a=x ORDER BY b LIMIT 3;
---#
-DROP TABLE x1;
---#
-CREATE TABLE x1(u, v, b, PRIMARY KEY(u, v)) %WO%;
---#
-INSERT INTO x1 VALUES
-        (0, 1, 'one'), (1, 0, 'two'), (1, 1, 'three'), (2, 0, 'four'),
-        (2, 1, 'five'), (3, 0, 'six'), (3, 1, 'seven'), (4, 0, 'eight');
 --#
 UPDATE x1 SET b=y FROM data1 WHERE (u*2+v)=x ORDER BY u, v LIMIT 3;
 --#
@@ -1549,6 +1471,16 @@ CREATE TRIGGER t1_insert INSTEAD OF INSERT ON t1 BEGIN
 CREATE TRIGGER t1_update INSTEAD OF UPDATE ON t1 BEGIN
     INSERT INTO log VALUES(old.z || '->' || new.z);
   END;
+--#
+CREATE TABLE log(t TEXT);
+--#
+INSERT INTO t1 VALUES(1, 'i',   'one');
+--#
+INSERT INTO t1 VALUES(2, 'ii',  'two');
+--#
+INSERT INTO t1 VALUES(3, 'iii', 'three');
+--#
+INSERT INTO t1 VALUES(4, 'iv',  'four');
 --#
 WITH input(k, v) AS (
       VALUES(3, 'thirty'), (1, 'ten')
@@ -1596,8 +1528,6 @@ UPDATE t2 SET c=t1.a FROM t1 WHERE t2.b=t1.a;
 UPDATE x1 SET b=b||b ORDER BY b;
 --#
 UPDATE x1 SET b=b||y FROM data1 WHERE a=x ORDER BY b;
---#
-CREATE TABLE t1(x INTEGER PRIMARY KEY, y, z UNIQUE) %WO%;
 --#
 CREATE TABLE x1(o, n);
 --#
@@ -1679,18 +1609,6 @@ INSERT INTO map2 VALUES
 --#
 UPDATE u1 SET b=n1, c=n2 FROM map2 WHERE b=o1 AND c=o2;
 --#
-CREATE TABLE g1(a, b, c, PRIMARY KEY(a, b)) %WO%;
---#
-INSERT INTO g1 VALUES(1, 1, 1);
---#
-CREATE TABLE aux.g1(a, b, c, PRIMARY KEY(a, b)) %WO%;
---#
-INSERT INTO aux.g1 VALUES(10, 1, 10);
---#
-INSERT INTO aux.g1 VALUES(20, 2, 20);
---#
-INSERT INTO aux.g1 VALUES(30, 3, 30);
---#
 UPDATE aux.g1 SET c=101 FROM main.g1;
 --#
 SELECT * FROM aux.g1;
@@ -1698,20 +1616,6 @@ SELECT * FROM aux.g1;
 UPDATE g1 SET c=101 FROM g1 AS g2;
 --#
 SELECT * FROM g1;
---#
-CREATE TABLE p1(a INTEGER PRIMARY KEY, b) %WO%;
---#
-CREATE TABLE c1(x PRIMARY KEY, y REFERENCES p1 ON UPDATE CASCADE) %WO%;
---#
-INSERT INTO p1 VALUES(11, 'eleven');
---#
-INSERT INTO p1 VALUES(111, 'eleventyone');
---#
-INSERT INTO c1 VALUES('a', 1);
---#
-INSERT INTO c1 VALUES('b', 11);
---#
-INSERT INTO c1 VALUES('c', 111);
 --#
 INSERT INTO map VALUES('a', 111);
 --#
@@ -1772,6 +1676,14 @@ UPDATE t1
       SET (abc, def)=(SELECT  x, 123)
       FROM dual LEFT JOIN (SELECT 789 AS 'x' FROM dual) AS d2
       LIMIT 2
+--#
+CREATE TRIGGER tr1 BEFORE UPDATE ON t1 BEGIN
+        INSERT INTO log VALUES(old.z || '->' || new.z);
+      END;
+--#
+CREATE TRIGGER tr2 AFTER UPDATE ON t1 BEGIN
+        INSERT INTO log VALUES(old.y || '->' || new.y);
+      END;
 --#
 CREATE TRIGGER tr1 AFTER INSERT ON t1 BEGIN
     UPDATE t1 SET a=x FROM t2 WHERE c=z;
@@ -9255,3 +9167,118 @@ INSERT INTO t2(x) VALUES(1),(2),(3),(5),(8),(13);
 --#
 WITH t2 AS MATERIALIZED (VALUES(5))
   DELETE FROM t2 ORDER BY rank()OVER() LIMIT 2;
+--#
+CREATE TABLE t1(a INT); INSERT INTO t1(a) VALUES(0);
+--#
+WITH t1(b) AS (SELECT * FROM (SELECT * FROM (VALUES(2))))
+  UPDATE t1 SET a=3 LIMIT 1;
+--#
+DELETE FROM "v w" ORDER BY "a b" LIMIT 3
+--#
+UPDATE "v w" SET "a b" = "a b" || 'x' ORDER BY "a b" LIMIT 5;
+--#
+WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c WHERE n<1000)
+    INSERT INTO t1 SELECT n, n FROM c;
+--#
+CREATE TABLE a(
+   a00, a01, a02, a03, a04, a05, a06, a07, a08, a09,
+   a10, a11, a12, a13, a14, a15, a16, a17, a18, a19,
+   a20, a21, a22, a23, a24, a25, a26, a27, a28, a29,
+   a30, a31, a32, a33, a34, a35, a36, a37, a38, a39,
+   a40, a41, a42, a43, a44, a45, a46, a47, a48, a49,
+   a50, a51, a52, a53, a54, a55, a56, a57, a58, a59,
+   pd, bn, vb, bc, cn, ie, qm);
+--#
+CREATE INDEX a1 on a(pd, bn, vb, bc, cn); -- preferred index
+--#
+CREATE INDEX a2 on a(pd, bc, ie, qm);     -- suboptimal index
+--#
+CREATE TABLE b(bg, bc, bn, iv, ln, mg);
+--#
+CREATE INDEX b1 on b(bn, iv, bg);
+--#
+CREATE TABLE t1(
+    c00,c01,c02,c03,c04,c05,c06,c07,c08,c09,
+    c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,
+    c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,
+    c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,
+    c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,
+    c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,
+    c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,
+    c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,
+    c80,c81,c82,c83,c84,c85,c86,c87,c88,c89,
+    c90,c91,c92,c93,c94,c95,c96,c97,c98,c99,
+    a,b,c,d,e
+  );
+--#
+CREATE INDEX t1x1 on t1(c00,a,b,
+        c01,c02,c03,c04,c05,c06,c07,c08,c09,
+    c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,
+    c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,
+    c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,
+    c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,
+    c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,
+    c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,
+    c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,
+    c80,c81,c82,c83,c84,c85,c86,c87,c88,c89,
+    c90,c91,c92,c93,c94,c00,c96,c97,c98,c99
+  );
+--#
+CREATE INDEX t1x2 ON t1(c01,c02,c03,a,b);
+--#
+WITH RECURSIVE c(x) AS (VALUES(0) UNION ALL SELECT x+1000 FROM c WHERE x<9000)
+  INSERT INTO t1 SELECT
+    x+00, x+01, x+02, x+03, x+04, x+05, x+06, x+07, x+08, x+09,
+    x+10, x+11, x+12, x+13, x+14, x+15, x+16, x+17, x+18, x+19,
+    x+20, x+21, x+22, x+23, x+24, x+25, x+26, x+27, x+28, x+29,
+    x+30, x+31, x+32, x+33, x+34, x+35, x+36, x+37, x+38, x+39,
+    x+40, x+41, x+42, x+43, x+44, x+45, x+46, x+47, x+48, x+49,
+    x+50, x+51, x+52, x+53, x+54, x+55, x+56, x+57, x+58, x+59,
+    x+60, x+61, x+62, x+63, x+64, x+65, x+66, x+67, x+68, x+69,
+    x+70, x+71, x+72, x+73, x+74, x+75, x+76, x+77, x+78, x+79,
+    x+80, x+81, x+82, x+83, x+84, x+85, x+86, x+87, x+88, x+89,
+    x+90, x+91, x+92, x+93, x+94, x+95, x+96, x+97, x+98, x+99,
+    x+100, x+101, x+102, x+103, x+104 FROM c;
+--#
+SELECT sum(c62) FROM t1;
+--#
+SELECT sum(c63) FROM t1;
+--#
+SELECT sum(c64) FROM t1;
+--#
+SELECT sum(c65) FROM t1;
+--#
+UPDATE t1 SET c62=c62+1 WHERE c00=1000;
+--#
+UPDATE t1 SET c65=c65+1 WHERE c00=1000;
+--#
+DELETE FROM t1 WHERE c=3102;
+--#
+SELECT COUNT(*) FROM t1;
+--#
+DELETE FROM t1 WHERE c=3102 AND d=3103;
+--#
+DELETE FROM t1 WHERE (c,d) IN (VALUES(3102,3103),(4102,4103),(5102,5103),(1,2));
+--#
+DROP INDEX t1cd;
+--#
+CREATE INDEX t1x3 ON t1(c00,c05,c08);
+--#
+SELECT sum(c08) FROM t1 WHERE c00 IN (1000,5000);
+--#
+SELECT sum(c63) FROM t1 WHERE c00 IN (1000,5000);
+--#
+SELECT sum(c64) FROM t1 WHERE c00 IN (1000,5000);
+--#
+DROP INDEX t1x3;
+--#
+CREATE INDEX t1x4 ON t1(c00, c62, a, b);
+--#
+CREATE INDEX t2x4 ON t2(c01, c62, c63, b, c);
+--#
+SELECT t1.b, t2.b FROM t1 JOIN t2 ON t2.c01=t1.c00+1 WHERE +t1.b<7000
+   ORDER BY +t1.b;
+--#
+INSERT INTO t1 VALUES(1,randomblob(100000));
+--#
+INSERT INTO t1 VALUES(2,randomblob(50000));

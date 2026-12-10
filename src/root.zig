@@ -167,6 +167,8 @@ fn parseMode(
         .dollar_quoting = desc.dollar_quoting,
         .e_strings = desc.e_strings,
         .pg_operator_runs = desc.pg_operator_runs,
+        .nested_comments = desc.nested_comments,
+        .bracket_names = desc.bracket_names,
     });
     var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {

@@ -186,6 +186,9 @@ pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
             continue;
         }
         if (self.atKw(.offset)) {
+            // A bare OFFSET with no LIMIT is a
+            // PostgreSQL form; SQLite requires LIMIT.
+            if (!seen and !@TypeOf(self.*).dialect_desc.pg_fragments) break;
             const start = self.advance();
             seen = true;
             limit.offset = try self.parseExpr();
@@ -219,6 +222,29 @@ pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"),
 
 pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
     var left = try self.parseQueryBodyPrimary();
+    // SQLite parses ORDER BY and LIMIT before a set
+    // operation and rejects the combination
+    // semantically; the clauses ride on a
+    // parenthesized arm.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+        (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
+    {
+        const save = self.pos;
+        var arm: Query = .{ .span = left.span, .with = null, .body = left };
+        if (self.atKw(.order)) {
+            arm.order_by = try self.parseOrderBy();
+        }
+        arm.limit = try self.parseLimitClause();
+        if (self.setOpPrec() != null) {
+            const q = try self.create(Query, arm);
+            left = try self.create(QueryBody, .{
+                .span = left.span,
+                .kind = .{ .paren = q },
+            });
+        } else {
+            self.pos = save;
+        }
+    }
     while (self.setOpPrec()) |so| {
         if (so.prec <= min_prec) break;
         _ = self.advance();

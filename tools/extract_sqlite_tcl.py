@@ -164,6 +164,10 @@ def extract_from_text(text: str) -> list[str]:
                 continue
             if has_tcl_substitution(sql):
                 continue
+            if re.search(r"%[A-Z][A-Z0-9_]*%", sql):
+                # TCL template placeholder (%WO% and kin),
+                # substituted by the test harness.
+                continue
             out.extend(split_statements(sql))
     return out
 

@@ -57,7 +57,7 @@ pub fn atNameStart(self: anytype) bool {
         .quoted_ident => true,
         // Backtick and bracket identifiers are
         // SQLite forms.
-        .backtick_ident, .lbracket => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
             const kw = self.curKw() orelse return true;
             return !@TypeOf(self.*).isHardReserved(kw);
@@ -94,6 +94,11 @@ fn parseNameImpl(self: anytype, comptime loose: bool) Error!Name {
             if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return self.fail(.expected_identifier, "");
             return try self.parseBracketName();
         },
+        .bracket_ident => {
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return self.fail(.expected_identifier, "");
+            _ = self.advance();
+            return try self.internName(t.span, t.text[1 .. t.text.len - 1]);
+        },
         else => return self.fail(.expected_identifier, ""),
     }
 }
@@ -127,7 +132,7 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
     const t = self.peek(offset);
     return switch (t.kind) {
         .quoted_ident => true,
-        .backtick_ident, .lbracket => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
             const kw = lexer.classifyKeyword(t.text) orelse return true;
             return !@TypeOf(self.*).isHardReserved(kw);
@@ -139,7 +144,7 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
 pub fn atLooseNameStart(self: anytype) bool {
     return switch (self.cur().kind) {
         .word, .quoted_ident => true,
-        .backtick_ident, .lbracket => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         else => false,
     };
 }

@@ -121,7 +121,7 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             span = span.join(names.constItems()[names.len - 1].span);
             continue;
         }
-        if (t.kind == .lbracket and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
+        if ((t.kind == .lbracket or t.kind == .bracket_ident) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
             if (names.len == 0) {
                 // A bracket-quoted type word: [TEXT].
                 try names.append(self.arena, try self.parseName());

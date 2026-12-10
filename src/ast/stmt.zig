@@ -298,7 +298,7 @@ pub const Insert = struct {
     alias: ?Name = null,
     columns: SmallVector(Name, 4) = .{},
     source: Source,
-    on_conflict: ?OnConflict = null,
+    on_conflicts: SmallVector(OnConflict, 1) = .{},
     returning: SmallVector(SelectItem, 4) = .{},
 
     pub const Source = union(enum) {

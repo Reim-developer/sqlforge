@@ -325,7 +325,7 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
         .query => |q| try printQuery(w, ctx, q),
         .default_values => try w.writeAll("DEFAULT VALUES"),
     }
-    if (ins.on_conflict) |*oc| {
+    for (ins.on_conflicts.constItems()) |*oc| {
         try w.writeAll(" ON CONFLICT");
         if (oc.target) |*target| {
             if (target.constraint_name) |name| {

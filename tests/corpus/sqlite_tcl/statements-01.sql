@@ -3,10 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-SELECT a FROM t1 WHERE rowid <= 2147483648 ORDER BY rowid
---#
-SELECT a FROM t1 WHERE rowid <= 2147483648 ORDER BY rowid DESC
---#
 SELECT a FROM t1 WHERE rowid <= 2147483648 ORDER BY x
 --#
 SELECT * FROM t1 WHERE rowid=549755813887
@@ -10763,3 +10759,10 @@ SELECT t1.a FROM t1 JOIN t2 ON t1.rowid < t2.r
 --#
 SELECT t2.a FROM t1 JOIN t2 USING(a)
      WHERE t1.rowid <= -36028797018963969 ORDER BY t2.a
+--#
+SELECT t2.a FROM t2 NATURAL JOIN t1
+     WHERE t1.rowid <= -36028797018963969 ORDER BY t1.a DESC
+--#
+SELECT t1.a FROM t1 JOIN t2 ON t1.rowid <= t2.r
+     WHERE t2.a=2
+     ORDER BY t1.rowid

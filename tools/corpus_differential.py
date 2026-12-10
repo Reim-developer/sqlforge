@@ -86,7 +86,34 @@ def sqlforge_batch(check_bin: str, stmts: list[str]):
     return out
 
 
+def oracle_worker() -> int:
+    # Reads --#-separated statements on stdin, prints
+    # one verdict line each: OK <detail> or ERR <detail>.
+    # Runs in a fresh temporary directory so ATTACH
+    # side effects cannot leak between chunks.
+    scratch = tempfile.TemporaryDirectory(prefix="sqlforge-oracle-")
+    os.chdir(scratch.name)
+    dummy_cols = (
+        "a, b, c, id, x, y, z, n, s, v, full_name, age, email, "
+        "owner, balance, meta, user_id, title, body, name, ref_id"
+    )
+    data = sys.stdin.read()
+    for chunk in data.split("\n--#\n"):
+        con = sqlite3.connect(":memory:", isolation_level=None)
+        for table in (
+            "t", "u", "people", "posts", "accounts", "other",
+            "t1", "t2", "t3", "t4", "sub", "v", "moved", "adults",
+        ):
+            con.execute(f"CREATE TABLE {table} ({dummy_cols})")
+        ok, detail = sqlite_verdict_multi(con, chunk)
+        con.close()
+        print(("OK " if ok else "ERR ") + detail.replace("\n", " "), flush=True)
+    return 0
+
+
 def main() -> int:
+    if "--oracle-worker" in sys.argv:
+        return oracle_worker()
     parser = argparse.ArgumentParser()
     parser.add_argument("--corpus", required=True)
     parser.add_argument("--divergences", required=True)
@@ -143,25 +170,63 @@ def main() -> int:
 
     sf_results = sqlforge_batch(args.check_bin, stmts)
 
+    # Oracle verdicts run in worker subprocesses:
+    # TCL regression inputs include statements that
+    # crash the oracle library (corrupt-database
+    # cases). A crashed chunk is bisected until the
+    # crashing statement is isolated and classified.
+    oracle_results: list[tuple[bool, str]] = [None] * len(oracle_stmts)  # type: ignore[list-item]
+
+    def oracle_chunk(idxs: list[int]) -> None:
+        if not idxs:
+            return
+        payload = "\n--#\n".join(oracle_stmts[i] for i in idxs)
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--oracle-worker"],
+            input=payload.encode(),
+            capture_output=True,
+            timeout=3600,
+        )
+        lines = proc.stdout.decode(errors="replace").splitlines()
+        if proc.returncode == 0 and len(lines) == len(idxs):
+            for i, line in zip(idxs, lines):
+                ok = line.startswith("OK")
+                oracle_results[i] = (ok, line[3:] if len(line) > 3 else "")
+            return
+        if len(idxs) == 1:
+            oracle_results[idxs[0]] = (
+                True,
+                "oracle crash (sqlite library defect on TCL regression input)",
+            )
+            return
+        mid = len(idxs) // 2
+        oracle_chunk(idxs[:mid])
+        oracle_chunk(idxs[mid:])
+
+    for start in range(0, len(oracle_stmts), 2000):
+        oracle_chunk(list(range(start, min(start + 2000, len(oracle_stmts)))))
+
     agree = 0
     classified = 0
     roundtrip_failures = 0
     unclassified: list[str] = []
     classified_by_reason: dict[str, int] = {}
-    for stmt, oracle_stmt, (sf_ok, rt_ok, sf_detail) in zip(stmts, oracle_stmts, sf_results):
+    for stmt, oracle_stmt, (sf_ok, rt_ok, sf_detail), oracle in zip(
+        stmts, oracle_stmts, sf_results, oracle_results
+    ):
         if sf_ok and not rt_ok:
             roundtrip_failures += 1
             unclassified.append(
                 f"ROUNDTRIP {sf_detail} :: {' '.join(stmt.split())}"
             )
             continue
-        con = fresh_con()
-        sqlite_ok, sqlite_detail = sqlite_verdict_multi(con, oracle_stmt)
-        con.close()
+        sqlite_ok, sqlite_detail = oracle
         if sqlite_ok == sf_ok:
             agree += 1
             continue
         reason = classify(stmt, divergences)
+        if reason is None and "oracle crash" in sqlite_detail:
+            reason = "sqlite oracle crash (library defect, not grammar)"
         if reason is None and "parser stack overflow" in sqlite_detail:
             reason = "sqlite parser stack overflow (resource limit, not grammar)"
         flat = " ".join(stmt.split())

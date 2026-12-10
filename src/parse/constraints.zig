@@ -308,6 +308,14 @@ pub fn parseDefaultExpr(self: anytype) Error!*Expr {
         .number, .string, .blob, .e_string, .dollar_string, .bit_string => {
             return try self.parsePrimary();
         },
+        .quoted_ident => {
+            // SQLite reads a double-quoted default as a
+            // string literal.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.expected_expression, "literal or parenthesized expression");
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.unescapeQuoted(t, '"') } });
+        },
         .word => {
             // PostgreSQL also permits a function call, a
             // typed literal, and CURRENT_USER or

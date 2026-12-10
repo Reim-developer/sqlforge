@@ -3,16 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-CREATE TABLE t3(x,z);
---#
-INSERT INTO t2 VALUES(2,3);
---#
-INSERT INTO t2 VALUES(4,5);
---#
-INSERT INTO t3 VALUES(1,3);
---#
-INSERT INTO t3 VALUES(3,5);
---#
 SELECT * FROM t1 JOIN t2 USING (y) JOIN t3 USING(x);
 --#
 SELECT * FROM t1 NATURAL JOIN t2 NATURAL JOIN t3;
@@ -19957,3 +19947,13 @@ SELECT instr(x'', x'')
 SELECT instr(x'12345678', x'')
 --#
 SELECT instr(x'', x'1234')
+--#
+SELECT 'abc' FROM ( SELECT 'xyz' FROM t1 WHERE (SELECT 1) )
+--#
+SELECT instr (x'00', zeroblob(1))
+--#
+SELECT instr (zeroblob(1), x'00')
+--#
+PRAGMA synchronous=FULL
+--#
+PRAGMA synchronous=NORMAL

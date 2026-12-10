@@ -86,8 +86,8 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     } else {
         source = .{ .query = try self.parseQuery() };
     }
-    var on_conflict: ?ast.Insert.OnConflict = null;
-    if (self.atOnConflict()) {
+    var on_conflicts: SmallVector(ast.Insert.OnConflict, 1) = .{};
+    while (self.atOnConflict()) {
         // SQLite has no ON CONFLICT clause after DEFAULT
         // VALUES. REPLACE takes the clause like INSERT.
         if (source == .default_values) {
@@ -111,7 +111,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
                 }
             }
         }
-        on_conflict = try self.parseOnConflict();
+        try on_conflicts.append(self.arena, try self.parseOnConflict());
     }
     const returning = try self.parseReturning();
     return .{
@@ -125,7 +125,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             .alias = alias,
             .columns = columns,
             .source = source,
-            .on_conflict = on_conflict,
+            .on_conflicts = on_conflicts,
             .returning = returning,
         } },
     };

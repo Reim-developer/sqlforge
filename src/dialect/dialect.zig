@@ -99,6 +99,12 @@ pub const Desc = struct {
     /// PostgreSQL operator runs in the lexer (see
     /// lex.Options.pg_operator_runs).
     pg_operator_runs: bool,
+    /// Nested block comments (see
+    /// lex.Options.nested_comments).
+    nested_comments: bool,
+    /// Raw bracket-quoted identifiers (see
+    /// lex.Options.bracket_names).
+    bracket_names: bool,
     /// `?` and `?NNN` parameters.
     question_params: bool,
     /// `:name`, `@name`, and `$name` parameters.

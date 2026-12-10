@@ -43,6 +43,15 @@ pub const Options = struct {
     /// trailing +/- rule). Without it, operators lex
     /// as SQLite's known operators only.
     pg_operator_runs: bool = true,
+    /// PostgreSQL block comments nest and must
+    /// terminate. Without it, a block comment ends
+    /// at the first */ and an unterminated comment
+    /// runs to end of input (SQLite rules).
+    nested_comments: bool = true,
+    /// Bracket-quoted identifiers lex raw to the
+    /// closing bracket (SQLite). Without it, [ is a
+    /// bracket token (subscripts, array literals).
+    bracket_names: bool = false,
 };
 
 fn isSpace(c: u8) bool {
@@ -125,10 +134,15 @@ const Lexer = struct {
                 var depth: usize = 1;
                 while (depth > 0) {
                     const ch = self.peekByte(0) orelse {
+                        // SQLite accepts an unterminated
+                        // comment with at least one byte of
+                        // body; a bare /* at end of input
+                        // is an error.
+                        if (!self.options.nested_comments and self.pos > start + 2) return true;
                         try self.fail(alloc, .unterminated_comment, start, self.source.len);
                         return false;
                     };
-                    if (ch == '/' and self.peekByte(1) == '*') {
+                    if (self.options.nested_comments and ch == '/' and self.peekByte(1) == '*') {
                         depth += 1;
                         self.pos += 2;
                     } else if (ch == '*' and self.peekByte(1) == '/') {
@@ -282,10 +296,18 @@ const Lexer = struct {
             while (i < self.source.len and (isIdentCont(self.source[i]) and self.source[i] != '$')) i += 1;
         }
         if (!self.options.dollar_quoting) {
-            // No dollar quoting in this dialect: $tag is
-            // a named parameter, and a bare $ is a
-            // parameter with an empty name (SQLite).
-            self.pos = if (i > self.pos) i else self.pos + 1;
+            // No dollar quoting in this dialect: $name
+            // is a named parameter whose name is a run
+            // of identifier-continuation characters
+            // (a digit may start it; $ may appear in
+            // it). A bare $ is an invalid token.
+            var j = self.pos;
+            while (j < self.source.len and isIdentCont(self.source[j])) j += 1;
+            if (j == self.pos) {
+                try self.fail(alloc, .invalid_character, start, self.pos);
+                return;
+            }
+            self.pos = j;
             try self.emit(alloc, .dollar_param, start, self.pos);
             return;
         }
@@ -372,7 +394,24 @@ const Lexer = struct {
             try self.fail(alloc, .invalid_number, start, i + 1);
             return;
         }
+        if (!validUnderscores(src[start..i])) {
+            try self.fail(alloc, .invalid_number, start, i);
+            return;
+        }
         try self.emit(alloc, .number, start, i);
+    }
+
+    /// Underscores in numeric literals must sit
+    /// between two digits (SQLite 3.47 rule): no
+    /// leading, trailing, or doubled underscores in a
+    /// digit group.
+    fn validUnderscores(text: []const u8) bool {
+        for (text, 0..) |c, idx| {
+            if (c != '_') continue;
+            if (idx == 0 or idx + 1 >= text.len) return false;
+            if (!std.ascii.isDigit(text[idx - 1]) or !std.ascii.isDigit(text[idx + 1])) return false;
+        }
+        return true;
     }
 
     fn lexOperator(self: *Lexer, alloc: std.mem.Allocator) !void {
@@ -421,7 +460,13 @@ const Lexer = struct {
                 '&' => .amp,
                 '|' => .pipe,
                 '~' => .tilde,
-                else => .custom_op,
+                // Any other operator character (@, #,
+                // ^, ! alone, ...) is an unrecognized
+                // token in SQLite.
+                else => {
+                    try self.fail(alloc, .invalid_character, start, start + 1);
+                    return;
+                },
             };
             try self.emit(alloc, single, start, start + 1);
             return;
@@ -523,7 +568,19 @@ const Lexer = struct {
         switch (c) {
             '(' => try self.emit(alloc, .lparen, start, start + 1),
             ')' => try self.emit(alloc, .rparen, start, start + 1),
-            '[' => try self.emit(alloc, .lbracket, start, start + 1),
+            '[' => {
+                if (self.options.bracket_names) {
+                    var i = start + 1;
+                    while (i < self.source.len and self.source[i] != ']') i += 1;
+                    if (i >= self.source.len) {
+                        try self.fail(alloc, .unterminated_quoted_ident, start, self.source.len);
+                        return;
+                    }
+                    try self.emit(alloc, .bracket_ident, start, i + 1);
+                } else {
+                    try self.emit(alloc, .lbracket, start, start + 1);
+                }
+            },
             ']' => try self.emit(alloc, .rbracket, start, start + 1),
             ',' => try self.emit(alloc, .comma, start, start + 1),
             ';' => try self.emit(alloc, .semicolon, start, start + 1),
@@ -550,7 +607,10 @@ const Lexer = struct {
                     ':' => try self.emit(alloc, .colon_colon, start, start + 2),
                     '=' => try self.emit(alloc, .colon_eq, start, start + 2),
                     else => |n| {
-                        if (n != 0 and isIdentStart(n)) {
+                        // SQLite parameters allow a
+                        // digit start (:1); PostgreSQL
+                        // lexing keeps 1:2 a slice.
+                        if (n != 0 and (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n)))) {
                             self.pos += 1;
                             while (self.peekByte(0)) |ch| {
                                 if (!isIdentCont(ch)) break;
@@ -572,7 +632,10 @@ const Lexer = struct {
             },
             '@' => {
                 if (self.peekByte(1)) |n| {
-                    if (isIdentStart(n)) {
+                    // SQLite parameters allow a digit
+                    // start (@1); PostgreSQL lexing keeps
+                    // @1 an operator application.
+                    if (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n))) {
                         self.pos += 1;
                         while (self.peekByte(0)) |ch| {
                             if (!isIdentCont(ch)) break;

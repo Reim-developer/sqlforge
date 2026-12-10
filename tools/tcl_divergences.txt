@@ -1,0 +1,7 @@
+# Classified divergences for the SQLite TCL corpus
+# differential (tools/corpus_differential.py over
+# tests/corpus/sqlite_tcl). Format: regex :: reason.
+# The corpus comes from the SQLite 3.50.4 test files;
+# the oracle is the system SQLite 3.45.1 library.
+[0-9]_[0-9] :: numeric literal underscore separators (SQLite 3.47+; the 3.45.1 oracle rejects them)
+NULLS (FIRST|LAST).{0,80}WITHOUT ROWID :: NULLS ordering in a WITHOUT ROWID primary key is a semantic restriction, not grammar

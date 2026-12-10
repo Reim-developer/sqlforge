@@ -3,16 +3,6 @@
 -- tools/extract_sqlite_tcl.py. One statement per
 -- chunk, separated by --# lines.
 --#
-INSERT INTO f1 VALUES(9, 'i');
---#
-INSERT INTO f1 VALUES(8, 'h');
---#
-INSERT INTO f1 VALUES(7, 'g');
---#
-INSERT INTO f1 VALUES(6, 'f');
---#
-INSERT INTO f1 VALUES(5, 'e');
---#
 INSERT INTO f1 VALUES(4, 'd');
 --#
 INSERT INTO f1 VALUES(3, 'c');
@@ -9824,3 +9814,13 @@ SELECT round( atanh(0.5), 7);
 SELECT acos(1.0001);
 --#
 SELECT round( acos(0.0), 7);
+--#
+SELECT round( asin(0.2), 7);
+--#
+SELECT asin('foo');
+--#
+SELECT round( atan(2), 7), round( atan(-2), 7);
+--#
+SELECT round( atan2(-2,2), 7), round( atan2(pi(),0), 7);
+--#
+SELECT ceiling(1.23), ceiling(-1.23);
