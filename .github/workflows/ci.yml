@@ -56,3 +56,5 @@ jobs:
         run: zig build check-tool
       - name: Differential vs SQLite
         run: python3 tools/differential.py
+      - name: Schema differential vs SQLite
+        run: python3 tools/schema_differential.py
