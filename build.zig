@@ -138,6 +138,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const integration_tests = [_][]const u8{
+        "tests/dialect_test.zig",
         "tests/corpus_test.zig",
         "tests/roundtrip_test.zig",
         "tests/fuzz_test.zig",

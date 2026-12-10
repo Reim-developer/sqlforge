@@ -633,13 +633,10 @@ const Lexer = struct {
         }
         if (!self.options.dollar_quoting) {
             // No dollar quoting in this dialect: $tag is
-            // a named parameter.
-            if (i > self.pos) {
-                self.pos = i;
-                try self.emit(alloc, .dollar_param, start, self.pos);
-                return;
-            }
-            try self.fail(alloc, .invalid_character, start, self.pos);
+            // a named parameter, and a bare $ is a
+            // parameter with an empty name (SQLite).
+            self.pos = if (i > self.pos) i else self.pos + 1;
+            try self.emit(alloc, .dollar_param, start, self.pos);
             return;
         }
         if (i >= self.source.len or self.source[i] != '$') {

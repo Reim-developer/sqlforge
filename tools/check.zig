@@ -18,12 +18,12 @@ const std = @import("std");
 const sqlforge = @import("sqlforge");
 const schema = sqlforge.schema;
 
-fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, out: *std.Io.Writer) !bool {
+fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, mode: sqlforge.DialectMode, out: *std.Io.Writer) !bool {
     var diag: sqlforge.Diagnostic = undefined;
     var parsed = (if (multi)
-        sqlforge.parseWithDiagnostic(alloc, source, &diag)
+        sqlforge.parseWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)
     else
-        sqlforge.parseOneWithDiagnostic(alloc, source, &diag)) catch |err| switch (err) {
+        sqlforge.parseOneWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)) catch |err| switch (err) {
         error.ParseError => {
             try diag.render(source, out);
             try out.writeByte('\n');
@@ -35,7 +35,7 @@ fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip
     if (roundtrip) {
         const printed = try parsed.printStatementsAlloc(alloc);
         defer alloc.free(printed);
-        var reparsed = sqlforge.parseWithDiagnostic(alloc, printed, &diag) catch |err| switch (err) {
+        var reparsed = sqlforge.parseWithOptionsDiagnostic(alloc, printed, .{ .dialect = mode }, &diag) catch |err| switch (err) {
             error.ParseError => {
                 try out.writeAll("roundtrip reparse failed: ");
                 try diag.render(printed, out);
@@ -70,6 +70,7 @@ pub fn main(init: std.process.Init) !void {
     var multi = false;
     var batch = false;
     var roundtrip = false;
+    var mode: sqlforge.DialectMode = .unified;
     var schema_ddl_path: ?[]const u8 = null;
     var args = init.minimal.args.iterate();
     _ = args.next();
@@ -82,6 +83,12 @@ pub fn main(init: std.process.Init) !void {
             roundtrip = true;
         } else if (std.mem.eql(u8, arg, "--schema")) {
             schema_ddl_path = args.next();
+        } else if (std.mem.eql(u8, arg, "--dialect")) {
+            const value = args.next() orelse "";
+            mode = std.meta.stringToEnum(sqlforge.DialectMode, value) orelse {
+                std.debug.print("unknown dialect: {s}\n", .{value});
+                std.process.exit(2);
+            };
         }
     }
 
@@ -93,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
 
     if (!batch) {
-        const ok = try checkOne(alloc, source, multi, roundtrip, &out.interface);
+        const ok = try checkOne(alloc, source, multi, roundtrip, mode, &out.interface);
         try out.interface.flush();
         if (!ok) std.process.exit(1);
         return;
@@ -115,7 +122,7 @@ pub fn main(init: std.process.Init) !void {
         if (trimmed.len == 0) continue;
         var verdict_buf: [4096]u8 = undefined;
         var verdict: std.Io.Writer = .fixed(&verdict_buf);
-        const ok = try checkOne(alloc, trimmed, multi, roundtrip, &verdict);
+        const ok = try checkOne(alloc, trimmed, multi, roundtrip, mode, &verdict);
         if (ok) {
             try out.interface.writeAll("OK\n");
         } else {

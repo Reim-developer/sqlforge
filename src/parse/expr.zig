@@ -536,6 +536,9 @@ pub fn parsePrimary(self: anytype) Error!*Expr {
             return first;
         },
         .lbracket => {
+            // Bracket-quoted names are a SQLite form.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.expected_expression, "");
             const name = try self.parseBracketName();
             return try self.parseNameRest(name);
         },

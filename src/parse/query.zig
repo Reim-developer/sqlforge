@@ -728,7 +728,8 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
         name = try self.parseName();
     }
     var alias: ast.TableAlias = .{ .span = name.span, .name = name };
-    if (self.eat(.lparen)) {
+    // Alias column-name lists are a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
         alias.columns = try self.parseNameList(4);
         const close = try self.expect(.rparen, "')'");
         alias.span = name.span.join(close.span);

@@ -166,18 +166,18 @@ def sqlite_verdict_multi(con: sqlite3.Connection, text: str) -> tuple[bool, str]
     return True, semantic if semantic is not None else "ok"
 
 
-def sqlforge_verdict(check_bin: str, stmt: str) -> tuple[bool, str]:
+def sqlforge_verdict(check_bin: str, stmt: str, dialect: str = "unified") -> tuple[bool, str]:
     proc = subprocess.run(
-        [check_bin], input=stmt.encode(), capture_output=True, timeout=30
+        [check_bin, "--dialect", dialect], input=stmt.encode(), capture_output=True, timeout=30
     )
     return proc.returncode == 0, proc.stdout.decode().strip()
 
 
-def sqlforge_verdict_multi(check_bin: str, stmt: str) -> tuple[bool, str]:
+def sqlforge_verdict_multi(check_bin: str, stmt: str, dialect: str = "unified") -> tuple[bool, str]:
     """Multi-statement verdict matching sqlite_verdict_multi:
     corpus chunks may hold several statements."""
     proc = subprocess.run(
-        [check_bin, "--multi"],
+        [check_bin, "--multi", "--dialect", dialect],
         input=stmt.encode(),
         capture_output=True,
         timeout=30,
@@ -186,7 +186,7 @@ def sqlforge_verdict_multi(check_bin: str, stmt: str) -> tuple[bool, str]:
 
 
 def sqlforge_verdicts(
-    check_bin: str, stmts: list[str]
+    check_bin: str, stmts: list[str], dialect: str = "unified"
 ) -> list[tuple[bool, str]]:
     """Batch sqlforge verdicts through one check-tool process
     per slice. Statements are joined with the corpus --#
@@ -198,12 +198,12 @@ def sqlforge_verdicts(
         batch = stmts[start : start + slice_size]
         if any("\n--#\n" in s for s in batch):
             verdicts.extend(
-            sqlforge_verdict_multi(check_bin, s) for s in batch
+            sqlforge_verdict_multi(check_bin, s, dialect) for s in batch
         )
             continue
         payload = "\n--#\n".join(batch)
         proc = subprocess.run(
-            [check_bin, "--batch", "--multi"],
+            [check_bin, "--batch", "--multi", "--dialect", dialect],
             input=payload.encode(),
             capture_output=True,
             timeout=3600,
@@ -247,6 +247,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
     parser.add_argument("--full", action="store_true", help="use the full SQLLogicTest shard set")
+    parser.add_argument("--dialect", choices=("unified", "sqlite", "postgres"), default="unified", help="sqlforge dialect mode")
     args = parser.parse_args()
 
     print(f"sqlite3 library version: {sqlite3.sqlite_version}")
@@ -306,7 +307,7 @@ def main() -> int:
         if not group:
             continue
         sf_verdicts = sqlforge_verdicts(
-            args.check_bin, [stmt for _, stmt in group]
+            args.check_bin, [stmt for _, stmt in group], args.dialect
         )
         for (kind, stmt), (sf_ok, sf_detail) in zip(group, sf_verdicts):
             total += 1

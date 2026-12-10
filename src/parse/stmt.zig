@@ -105,6 +105,8 @@ pub fn parseBegin(self: anytype) Error!Statement {
 /// Parse the optional AND [NO] CHAIN suffix of COMMIT
 /// and ROLLBACK. Returns true for AND CHAIN.
 pub fn parseAndChain(self: anytype) Error!bool {
+    // AND [NO] CHAIN is a PostgreSQL form.
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return false;
     if (!self.eatKw(.and_)) return false;
     if (self.eatKw(.no)) {
         _ = try self.expectKw(.chain, "CHAIN");
