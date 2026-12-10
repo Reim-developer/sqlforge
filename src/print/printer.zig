@@ -5,8 +5,8 @@
 //! parse/print/parse yields a structurally equal AST.
 
 const std = @import("std");
-const ast = @import("ast.zig");
-const lexer = @import("lexer.zig");
+const ast = @import("ast");
+const lexer = @import("lex");
 
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;

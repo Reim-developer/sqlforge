@@ -4,16 +4,80 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // Subsystem modules. Source is grouped by subsystem under
+    // src/ (ast, diag, lex, parse, print); cross-subsystem
+    // imports go through these named modules, files inside a
+    // subsystem import each other by relative path.
+    const span_mod = b.createModule(.{
+        .root_source_file = b.path("src/ast/span.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const diag_mod = b.createModule(.{
+        .root_source_file = b.path("src/diag/errors.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "span", .module = span_mod }},
+    });
+    const lex_mod = b.createModule(.{
+        .root_source_file = b.path("src/lex/lexer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "span", .module = span_mod },
+            .{ .name = "diag", .module = diag_mod },
+        },
+    });
+    const ast_mod = b.createModule(.{
+        .root_source_file = b.path("src/ast/ast.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "span", .module = span_mod }},
+    });
+    const parser_mod = b.createModule(.{
+        .root_source_file = b.path("src/parse/parser.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ast", .module = ast_mod },
+            .{ .name = "lex", .module = lex_mod },
+            .{ .name = "diag", .module = diag_mod },
+        },
+    });
+    const printer_mod = b.createModule(.{
+        .root_source_file = b.path("src/print/printer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ast", .module = ast_mod },
+            .{ .name = "lex", .module = lex_mod },
+        },
+    });
+
     const mod = b.addModule("sqlforge", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "span", .module = span_mod },
+            .{ .name = "diag", .module = diag_mod },
+            .{ .name = "lex", .module = lex_mod },
+            .{ .name = "ast", .module = ast_mod },
+            .{ .name = "parser", .module = parser_mod },
+            .{ .name = "printer", .module = printer_mod },
+        },
     });
 
     const test_step = b.step("test", "Run all tests");
 
-    const unit_tests = b.addTest(.{ .root_module = mod });
-    test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    // Unit tests live beside each subsystem module.
+    const unit_modules = [_]*std.Build.Module{
+        span_mod, diag_mod, lex_mod, ast_mod, parser_mod, printer_mod, mod,
+    };
+    for (unit_modules) |unit_mod| {
+        const t = b.addTest(.{ .root_module = unit_mod });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
 
     const integration_tests = [_][]const u8{
         "tests/corpus_test.zig",
@@ -65,15 +129,16 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check-tool", "Build the differential check tool");
     check_step.dependOn(&b.addInstallArtifact(check_tool, .{}).step);
 
-    const bench_exe = b.addExecutable(.{
+    const bench_exe = b.createModule(.{
+        .root_source_file = b.path("bench/parse_bench.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{.{ .name = "sqlforge", .module = mod }},
+    });
+    const bench = b.addExecutable(.{
         .name = "sqlforge-bench",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("bench/parse_bench.zig"),
-            .target = target,
-            .optimize = .ReleaseFast,
-            .imports = &.{.{ .name = "sqlforge", .module = mod }},
-        }),
+        .root_module = bench_exe,
     });
     const bench_step = b.step("bench", "Run parse throughput benchmarks");
-    bench_step.dependOn(&b.addRunArtifact(bench_exe).step);
+    bench_step.dependOn(&b.addRunArtifact(bench).step);
 }

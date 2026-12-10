@@ -1,7 +1,7 @@
 //! Parse diagnostics: positioned errors reported as values.
 
 const std = @import("std");
-const span_mod = @import("span.zig");
+const span_mod = @import("span");
 const Span = span_mod.Span;
 
 /// Classification of a parse failure.

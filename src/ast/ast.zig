@@ -6,8 +6,9 @@
 //! layer; the AST records syntax only.
 
 const std = @import("std");
-const span_mod = @import("span.zig");
+const span_mod = @import("span");
 pub const Span = span_mod.Span;
+pub const walk = @import("walk.zig");
 
 /// An identifier with its decoded text (quotes removed, escapes
 /// resolved). Case is preserved as written.

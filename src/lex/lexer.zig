@@ -6,8 +6,8 @@
 //! it keeps.
 
 const std = @import("std");
-const span_mod = @import("span.zig");
-const errors = @import("errors.zig");
+const span_mod = @import("span");
+const errors = @import("diag");
 const Span = span_mod.Span;
 const Diagnostic = errors.Diagnostic;
 

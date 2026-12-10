@@ -5,9 +5,9 @@
 //! is capped; exceeding the cap is a clean error.
 
 const std = @import("std");
-const ast = @import("ast.zig");
-const lexer = @import("lexer.zig");
-const errors = @import("errors.zig");
+const ast = @import("ast");
+const lexer = @import("lex");
+const errors = @import("diag");
 const Span = ast.Span;
 const Token = lexer.Token;
 const Keyword = lexer.Keyword;

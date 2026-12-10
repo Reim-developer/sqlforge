@@ -11,13 +11,22 @@
 
 const std = @import("std");
 
-pub const span = @import("span.zig");
-pub const errors = @import("errors.zig");
-pub const lexer = @import("lexer.zig");
-pub const ast = @import("ast.zig");
-pub const parser = @import("parser.zig");
-pub const printer = @import("printer.zig");
-pub const walk = @import("walk.zig");
+// Subsystem modules. Cross-subsystem imports go through these
+// named modules (wired in build.zig); files inside a subsystem
+// import each other by relative path.
+pub const span = @import("span");
+pub const diag = @import("diag");
+pub const lex = @import("lex");
+pub const ast = @import("ast");
+pub const parse_mod = @import("parser");
+pub const print_mod = @import("printer");
+pub const walk = ast.walk;
+
+// Descriptive aliases for the subsystem modules.
+pub const errors = diag;
+pub const lexer = lex;
+pub const parser = parse_mod;
+pub const printer = print_mod;
 
 pub const Span = span.Span;
 pub const Diagnostic = errors.Diagnostic;
@@ -48,16 +57,16 @@ pub const Parsed = struct {
 /// Parse all statements in `source`. Empty input yields zero
 /// statements. The first syntax error aborts the parse.
 pub fn parse(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
-    var diag: Diagnostic = undefined;
-    return parseWithDiagnostic(allocator, source, &diag);
+    var d: Diagnostic = undefined;
+    return parseWithDiagnostic(allocator, source, &d);
 }
 
 /// Parse all statements in `source`, writing the positioned
-/// diagnostic to `diag` on failure.
+/// diagnostic to `out_diag` on failure.
 pub fn parseWithDiagnostic(
     allocator: std.mem.Allocator,
     source: []const u8,
-    diag: *Diagnostic,
+    out_diag: *Diagnostic,
 ) Error!Parsed {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
@@ -65,7 +74,7 @@ pub fn parseWithDiagnostic(
     const lexed = try lexer.lex(alloc, source);
     var p = parser.Parser.init(alloc, source, lexed);
     const statements = p.parseStatements() catch |err| {
-        if (p.diag) |d| diag.* = d;
+        if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
     return .{ .arena = arena, .statements = statements };
@@ -74,24 +83,24 @@ pub fn parseWithDiagnostic(
 /// Parse exactly one statement. Zero statements is an `empty_input`
 /// error; more than one is a `trailing_input` error.
 pub fn parseOne(allocator: std.mem.Allocator, source: []const u8) Error!Parsed {
-    var diag: Diagnostic = undefined;
-    return parseOneWithDiagnostic(allocator, source, &diag);
+    var d: Diagnostic = undefined;
+    return parseOneWithDiagnostic(allocator, source, &d);
 }
 
 /// Parse exactly one statement, writing the diagnostic on failure.
 pub fn parseOneWithDiagnostic(
     allocator: std.mem.Allocator,
     source: []const u8,
-    diag: *Diagnostic,
+    out_diag: *Diagnostic,
 ) Error!Parsed {
-    var parsed = try parseWithDiagnostic(allocator, source, diag);
+    var parsed = try parseWithDiagnostic(allocator, source, out_diag);
     if (parsed.statements.len == 0) {
-        diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
+        out_diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
         parsed.deinit();
         return error.ParseError;
     }
     if (parsed.statements.len > 1) {
-        diag.* = .{
+        out_diag.* = .{
             .span = parsed.statements[1].span,
             .kind = .trailing_input,
             .expected = "end of input",
@@ -122,13 +131,6 @@ pub fn eqlStatement(a: *const Statement, b: *const Statement) bool {
 
 test {
     std.testing.refAllDecls(@This());
-    _ = span;
-    _ = errors;
-    _ = lexer;
-    _ = ast;
-    _ = parser;
-    _ = printer;
-    _ = walk;
 }
 
 test "parse and round-trip a select" {
@@ -145,10 +147,10 @@ test "parse and round-trip a select" {
 
 test "parse error carries a diagnostic" {
     const alloc = std.testing.allocator;
-    var diag: Diagnostic = undefined;
+    var d: Diagnostic = undefined;
     try std.testing.expectError(
         error.ParseError,
-        parseWithDiagnostic(alloc, "SELECT * FORM t", &diag),
+        parseWithDiagnostic(alloc, "SELECT * FORM t", &d),
     );
-    try std.testing.expectEqual(@as(u32, 9), diag.span.start);
+    try std.testing.expectEqual(@as(u32, 9), d.span.start);
 }
