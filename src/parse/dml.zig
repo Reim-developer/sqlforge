@@ -90,8 +90,8 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     var on_conflict: ?ast.Insert.OnConflict = null;
     if (self.atOnConflict()) {
         // SQLite has no ON CONFLICT clause after DEFAULT
-        // VALUES or in a REPLACE statement.
-        if (replace or source == .default_values) {
+        // VALUES. REPLACE takes the clause like INSERT.
+        if (source == .default_values) {
             return self.fail(.unexpected_token, "ON CONFLICT");
         }
         // After a SELECT source with a FROM clause and no

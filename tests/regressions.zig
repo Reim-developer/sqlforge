@@ -46,4 +46,5 @@ comptime {
     _ = @import("regressions/041_IndexedOpclassForm.zig");
     _ = @import("regressions/042_DoubleGenerated.zig");
     _ = @import("regressions/043_WindowsStackDepth.zig");
+    _ = @import("regressions/044_ReplaceOnConflict.zig");
 }
