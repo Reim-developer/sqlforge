@@ -18,6 +18,8 @@ const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const expr_mod = @import("expr.zig");
 const special_mod = @import("special.zig");
+const names_mod = @import("names.zig");
+const literals_mod = @import("literals.zig");
 const query_mod = @import("query.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
@@ -196,6 +198,21 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAndChain = stmt_mod.parseAndChain;
         pub const parseRollback = stmt_mod.parseRollback;
         pub const parseExplain = stmt_mod.parseExplain;
+        pub const unescapeQuoted = names_mod.unescapeQuoted;
+        pub const parseBracketName = names_mod.parseBracketName;
+        pub const atNameStart = names_mod.atNameStart;
+        pub const parseName = names_mod.parseName;
+        pub const parseNameLoose = names_mod.parseNameLoose;
+        pub const parseNameOrString = names_mod.parseNameOrString;
+        pub const peekNameStart = names_mod.peekNameStart;
+        pub const atLooseNameStart = names_mod.atLooseNameStart;
+        pub const parseQualifiedName = names_mod.parseQualifiedName;
+        pub const parseQualifiedNameLoose = names_mod.parseQualifiedNameLoose;
+        pub const parseQualifiedNameOrString = names_mod.parseQualifiedNameOrString;
+        pub const decodeString = literals_mod.decodeString;
+        pub const decodeEString = literals_mod.decodeEString;
+        pub const decodeDollarString = literals_mod.decodeDollarString;
+        pub const decodeBlob = literals_mod.decodeBlob;
         pub const parsePragma = stmt_mod.parsePragma;
         pub const parseExplainOption = stmt_mod.parseExplainOption;
         pub const parsePragmaValue = stmt_mod.parsePragmaValue;
@@ -562,306 +579,6 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 }
             }
             return try self.parseNameOrString();
-        }
-
-        pub fn unescapeQuoted(self: *@This(), tok: Token, quote: u8) Error![]const u8 {
-            const raw = tok.text[1 .. tok.text.len - 1];
-            if (std.mem.indexOfScalar(u8, raw, quote) == null) return try self.dupe(raw);
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                if (raw[i] == quote and i + 1 < raw.len and raw[i + 1] == quote) {
-                    try out.append(self.arena, quote);
-                    i += 2;
-                } else {
-                    try out.append(self.arena, raw[i]);
-                    i += 1;
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn parseBracketName(self: *@This()) Error!Name {
-            const open = self.cur();
-            std.debug.assert(open.kind == .lbracket);
-            const close = std.mem.indexOfScalarPos(u8, self.source, open.span.end(), ']') orelse {
-                return self.failAt(open.span, .unterminated_quoted_ident, "");
-            };
-            const span: Span = .{ .start = open.span.start, .len = @intCast(close + 1 - open.span.start) };
-            // Skip every token that starts inside the brackets.
-            while (self.cur().span.start <= close and !self.atEof()) {
-                _ = self.advance();
-            }
-            return try self.internName(span, self.source[open.span.end()..close]);
-        }
-
-        pub fn atNameStart(self: *const @This()) bool {
-            return switch (self.cur().kind) {
-                .quoted_ident => true,
-                // Backtick and bracket identifiers are
-                // SQLite forms.
-                .backtick_ident, .lbracket => desc.sqlite_fragments,
-                .word => {
-                    const kw = self.curKw() orelse return true;
-                    return !isHardReserved(kw);
-                },
-                else => false,
-            };
-        }
-
-        /// Parse an identifier in a strict position.
-        pub fn parseName(self: *@This()) Error!Name {
-            const t = self.cur();
-            switch (t.kind) {
-                .word => {
-                    if (self.curKw()) |kw| {
-                        if (isHardReserved(kw)) return self.fail(.expected_identifier, "");
-                    }
-                    _ = self.advance();
-                    return try self.internName(t.span, t.text);
-                },
-                .quoted_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
-                },
-                .backtick_ident => {
-                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
-                },
-                .lbracket => {
-                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
-                    return try self.parseBracketName();
-                },
-                else => return self.fail(.expected_identifier, ""),
-            }
-        }
-
-        /// Parse a name, also accepting a string literal as
-        /// SQLite's nm rule does in DDL and table positions.
-        pub fn parseNameOrString(self: *@This()) Error!Name {
-            const t = self.cur();
-            // String-literal names are a SQLite form.
-            if (t.kind == .string and desc.sqlite_fragments) {
-                _ = self.advance();
-                return try self.internName(t.span, try self.decodeString(t));
-            }
-            return try self.parseName();
-        }
-
-        /// Parse a qualified name whose parts may be
-        /// string literals, as SQLite's nm rule allows.
-        pub fn parseQualifiedNameOrString(self: *@This()) Error!QualifiedName {
-            var parts: SmallVector(Name, 2) = .{};
-            const first = try self.parseNameOrString();
-            var span = first.span;
-            try parts.append(self.arena, first);
-            while (self.eat(.dot)) {
-                const part = try self.parseNameOrString();
-                span = span.join(part.span);
-                try parts.append(self.arena, part);
-            }
-            return .{ .span = span, .parts = parts };
-        }
-
-        /// Parse an identifier in a loose position (after a dot, alias,
-        /// function name): any word is accepted.
-        pub fn parseNameLoose(self: *@This()) Error!Name {
-            const t = self.cur();
-            switch (t.kind) {
-                .word => {
-                    _ = self.advance();
-                    return try self.internName(t.span, t.text);
-                },
-                .quoted_ident => {
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
-                },
-                .backtick_ident => {
-                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
-                    _ = self.advance();
-                    return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
-                },
-                .lbracket => {
-                    if (!desc.sqlite_fragments) return self.fail(.expected_identifier, "");
-                    return try self.parseBracketName();
-                },
-                else => return self.fail(.expected_identifier, ""),
-            }
-        }
-
-        /// True when the token at the given offset can start a
-        /// strict name (a non-reserved word or a quoted name).
-        pub fn peekNameStart(self: *const @This(), offset: usize) bool {
-            const t = self.peek(offset);
-            return switch (t.kind) {
-                .quoted_ident => true,
-                .backtick_ident, .lbracket => desc.sqlite_fragments,
-                .word => {
-                    const kw = lexer.classifyKeyword(t.text) orelse return true;
-                    return !isHardReserved(kw);
-                },
-                else => false,
-            };
-        }
-
-        pub fn atLooseNameStart(self: *const @This()) bool {
-            return switch (self.cur().kind) {
-                .word, .quoted_ident => true,
-                .backtick_ident, .lbracket => desc.sqlite_fragments,
-                else => false,
-            };
-        }
-
-        /// Parse a dotted name. The first component is strict, later
-        /// components are loose.
-        pub fn parseQualifiedName(self: *@This()) Error!QualifiedName {
-            const first = try self.parseName();
-            var parts: SmallVector(Name, 2) = .{};
-            try parts.append(self.arena, first);
-            while (self.at(.dot)) {
-                // Do not consume a dot that introduces a star; callers
-                // that allow qualified stars handle that themselves.
-                if (self.peek(1).kind == .star) break;
-                _ = self.advance();
-                // Parts after a dot may be string literals
-                // (SQLite nm), as in t.'a'.
-                try parts.append(self.arena, try self.parseNameOrString());
-            }
-            const owned = parts;
-            return .{
-                .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
-                .parts = owned,
-            };
-        }
-
-        /// Parse a dotted name with all components loose (function names).
-        pub fn parseQualifiedNameLoose(self: *@This()) Error!QualifiedName {
-            const first = try self.parseNameLoose();
-            var parts: SmallVector(Name, 2) = .{};
-            try parts.append(self.arena, first);
-            while (self.at(.dot) and self.peek(1).kind != .star) {
-                _ = self.advance();
-                try parts.append(self.arena, try self.parseNameLoose());
-            }
-            const owned = parts;
-            return .{
-                .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
-                .parts = owned,
-            };
-        }
-
-        // -- literal decoding -------------------------------------------------
-
-        pub fn decodeString(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[1 .. tok.text.len - 1];
-            if (std.mem.indexOfScalar(u8, raw, '\'') == null) return try self.dupe(raw);
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                if (raw[i] == '\'' and i + 1 < raw.len and raw[i + 1] == '\'') {
-                    try out.append(self.arena, '\'');
-                    i += 2;
-                } else {
-                    try out.append(self.arena, raw[i]);
-                    i += 1;
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn decodeEString(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[2 .. tok.text.len - 1];
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 0;
-            while (i < raw.len) {
-                const c = raw[i];
-                if (c == '\'' and i + 1 < raw.len and raw[i + 1] == '\'') {
-                    try out.append(self.arena, '\'');
-                    i += 2;
-                    continue;
-                }
-                if (c != '\\') {
-                    try out.append(self.arena, c);
-                    i += 1;
-                    continue;
-                }
-                i += 1;
-                if (i >= raw.len) break;
-                const e = raw[i];
-                i += 1;
-                switch (e) {
-                    'n' => try out.append(self.arena, '\n'),
-                    't' => try out.append(self.arena, '\t'),
-                    'r' => try out.append(self.arena, '\r'),
-                    'b' => try out.append(self.arena, 0x08),
-                    'f' => try out.append(self.arena, 0x0c),
-                    '\\' => try out.append(self.arena, '\\'),
-                    '\'' => try out.append(self.arena, '\''),
-                    '"' => try out.append(self.arena, '"'),
-                    'x' => {
-                        var value: u32 = 0;
-                        var digits: usize = 0;
-                        while (digits < 2 and i < raw.len and std.ascii.isHex(raw[i])) {
-                            value = value * 16 + (std.fmt.charToDigit(raw[i], 16) catch unreachable);
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (digits == 0) return self.failAt(tok.span, .invalid_escape, "");
-                        try out.append(self.arena, @intCast(value));
-                    },
-                    'u', 'U' => {
-                        const want: usize = if (e == 'u') 4 else 8;
-                        var value: u32 = 0;
-                        var digits: usize = 0;
-                        while (digits < want and i < raw.len and std.ascii.isHex(raw[i])) {
-                            value = value * 16 + (std.fmt.charToDigit(raw[i], 16) catch unreachable);
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (digits != want) return self.failAt(tok.span, .invalid_escape, "");
-                        if (value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF))
-                            return self.failAt(tok.span, .invalid_escape, "");
-                        var buf: [4]u8 = undefined;
-                        const n = std.unicode.utf8Encode(@intCast(value), &buf) catch
-                            return self.failAt(tok.span, .invalid_escape, "");
-                        try out.appendSlice(self.arena, buf[0..n]);
-                    },
-                    '0'...'7' => {
-                        var value: u32 = e - '0';
-                        var digits: usize = 1;
-                        while (digits < 3 and i < raw.len and raw[i] >= '0' and raw[i] <= '7') {
-                            value = value * 8 + (raw[i] - '0');
-                            i += 1;
-                            digits += 1;
-                        }
-                        if (value > 255) return self.failAt(tok.span, .invalid_escape, "");
-                        try out.append(self.arena, @intCast(value));
-                    },
-                    else => try out.append(self.arena, e),
-                }
-            }
-            return try out.toOwnedSlice(self.arena);
-        }
-
-        pub fn decodeDollarString(self: *@This(), tok: Token) Error![]const u8 {
-            const text = tok.text;
-            // Opening delimiter: $tag$ up to and including the second $.
-            var i: usize = 1;
-            while (text[i] != '$') i += 1;
-            const open_len = i + 1;
-            return try self.dupe(text[open_len .. text.len - open_len]);
-        }
-
-        pub fn decodeBlob(self: *@This(), tok: Token) Error![]const u8 {
-            const raw = tok.text[2 .. tok.text.len - 1];
-            const out = try self.arena.alloc(u8, raw.len / 2);
-            var i: usize = 0;
-            while (i < out.len) : (i += 1) {
-                out[i] = std.fmt.parseInt(u8, raw[i * 2 .. i * 2 + 2], 16) catch
-                    return self.failAt(tok.span, .invalid_blob, "");
-            }
-            return out;
         }
 
         // -- statement dispatch --------------------------------------------------
