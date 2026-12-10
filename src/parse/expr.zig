@@ -1,0 +1,835 @@
+//! Expression parsing: Pratt operators, primaries, function
+//! calls, special forms, and window definitions.
+
+const std = @import("std");
+const ast = @import("ast");
+const lexer = @import("lex");
+const errors = @import("diag");
+const interner_mod = @import("interner");
+const mem = @import("mem");
+const parser_mod = @import("parser.zig");
+const SmallVector = mem.SmallVector;
+const Span = ast.Span;
+const Token = lexer.Token;
+const Keyword = lexer.Keyword;
+const Diagnostic = errors.Diagnostic;
+const Error = parser_mod.Error;
+const Parser = parser_mod.Parser;
+const Expr = ast.Expr;
+const Statement = ast.Statement;
+const Query = ast.Query;
+const QueryBody = ast.QueryBody;
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+
+pub fn makeExpr(self: *Parser, span: Span, kind: Expr.Kind) Error!*Expr {
+    return try self.create(Expr, .{ .span = span, .kind = kind });
+}
+
+pub fn parseExpr(self: *Parser) Error!*Expr {
+    return try self.parseExprBp(0);
+}
+
+/// Token kind to binary operator, indexed by token kind.
+/// Custom operators carry their text and are handled apart.
+const token_binary_ops = blk: {
+    var table: [@typeInfo(lexer.Kind).@"enum".field_names.len]?ast.BinaryOp = @splat(null);
+    const pairs = .{
+        .{ .plus, .add },                       .{ .minus, .sub },
+        .{ .star, .mul },                       .{ .slash, .div },
+        .{ .percent, .mod },                    .{ .concat, .concat },
+        .{ .eq, .eq },                          .{ .ne, .ne },
+        .{ .lt, .lt },                          .{ .le, .le },
+        .{ .gt, .gt },                          .{ .ge, .ge },
+        .{ .amp, .bit_and },                    .{ .pipe, .bit_or },
+        .{ .shift_left, .shift_left },          .{ .shift_right, .shift_right },
+        .{ .caret, .pow },                      .{ .arrow, .json_arrow },
+        .{ .arrow_text, .json_arrow_text },     .{ .hash_arrow, .json_path },
+        .{ .hash_arrow_text, .json_path_text }, .{ .at_gt, .contains },
+        .{ .lt_at, .contained_by },             .{ .question, .key_exists },
+        .{ .question_pipe, .key_exists_any },   .{ .question_amp, .key_exists_all },
+        .{ .tilde, .regex_match },              .{ .tilde_star, .regex_imatch },
+        .{ .bang_tilde, .regex_not_match },     .{ .bang_tilde_star, .regex_not_imatch },
+        .{ .caret_at, .starts_with },           .{ .at_at, .at_at },
+    };
+    for (pairs) |pair| {
+        table[@backingInt(@field(lexer.Kind, @tagName(pair[0])))] = @field(ast.BinaryOp, @tagName(pair[1]));
+    }
+    break :blk table;
+};
+
+pub fn tokenBinaryOp(self: *Parser, tok: Token) ?ast.BinaryOp {
+    if (tok.kind == .custom_op) {
+        return .{ .custom = self.dupe(tok.text) catch return null };
+    }
+    return token_binary_ops[@backingInt(tok.kind)];
+}
+
+pub fn parseExprBp(self: *Parser, min_bp: u8) Error!*Expr {
+    try self.enter();
+    defer self.leave();
+    var left = try self.parseUnary();
+    while (true) {
+        // Keyword infix forms.
+        if (self.atKw(.or_)) {
+            if (10 <= min_bp) break;
+            _ = self.advance();
+            const right = try self.parseExprBp(10);
+            left = try self.makeExpr(left.span.join(right.span), .{ .binary = .{ .op = .or_, .left = left, .right = right } });
+            continue;
+        }
+        if (self.atKw(.and_)) {
+            if (20 <= min_bp) break;
+            _ = self.advance();
+            const right = try self.parseExprBp(20);
+            left = try self.makeExpr(left.span.join(right.span), .{ .binary = .{ .op = .and_, .left = left, .right = right } });
+            continue;
+        }
+        if (self.atKw(.is)) {
+            if (30 <= min_bp) break;
+            left = try self.parseIs(left);
+            continue;
+        }
+        if (self.atKw(.isnull) or self.atKw(.notnull)) {
+            if (30 <= min_bp) break;
+            const negated = self.atKw(.notnull);
+            const t = self.advance();
+            left = try self.makeExpr(left.span.join(t.span), .{ .is_null = .{ .expr = left, .negated = negated } });
+            continue;
+        }
+        // [NOT] BETWEEN / IN / LIKE family.
+        var negated = false;
+        var kw_pos: usize = 0;
+        if (self.atKw(.not)) {
+            if (self.peekKw(1)) |pk| {
+                switch (pk) {
+                    .between, .in_, .like, .ilike, .glob, .regexp, .match, .similar => {
+                        negated = true;
+                        kw_pos = 1;
+                    },
+                    else => {},
+                }
+            }
+        }
+        const form_kw = if (negated) self.peekKw(kw_pos) else self.curKw();
+        if (form_kw) |fk| {
+            switch (fk) {
+                .between => {
+                    if (30 <= min_bp) break;
+                    if (negated) _ = self.advance();
+                    _ = self.advance(); // BETWEEN
+                    const low = try self.parseExprBp(31);
+                    _ = try self.expectKw(.and_, "AND");
+                    const high = try self.parseExprBp(31);
+                    left = try self.makeExpr(left.span.join(high.span), .{ .between = .{ .expr = left, .negated = negated, .low = low, .high = high } });
+                    continue;
+                },
+                .in_ => {
+                    if (30 <= min_bp) break;
+                    if (negated) _ = self.advance();
+                    _ = self.advance(); // IN
+                    const source = try self.parseInSource();
+                    left = try self.makeExpr(left.span, .{ .in_ = .{ .expr = left, .negated = negated, .source = source } });
+                    continue;
+                },
+                .like, .ilike, .glob, .regexp, .match, .similar => {
+                    if (30 <= min_bp) break;
+                    if (negated) _ = self.advance();
+                    _ = self.advance();
+                    if (fk == .similar) _ = try self.expectKw(.to, "TO");
+                    const pattern = try self.parseExprBp(31);
+                    var escape: ?*Expr = null;
+                    if (self.eatKw(.escape)) escape = try self.parseExprBp(31);
+                    const op: @FieldType(Expr.Like, "op") = switch (fk) {
+                        .like => .like,
+                        .ilike => .ilike,
+                        .glob => .glob,
+                        .regexp => .regexp,
+                        .match => .match,
+                        .similar => .similar,
+                        else => unreachable,
+                    };
+                    left = try self.makeExpr(left.span.join(pattern.span), .{ .like = .{ .expr = left, .negated = negated, .op = op, .pattern = pattern, .escape = escape } });
+                    continue;
+                },
+                else => {},
+            }
+        }
+        // Operator tokens.
+        const op = self.tokenBinaryOp(self.cur()) orelse break;
+        const bp = op.bindingPower();
+        if (bp <= min_bp) break;
+        // Quantified comparison: op ANY|ALL|SOME ( ... ).
+        if (op.isComparison() and self.peek(1).kind == .word and
+            self.peek(2).kind == .lparen)
+        {
+            const word = self.peek(1).text;
+            const quantifier: ?@FieldType(Expr.Quantified, "quantifier") =
+                if (std.ascii.eqlIgnoreCase(word, "any"))
+                    .any
+                else if (std.ascii.eqlIgnoreCase(word, "some"))
+                    .some
+                else if (std.ascii.eqlIgnoreCase(word, "all"))
+                    .all
+                else
+                    null;
+            if (quantifier) |q| {
+                _ = self.advance(); // operator
+                _ = self.advance(); // ANY/ALL/SOME
+                _ = self.advance(); // (
+                const right = if (self.atQueryStart()) blk: {
+                    const query = try self.parseQuery();
+                    break :blk try self.makeExpr(query.span, .{ .subquery = query });
+                } else try self.parseExpr();
+                const close = try self.expect(.rparen, "')'");
+                left = try self.makeExpr(left.span.join(close.span), .{ .quantified = .{
+                    .op = op,
+                    .quantifier = q,
+                    .left = left,
+                    .right = right,
+                } });
+                continue;
+            }
+        }
+        _ = self.advance();
+        const right = if (op == .pow) try self.parseExprBp(bp - 1) else try self.parseExprBp(bp);
+        left = try self.makeExpr(left.span.join(right.span), .{ .binary = .{ .op = op, .left = left, .right = right } });
+    }
+    return left;
+}
+
+pub fn parseIs(self: *Parser, left: *Expr) Error!*Expr {
+    _ = self.advance(); // IS
+    const negated = self.eatKw(.not);
+    if (self.eatKw(.null)) {
+        return try self.makeExpr(left.span, .{ .is_null = .{ .expr = left, .negated = negated } });
+    }
+    if (self.atKw(.true_) or self.atKw(.false_) or self.atKw(.unknown)) {
+        const kw = self.curKw().?;
+        _ = self.advance();
+        const value: @FieldType(Expr.IsTruth, "value") = switch (kw) {
+            .true_ => .true_,
+            .false_ => .false_,
+            else => .unknown,
+        };
+        return try self.makeExpr(left.span, .{ .is_truth = .{ .expr = left, .negated = negated, .value = value } });
+    }
+    if (self.eatKw(.distinct)) {
+        _ = try self.expectKw(.from, "FROM");
+        const right = try self.parseExprBp(30);
+        return try self.makeExpr(left.span.join(right.span), .{ .is_distinct_from = .{ .left = left, .right = right, .negated = negated } });
+    }
+    // IS [NOT] expr: null-safe equality.
+    const right = try self.parseExprBp(30);
+    return try self.makeExpr(left.span.join(right.span), .{ .is_distinct_from = .{ .left = left, .right = right, .negated = !negated } });
+}
+
+pub fn parseInSource(self: *Parser) Error!Expr.InSource {
+    if (self.eat(.lparen)) {
+        if (self.atQueryStart()) {
+            const q = try self.parseQuery();
+            _ = try self.expect(.rparen, "')'");
+            return .{ .query = q };
+        }
+        var items: SmallVector(*Expr, 4) = .{};
+        if (!self.at(.rparen)) {
+            while (true) {
+                try items.append(self.arena, try self.parseExpr());
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+        return .{ .list = items };
+    }
+    // SQLite: IN table-name or IN table-function(args).
+    const name = try self.parseQualifiedName();
+    if (self.at(.lparen)) {
+        const call = try self.parseFunctionCallRest(name);
+        return .{ .table_function = call };
+    }
+    return .{ .table = name };
+}
+
+pub fn parseUnary(self: *Parser) Error!*Expr {
+    try self.enter();
+    defer self.leave();
+    const t = self.cur();
+    const prefix: ?ast.UnaryOp = switch (t.kind) {
+        .minus => .neg,
+        .plus => .pos,
+        .tilde => .bit_not,
+        .sqrt_op => .sqrt,
+        .cbrt_op => .cbrt,
+        .custom_op => if (std.mem.eql(u8, t.text, "@")) .abs else null,
+        else => null,
+    };
+    if (prefix) |op| {
+        _ = self.advance();
+        const operand = try self.parseExprBp(85);
+        return try self.makeExpr(t.span.join(operand.span), .{ .unary = .{ .op = op, .expr = operand } });
+    }
+    if (self.atKw(.not)) {
+        _ = self.advance();
+        const operand = try self.parseExprBp(25);
+        return try self.makeExpr(t.span.join(operand.span), .{ .unary = .{ .op = .not_, .expr = operand } });
+    }
+    const primary = try self.parsePrimary();
+    return try self.parsePostfix(primary);
+}
+
+pub fn parsePostfix(self: *Parser, base_in: *Expr) Error!*Expr {
+    var base = base_in;
+    while (true) {
+        if (self.at(.lbracket)) {
+            _ = self.advance();
+            var index: ?*Expr = null;
+            var slice: ?Expr.Slice = null;
+            if (self.eat(.colon)) {
+                var upper: ?*Expr = null;
+                if (!self.at(.rbracket)) upper = try self.parseExpr();
+                slice = .{ .lower = null, .upper = upper };
+            } else {
+                const first = try self.parseExpr();
+                if (self.eat(.colon)) {
+                    var upper: ?*Expr = null;
+                    if (!self.at(.rbracket)) upper = try self.parseExpr();
+                    slice = .{ .lower = first, .upper = upper };
+                } else {
+                    index = first;
+                }
+            }
+            const close = try self.expect(.rbracket, "']'");
+            base = try self.makeExpr(base.span.join(close.span), .{ .subscript = .{ .base = base, .index = index, .slice = slice } });
+            continue;
+        }
+        if (self.at(.dot)) {
+            // Field access on a non-name primary, e.g. (row).field.
+            // Plain names are consumed by qualified-name parsing;
+            // a parenthesized name re-enters here, so extend it.
+            _ = self.advance();
+            const name = try self.parseNameLoose();
+            if (base.kind == .column) {
+                var parts = base.kind.column.parts;
+                try parts.append(self.arena, name);
+                const owned = parts;
+                base = try self.makeExpr(base.span.join(name.span), .{ .column = .{
+                    .span = base.span.join(name.span),
+                    .parts = owned,
+                } });
+            } else {
+                base = try self.makeExpr(base.span.join(name.span), .{ .field = .{ .base = base, .name = name } });
+            }
+            continue;
+        }
+        if (self.at(.colon_colon)) {
+            _ = self.advance();
+            const ty = try self.parseTypeName(true);
+            base = try self.makeExpr(base.span.join(ty.span), .{ .cast = .{ .expr = base, .type_name = ty } });
+            continue;
+        }
+        if (self.atKw(.collate)) {
+            _ = self.advance();
+            const name = try self.parseNameLoose();
+            base = try self.makeExpr(base.span.join(name.span), .{ .collate = .{ .expr = base, .name = name } });
+            continue;
+        }
+        break;
+    }
+    return base;
+}
+
+pub fn parsePrimary(self: *Parser) Error!*Expr {
+    try self.enter();
+    defer self.leave();
+    const t = self.cur();
+    switch (t.kind) {
+        .number => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
+        },
+        .string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
+        },
+        .e_string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
+        },
+        .dollar_string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeDollarString(t) } });
+        },
+        .blob => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .blob = try self.decodeBlob(t) } });
+        },
+        .bit_string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .bit_string = try self.dupe(t.text[2 .. t.text.len - 1]) } });
+        },
+        .question => {
+            _ = self.advance();
+            // ?NNN: a number token directly adjacent to the ?.
+            const n = self.cur();
+            if (n.kind == .number and n.span.start == t.span.end() and
+                std.mem.indexOfAny(u8, n.text, ".eE") == null)
+            {
+                _ = self.advance();
+                const index = std.fmt.parseInt(u32, n.text, 10) catch
+                    return self.failAt(n.span, .invalid_parameter, "");
+                return try self.makeExpr(t.span.join(n.span), .{ .parameter = .{ .indexed = index } });
+            }
+            return try self.makeExpr(t.span, .{ .parameter = .anonymous });
+        },
+        .dollar_param => {
+            _ = self.advance();
+            // $1 positional (PostgreSQL) or $name (SQLite).
+            if (t.text.len > 1 and std.ascii.isDigit(t.text[1])) {
+                const index = std.fmt.parseInt(u32, t.text[1..], 10) catch
+                    return self.failAt(t.span, .invalid_parameter, "");
+                return try self.makeExpr(t.span, .{ .parameter = .{ .dollar = index } });
+            }
+            return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
+                .sigil = '$',
+                .name = try self.interner.intern(t.text[1..]),
+            } } });
+        },
+        .colon_param, .at_param => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
+                .sigil = t.text[0],
+                .name = try self.interner.intern(t.text[1..]),
+            } } });
+        },
+        .lparen => {
+            _ = self.advance();
+            if (self.atQueryStart()) {
+                const q = try self.parseQuery();
+                const close = try self.expect(.rparen, "')'");
+                return try self.makeExpr(t.span.join(close.span), .{ .subquery = q });
+            }
+            const first = try self.parseExpr();
+            if (self.eat(.comma)) {
+                var items: SmallVector(*Expr, 4) = .{};
+                try items.append(self.arena, first);
+                while (true) {
+                    try items.append(self.arena, try self.parseExpr());
+                    if (!self.eat(.comma)) break;
+                }
+                const close = try self.expect(.rparen, "')'");
+                return try self.makeExpr(t.span.join(close.span), .{ .row = items });
+            }
+            _ = try self.expect(.rparen, "')'");
+            return first;
+        },
+        .lbracket => {
+            const name = try self.parseBracketName();
+            return try self.parseNameRest(name);
+        },
+        .quoted_ident, .backtick_ident => {
+            const name = try self.parseName();
+            return try self.parseNameRest(name);
+        },
+        .word => return try self.parseWordPrimary(),
+        else => return self.fail(.expected_expression, ""),
+    }
+}
+
+/// Continue after a leading name: qualified column, function
+/// call, or plain column.
+pub fn parseNameRest(self: *Parser, first: Name) Error!*Expr {
+    var parts: SmallVector(Name, 2) = .{};
+    try parts.append(self.arena, first);
+    while (self.at(.dot) and self.peek(1).kind != .star) {
+        _ = self.advance();
+        try parts.append(self.arena, try self.parseNameLoose());
+    }
+    const owned = parts;
+    const qn: QualifiedName = .{
+        .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
+        .parts = owned,
+    };
+    if (self.at(.lparen)) {
+        const call = try self.parseFunctionCallRest(qn);
+        return try self.makeExpr(call.span, .{ .function_call = call });
+    }
+    return try self.makeExpr(qn.span, .{ .column = qn });
+}
+
+pub fn parseWordPrimary(self: *Parser) Error!*Expr {
+    const t = self.cur();
+    const kw = self.curKw();
+    if (kw) |k| {
+        switch (k) {
+            .true_ => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .true_ });
+            },
+            .false_ => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .false_ });
+            },
+            .null => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .null });
+            },
+            .current_date => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .current_date });
+            },
+            .current_user => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .current_user });
+            },
+            .session_user => {
+                _ = self.advance();
+                return try self.makeExpr(t.span, .{ .literal = .session_user });
+            },
+            .current_time, .current_timestamp => {
+                _ = self.advance();
+                var precision: ?u32 = null;
+                var span = t.span;
+                if (self.eat(.lparen)) {
+                    const n = try self.expect(.number, "precision");
+                    precision = std.fmt.parseInt(u32, n.text, 10) catch
+                        return self.failAt(n.span, .invalid_number, "");
+                    const close = try self.expect(.rparen, "')'");
+                    span = t.span.join(close.span);
+                }
+                const lit: ast.Literal = if (k == .current_time)
+                    .{ .current_time = precision }
+                else
+                    .{ .current_timestamp = precision };
+                return try self.makeExpr(span, .{ .literal = lit });
+            },
+            .case => return try self.parseCase(),
+            .cast => return try self.parseCast(),
+            .exists => {
+                _ = self.advance();
+                _ = try self.expect(.lparen, "'('");
+                const q = try self.parseQuery();
+                const close = try self.expect(.rparen, "')'");
+                return try self.makeExpr(t.span.join(close.span), .{ .exists = q });
+            },
+            .default => {
+                if (self.allow_default) {
+                    _ = self.advance();
+                    return try self.makeExpr(t.span, .default);
+                }
+                return self.fail(.expected_expression, "");
+            },
+            .extract => {
+                if (self.peek(1).kind == .lparen) return try self.parseExtract();
+            },
+            .substring => {
+                if (self.peek(1).kind == .lparen) return try self.parseSubstring();
+            },
+            .trim => {
+                if (self.peek(1).kind == .lparen) return try self.parseTrim();
+            },
+            .position => {
+                if (self.peek(1).kind == .lparen) return try self.parsePosition();
+            },
+            .overlay => {
+                if (self.peek(1).kind == .lparen) return try self.parseOverlay();
+            },
+            else => {},
+        }
+    }
+    // ARRAY[...] and ARRAY(subquery).
+    if (std.ascii.eqlIgnoreCase(t.text, "array")) {
+        if (self.peek(1).kind == .lbracket) {
+            _ = self.advance();
+            _ = self.advance();
+            var elems: SmallVector(*Expr, 4) = .{};
+            if (!self.at(.rbracket)) {
+                while (true) {
+                    try elems.append(self.arena, try self.parseExpr());
+                    if (!self.eat(.comma)) break;
+                }
+            }
+            const close = try self.expect(.rbracket, "']'");
+            return try self.makeExpr(t.span.join(close.span), .{ .array = .{ .elements = elems } });
+        }
+        if (self.peek(1).kind == .lparen) {
+            _ = self.advance();
+            _ = self.advance();
+            const q = try self.parseQuery();
+            const close = try self.expect(.rparen, "')'");
+            return try self.makeExpr(t.span.join(close.span), .{ .array = .{ .query = q } });
+        }
+    }
+    // Typed literal: type-name string, e.g. DATE '2020-01-01'.
+    if (try self.tryParseTypedLiteral()) |e| return e;
+    // Function call: loose qualified name followed by '('.
+    if (self.looksLikeFunctionCall()) {
+        const qn = try self.parseQualifiedNameLoose();
+        const call = try self.parseFunctionCallRest(qn);
+        return try self.makeExpr(call.span, .{ .function_call = call });
+    }
+    // Column reference.
+    const qn = try self.parseQualifiedName();
+    return try self.makeExpr(qn.span, .{ .column = qn });
+}
+
+pub fn looksLikeFunctionCall(self: *const Parser) bool {
+    var i: usize = 0;
+    // name (. name)* (
+    while (true) {
+        const t = self.peek(i);
+        switch (t.kind) {
+            .word, .quoted_ident, .backtick_ident => {},
+            else => return false,
+        }
+        i += 1;
+        if (self.peek(i).kind == .dot) {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    return self.peek(i).kind == .lparen;
+}
+
+pub fn tryParseTypedLiteral(self: *Parser) Error!?*Expr {
+    // Speculative: parse a type name; succeed only when a string
+    // literal follows. Restore the position otherwise.
+    const save = self.pos;
+    const save_diag = self.diag;
+    const ty = self.parseTypeName(false) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        error.ParseError => {
+            self.pos = save;
+            self.diag = save_diag;
+            return null;
+        },
+    };
+    if (ty.names.len == 0) {
+        self.pos = save;
+        return null;
+    }
+    const t = self.cur();
+    if (t.kind != .string and t.kind != .e_string and t.kind != .dollar_string) {
+        self.pos = save;
+        return null;
+    }
+    _ = self.advance();
+    const value = switch (t.kind) {
+        .string => try self.decodeString(t),
+        .e_string => try self.decodeEString(t),
+        else => try self.decodeDollarString(t),
+    };
+    return try self.makeExpr(ty.span.join(t.span), .{ .typed_literal = .{ .type_name = ty, .value = value } });
+}
+
+pub fn parseCase(self: *Parser) Error!*Expr {
+    const start = self.advance(); // CASE
+    var operand: ?*Expr = null;
+    if (!self.atKw(.when)) operand = try self.parseExpr();
+    var whens: SmallVector(Expr.When, 4) = .{};
+    while (self.eatKw(.when)) {
+        const cond = try self.parseExpr();
+        _ = try self.expectKw(.then, "THEN");
+        const result = try self.parseExpr();
+        try whens.append(self.arena, .{ .condition = cond, .result = result });
+    }
+    if (whens.len == 0) return self.fail(.unexpected_token, "WHEN");
+    var else_: ?*Expr = null;
+    if (self.eatKw(.else_)) else_ = try self.parseExpr();
+    const end_tok = try self.expectKw(.end, "END");
+    return try self.makeExpr(start.span.join(end_tok.span), .{ .case_ = .{
+        .operand = operand,
+        .whens = whens,
+        .else_ = else_,
+    } });
+}
+
+pub fn parseCast(self: *Parser) Error!*Expr {
+    const start = self.advance(); // CAST
+    _ = try self.expect(.lparen, "'('");
+    const expr = try self.parseExpr();
+    _ = try self.expectKw(.as, "AS");
+    // SQLite permits an empty type name in CAST; PostgreSQL
+    // requires one. Accept empty to match SQLite.
+    const ty = try self.parseTypeName(false);
+    const close = try self.expect(.rparen, "')'");
+    return try self.makeExpr(start.span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
+}
+
+pub fn parseExtract(self: *Parser) Error!*Expr {
+    const start = self.advance(); // EXTRACT
+    _ = try self.expect(.lparen, "'('");
+    const field = blk: {
+        if (self.at(.string)) {
+            const t = self.advance();
+            break :blk try self.internName(t.span, try self.decodeString(t));
+        }
+        break :blk try self.parseNameLoose();
+    };
+    _ = try self.expectKw(.from, "FROM");
+    const source = try self.parseExpr();
+    const close = try self.expect(.rparen, "')'");
+    return try self.makeExpr(start.span.join(close.span), .{ .extract = .{ .field = field, .source = source } });
+}
+
+pub fn parseSubstring(self: *Parser) Error!*Expr {
+    const start = self.advance(); // SUBSTRING
+    _ = try self.expect(.lparen, "'('");
+    const string = try self.parseExpr();
+    if (self.eatKw(.from)) {
+        const from = try self.parseExpr();
+        var for_: ?*Expr = null;
+        if (self.eatKw(.for_)) for_ = try self.parseExpr();
+        const close = try self.expect(.rparen, "')'");
+        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = from, .for_ = for_ } });
+    }
+    if (self.eatKw(.for_)) {
+        const for_ = try self.parseExpr();
+        const close = try self.expect(.rparen, "')'");
+        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = null, .for_ = for_ } });
+    }
+    // Comma form: an ordinary function call.
+    var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
+    try args.append(self.arena, .{ .expr = string });
+    while (self.eat(.comma)) {
+        try args.append(self.arena, .{ .expr = try self.parseExpr() });
+    }
+    const close = try self.expect(.rparen, "')'");
+    const name: QualifiedName = .{
+        .span = start.span,
+        .parts = blk: {
+            var p: SmallVector(Name, 2) = .{};
+            try p.append(self.arena, try self.internName(start.span, "substring"));
+            break :blk p;
+        },
+    };
+    var call: ast.FunctionCall = .{
+        .span = start.span.join(close.span),
+        .name = name,
+        .args = args,
+    };
+    try self.parseCallSuffixes(&call);
+    return try self.makeExpr(call.span, .{ .function_call = call });
+}
+
+pub fn parseTrim(self: *Parser) Error!*Expr {
+    const start = self.advance(); // TRIM
+    _ = try self.expect(.lparen, "'('");
+    var mode: @FieldType(Expr.Trim, "mode") = .both;
+    var has_mode = false;
+    if (self.atKw(.both) or self.atKw(.leading) or self.atKw(.trailing)) {
+        const kw = self.curKw().?;
+        _ = self.advance();
+        mode = switch (kw) {
+            .leading => .leading,
+            .trailing => .trailing,
+            else => .both,
+        };
+        has_mode = true;
+    }
+    var chars: ?*Expr = null;
+    var source: *Expr = undefined;
+    if (has_mode and self.eatKw(.from)) {
+        source = try self.parseExpr();
+    } else {
+        const first = try self.parseExpr();
+        if (self.eatKw(.from)) {
+            chars = first;
+            source = try self.parseExpr();
+        } else {
+            source = first;
+        }
+    }
+    const close = try self.expect(.rparen, "')'");
+    return try self.makeExpr(start.span.join(close.span), .{ .trim = .{ .mode = mode, .chars = chars, .source = source } });
+}
+
+pub fn parsePosition(self: *Parser) Error!*Expr {
+    const start = self.advance(); // POSITION
+    _ = try self.expect(.lparen, "'('");
+    // The first operand stops at IN (binding power 30).
+    const sub = try self.parseExprBp(31);
+    _ = try self.expectKw(.in_, "IN");
+    const string = try self.parseExpr();
+    const close = try self.expect(.rparen, "')'");
+    return try self.makeExpr(start.span.join(close.span), .{ .position = .{ .substring = sub, .string = string } });
+}
+
+pub fn parseOverlay(self: *Parser) Error!*Expr {
+    const start = self.advance(); // OVERLAY
+    _ = try self.expect(.lparen, "'('");
+    const string = try self.parseExpr();
+    _ = try self.expectKw(.placing, "PLACING");
+    const placing = try self.parseExpr();
+    _ = try self.expectKw(.from, "FROM");
+    const from = try self.parseExpr();
+    var for_: ?*Expr = null;
+    if (self.eatKw(.for_)) for_ = try self.parseExpr();
+    const close = try self.expect(.rparen, "')'");
+    return try self.makeExpr(start.span.join(close.span), .{ .overlay = .{ .string = string, .placing = placing, .from = from, .for_ = for_ } });
+}
+
+pub fn parseFunctionCallRest(self: *Parser, name: QualifiedName) Error!ast.FunctionCall {
+    _ = try self.expect(.lparen, "'('");
+    var call: ast.FunctionCall = .{
+        .span = name.span,
+        .name = name,
+        .args = .{},
+    };
+    if (self.eat(.star)) {
+        call.star = true;
+    } else if (!self.at(.rparen)) {
+        if (self.eatKw(.distinct)) {
+            call.distinct = true;
+        } else {
+            _ = self.eatKw(.all);
+        }
+        var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
+        while (true) {
+            try args.append(self.arena, try self.parseFunctionArg());
+            if (!self.eat(.comma)) break;
+        }
+        call.args = args;
+        if (self.atKw(.order)) {
+            call.order_by = try self.parseOrderBy();
+        }
+    }
+    const close = try self.expect(.rparen, "')'");
+    call.span = name.span.join(close.span);
+    try self.parseCallSuffixes(&call);
+    return call;
+}
+
+pub fn parseFunctionArg(self: *Parser) Error!ast.FunctionCall.Arg {
+    // Named notation: name := expr or name => expr.
+    if (self.atLooseNameStart() and
+        (self.peek(1).kind == .colon_eq or self.peek(1).kind == .fat_arrow))
+    {
+        const name = try self.parseNameLoose();
+        const op = self.advance();
+        const value = try self.parseExpr();
+        return .{ .named = .{ .name = name, .value = value, .fat_arrow = op.kind == .fat_arrow } };
+    }
+    return .{ .expr = try self.parseExpr() };
+}
+
+pub fn parseCallSuffixes(self: *Parser, call: *ast.FunctionCall) Error!void {
+    if (self.eatKw(.within)) {
+        _ = try self.expectKw(.group, "GROUP");
+        _ = try self.expect(.lparen, "'('");
+        call.within_group = try self.parseOrderBy();
+        const close = try self.expect(.rparen, "')'");
+        call.span = call.span.join(close.span);
+    }
+    if (self.eatKw(.filter)) {
+        _ = try self.expect(.lparen, "'('");
+        _ = try self.expectKw(.where, "WHERE");
+        call.filter = try self.parseExpr();
+        const close = try self.expect(.rparen, "')'");
+        call.span = call.span.join(close.span);
+    }
+    if (self.eatKw(.over)) {
+        call.over = try self.parseWindow();
+        call.span = call.span.join(call.over.?.span);
+    }
+}

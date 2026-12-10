@@ -1,0 +1,805 @@
+//! Data definition parsing: CREATE, DROP, and ALTER.
+
+const std = @import("std");
+const ast = @import("ast");
+const lexer = @import("lex");
+const errors = @import("diag");
+const interner_mod = @import("interner");
+const mem = @import("mem");
+const parser_mod = @import("parser.zig");
+const SmallVector = mem.SmallVector;
+const Span = ast.Span;
+const Token = lexer.Token;
+const Keyword = lexer.Keyword;
+const Diagnostic = errors.Diagnostic;
+const Error = parser_mod.Error;
+const Parser = parser_mod.Parser;
+const Expr = ast.Expr;
+const Statement = ast.Statement;
+const Query = ast.Query;
+const QueryBody = ast.QueryBody;
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+
+pub fn parseIndexedColumn(self: *Parser) Error!ast.IndexedColumn {
+    const e = try self.parseExpr();
+    var col: ast.IndexedColumn = .{ .span = e.span, .kind = undefined };
+    var inner = e;
+    if (e.kind == .collate) {
+        col.collate = e.kind.collate.name;
+        inner = e.kind.collate.expr;
+    }
+    if (inner.kind == .column and inner.kind.column.parts.len == 1) {
+        col.kind = .{ .column = inner.kind.column.parts.constItems()[0] };
+    } else {
+        col.kind = .{ .expr = e };
+        col.collate = null;
+    }
+    // Optional operator class name (PostgreSQL).
+    if (self.atLooseNameStart() and !self.atKw(.asc) and !self.atKw(.desc) and
+        !self.atKw(.nulls))
+    {
+        col.opclass = try self.parseQualifiedNameLoose();
+    }
+    if (self.eatKw(.asc)) {
+        col.order = .asc;
+    } else if (self.eatKw(.desc)) {
+        col.order = .desc;
+    }
+    if (self.eatKw(.nulls)) {
+        if (self.eatKw(.first)) {
+            col.nulls = .first;
+        } else if (self.eatKw(.last)) {
+            col.nulls = .last;
+        } else {
+            return self.fail(.unexpected_token, "FIRST or LAST");
+        }
+    }
+    return col;
+}
+
+pub fn parseIndexedColumnList(self: *Parser) Error!SmallVector(ast.IndexedColumn, 2) {
+    var cols: SmallVector(ast.IndexedColumn, 2) = .{};
+    while (true) {
+        try cols.append(self.arena, try self.parseIndexedColumn());
+        if (!self.eat(.comma)) break;
+    }
+    return cols;
+}
+
+pub fn parseFkAction(self: *Parser) Error!ast.ForeignKey.Action {
+    if (self.eatKw(.cascade)) return .cascade;
+    if (self.eatKw(.restrict)) return .restrict;
+    if (self.eatKw(.set)) {
+        if (self.eatKw(.null)) return .set_null;
+        if (self.eatKw(.default)) return .set_default;
+        return self.fail(.unexpected_token, "NULL or DEFAULT");
+    }
+    if (self.eatKw(.no)) {
+        _ = try self.expectKw(.action, "ACTION");
+        return .no_action;
+    }
+    return self.fail(.unexpected_token, "foreign key action");
+}
+
+pub fn parseForeignKeyRest(self: *Parser, start_span: Span) Error!ast.ForeignKey {
+    const table = try self.parseQualifiedName();
+    var fk: ast.ForeignKey = .{ .span = start_span, .table = table };
+    if (self.eat(.lparen)) {
+        fk.columns = try self.parseNameList(4);
+        _ = try self.expect(.rparen, "')'");
+    }
+    while (true) {
+        if (self.eatKw(.on)) {
+            if (self.eatKw(.delete)) {
+                fk.on_delete = try self.parseFkAction();
+            } else if (self.eatKw(.update)) {
+                fk.on_update = try self.parseFkAction();
+            } else {
+                return self.fail(.unexpected_token, "DELETE or UPDATE");
+            }
+            continue;
+        }
+        if (self.eatKw(.match)) {
+            if (self.eatKw(.full)) {
+                fk.match = .full;
+            } else if (self.eatKw(.partial)) {
+                fk.match = .partial;
+            } else if (self.eatKw(.simple)) {
+                fk.match = .simple;
+            } else {
+                return self.fail(.unexpected_token, "FULL, PARTIAL, or SIMPLE");
+            }
+            continue;
+        }
+        if (self.eatKw(.deferrable)) {
+            var initially_deferred = false;
+            if (self.eatKw(.initially)) {
+                if (self.eatKw(.deferred)) {
+                    initially_deferred = true;
+                } else {
+                    _ = try self.expectKw(.immediate, "IMMEDIATE");
+                }
+            }
+            fk.deferrable = .{ .initially_deferred = initially_deferred };
+            continue;
+        }
+        if (self.eatKw(.not)) {
+            _ = try self.expectKw(.deferrable, "DEFERRABLE");
+            if (self.eatKw(.initially)) {
+                if (!self.eatKw(.deferred)) _ = try self.expectKw(.immediate, "IMMEDIATE");
+            }
+            fk.deferrable = null;
+            continue;
+        }
+        break;
+    }
+    return fk;
+}
+
+pub fn parseColumnConstraint(self: *Parser, name: ?Name) Error!ast.ColumnConstraint {
+    const start = self.cur();
+    var c: ast.ColumnConstraint = .{ .span = start.span, .name = name, .kind = undefined };
+    if (self.eatKw(.primary)) {
+        _ = try self.expectKw(.key, "KEY");
+        var pk: ast.ColumnConstraint.PrimaryKey = .{};
+        if (self.eatKw(.asc)) {
+            pk.order = .asc;
+        } else if (self.eatKw(.desc)) {
+            pk.order = .desc;
+        }
+        if (self.eatKw(.on)) {
+            _ = try self.expectKw(.conflict, "CONFLICT");
+            pk.conflict = try self.parseConflictAlgo() orelse
+                return self.fail(.unexpected_token, "conflict algorithm");
+        }
+        if (self.eatKw(.autoincrement)) pk.autoincrement = true;
+        c.kind = .{ .primary_key = pk };
+    } else if (self.eatKw(.not)) {
+        _ = try self.expectKw(.null, "NULL");
+        var nn: ast.ColumnConstraint.NotNull = .{};
+        if (self.eatKw(.on)) {
+            _ = try self.expectKw(.conflict, "CONFLICT");
+            nn.conflict = try self.parseConflictAlgo() orelse
+                return self.fail(.unexpected_token, "conflict algorithm");
+        }
+        c.kind = .{ .not_null = nn };
+    } else if (self.eatKw(.null)) {
+        c.kind = .null_;
+    } else if (self.eatKw(.unique)) {
+        var uq: ast.ColumnConstraint.Unique = .{};
+        if (self.eatKw(.on)) {
+            _ = try self.expectKw(.conflict, "CONFLICT");
+            uq.conflict = try self.parseConflictAlgo() orelse
+                return self.fail(.unexpected_token, "conflict algorithm");
+        }
+        c.kind = .{ .unique = uq };
+    } else if (self.eatKw(.check)) {
+        _ = try self.expect(.lparen, "'('");
+        const e = try self.parseExpr();
+        _ = try self.expect(.rparen, "')'");
+        c.kind = .{ .check = e };
+    } else if (self.eatKw(.default)) {
+        c.kind = .{ .default = try self.parseDefaultExpr() };
+    } else if (self.eatKw(.references)) {
+        c.kind = .{ .references = try self.parseForeignKeyRest(start.span) };
+    } else if (self.eatKw(.collate)) {
+        c.kind = .{ .collate = try self.parseNameLoose() };
+    } else if (self.eatKw(.generated)) {
+        c.kind = .{ .generated = try self.parseGenerated() };
+    } else {
+        return self.fail(.unexpected_token, "column constraint");
+    }
+    return c;
+}
+
+pub fn parseDefaultExpr(self: *Parser) Error!*Expr {
+    // SQLite: signed number, literal, keyword constant, or a
+    // parenthesized expression. PostgreSQL: a b_expr. Parse a
+    // full expression; constraint keywords stop it naturally
+    // because they are not operators.
+    return try self.parseExprBp(0);
+}
+
+pub fn parseGenerated(self: *Parser) Error!ast.ColumnConstraint.Generated {
+    if (self.eatKw(.always)) {
+        if (self.eatKw(.as)) {
+            if (self.eatKw(.identity)) {
+                return .{ .identity_always = try self.parseSequenceOptions() };
+            }
+            _ = try self.expect(.lparen, "'('");
+            const e = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            if (self.eatKw(.stored)) return .{ .stored = e };
+            if (self.eatKw(.virtual)) return .{ .virtual = e };
+            return .{ .virtual = e };
+        }
+        return self.fail(.unexpected_token, "AS");
+    }
+    if (self.eatKw(.by)) {
+        _ = try self.expectKw(.default, "DEFAULT");
+        _ = try self.expectKw(.as, "AS");
+        _ = try self.expectKw(.identity, "IDENTITY");
+        return .{ .identity_by_default = try self.parseSequenceOptions() };
+    }
+    // SQLite short form: AS (expr) [STORED|VIRTUAL].
+    _ = try self.expectKw(.as, "AS");
+    _ = try self.expect(.lparen, "'('");
+    const e = try self.parseExpr();
+    _ = try self.expect(.rparen, "')'");
+    if (self.eatKw(.stored)) return .{ .stored = e };
+    _ = self.eatKw(.virtual);
+    return .{ .virtual = e };
+}
+
+pub fn parseSequenceOptions(self: *Parser) Error!?[]const u8 {
+    if (!self.at(.lparen)) return null;
+    const open = self.advance();
+    var depth: usize = 1;
+    var i = self.pos;
+    while (i < self.tokens.len) : (i += 1) {
+        switch (self.tokens[i].kind) {
+            .lparen => depth += 1,
+            .rparen => {
+                depth -= 1;
+                if (depth == 0) break;
+            },
+            .eof => return self.fail(.unexpected_eof, "')'"),
+            else => {},
+        }
+    }
+    const close = self.tokens[i];
+    const raw = try self.dupe(self.source[open.span.end()..close.span.start]);
+    self.pos = i + 1;
+    return raw;
+}
+
+pub fn parseColumnDef(self: *Parser) Error!ast.ColumnDef {
+    const name = try self.parseName();
+    var def: ast.ColumnDef = .{ .span = name.span, .name = name, .type_name = null };
+    const ty = try self.parseTypeName(false);
+    if (ty.names.len > 0) def.type_name = ty;
+    var constraints: SmallVector(ast.ColumnConstraint, 2) = .{};
+    while (true) {
+        var cname: ?Name = null;
+        if (self.eatKw(.constraint)) {
+            cname = try self.parseNameLoose();
+        }
+        const kw = self.curKw() orelse break;
+        switch (kw) {
+            .primary,
+            .not,
+            .null,
+            .unique,
+            .check,
+            .default,
+            .references,
+            .collate,
+            .generated,
+            => try constraints.append(self.arena, try self.parseColumnConstraint(cname)),
+            else => {
+                if (cname != null) return self.fail(.unexpected_token, "column constraint");
+                break;
+            },
+        }
+    }
+    def.constraints = constraints;
+    return def;
+}
+
+pub fn atTableConstraintStart(self: *const Parser) bool {
+    const kw = self.curKw() orelse return false;
+    return switch (kw) {
+        .primary => self.peekKw(1) == .key,
+        .foreign => self.peekKw(1) == .key,
+        .unique => self.peek(1).kind == .lparen,
+        .check => self.peek(1).kind == .lparen,
+        .constraint => {
+            // CONSTRAINT name <constraint keyword>
+            const k2 = self.peekKw(2) orelse return false;
+            return switch (k2) {
+                .primary, .unique, .check, .foreign, .not => true,
+                else => false,
+            };
+        },
+        else => false,
+    };
+}
+
+pub fn parseTableConstraint(self: *Parser) Error!ast.TableConstraint {
+    const start = self.cur();
+    var c: ast.TableConstraint = .{ .span = start.span, .kind = undefined };
+    if (self.eatKw(.constraint)) {
+        c.name = try self.parseNameLoose();
+    }
+    if (self.eatKw(.primary)) {
+        _ = try self.expectKw(.key, "KEY");
+        _ = try self.expect(.lparen, "'('");
+        const cols = try self.parseIndexedColumnList();
+        _ = try self.expect(.rparen, "')'");
+        var key: ast.TableConstraint.Key = .{ .columns = cols };
+        if (self.eatKw(.on)) {
+            _ = try self.expectKw(.conflict, "CONFLICT");
+            key.conflict = try self.parseConflictAlgo() orelse
+                return self.fail(.unexpected_token, "conflict algorithm");
+        }
+        c.kind = .{ .primary_key = key };
+    } else if (self.eatKw(.unique)) {
+        _ = try self.expect(.lparen, "'('");
+        const cols = try self.parseIndexedColumnList();
+        _ = try self.expect(.rparen, "')'");
+        var key: ast.TableConstraint.Key = .{ .columns = cols };
+        if (self.eatKw(.on)) {
+            _ = try self.expectKw(.conflict, "CONFLICT");
+            key.conflict = try self.parseConflictAlgo() orelse
+                return self.fail(.unexpected_token, "conflict algorithm");
+        }
+        c.kind = .{ .unique = key };
+    } else if (self.eatKw(.check)) {
+        _ = try self.expect(.lparen, "'('");
+        const e = try self.parseExpr();
+        _ = try self.expect(.rparen, "')'");
+        c.kind = .{ .check = e };
+    } else if (self.eatKw(.foreign)) {
+        _ = try self.expectKw(.key, "KEY");
+        _ = try self.expect(.lparen, "'('");
+        const cols = try self.parseNameList(2);
+        _ = try self.expect(.rparen, "')'");
+        _ = try self.expectKw(.references, "REFERENCES");
+        const fk = try self.parseForeignKeyRest(start.span);
+        c.kind = .{ .foreign_key = .{ .columns = cols, .fk = fk } };
+    } else {
+        return self.fail(.unexpected_token, "table constraint");
+    }
+    return c;
+}
+
+pub fn parseCreateTable(self: *Parser, temp: bool) Error!Statement {
+    const start = try self.expectKw(.table, "TABLE");
+    var ct: ast.CreateTable = .{
+        .span = start.span,
+        .temp = temp,
+        .if_not_exists = false,
+        .name = undefined,
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        ct.if_not_exists = true;
+    }
+    ct.name = try self.parseQualifiedName();
+    if (self.at(.lparen)) {
+        // Column list, or column names for AS SELECT.
+        const save = self.pos;
+        if (try self.tryParseAsColumns(&ct)) {
+            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        }
+        self.pos = save;
+        _ = self.advance(); // (
+        var columns: SmallVector(ast.ColumnDef, 8) = .{};
+        var constraints: SmallVector(ast.TableConstraint, 2) = .{};
+        while (true) {
+            if (self.atTableConstraintStart()) {
+                try constraints.append(self.arena, try self.parseTableConstraint());
+            } else {
+                try columns.append(self.arena, try self.parseColumnDef());
+            }
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+        ct.columns = columns;
+        ct.constraints = constraints;
+        try self.parseTableOptions(&ct);
+        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+    }
+    if (self.eatKw(.as)) {
+        ct.as_query = try self.parseQuery();
+        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+    }
+    return self.fail(.unexpected_token, "'(' or AS");
+}
+
+pub fn tryParseAsColumns(self: *Parser, ct: *ast.CreateTable) Error!bool {
+    // Speculative: '(' name [, name...] ')' AS query.
+    const save = self.pos;
+    const save_diag = self.diag;
+    _ = self.advance(); // (
+    var names: SmallVector(Name, 4) = .{};
+    var ok = true;
+    while (true) {
+        const name = self.parseNameLoose() catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.ParseError => {
+                ok = false;
+                break;
+            },
+        };
+        names.append(self.arena, name) catch |err| return err;
+        if (!self.eat(.comma)) break;
+    }
+    if (ok and self.eat(.rparen) and self.atKw(.as)) {
+        _ = self.advance();
+        ct.as_columns = names;
+        ct.as_query = try self.parseQuery();
+        return true;
+    }
+    self.pos = save;
+    self.diag = save_diag;
+    return false;
+}
+
+pub fn parseTableOptions(self: *Parser, ct: *ast.CreateTable) Error!void {
+    while (true) {
+        if (self.eatKw(.without)) {
+            _ = try self.expectKw(.rowid, "ROWID");
+            ct.without_rowid = true;
+        } else if (self.eatKw(.strict)) {
+            ct.strict = true;
+        } else if (self.eatKw(.on)) {
+            _ = try self.expectKw(.commit, "COMMIT");
+            if (self.eatKw(.preserve)) {
+                _ = try self.expectKw(.rows, "ROWS");
+                ct.on_commit = .preserve_rows;
+            } else if (self.eatKw(.delete)) {
+                _ = try self.expectKw(.rows, "ROWS");
+                ct.on_commit = .delete_rows;
+            } else if (self.eatKw(.drop)) {
+                ct.on_commit = .drop;
+            } else {
+                return self.fail(.unexpected_token, "PRESERVE ROWS, DELETE ROWS, or DROP");
+            }
+        } else if (self.cur().kind == .word and std.ascii.eqlIgnoreCase(self.cur().text, "tablespace")) {
+            _ = self.advance();
+            ct.tablespace = try self.parseNameLoose();
+        } else {
+            break;
+        }
+        _ = self.eat(.comma);
+    }
+}
+
+pub fn parseCreateIndex(self: *Parser, unique: bool) Error!Statement {
+    const start = try self.expectKw(.index, "INDEX");
+    var ci: ast.CreateIndex = .{
+        .span = start.span,
+        .unique = unique,
+        .if_not_exists = false,
+        .name = null,
+        .table = undefined,
+        .columns = .{},
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        ci.if_not_exists = true;
+    }
+    if (!self.atKw(.on)) {
+        ci.name = try self.parseQualifiedName();
+    }
+    _ = try self.expectKw(.on, "ON");
+    ci.table = try self.parseQualifiedName();
+    if (self.eatKw(.using)) {
+        ci.method = try self.parseNameLoose();
+    }
+    _ = try self.expect(.lparen, "'('");
+    ci.columns = try self.parseIndexedColumnList();
+    _ = try self.expect(.rparen, "')'");
+    if (self.eatKw(.include)) {
+        _ = try self.expect(.lparen, "'('");
+        ci.include = try self.parseNameList(2);
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (self.eatKw(.where)) {
+        ci.where = try self.parseExpr();
+    }
+    return .{ .span = start.span, .kind = .{ .create_index = ci } };
+}
+
+pub fn parseCreateView(self: *Parser, temp: bool) Error!Statement {
+    const start = try self.expectKw(.view, "VIEW");
+    var cv: ast.CreateView = .{
+        .span = start.span,
+        .temp = temp,
+        .if_not_exists = false,
+        .name = undefined,
+        .query = undefined,
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        cv.if_not_exists = true;
+    }
+    cv.name = try self.parseQualifiedName();
+    if (self.eat(.lparen)) {
+        cv.columns = try self.parseNameList(4);
+        _ = try self.expect(.rparen, "')'");
+    }
+    _ = try self.expectKw(.as, "AS");
+    cv.query = try self.parseQuery();
+    return .{ .span = start.span, .kind = .{ .create_view = cv } };
+}
+
+pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
+    const start = try self.expectKw(.trigger, "TRIGGER");
+    var ct: ast.CreateTrigger = .{
+        .span = start.span,
+        .temp = temp,
+        .if_not_exists = false,
+        .name = undefined,
+        .timing = undefined,
+        .events = .{},
+        .table = undefined,
+        .body = undefined,
+    };
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        ct.if_not_exists = true;
+    }
+    ct.name = try self.parseQualifiedName();
+    if (self.eatKw(.before)) {
+        ct.timing = .before;
+    } else if (self.eatKw(.after)) {
+        ct.timing = .after;
+    } else if (self.eatKw(.instead)) {
+        _ = try self.expectKw(.of, "OF");
+        ct.timing = .instead_of;
+    } else {
+        return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF");
+    }
+    var events: SmallVector(ast.CreateTrigger.Event, 2) = .{};
+    while (true) {
+        if (self.eatKw(.insert)) {
+            try events.append(self.arena, .insert);
+        } else if (self.eatKw(.delete)) {
+            try events.append(self.arena, .delete);
+        } else if (self.eatKw(.update)) {
+            var cols: SmallVector(Name, 2) = .{};
+            if (self.eatKw(.of)) cols = try self.parseNameList(2);
+            try events.append(self.arena, .{ .update = cols });
+        } else {
+            return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE");
+        }
+        if (!self.eatKw(.or_)) break;
+    }
+    ct.events = events;
+    _ = try self.expectKw(.on, "ON");
+    ct.table = try self.parseQualifiedName();
+    if (self.eatKw(.for_)) {
+        _ = try self.expectKw(.each, "EACH");
+        if (self.eatKw(.row)) {
+            ct.for_each = .row;
+        } else if (self.eatKw(.statement)) {
+            ct.for_each = .statement;
+        } else {
+            return self.fail(.unexpected_token, "ROW or STATEMENT");
+        }
+    }
+    if (self.eatKw(.when)) {
+        ct.when = try self.parseExpr();
+    }
+    if (self.eatKw(.execute)) {
+        var procedure = false;
+        if (self.eatKw(.function)) {
+            procedure = false;
+        } else if (self.eatKw(.procedure)) {
+            procedure = true;
+        } else {
+            return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+        }
+        const fname = try self.parseQualifiedName();
+        _ = try self.expect(.lparen, "'('");
+        var args: SmallVector(*Expr, 2) = .{};
+        if (!self.at(.rparen)) {
+            while (true) {
+                try args.append(self.arena, try self.parseExpr());
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+        ct.body = .{ .execute = .{
+            .procedure = procedure,
+            .name = fname,
+            .args = args,
+        } };
+    } else {
+        _ = try self.expectKw(.begin, "BEGIN");
+        var stmts: std.ArrayList(Statement) = .empty;
+        while (!self.atKw(.end)) {
+            while (self.eat(.semicolon)) {}
+            if (self.atKw(.end)) break;
+            if (self.atEof()) return self.fail(.unexpected_eof, "END");
+            try stmts.append(self.arena, try self.parseStatement());
+            if (!self.at(.semicolon) and !self.atKw(.end)) {
+                return self.fail(.unexpected_token, "';' or END");
+            }
+        }
+        _ = try self.expectKw(.end, "END");
+        ct.body = .{ .statements = try self.finishList(Statement, &stmts) };
+    }
+    return .{ .span = start.span, .kind = .{ .create_trigger = ct } };
+}
+
+pub fn parseCreate(self: *Parser) Error!Statement {
+    _ = try self.expectKw(.create, "CREATE");
+    _ = self.eatKw(.global) or self.eatKw(.local);
+    var temp = false;
+    if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
+    if (self.atKw(.table)) return try self.parseCreateTable(temp);
+    if (self.atKw(.view)) return try self.parseCreateView(temp);
+    if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
+    const unique = self.eatKw(.unique);
+    if (self.atKw(.index)) return try self.parseCreateIndex(unique);
+    return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
+}
+
+pub fn parseDrop(self: *Parser) Error!Statement {
+    const start = try self.expectKw(.drop, "DROP");
+    var kind: @FieldType(ast.Drop, "kind") = undefined;
+    if (self.eatKw(.table)) {
+        kind = .table;
+    } else if (self.eatKw(.index)) {
+        kind = .index;
+    } else if (self.eatKw(.view)) {
+        kind = .view;
+    } else if (self.eatKw(.trigger)) {
+        kind = .trigger;
+    } else {
+        return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
+    }
+    var if_exists = false;
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.exists, "EXISTS");
+        if_exists = true;
+    }
+    var names: SmallVector(QualifiedName, 2) = .{};
+    while (true) {
+        try names.append(self.arena, try self.parseQualifiedName());
+        if (!self.eat(.comma)) break;
+    }
+    var on_table: ?QualifiedName = null;
+    if (kind == .trigger and self.eatKw(.on)) {
+        on_table = try self.parseQualifiedName();
+    }
+    var behavior: @FieldType(ast.Drop, "behavior") = null;
+    if (self.eatKw(.cascade)) {
+        behavior = .cascade;
+    } else if (self.eatKw(.restrict)) {
+        behavior = .restrict;
+    }
+    return .{
+        .span = start.span,
+        .kind = .{ .drop = .{
+            .span = start.span,
+            .kind = kind,
+            .if_exists = if_exists,
+            .names = names,
+            .on_table = on_table,
+            .behavior = behavior,
+        } },
+    };
+}
+
+pub fn parseAlterTable(self: *Parser) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = try self.expectKw(.table, "TABLE");
+    var if_exists = false;
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.exists, "EXISTS");
+        if_exists = true;
+    }
+    const name = try self.parseQualifiedName();
+    var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
+    while (true) {
+        try actions.append(self.arena, try self.parseAlterAction());
+        if (!self.eat(.comma)) break;
+    }
+    return .{
+        .span = start.span,
+        .kind = .{ .alter_table = .{
+            .span = start.span,
+            .if_exists = if_exists,
+            .name = name,
+            .actions = actions,
+        } },
+    };
+}
+
+pub fn parseAlterAction(self: *Parser) Error!ast.AlterTable.Action {
+    if (self.eatKw(.add)) {
+        if (self.atTableConstraintStart()) {
+            return .{ .add_constraint = try self.parseTableConstraint() };
+        }
+        _ = self.eatKw(.column);
+        var if_not_exists = false;
+        if (self.eatKw(.if_)) {
+            _ = try self.expectKw(.not, "NOT");
+            _ = try self.expectKw(.exists, "EXISTS");
+            if_not_exists = true;
+        }
+        const col = try self.parseColumnDef();
+        return .{ .add_column = .{ .if_not_exists = if_not_exists, .column = col } };
+    }
+    if (self.eatKw(.drop)) {
+        if (self.eatKw(.constraint)) {
+            var if_exists = false;
+            if (self.eatKw(.if_)) {
+                _ = try self.expectKw(.exists, "EXISTS");
+                if_exists = true;
+            }
+            const cname = try self.parseName();
+            var behavior: @FieldType(ast.AlterTable.DropConstraint, "behavior") = null;
+            if (self.eatKw(.cascade)) {
+                behavior = .cascade;
+            } else if (self.eatKw(.restrict)) {
+                behavior = .restrict;
+            }
+            return .{ .drop_constraint = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
+        }
+        _ = self.eatKw(.column);
+        var if_exists = false;
+        if (self.eatKw(.if_)) {
+            _ = try self.expectKw(.exists, "EXISTS");
+            if_exists = true;
+        }
+        const cname = try self.parseName();
+        var behavior: @FieldType(ast.AlterTable.DropColumn, "behavior") = null;
+        if (self.eatKw(.cascade)) {
+            behavior = .cascade;
+        } else if (self.eatKw(.restrict)) {
+            behavior = .restrict;
+        }
+        return .{ .drop_column = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
+    }
+    if (self.eatKw(.rename)) {
+        if (self.eatKw(.to)) {
+            return .{ .rename_to = try self.parseName() };
+        }
+        _ = self.eatKw(.column);
+        const from = try self.parseName();
+        _ = try self.expectKw(.to, "TO");
+        const to = try self.parseName();
+        return .{ .rename_column = .{ .from = from, .to = to } };
+    }
+    if (self.eatKw(.alter)) {
+        _ = self.eatKw(.column);
+        const cname = try self.parseName();
+        if (self.eatKw(.set)) {
+            if (self.eatKw(.data)) {
+                _ = try self.expectKw(.type, "TYPE");
+                const ty = try self.parseTypeName(true);
+                var using: ?*Expr = null;
+                if (self.eatKw(.using)) using = try self.parseExpr();
+                return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
+            }
+            if (self.eatKw(.default)) {
+                return .{ .alter_column = .{ .name = cname, .action = .{ .set_default = try self.parseExpr() } } };
+            }
+            if (self.eatKw(.not)) {
+                _ = try self.expectKw(.null, "NULL");
+                return .{ .alter_column = .{ .name = cname, .action = .set_not_null } };
+            }
+            return self.fail(.unexpected_token, "DATA TYPE, DEFAULT, or NOT NULL");
+        }
+        if (self.eatKw(.drop)) {
+            if (self.eatKw(.default)) {
+                return .{ .alter_column = .{ .name = cname, .action = .drop_default } };
+            }
+            if (self.eatKw(.not)) {
+                _ = try self.expectKw(.null, "NULL");
+                return .{ .alter_column = .{ .name = cname, .action = .drop_not_null } };
+            }
+            return self.fail(.unexpected_token, "DEFAULT or NOT NULL");
+        }
+        if (self.eatKw(.type)) {
+            const ty = try self.parseTypeName(true);
+            var using: ?*Expr = null;
+            if (self.eatKw(.using)) using = try self.parseExpr();
+            return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
+        }
+        return self.fail(.unexpected_token, "SET, DROP, or TYPE");
+    }
+    return self.fail(.unexpected_token, "ADD, DROP, RENAME, or ALTER");
+}
+
+// -- transactions and misc statements -----------------------------------
