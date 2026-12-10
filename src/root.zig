@@ -7,6 +7,16 @@
 
 const std = @import("std");
 
+pub const span = @import("span.zig");
+pub const errors = @import("errors.zig");
+pub const lexer = @import("lexer.zig");
+
+pub const Span = span.Span;
+pub const Diagnostic = errors.Diagnostic;
+
 test {
     std.testing.refAllDecls(@This());
+    _ = span;
+    _ = errors;
+    _ = lexer;
 }
