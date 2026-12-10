@@ -902,5 +902,105 @@
  {
   "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
   "sql": "SELECT row_number() OVER w FROM people WINDOW w AS (PARTITION BY sum(age))"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT title FROM docs"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT * FROM docs"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT nosuch FROM docs"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT title FROM docs WHERE docs MATCH 'x'"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "INSERT INTO docs VALUES ('a', 'b')"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "INSERT INTO docs VALUES ('a', 'b', 'c')"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "INSERT INTO docs (nosuch) VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "UPDATE docs SET title = 'x'"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "UPDATE docs SET nosuch = 'x'"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "DELETE FROM docs WHERE title = 'x'"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "CREATE INDEX i ON docs (title)"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "CREATE TRIGGER tr AFTER INSERT ON docs BEGIN SELECT 1; END"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "ALTER TABLE docs ADD COLUMN extra TEXT"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "ALTER TABLE docs RENAME TO papers"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT t1 FROM docs AS d (t1, t2)"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "INSERT INTO docs (title) VALUES ('a') RETURNING title"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body);",
+  "sql": "SELECT count(*) FROM docs"
+ },
+ {
+  "ddl": "CREATE VIRTUAL TABLE docs USING fts5(title, body); CREATE VIRTUAL TABLE docs USING fts5(x);",
+  "sql": "SELECT title FROM docs"
+ },
+ {
+  "ddl": "CREATE TABLE g (a INT GENERATED ALWAYS AS (1) STORED);",
+  "sql": "SELECT a FROM g"
+ },
+ {
+  "ddl": "CREATE TABLE wr (a INT) WITHOUT ROWID;",
+  "sql": "SELECT a FROM wr"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INT PRIMARY KEY, b INT);",
+  "sql": "VACUUM INTO 'x' || 'y'"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INT PRIMARY KEY, b INT);",
+  "sql": "VACUUM INTO a"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INT PRIMARY KEY, b INT);",
+  "sql": "REPLACE INTO t (a, b) VALUES (1, 2) ON CONFLICT (a) DO UPDATE SET b = excluded.b"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INT PRIMARY KEY, b INT);",
+  "sql": "SELECT a FROM t WHERE a IS DISTINCT FROM b"
+ },
+ {
+  "ddl": "CREATE TABLE t (a INT PRIMARY KEY, b INT);",
+  "sql": "SELECT sum(b) OVER (ORDER BY a ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM t"
  }
 ]
