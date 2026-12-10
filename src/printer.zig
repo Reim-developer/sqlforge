@@ -186,7 +186,7 @@ fn exprBp(e: *const Expr) u8 {
     return switch (e.kind) {
         .binary => |b| binaryBp(b.op),
         .unary => |u| if (u.op == .not_) 25 else 85,
-        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like => 30,
+        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified => 30,
         else => 100,
     };
 }
@@ -440,6 +440,21 @@ fn writeExprInner(w: *Writer, e: *const Expr) Writer.Error!void {
             try printTypeName(w, &t.type_name);
             try w.writeByte(' ');
             try printStringLiteral(w, t.value);
+        },
+        .quantified => |q| {
+            try writeExpr(w, q.left, 31);
+            try w.print(" {s} ", .{binaryOpText(q.op)});
+            try w.writeAll(switch (q.quantifier) {
+                .any => "ANY (",
+                .some => "SOME (",
+                .all => "ALL (",
+            });
+            if (q.right.kind == .subquery) {
+                try printQuery(w, q.right.kind.subquery);
+            } else {
+                try writeExpr(w, q.right, 0);
+            }
+            try w.writeByte(')');
         },
     }
 }
@@ -932,6 +947,10 @@ fn printIndexedColumn(w: *Writer, col: *const ast.IndexedColumn) Writer.Error!vo
         try w.writeAll(" COLLATE ");
         try printName(w, name);
     }
+    if (col.opclass) |opclass| {
+        try w.writeByte(' ');
+        try printQualifiedName(w, opclass);
+    }
     if (col.order) |order| {
         try w.writeAll(switch (order) {
             .asc => " ASC",
@@ -1412,6 +1431,10 @@ pub fn printStatement(w: *Writer, stmt: *const ast.Statement) Writer.Error!void 
             for (d.names, 0..) |*name, i| {
                 if (i > 0) try w.writeAll(", ");
                 try printQualifiedName(w, name.*);
+            }
+            if (d.on_table) |table| {
+                try w.writeAll(" ON ");
+                try printQualifiedName(w, table);
             }
             if (d.behavior) |behavior| {
                 try w.writeAll(switch (behavior) {

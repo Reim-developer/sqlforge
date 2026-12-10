@@ -150,6 +150,7 @@ pub const Expr = struct {
         field: Field,
         collate: Collate,
         typed_literal: TypedLiteral,
+        quantified: Quantified,
         /// The DEFAULT keyword in VALUES rows and SET assignments.
         default,
     };
@@ -212,6 +213,13 @@ pub const Expr = struct {
     pub const Field = struct { base: *Expr, name: Name };
     pub const Collate = struct { expr: *Expr, name: Name };
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
+    /// `left op ANY|ALL|SOME (right)` quantified comparison.
+    pub const Quantified = struct {
+        op: BinaryOp,
+        quantifier: enum { any, some, all },
+        left: *Expr,
+        right: *Expr,
+    };
 };
 
 /// A function call.
@@ -452,6 +460,7 @@ pub const IndexedColumn = struct {
     span: Span,
     kind: Kind,
     collate: ?Name = null,
+    opclass: ?QualifiedName = null,
     order: ?enum { asc, desc } = null,
     nulls: ?enum { first, last } = null,
 
@@ -617,6 +626,8 @@ pub const Drop = struct {
     kind: enum { table, index, view, trigger },
     if_exists: bool,
     names: []QualifiedName,
+    /// For DROP TRIGGER: the table the trigger belongs to.
+    on_table: ?QualifiedName = null,
     behavior: ?enum { cascade, restrict } = null,
 };
 

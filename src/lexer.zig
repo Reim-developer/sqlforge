@@ -767,7 +767,15 @@ const Lexer = struct {
             ']' => try self.emit(alloc, .rbracket, start, start + 1),
             ',' => try self.emit(alloc, .comma, start, start + 1),
             ';' => try self.emit(alloc, .semicolon, start, start + 1),
-            '?' => try self.emit(alloc, .question, start, start + 1),
+            '?' => {
+                // ?| and ?& are single operators; a bare ? is a
+                // parameter placeholder or the key-exists operator.
+                if (self.peekByte(1) == '|' or self.peekByte(1) == '&') {
+                    try self.lexOperator(alloc);
+                } else {
+                    try self.emit(alloc, .question, start, start + 1);
+                }
+            },
             '.' => {
                 if (self.peekByte(1)) |n| {
                     if (std.ascii.isDigit(n)) {
@@ -938,6 +946,8 @@ test "keyword classification" {
     try testing.expectEqual(Keyword.select, classifyKeyword("SeLeCt").?);
     try testing.expectEqual(Keyword.and_, classifyKeyword("AND").?);
     try testing.expectEqual(Keyword.union_, classifyKeyword("union").?);
+    try testing.expectEqual(Keyword.escape, classifyKeyword("ESCAPE").?);
+    try testing.expectEqual(Keyword.like, classifyKeyword("Like").?);
     try testing.expect(classifyKeyword("banana") == null);
     try testing.expect(classifyKeyword("current_timestamp") == .current_timestamp);
 }

@@ -465,6 +465,13 @@ pub const Parser = struct {
         };
     }
 
+    fn isComparisonOp(op: ast.BinaryOp) bool {
+        return switch (op) {
+            .eq, .ne, .lt, .le, .gt, .ge => true,
+            else => false,
+        };
+    }
+
     fn tokenBinaryOp(self: *Parser, tok: Token) ?ast.BinaryOp {
         return switch (tok.kind) {
             .plus => .add,
@@ -598,6 +605,38 @@ pub const Parser = struct {
             const op = self.tokenBinaryOp(self.cur()) orelse break;
             const bp = infixBp(op);
             if (bp <= min_bp) break;
+            // Quantified comparison: op ANY|ALL|SOME ( ... ).
+            if (isComparisonOp(op) and self.peek(1).kind == .word and
+                self.peek(2).kind == .lparen)
+            {
+                const word = self.peek(1).text;
+                const quantifier: ?@FieldType(Expr.Quantified, "quantifier") =
+                    if (std.ascii.eqlIgnoreCase(word, "any"))
+                        .any
+                    else if (std.ascii.eqlIgnoreCase(word, "some"))
+                        .some
+                    else if (std.ascii.eqlIgnoreCase(word, "all"))
+                        .all
+                    else
+                        null;
+                if (quantifier) |q| {
+                    _ = self.advance(); // operator
+                    _ = self.advance(); // ANY/ALL/SOME
+                    _ = self.advance(); // (
+                    const right = if (self.atQueryStart()) blk: {
+                        const query = try self.parseQuery();
+                        break :blk try self.makeExpr(query.span, .{ .subquery = query });
+                    } else try self.parseExpr();
+                    const close = try self.expect(.rparen, "')'");
+                    left = try self.makeExpr(left.span.join(close.span), .{ .quantified = .{
+                        .op = op,
+                        .quantifier = q,
+                        .left = left,
+                        .right = right,
+                    } });
+                    continue;
+                }
+            }
             _ = self.advance();
             const right = if (op == .pow) try self.parseExprBp(bp - 1) else try self.parseExprBp(bp);
             left = try self.makeExpr(left.span.join(right.span), .{ .binary = .{ .op = op, .left = left, .right = right } });
@@ -1151,7 +1190,8 @@ pub const Parser = struct {
     fn parsePosition(self: *Parser) Error!*Expr {
         const start = self.advance(); // POSITION
         _ = try self.expect(.lparen, "'('");
-        const sub = try self.parseExpr();
+        // The first operand stops at IN (binding power 30).
+        const sub = try self.parseExprBp(31);
         _ = try self.expectKw(.in_, "IN");
         const string = try self.parseExpr();
         const close = try self.expect(.rparen, "')'");
@@ -1351,11 +1391,13 @@ pub const Parser = struct {
 
     // -- type names -------------------------------------------------------
 
-    fn isTypeTerminator(kw: Keyword) bool {
+    /// Keywords that may appear inside a type name. Most type
+    /// words (INT, VARCHAR, DOUBLE, INTERVAL, ...) are ordinary
+    /// identifiers and continue a type name automatically; only
+    /// WITH and WITHOUT (TIMESTAMP WITH TIME ZONE) are keywords.
+    fn isTypeWord(kw: Keyword) bool {
         return switch (kw) {
-            .primary, .not, .null, .unique, .check, .default,
-            .references, .collate, .generated, .constraint,
-            => true,
+            .with, .without => true,
             else => false,
         };
     }
@@ -1368,9 +1410,13 @@ pub const Parser = struct {
         while (true) {
             const t = self.cur();
             if (t.kind == .word) {
+                // A keyword continues a type name only when it is a
+                // type word (DOUBLE PRECISION, TIMESTAMP WITH TIME
+                // ZONE, INTERVAL, ...). Any other keyword ends the
+                // type name, so expression keywords such as LIKE
+                // are never swallowed by typed-literal speculation.
                 if (self.curKw()) |kw| {
-                    if (isTypeTerminator(kw)) break;
-                    if (kw == .as or kw == .from or kw == .where) break;
+                    if (!isTypeWord(kw)) break;
                 }
                 if (names.items.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
                 _ = self.advance();
@@ -1770,6 +1816,37 @@ pub const Parser = struct {
             const t = self.advance();
             return .{ .span = t.span, .kind = .star };
         }
+        // Parenthesized qualified star: (name).* 
+        if (self.at(.lparen) and self.peek(1).kind == .word) {
+            var i: usize = 1;
+            var ok = true;
+            while (true) {
+                const t = self.peek(i);
+                switch (t.kind) {
+                    .word, .quoted_ident, .backtick_ident => {},
+                    else => {
+                        ok = false;
+                        break;
+                    },
+                }
+                i += 1;
+                if (self.peek(i).kind == .dot) {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            if (ok and self.peek(i).kind == .rparen and
+                self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star)
+            {
+                _ = self.advance(); // (
+                const qn = try self.parseQualifiedNameLoose();
+                _ = try self.expect(.rparen, "')'");
+                _ = try self.expect(.dot, "'.'");
+                const star = try self.expect(.star, "'*'");
+                return .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
+            }
+        }
         // Qualified star: name (. name)* . *
         if (self.atLooseNameStart()) {
             var i: usize = 0;
@@ -1822,9 +1899,16 @@ pub const Parser = struct {
         const kw = self.curKw();
         if (kw) |k| {
             switch (k) {
+                // Keywords that continue an expression or start a
+                // clause can never be a bare alias.
                 .from, .where, .having, .window, .union_, .intersect,
                 .except, .fetch, .returning, .values, .join, .inner,
                 .left, .right, .full, .cross, .natural, .on, .using,
+                .into, .set, .distinct, .all, .when, .then, .else_,
+                .end, .over, .filter, .within, .for_, .or_, .and_,
+                .not, .is, .isnull, .notnull, .between, .in_, .like,
+                .ilike, .glob, .regexp, .match, .similar, .escape,
+                .collate, .exists, .case, .cast,
                 => return null,
                 .order, .group => {
                     if (self.peekKw(1) == .by) return null;
@@ -1983,6 +2067,7 @@ pub const Parser = struct {
                     .union_, .intersect, .except, .join, .inner, .left,
                     .right, .full, .cross, .natural, .on, .using, .window,
                     .fetch, .returning, .values, .indexed, .not, .with,
+                    .set, .from,
                     => return null,
                     else => {},
                 }
@@ -2218,6 +2303,12 @@ pub const Parser = struct {
         } else {
             col.kind = .{ .expr = e };
             col.collate = null;
+        }
+        // Optional operator class name (PostgreSQL).
+        if (self.atLooseNameStart() and !self.atKw(.asc) and !self.atKw(.desc) and
+            !self.atKw(.nulls))
+        {
+            col.opclass = try self.parseQualifiedNameLoose();
         }
         if (self.eatKw(.asc)) {
             col.order = .asc;
@@ -2828,6 +2919,10 @@ pub const Parser = struct {
             try names.append(self.arena, try self.parseQualifiedName());
             if (!self.eat(.comma)) break;
         }
+        var on_table: ?QualifiedName = null;
+        if (kind == .trigger and self.eatKw(.on)) {
+            on_table = try self.parseQualifiedName();
+        }
         var behavior: @FieldType(ast.Drop, "behavior") = null;
         if (self.eatKw(.cascade)) {
             behavior = .cascade;
@@ -2841,6 +2936,7 @@ pub const Parser = struct {
                 .kind = kind,
                 .if_exists = if_exists,
                 .names = try self.finishList(QualifiedName, &names),
+                .on_table = on_table,
                 .behavior = behavior,
             } },
         };
@@ -3016,7 +3112,8 @@ pub const Parser = struct {
             } else {
                 break;
             }
-            if (!self.eat(.comma)) break;
+            // Modes may be comma-separated or space-separated.
+            _ = self.eat(.comma);
         }
         return .{ .span = start.span, .kind = .{ .begin = begin } };
     }
