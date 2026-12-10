@@ -118,6 +118,15 @@ test "sqlite legacy primary key columns stay nullable" {
 }
 
 
+test "compound arm clauses are misplaced" {
+    var s = try derive(schema.sqlite);
+    defer s.deinit();
+    try checkFails(&s, "SELECT name FROM people ORDER BY name UNION SELECT name FROM people", .misplaced_clause);
+    try checkFails(&s, "SELECT name FROM people LIMIT 1 UNION SELECT name FROM people", .misplaced_clause);
+    var ok = try checkOk(&s, "SELECT name FROM people UNION SELECT name FROM people ORDER BY name LIMIT 1");
+    defer ok.deinit();
+}
+
 test "postgres schema dialect returns NotImplemented" {
     try std.testing.expectError(
         error.NotImplemented,

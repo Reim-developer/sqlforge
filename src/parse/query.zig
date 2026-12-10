@@ -243,23 +243,33 @@ pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"),
 
 pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
     var left = try self.parseQueryBodyPrimary();
-    // SQLite rejects ORDER BY and LIMIT on a compound
-    // arm: the clauses belong after the set operation.
-    // A parenthesized arm is likewise rejected.
+    // SQLite parses ORDER BY and LIMIT on a compound
+    // arm and rejects the combination semantically;
+    // the clauses ride on a parenthesized arm and the
+    // schema checker reports them. A genuinely
+    // parenthesized arm is a syntax error.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
         if (left.kind == .paren and self.setOpPrec() != null) {
             return self.fail(.unexpected_token, "SELECT");
         }
-        if (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)) {
+        if (left.kind != .paren and
+            (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
+        {
             const save = self.pos;
+            var arm: Query = .{ .span = left.span, .with = null, .body = left };
             if (self.atKw(.order)) {
-                _ = try self.parseOrderBy();
+                arm.order_by = try self.parseOrderBy();
             }
-            _ = try self.parseLimitClause();
+            arm.limit = try self.parseLimitClause();
             if (self.setOpPrec() != null) {
-                return self.fail(.unsupported, "ORDER BY or LIMIT after the set operation");
+                const q = try self.create(Query, arm);
+                left = try self.create(QueryBody, .{
+                    .span = left.span,
+                    .kind = .{ .paren = q },
+                });
+            } else {
+                self.pos = save;
             }
-            self.pos = save;
         }
     }
     while (self.setOpPrec()) |so| {

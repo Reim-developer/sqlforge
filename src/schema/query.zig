@@ -161,11 +161,27 @@ pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scop
     }
 }
 
+/// ORDER BY and LIMIT on a compound arm are a
+/// semantic error in SQLite: the clauses belong
+/// after the set operation.
+fn checkArmClauses(self: anytype, body: *const ast.QueryBody) CheckError!void {
+    if (body.kind != .paren) return;
+    const inner = body.kind.paren;
+    if (inner.order_by.len > 0) {
+        try self.fail(body.span, .misplaced_clause, "", "ORDER BY clause should come after the set operation not before", .{});
+    }
+    if (inner.limit != null) {
+        try self.fail(body.span, .misplaced_clause, "", "LIMIT clause should come after the set operation not before", .{});
+    }
+}
+
 pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
     switch (body.kind) {
         .select => |*core| return self.checkSelectCore(core, scope),
         .values => |rows| return .{ .cols = try self.checkValues(rows, scope) },
         .set_op => |set| {
+            try checkArmClauses(self, set.left);
+            try checkArmClauses(self, set.right);
             const left = try self.checkQueryBody(set.left, scope);
             const right = try self.checkQueryBody(set.right, scope);
             if (left.cols.len != right.cols.len) {

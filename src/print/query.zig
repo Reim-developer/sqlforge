@@ -83,7 +83,16 @@ pub fn printQueryBody(w: *Writer, ctx: Ctx, body: *const ast.QueryBody, ctx_prec
     switch (body.kind) {
         .select => |*core| try printSelectCore(w, ctx, core),
         .values => |rows| try printValues(w, ctx, rows),
-        .paren => |q| try printParenQuery(w, ctx, q),
+        .paren => |q| {
+            // A SQLite compound arm carrying ORDER BY or
+            // LIMIT prints in its source form, without
+            // the wrapping parentheses.
+            if (ctx.mode == .sqlite and ctx_prec > 0) {
+                try printQuery(w, ctx, q);
+            } else {
+                try printParenQuery(w, ctx, q);
+            }
+        },
         .set_op => |*so| {
             const prec = setOpPrec(so.op);
             if (prec < ctx_prec) {
