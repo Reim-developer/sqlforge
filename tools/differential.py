@@ -110,19 +110,28 @@ def sqlite_verdict(con: sqlite3.Connection, stmt: str) -> tuple[bool, str]:
             pass
 
 
+def split_all(text: str) -> list[str]:
+    """Split SQL text into statements by scanning for complete
+    statements character by character (handles several statements
+    on one line and an unterminated tail)."""
+    parts: list[str] = []
+    buf = ""
+    for ch in text:
+        buf += ch
+        if ch == ";" and sqlite3.complete_statement(buf):
+            parts.append(buf)
+            buf = ""
+    if buf.strip():
+        parts.append(buf)
+    return [p for p in parts if p.strip()]
+
+
 def sqlite_verdict_multi(con: sqlite3.Connection, text: str) -> tuple[bool, str]:
     """Verdict for a chunk that may hold several statements."""
-    parts = split_statements(text)
+    parts = split_all(text)
     if not parts:
         return sqlite_verdict(con, text)
     for part in parts:
-        if not sqlite3.complete_statement(part):
-            # Unterminated trailing input: SQLite reports
-            # incomplete input when preparing it.
-            ok, detail = sqlite_verdict(con, part)
-            if ok:
-                return False, "incomplete input"
-            return ok, detail
         ok, detail = sqlite_verdict(con, part)
         if ok and "already exists" in detail:
             # SQLite checks object existence before finishing
