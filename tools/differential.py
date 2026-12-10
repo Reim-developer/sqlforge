@@ -17,10 +17,12 @@ Usage: python3 tools/differential.py [--check-bin PATH]
 """
 
 import argparse
+import os
 import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -169,6 +171,10 @@ def main() -> int:
     args = parser.parse_args()
 
     print(f"sqlite3 library version: {sqlite3.sqlite_version}")
+    # Run inside a scratch directory: corpus ATTACH statements
+    # create database files relative to the working directory.
+    scratch = tempfile.TemporaryDirectory(prefix="sqlforge-diff-")
+    os.chdir(scratch.name)
     divergences = load_divergences()
     con = sqlite3.connect(":memory:", isolation_level=None)
     # Dummy tables so that name resolution succeeds and syntax
