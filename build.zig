@@ -151,11 +151,24 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check-tool", "Build the differential check tool");
     check_step.dependOn(&b.addInstallArtifact(check_tool, .{}).step);
 
+    const zbench_dep = b.dependency("zbench", .{
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
     const bench_exe = b.createModule(.{
         .root_source_file = b.path("bench/parse_bench.zig"),
         .target = target,
         .optimize = .ReleaseFast,
-        .imports = &.{.{ .name = "sqlforge", .module = mod }},
+        .imports = &.{
+            .{ .name = "sqlforge", .module = mod },
+            .{ .name = "zbench", .module = zbench_dep.module("zbench") },
+        },
+    });
+    bench_exe.addAnonymousImport("accept_corpus", .{
+        .root_source_file = b.path("tests/corpus/accept/basic.sql"),
+    });
+    bench_exe.addAnonymousImport("pg_corpus", .{
+        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
     });
     const bench = b.addExecutable(.{
         .name = "sqlforge-bench",
