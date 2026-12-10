@@ -23,7 +23,7 @@ test "regression 004: trigger timing defaults to BEFORE" {
         "CREATE TRIGGER tr UPDATE OF x ON t1 BEGIN SELECT 1; END;",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const stmt = parsed.statements[0];
         try testing.expectEqual(
@@ -35,7 +35,7 @@ test "regression 004: trigger timing defaults to BEFORE" {
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
         try testing.expect(std.mem.indexOf(u8, printed, " BEFORE ") != null);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(
             parsed.eqlStatement(&stmt, &reparsed, &reparsed.statements[0]),
@@ -47,7 +47,7 @@ test "regression 004: explicit timing still parses" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
         "CREATE TRIGGER tr AFTER INSERT ON t1 BEGIN SELECT 1; END;",
-        .unified,
+        .sqlite,
     );
     defer parsed.deinit();
     try testing.expectEqual(

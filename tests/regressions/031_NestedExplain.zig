@@ -15,8 +15,8 @@ const testing = std.testing;
 test "regression 031: nested EXPLAIN rejects" {
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "EXPLAIN EXPLAIN SELECT 1", .unified),
+        sqlforge.parseOne(testing.allocator, "EXPLAIN EXPLAIN SELECT 1", .sqlite),
     );
-    var parsed = try sqlforge.parseOne(testing.allocator, "EXPLAIN QUERY PLAN SELECT 1", .unified);
+    var parsed = try sqlforge.parseOne(testing.allocator, "EXPLAIN QUERY PLAN SELECT 1", .sqlite);
     defer parsed.deinit();
 }

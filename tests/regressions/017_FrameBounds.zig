@@ -22,7 +22,7 @@ test "regression 017: invalid frame bounds reject" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql, .unified),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }
@@ -34,7 +34,7 @@ test "regression 017: valid frame bounds parse" {
         "SELECT sum(a) OVER (ORDER BY a ROWS UNBOUNDED PRECEDING) FROM t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }

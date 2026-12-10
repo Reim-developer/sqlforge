@@ -21,12 +21,12 @@ const testing = std.testing;
 
 test "regression 053: name-only WINDOW definition round-trips" {
     const sql = "SELECT sum(age) OVER w FROM people WINDOW w AS (PAge)";
-    var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+    var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
     defer parsed.deinit();
     const printed = try parsed.printStatementsAlloc(testing.allocator);
     defer testing.allocator.free(printed);
     try testing.expect(std.mem.indexOf(u8, printed, "WINDOW w AS (PAge)") != null);
-    var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
+    var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
     defer reparsed.deinit();
     try testing.expect(
         parsed.eqlStatement(&parsed.statements[0], &reparsed, &reparsed.statements[0]),
@@ -39,7 +39,7 @@ test "regression 053: bare WINDOW definition rejects" {
         sqlforge.parseOne(
             testing.allocator,
             "SELECT sum(age) OVER w FROM people WHERE age > 0 WINDOW w AS PAge",
-            .unified,
+            .sqlite,
         ),
     );
 }
@@ -48,7 +48,7 @@ test "regression 053: bare OVER reference still parses" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
         "SELECT sum(age) OVER w FROM people WINDOW w AS (PARTITION BY age)",
-        .unified,
+        .sqlite,
     );
     defer parsed.deinit();
 }

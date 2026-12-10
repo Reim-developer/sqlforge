@@ -6,6 +6,8 @@ const Span = span_mod.Span;
 
 /// Classification of a parse failure.
 pub const Kind = enum {
+    /// The selected dialect is not implemented yet.
+    not_implemented,
     /// A token that does not fit the grammar at this position.
     unexpected_token,
     /// The input ended where more input was required.
@@ -57,6 +59,7 @@ pub const Diagnostic = struct {
         const lc = span_mod.lineCol(source, diag.span.start);
         try writer.print("{d}:{d}: ", .{ lc.line, lc.col });
         switch (diag.kind) {
+            .not_implemented => try writer.writeAll("dialect not implemented"),
             .unexpected_token => try writer.print("unexpected {s}", .{diag.found}),
             .unexpected_eof => try writer.writeAll("unexpected end of input"),
             .unterminated_string => try writer.writeAll("unterminated string literal"),

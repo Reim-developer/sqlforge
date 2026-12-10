@@ -64,7 +64,7 @@ pub const version = "0.1.0";
 /// Errors returned by the parse entry points. `ParseError` covers
 /// every syntax failure; use `parseWithDiagnostic` to recover the
 /// positioned diagnostic.
-pub const Error = error{ ParseError, OutOfMemory };
+pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 
 /// The result of a successful parse: the statements, the arena
 /// that owns every AST node, and the interner that owns every
@@ -157,6 +157,16 @@ fn parseMode(
     source: []const u8,
     out_diag: *Diagnostic,
 ) Error!Parsed {
+    // PostgreSQL is reserved but not implemented:
+    // selecting it fails before any lexing.
+    if (mode == .postgres) {
+        out_diag.* = .{
+            .span = .{ .start = 0, .len = 0 },
+            .kind = .not_implemented,
+            .expected = "PostgreSQL support is not implemented yet",
+        };
+        return error.NotImplemented;
+    }
     const desc = dialect.descForMode(mode);
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();

@@ -21,26 +21,26 @@ const typical_query =
     "ORDER BY revenue DESC LIMIT 50";
 
 fn parseAcceptCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, accept_corpus, .unified) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, accept_corpus, .sqlite) catch @panic("parse failed");
     parsed.deinit();
 }
 
 fn parsePgCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, pg_corpus, .unified) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, pg_corpus, .sqlite) catch @panic("parse failed");
     parsed.deinit();
 }
 
 fn parseTypicalQuery(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, typical_query, .unified) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, typical_query, .sqlite) catch @panic("parse failed");
     parsed.deinit();
 }
 
 fn roundTripAcceptCorpus(allocator: std.mem.Allocator) void {
-    var parsed = sqlforge.parse(allocator, accept_corpus, .unified) catch @panic("parse failed");
+    var parsed = sqlforge.parse(allocator, accept_corpus, .sqlite) catch @panic("parse failed");
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch @panic("oom");
     defer allocator.free(printed);
-    var reparsed = sqlforge.parse(allocator, printed, .unified) catch @panic("reparse failed");
+    var reparsed = sqlforge.parse(allocator, printed, .sqlite) catch @panic("reparse failed");
     reparsed.deinit();
 }
 
@@ -86,7 +86,7 @@ const CountingAllocator = struct {
 
 fn reportAllocations(io: std.Io, child: std.mem.Allocator, label: []const u8, source: []const u8) !void {
     var counting: CountingAllocator = .{ .child = child };
-    var parsed = try sqlforge.parse(counting.allocator(), source, .unified);
+    var parsed = try sqlforge.parse(counting.allocator(), source, .sqlite);
     const statements = parsed.statements.len;
     parsed.deinit();
     var out_buf: [1024]u8 = undefined;

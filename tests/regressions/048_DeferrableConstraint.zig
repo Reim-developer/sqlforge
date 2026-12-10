@@ -32,7 +32,7 @@ test "regression 048: DEFERRABLE column constraints parse" {
         "CREATE TABLE t9 (a INT AS (1) DEFERRABLE, b INT)",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
 }
@@ -41,7 +41,7 @@ test "regression 048: table CHECK takes ON CONFLICT" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
         "CREATE TABLE t9 (a INT, CHECK (a > 0) ON CONFLICT ABORT)",
-        .unified,
+        .sqlite,
     );
     defer parsed.deinit();
     const stmt = parsed.statements[0];
@@ -60,7 +60,7 @@ test "regression 048: misplaced DEFERRABLE rejects" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql, .unified),
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
         );
     }
 }

@@ -8,12 +8,17 @@
 // Fix: TABLE [ONLY] name [*] parses as a query body
 // equivalent to SELECT * FROM name, in statement,
 // subquery, and set-operation positions.
+//
+// PostgreSQL support is parked: the TABLE command is
+// a PostgreSQL form, so SQLite mode rejects it. This
+// regression now pins the SQLite-mode rejection; the
+// accept cases return when PostgreSQL resumes.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const testing = std.testing;
 
-test "regression 016: TABLE command parses as a query" {
+test "regression 016: TABLE command rejects in sqlite mode" {
     const cases = [_][]const u8{
         "TABLE t",
         "TABLE ONLY t",
@@ -24,16 +29,9 @@ test "regression 016: TABLE command parses as a query" {
         "WITH c AS (TABLE t) SELECT * FROM c",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
-        defer parsed.deinit();
-        const printed = try parsed.printStatementsAlloc(testing.allocator);
-        defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
-        defer reparsed.deinit();
-        try testing.expect(parsed.eqlStatement(
-            &parsed.statements[0],
-            &reparsed,
-            &reparsed.statements[0],
-        ));
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
     }
 }

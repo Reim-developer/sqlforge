@@ -209,29 +209,8 @@ pub const postgres: dialect.Desc = .{
     .extra_token_ops = &pg_token_ops,
 };
 
-/// The unified grammar: today's behavior, exactly.
-/// PostgreSQL constructs that predate explicit modes
-/// are enabled; SELECT INTO and data-modifying CTEs
-/// remain rejected, as they were.
-pub const unified: dialect.Desc = .{
-    .mode = .unified,
-    .Hooks = PgHooks,
-    .pg_ops = true,
-    .pg_fragments = true,
-    .sqlite_fragments = true,
-    .dollar_quoting = true,
-    .e_strings = true,
-    .pg_operator_runs = true,
-    .nested_comments = true,
-    .bracket_names = false,
-    .question_params = true,
-    .named_params = true,
-    .dollar_params = true,
-    .select_into = false,
-    .dml_cte = false,
-    .concat_bp = 80,
-    .json_arrow_bp = 80,
-    .unary_minus_bp = 85,
-    .pow_right_assoc = true,
-    .extra_token_ops = &pg_token_ops,
-};
+// PostgreSQL is parked: selecting it returns
+// error.NotImplemented. The descriptor and hooks
+// below remain as the seam the PostgreSQL round
+// will build on.
+

@@ -28,6 +28,8 @@ test "regression 059: transaction names" {
         var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
     }
-    var pg = try sqlforge.parseOne(testing.allocator, "BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE", .postgres);
-    defer pg.deinit();
+    try testing.expectError(
+        error.NotImplemented,
+        sqlforge.parseOne(testing.allocator, "BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE", .postgres),
+    );
 }

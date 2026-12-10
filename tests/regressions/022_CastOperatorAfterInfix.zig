@@ -10,12 +10,17 @@
 // Fix: the Pratt loop accepts :: after IS, IN, BETWEEN,
 // and LIKE forms, and the type name after :: follows
 // PostgreSQL type-name rules so clause keywords end it.
+//
+// PostgreSQL support is parked: :: is a PostgreSQL
+// form, so SQLite mode rejects it. This regression
+// now pins the SQLite-mode rejection; the accept
+// cases return when PostgreSQL resumes.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const testing = std.testing;
 
-test "regression 022: :: after infix forms parses" {
+test "regression 022: :: after infix forms rejects in sqlite mode" {
     const cases = [_][]const u8{
         "SELECT a IN (1, 2)::INT FROM t",
         "SELECT a IS NOT FALSE::REAL FROM t",
@@ -27,16 +32,9 @@ test "regression 022: :: after infix forms parses" {
         "SELECT OVERLAY(a::INT PLACING 'y' FROM 1 FOR 2) FROM t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
-        defer parsed.deinit();
-        const printed = try parsed.printStatementsAlloc(testing.allocator);
-        defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
-        defer reparsed.deinit();
-        try testing.expect(parsed.eqlStatement(
-            &parsed.statements[0],
-            &reparsed,
-            &reparsed.statements[0],
-        ));
+        try testing.expectError(
+            error.ParseError,
+            sqlforge.parseOne(testing.allocator, sql, .sqlite),
+        );
     }
 }

@@ -748,8 +748,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 }
 
 /// The runtime parser: `ParserType` over the allocator-backed
-/// interner in the unified dialect.
-pub const Parser = ParserType(interner_mod.Interner, dialect_mod.descForMode(.unified));
+/// interner in the SQLite dialect.
+pub const Parser = ParserType(interner_mod.Interner, dialect_mod.descForMode(.sqlite));
 
 /// The parser type for a dialect mode.
 pub fn ParserFor(comptime mode: dialect_mod.Mode) type {
@@ -766,7 +766,7 @@ test "parser runs at comptime" {
         const src = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); " ++
             "SELECT name FROM people WHERE id = 1 AND name <> 'x'";
         const lexed = try lexer.lex(alloc, src);
-        var p = ParserType(interner_mod.ComptimeInterner, dialect_mod.descForMode(.unified)).init(alloc, &interner_state, src, lexed);
+        var p = ParserType(interner_mod.ComptimeInterner, dialect_mod.descForMode(.sqlite)).init(alloc, &interner_state, src, lexed);
         const stmts = try p.parseStatements();
         const col = stmts[0].kind.create_table.columns.constItems()[1];
         break :blk stmts.len == 2 and

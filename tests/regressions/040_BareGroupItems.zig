@@ -20,10 +20,15 @@ test "regression 040: bare grouping words parse as expressions" {
         "SELECT a FROM t GROUP BY ROLLUP",
         "SELECT a FROM t GROUP BY GROUPING = 1",
         "SELECT a FROM t GROUP BY CUBE (a)",
-        "SELECT a FROM t GROUP BY GROUPING SETS ((a))",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
     }
+    // GROUPING SETS is a PostgreSQL form; SQLite
+    // rejects it.
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "SELECT a FROM t GROUP BY GROUPING SETS ((a))", .sqlite),
+    );
 }

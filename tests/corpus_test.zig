@@ -9,9 +9,9 @@ const accept_files = [_][]const u8{
     @embedFile("corpus/accept/basic.sql"),
 };
 
-const pg_files = [_][]const u8{
-    @embedFile("corpus/pg/basic.sql"),
-};
+// The PostgreSQL corpus under corpus/pg/ is parked
+// future material: PostgreSQL support is not
+// implemented yet, so no gate reads it.
 
 const reject_files = [_][]const u8{
     @embedFile("corpus/reject/basic.sql"),
@@ -106,17 +106,10 @@ fn expectParses(source: []const u8, dialect_: sqlforge.Dialect) !usize {
 }
 
 test "accept corpus parses" {
-    // The accept corpus is the unified-grammar corpus.
+    // The accept corpus is the SQLite corpus.
     for (accept_files) |source| {
-        const n = try expectParses(source, .unified);
+        const n = try expectParses(source, .sqlite);
         try testing.expect(n > 100);
-    }
-}
-
-test "postgresql corpus parses" {
-    for (pg_files) |source| {
-        const n = try expectParses(source, .postgres);
-        try testing.expect(n > 50);
     }
 }
 
@@ -130,7 +123,7 @@ test "reject corpus fails with positioned errors" {
             if (std.mem.startsWith(u8, trimmed, "-- Reject")) continue;
             count += 1;
             var diag: sqlforge.Diagnostic = undefined;
-            const result = sqlforge.parseOneWithDiagnostic(testing.allocator, trimmed, .unified, &diag);
+            const result = sqlforge.parseOneWithDiagnostic(testing.allocator, trimmed, .sqlite, &diag);
             if (result) |parsed| {
                 var p = parsed;
                 p.deinit();

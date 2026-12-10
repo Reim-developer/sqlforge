@@ -54,7 +54,11 @@ pub const Error = error{ ParseError, OutOfMemory };
 /// PostgreSQL constructs that predate explicit dialect
 /// modes. `sqlite` and `postgres` are the explicit
 /// single-dialect modes.
-pub const Mode = enum { unified, sqlite, postgres };
+/// The dialect selection. SQLite is the only
+/// implemented dialect; PostgreSQL is reserved and
+/// selecting it returns error.NotImplemented (see
+/// the root parse entry points).
+pub const Mode = enum { sqlite, postgres };
 
 /// One token-kind to binary-operator table entry.
 pub const OpPair = struct {
@@ -146,7 +150,6 @@ pub const Desc = struct {
 /// The descriptor for a mode.
 pub fn descForMode(comptime mode: Mode) Desc {
     return switch (mode) {
-        .unified => postgres_mod.unified,
         .sqlite => sqlite_mod.sqlite,
         .postgres => postgres_mod.postgres,
     };
@@ -345,7 +348,6 @@ test "dialect plugin isolation: plugin sources import only the seam surface" {
 
 test "concat binding power resolves per dialect" {
     try std.testing.expectEqual(@as(u8, 80), descForMode(.sqlite).bindingPower(.concat));
-    try std.testing.expectEqual(@as(u8, 80), descForMode(.unified).bindingPower(.concat));
     try std.testing.expectEqual(@as(u8, 45), descForMode(.postgres).bindingPower(.concat));
     try std.testing.expectEqual(@as(u8, 60), descForMode(.postgres).bindingPower(.add));
 }

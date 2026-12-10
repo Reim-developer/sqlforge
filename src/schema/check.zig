@@ -77,6 +77,9 @@ pub fn check(
     sql: []const u8,
     options: Options,
 ) CheckError!Report {
+    // The PostgreSQL schema dialect is reserved but
+    // not implemented.
+    if (schema.dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -140,6 +143,7 @@ pub fn checkStatement(
     stmt: *const Statement,
     options: Options,
 ) CheckError!Report {
+    if (schema.dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -233,6 +237,7 @@ fn parseOneMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, sql
 
 pub fn parseDiagText(diag: errors.Diagnostic) []const u8 {
     return switch (diag.kind) {
+        .not_implemented => "dialect not implemented",
         .unexpected_token => "unexpected token",
         .unexpected_eof => "unexpected end of input",
         .unterminated_string => "unterminated string literal",

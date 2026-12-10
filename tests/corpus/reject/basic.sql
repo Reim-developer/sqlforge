@@ -20,7 +20,7 @@ SELECT "unterminated
 --#
 SELECT /* unterminated
 --#
-SELECT $$unterminated
+SELECT $
 --#
 INSERT INTO t VALUES (1,);
 --#
@@ -122,7 +122,7 @@ SELECT ARRAY[1,2
 --#
 SELECT a[1 FROM t
 --#
-SELECT $$x$tag$
+SELECT @
 --#
 SELECT 1e
 --#

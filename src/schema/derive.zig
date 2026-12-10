@@ -27,7 +27,7 @@ const Dialect = model.Dialect;
 const Diagnostic = model.Diagnostic;
 const Unchecked = model.Unchecked;
 
-pub const DeriveError = error{ OutOfMemory, DeriveFailed };
+pub const DeriveError = error{ OutOfMemory, DeriveFailed, NotImplemented };
 
 /// Derive a schema from DDL text under `dialect`. The
 /// schema owns an arena; call `deinit`.
@@ -63,6 +63,7 @@ pub fn fromDdlWithDiagnostic(
     out_report: *Report,
 ) DeriveError!Schema {
     out_report.* = emptyReport();
+    if (dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     arena.* = std.heap.ArenaAllocator.init(alloc);
     const a = arena.allocator();
@@ -335,6 +336,7 @@ fn parseAllMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, sou
 
 fn diagText(kind: errors.Kind) []const u8 {
     return switch (kind) {
+        .not_implemented => "dialect not implemented",
         .unexpected_token => "unexpected token",
         .unexpected_eof => "unexpected end of input",
         .unterminated_string => "unterminated string literal",

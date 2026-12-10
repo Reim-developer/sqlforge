@@ -23,7 +23,7 @@ test "regression 047: EXPLAIN of the ANALYZE statement" {
         "EXPLAIN ANALYZE main.t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const stmt = parsed.statements[0];
         try testing.expect(stmt.kind == .explain);
@@ -32,11 +32,12 @@ test "regression 047: EXPLAIN of the ANALYZE statement" {
     }
 }
 
-test "regression 047: EXPLAIN ANALYZE option still parses" {
-    var parsed = try sqlforge.parseOne(testing.allocator, "EXPLAIN ANALYZE SELECT 1", .unified);
-    defer parsed.deinit();
-    const stmt = parsed.statements[0];
-    try testing.expect(stmt.kind == .explain);
-    try testing.expect(stmt.kind.explain.analyze);
-    try testing.expect(stmt.kind.explain.statement.kind == .query);
+test "regression 047: EXPLAIN ANALYZE option is not sqlite" {
+    // The ANALYZE option form is PostgreSQL; SQLite
+    // reads ANALYZE as the explained statement, so a
+    // following SELECT is trailing input.
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "EXPLAIN ANALYZE SELECT 1", .sqlite),
+    );
 }

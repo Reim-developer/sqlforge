@@ -26,11 +26,11 @@ test "regression 006: chained unary operators parse" {
         "DELETE FROM u WHERE ~+650",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .sqlite);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],
@@ -40,11 +40,11 @@ test "regression 006: chained unary operators parse" {
     }
 }
 
-test "regression 006: infix custom operators unaffected" {
-    var parsed = try sqlforge.parseOne(
-        testing.allocator,
-        "SELECT a @> b FROM t WHERE c ~ 'x'",
-        .unified,
+test "regression 006: infix custom operators are not sqlite" {
+    // Custom infix operators are a PostgreSQL form;
+    // SQLite rejects them.
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseOne(testing.allocator, "SELECT a @> b FROM t WHERE c ~ 'x'", .sqlite),
     );
-    defer parsed.deinit();
 }

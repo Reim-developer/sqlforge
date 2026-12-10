@@ -62,7 +62,7 @@ const Query = ast.Query;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub const CheckError = error{OutOfMemory};
+pub const CheckError = error{ OutOfMemory, NotImplemented };
 
 pub const LiteralInfo = struct {
     class: TypeClass,
