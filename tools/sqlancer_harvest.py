@@ -27,6 +27,7 @@ Usage:
 
 import argparse
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -57,12 +58,20 @@ def extract_statements(log_dir: Path) -> list[str]:
     # databases have a plain .log twin. Read both;
     # deduplication absorbs any overlap.
     for path in sorted(log_dir.glob("database*.log")):
+        text = path.read_text(errors="replace")
+        # Strip SQLancer's trailing timing comments
+        # ("-- 2ms;") and full-line comments, then split
+        # into statements: log lines may carry several
+        # statements, and statements may span lines.
+        text = re.sub(r"-- \d+ms;", "", text)
+        lines = [
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("--")
+        ]
         buf = ""
-        for line in path.read_text(errors="replace").splitlines():
-            if line.startswith("--"):
-                continue
+        for line in lines:
             buf += line + "\n"
-            if line.rstrip().endswith(";"):
+            if sqlite3.complete_statement(buf):
                 stmt = buf.strip()
                 buf = ""
                 if not SQL_START.match(stmt):
