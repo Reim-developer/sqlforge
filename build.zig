@@ -196,4 +196,30 @@ pub fn build(b: *std.Build) void {
     });
     const bench_step = b.step("bench", "Run parse throughput benchmarks");
     bench_step.dependOn(&b.addRunArtifact(bench).step);
+
+    const fuzz_scale_mod = b.createModule(.{
+        .root_source_file = b.path("tools/mutation_fuzz.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{.{ .name = "sqlforge", .module = mod }},
+    });
+    fuzz_scale_mod.addAnonymousImport("accept_corpus", .{
+        .root_source_file = b.path("tests/corpus/accept/basic.sql"),
+    });
+    fuzz_scale_mod.addAnonymousImport("pg_corpus", .{
+        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
+    });
+    const fuzz_scale = b.addExecutable(.{
+        .name = "sqlforge-mutation-fuzz",
+        .root_module = fuzz_scale_mod,
+    });
+    const fuzz_scale_step = b.step("fuzz-scale", "Run the seeded mutation fuzzer");
+    const fuzz_count = b.option(usize, "fuzz-count", "Mutation count for fuzz-scale") orelse 1_000_000;
+    const fuzz_seed = b.option(u64, "fuzz-seed", "Seed for fuzz-scale") orelse 0x5eed;
+    const fuzz_scale_run = b.addRunArtifact(fuzz_scale);
+    fuzz_scale_run.addArg("--count");
+    fuzz_scale_run.addArg(b.fmt("{d}", .{fuzz_count}));
+    fuzz_scale_run.addArg("--seed");
+    fuzz_scale_run.addArg(b.fmt("{d}", .{fuzz_seed}));
+    fuzz_scale_step.dependOn(&fuzz_scale_run.step);
 }

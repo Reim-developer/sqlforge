@@ -395,8 +395,11 @@ fn isIdentCont(c: u8) bool {
 }
 
 fn isOpChar(c: u8) bool {
+    // Backtick is excluded: it starts a quoted
+    // identifier (SQLite), so an operator run must stop
+    // before it.
     return switch (c) {
-        '+', '-', '*', '/', '%', '<', '>', '=', '~', '!', '@', '#', '^', '&', '|', '`', '?' => true,
+        '+', '-', '*', '/', '%', '<', '>', '=', '~', '!', '@', '#', '^', '&', '|', '?' => true,
         else => false,
     };
 }
@@ -703,7 +706,21 @@ const Lexer = struct {
     fn lexOperator(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.pos;
         var i = self.pos;
-        while (i < self.source.len and isOpChar(self.source[i])) i += 1;
+        // A '?' continues a run only as its first
+        // character (the ?| and ?& operators); elsewhere
+        // it starts a parameter, as in a=?. An '@' followed
+        // by an identifier start likewise starts a
+        // parameter when it is not part of an operator
+        // ending in '@' (@@), as in -@p1. A run also stops
+        // before a comment start (-- or /*), so ~--1
+        // lexes as ~ and a comment, not a chained operator.
+        while (i < self.source.len and isOpChar(self.source[i]) and
+            !(i > start and i + 1 < self.source.len and
+                ((self.source[i] == '-' and self.source[i + 1] == '-') or
+                    (self.source[i] == '/' and self.source[i + 1] == '*'))) and
+            !(self.source[i] == '?' and i > start) and
+            !(self.source[i] == '@' and i > start and self.source[i - 1] != '@' and
+                i + 1 < self.source.len and isIdentStart(self.source[i + 1]))) i += 1;
         // PostgreSQL rule: a multi-character operator ending in '+' or
         // '-' is only one operator when it also contains one of
         // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.

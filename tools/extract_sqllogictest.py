@@ -1,53 +1,69 @@
 #!/usr/bin/env python3
-"""Extract SQL statements from a SQLLogicTest checkout.
+"""Extract SQL statements from the complete SQLLogicTest corpus.
 
 Usage:
-    python3 tools/extract_sqllogictest.py <sqllogictest-test-dir> \
-        [output-dir]
+    python3 tools/fetch_sqllogictest.py   # once, fills .cache/
+    python3 tools/extract_sqllogictest.py
 
-Reads .test files (plain text) and writes:
-    <output-dir>/statements.sql   statements separated by --# lines
+Reads every .test file under .cache/sqllogictest/test/
+(recursively), extracts the statement/query blocks that
+apply to SQLite, and deduplicates by whitespace-normalized
+text (first source wins).
 
 Block grammar (SQLLogicTest): a block starts with one of
 `statement ok`, `statement error`, or `query <types> [label]`;
 the SQL follows on the next lines up to a blank line or a
 `----` result separator. `skipif <db>` / `onlyif <db>`
 directives gate the following block; this extractor keeps
-blocks that apply to SQLite. Statements are deduplicated by
-exact text. The output is consumed by tools/differential.py
-(verdict comparison against real SQLite) and by the Zig
-corpus test (parse + round-trip).
+blocks that apply to SQLite.
+
+Outputs, all with statements separated by --# lines and a
+-- source: <file>:<line> comment per statement:
+
+  tests/corpus/sqllogictest/statements-00.sql .. -07.sql
+      The committed corpus: every deduplicated statement
+      from the hand-written files (select1-5.test,
+      evidence/, ddl/) plus a deterministic hash sample
+      (1 in SAMPLE_DENOMINATOR) of the generated index/
+      and random/ statements. Eight shards keep each file
+      near 1 MB. Consumed by the Zig corpus test and by
+      tools/differential.py.
+
+  tests/corpus/sqllogictest/full/statements-NNN.sql
+      The complete deduplicated set (several million
+      statements, hundreds of MB), gitignored, for local
+      scale runs: tools/differential.py --full.
+
+The sample and the shard assignment are pure functions of
+the normalized statement text (SHA-256), so re-extraction
+is stable: a statement never moves shards or enters/leaves
+the sample unless its text changes.
 """
 
+import hashlib
 import sys
 from pathlib import Path
 
-# Files chosen for grammar coverage breadth: selects, joins,
-# expressions, DDL, DML, indexes, subqueries, CTEs, windows.
-DEFAULT_FILES = [
-    "select1.test", "select2.test", "select3.test", "select4.test",
-    "select5.test", "select6.test", "select7.test", "select8.test",
-    "select9.test", "selectA.test", "selectB.test", "selectC.test",
-    "insert.test", "insert2.test", "insert3.test", "insert4.test",
-    "update.test", "delete.test", "delete2.test",
-    "index.test", "index2.test", "index3.test", "index4.test",
-    "index5.test", "index6.test", "index7.test", "index8.test",
-    "index9.test",
-    "join.test", "join2.test", "join3.test", "join4.test",
-    "join5.test", "join6.test",
-    "expr.test", "func.test", "func2.test", "func3.test",
-    "func4.test",
-    "limit.test", "orderby1.test", "orderby2.test",
-    "orderby3.test", "orderby4.test", "orderby5.test",
-    "orderby6.test", "orderby7.test", "orderby8.test",
-    "orderby9.test",
-    "subquery.test", "subselect.test", "with1.test", "with2.test",
-    "window1.test", "window2.test", "window3.test", "window4.test",
-    "create.test", "alter.test", "alter2.test", "alter3.test",
-    "alter4.test", "altertab.test",
-    "trigger1.test", "trigger2.test",
-    "view.test", "tkt-9a8b09f8e6.test", "tkt-80e031a00f.test",
-]
+ROOT = Path(__file__).resolve().parent.parent
+TEST_DIR = ROOT / ".cache" / "sqllogictest" / "test"
+OUT_DIR = ROOT / "tests" / "corpus" / "sqllogictest"
+FULL_DIR = OUT_DIR / "full"
+
+SHARDS = 8
+SAMPLE_DENOMINATOR = 96
+FULL_SHARD_SIZE = 25000
+
+# Hand-written files whose statements are all committed.
+# Everything else (index/, random/) is generated at scale
+# and enters the committed corpus only through the sample.
+HANDWRITTEN_TOP = {"evidence", "ddl"}
+HANDWRITTEN_FILES = {
+    "select1.test",
+    "select2.test",
+    "select3.test",
+    "select4.test",
+    "select5.test",
+}
 
 
 def extract(path: Path):
@@ -84,41 +100,78 @@ def extract(path: Path):
         i += 1
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        print(__doc__)
-        return 2
-    test_dir = Path(sys.argv[1])
-    out_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(
-        "tests/corpus/sqllogictest")
-    out_dir.mkdir(parents=True, exist_ok=True)
+def digest(normalized: str) -> int:
+    return int.from_bytes(
+        hashlib.sha256(normalized.encode()).digest()[:8], "big"
+    )
 
-    seen = set()
-    statements = []
-    missing = []
-    for name in DEFAULT_FILES:
-        path = test_dir / name
-        if not path.exists():
-            missing.append(name)
-            continue
-        for lineno, sql in extract(path):
-            key = " ".join(sql.split())
-            if key in seen:
-                continue
-            seen.add(key)
-            statements.append((name, lineno, sql))
 
-    out = out_dir / "statements.sql"
-    with out.open("w") as f:
-        f.write("-- SQLLogicTest statements extracted by\n")
-        f.write("-- tools/extract_sqllogictest.py. Do not edit by hand.\n")
-        for name, lineno, sql in statements:
+def is_handwritten(rel: Path) -> bool:
+    return rel.name in HANDWRITTEN_FILES or rel.parts[0] in HANDWRITTEN_TOP
+
+
+def write_shard(path: Path, entries, header: str) -> None:
+    with path.open("w") as f:
+        f.write(header)
+    with path.open("a") as f:
+        for source, lineno, sql in entries:
             f.write("--#\n")
-            f.write(f"-- source: {name}:{lineno}\n")
+            f.write(f"-- source: {source}:{lineno}\n")
             f.write(sql + "\n")
-    print(f"wrote {len(statements)} statements to {out}")
-    if missing:
-        print(f"missing files (skipped): {', '.join(missing)}")
+
+
+def main() -> int:
+    if not TEST_DIR.is_dir():
+        print("missing .cache/sqllogictest/test; run tools/fetch_sqllogictest.py")
+        return 2
+
+    files = sorted(TEST_DIR.rglob("*.test"))
+    seen: dict[str, tuple[str, int, str]] = {}
+    raw = 0
+    for path in files:
+        rel = path.relative_to(TEST_DIR)
+        for lineno, sql in extract(path):
+            raw += 1
+            key = " ".join(sql.split())
+            if key not in seen:
+                seen[key] = (str(rel), lineno, sql)
+
+    entries = list(seen.values())
+    print(f"files={len(files)} raw={raw} deduped={len(entries)}")
+
+    committed: list[list[tuple[str, int, str]]] = [[] for _ in range(SHARDS)]
+    for key, entry in seen.items():
+        rel = Path(entry[0])
+        d = digest(key)
+        # Sample on the low bits, shard on the high bits:
+        # using the same bits for both would correlate the
+        # sample with shard 0 (96 is a multiple of 8).
+        if is_handwritten(rel) or d % SAMPLE_DENOMINATOR == 0:
+            committed[(d >> 32) % SHARDS].append(entry)
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    header = (
+        "-- SQLLogicTest statements extracted by\n"
+        "-- tools/extract_sqllogictest.py. Do not edit by hand.\n"
+    )
+    total_committed = 0
+    for idx, shard in enumerate(committed):
+        write_shard(OUT_DIR / f"statements-{idx:02d}.sql", shard, header)
+        total_committed += len(shard)
+    print(f"committed={total_committed} in {SHARDS} shards")
+
+    FULL_DIR.mkdir(parents=True, exist_ok=True)
+    for old in FULL_DIR.glob("statements-*.sql"):
+        old.unlink()
+    shard_count = 0
+    for start in range(0, len(entries), FULL_SHARD_SIZE):
+        write_shard(
+            FULL_DIR / f"statements-{shard_count:03d}.sql",
+            entries[start : start + FULL_SHARD_SIZE],
+            header,
+        )
+        shard_count += 1
+    print(f"full={len(entries)} in {shard_count} shards under {FULL_DIR}")
     return 0
 
 

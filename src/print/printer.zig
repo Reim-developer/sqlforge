@@ -40,8 +40,11 @@ fn isBareIdent(text: []const u8) bool {
     return true;
 }
 
-/// Mirror of the parser's hard-reserved set: names that must be
-/// quoted to re-parse as identifiers.
+/// Names that must be quoted to re-parse as identifiers:
+/// the parser's hard-reserved set plus construct and
+/// position-sensitive keywords (CAST, TRUE, RAISE, join
+/// kinds, collation-reserved words) whose bare form would
+/// re-parse as something else in some name position.
 fn isHardReserved(kw: lexer.Keyword) bool {
     return switch (kw) {
         .select,
@@ -145,6 +148,24 @@ fn isHardReserved(kw: lexer.Keyword) bool {
         .do,
         .nothing,
         .conflict,
+        .add,
+        .autoincrement,
+        .check,
+        .constraint,
+        .deferrable,
+        .foreign,
+        .group,
+        .index,
+        .limit,
+        .order,
+        .primary,
+        .raise,
+        .references,
+        .set,
+        .table,
+        .to,
+        .transaction,
+        .unique,
         => true,
         else => false,
     };

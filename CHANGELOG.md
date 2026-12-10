@@ -28,6 +28,19 @@
   passed.
 - Schema differential testing against SQLite
   (`tools/schema_differential.py`).
+- Complete SQLLogicTest extraction: every statement
+  from every test file, deduplicated, with committed
+  shards for the hand-written files and a deterministic
+  sample of the generated files, plus a fetch and
+  extraction pipeline for the full set.
+- Grammar-based generator differential: seeded
+  generated SQL checked against real SQLite with
+  classified divergences and round-trip verification.
+- Million-scale seeded mutation fuzzer
+  (`zig build fuzz-scale`).
+- The PostgreSQL `TABLE` command.
+- `docs/testing.md` specifying the verification
+  surfaces.
 
 ### Changed
 
@@ -35,6 +48,51 @@
   as at runtime: the lexer, parser, interner, and small
   containers gained comptime-capable paths. Runtime
   behavior and the public parser API are unchanged.
+
+### Fixed
+
+- Keyword fallback aligned with SQLite: fallback
+  keywords parse as bare identifiers and reserved
+  keywords reject, in alias, qualified-name,
+  function-name, and collation-name positions.
+- Call suffixes start only in construct form, so
+  `FILTER`, `OVER`, and `WINDOW` read as aliases
+  elsewhere; `RAISE` parses only in its SQLite form;
+  literal keywords may head function calls.
+- Type-name parsing split by context (column
+  definition, `CAST`, typed literal, `::`), and `::`
+  accepted after `IS`, `IN`, `BETWEEN`, and `LIKE`
+  forms.
+- Invalid window frame bounds rejected.
+- Column defaults restricted to literal forms, with
+  non-literal defaults printed parenthesized; bare
+  word defaults parse as string literals and signed
+  literal defaults parse.
+- SQLite trigger body restrictions enforced.
+- `ON CONFLICT` rejected after `DEFAULT VALUES`, in
+  `REPLACE`, and after ambiguous `SELECT` sources.
+- Operator runs stop at `@` parameters, and the prefix
+  `@` operand prints parenthesized.
+- Chained unary operators, empty `DISTINCT` argument
+  lists, `COLLATE` after infix forms, generated-column
+  short form, `BETWEEN` operand precedence, subqueries
+  as row elements, operator-run boundaries, and
+  subquery assignment values corrected.
+- Operator runs stop at comment starts; join keywords
+  reject as type words; `PRAGMA` names and values are
+  strict; nested `EXPLAIN` rejects; the upsert source
+  rule follows compound queries and constrained joins.
+- String literals parse as names in DDL and table
+  positions; generated clause forms and positions
+  match SQLite, including adjacent double generated
+  forms; trigger bodies require semicolons; `UPDATE`
+  and `DELETE` targets reject alias column lists.
+- Comma and `CROSS` joins carry `ON` and `USING`
+  constraints; `NATURAL` may follow `LEFT`, `RIGHT`,
+  and `FULL`; bare `ROLLUP`, `CUBE`, and `GROUPING`
+  parse as column references; indexed operator
+  classes require a column, parenthesized expression,
+  or function call.
 
 ## 0.1.0
 

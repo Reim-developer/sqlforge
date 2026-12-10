@@ -186,9 +186,12 @@ test "derivation validates check defaults and generated columns" {
     defer report.deinit();
     try std.testing.expectEqual(schema.DiagnosticKind.unknown_column, report.diagnostics[0].kind);
 
+    // A parenthesized column reference is not a constant
+    // default. (A bare word default parses as a string
+    // literal in SQLite and is constant.)
     var report2: schema.Report = undefined;
     try std.testing.expectError(error.DeriveFailed, schema.fromDdlWithDiagnostic(alloc,
-        \\CREATE TABLE t (a INTEGER DEFAULT b);
+        \\CREATE TABLE t (a INTEGER DEFAULT (b));
     , schema.sqlite, &report2));
     defer report2.deinit();
     try std.testing.expectEqual(schema.DiagnosticKind.constraint_violation, report2.diagnostics[0].kind);

@@ -47,8 +47,9 @@ entry points also produce a positioned diagnostic that renders
 against the source text. The full API is specified in
 [docs/api.md](docs/api.md), the supported grammar in
 [docs/grammar.md](docs/grammar.md), schema checking in
-[docs/schema.md](docs/schema.md), and benchmarking in
-[docs/performance.md](docs/performance.md). Runnable examples
+[docs/schema.md](docs/schema.md), benchmarking in
+[docs/performance.md](docs/performance.md), and testing in
+[docs/testing.md](docs/testing.md). Runnable examples
 are in [examples/](examples/).
 
 ## Requirements
@@ -65,6 +66,8 @@ zig build examples      # build and run the examples
 zig build check-tool    # differential check tool
 python3 tools/differential.py   # accept/reject vs real SQLite
 python3 tools/schema_differential.py  # schema verdicts vs real SQLite
+python3 tools/gen_differential.py   # generated SQL vs real SQLite
+zig build fuzz-scale    # seeded mutation fuzzing at scale
 zig build bench         # zbench throughput + allocation counts
 ```
 
