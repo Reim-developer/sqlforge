@@ -85,6 +85,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "parser", .module = parser_mod },
+            .{ .name = "printer", .module = printer_mod },
             .{ .name = "interner", .module = interner_mod },
         },
     });
@@ -142,6 +143,8 @@ pub fn build(b: *std.Build) void {
         "round_trip",
         "error_report",
         "walk_ast",
+        "schema_check",
+        "schema_runtime",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

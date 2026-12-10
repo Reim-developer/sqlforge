@@ -18,6 +18,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const lexer = @import("lex");
 const parser_mod = @import("parser");
+const printer = @import("printer");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
 const dialect_mod = @import("dialect.zig");
@@ -141,6 +142,17 @@ pub const ParsedQuery = struct {
 
     pub fn nameText(self: *const ParsedQuery, name: ast.Name) []const u8 {
         return self.interner.str(name.id);
+    }
+
+    pub fn printStatement(self: *const ParsedQuery, writer: *std.Io.Writer, stmt: *const ast.Statement) !void {
+        try printer.printStatement(writer, &self.interner, stmt);
+    }
+
+    pub fn printStatementsAlloc(self: *const ParsedQuery, allocator: std.mem.Allocator) ![]u8 {
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        try printer.printStatements(&aw.writer, &self.interner, self.statements);
+        return try aw.toOwnedSlice();
     }
 };
 
