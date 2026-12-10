@@ -152,6 +152,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseOptionalAlias = query_mod.parseOptionalAlias;
         pub const parseTableExprList = tables_mod.parseTableExprList;
         pub const parseTableExpr = tables_mod.parseTableExpr;
+        pub const scanJoinOp = tables_mod.scanJoinOp;
         pub const parseTablePrimary = tables_mod.parseTablePrimary;
         pub const parseOptionalTableAlias = tables_mod.parseOptionalTableAlias;
         pub const parseConflictAlgo = dml_mod.parseConflictAlgo;
@@ -196,6 +197,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseTypeParam = types_mod.parseTypeParam;
         pub const parseTypeName = types_mod.parseTypeName;
         pub const parseBegin = stmt_mod.parseBegin;
+        pub const parseTransactionName = stmt_mod.parseTransactionName;
         pub const parseCommit = stmt_mod.parseCommit;
         pub const parseAndChain = stmt_mod.parseAndChain;
         pub const parseRollback = stmt_mod.parseRollback;
@@ -678,7 +680,26 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         fn stmtDetach(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
             _ = self.eatKw(.database);
-            return .{ .span = start.span, .kind = .{ .detach = try self.parseNameOrString() } };
+            return .{ .span = start.span, .kind = .{ .detach = try self.parseExpr() } };
+        }
+
+        /// The schema name of ATTACH: an identifier, a
+        /// string, NULL, or a parameter (SQLite binds
+        /// the schema name as a value).
+        pub fn parseAttachName(self: *@This()) Error!Name {
+            const tok = self.cur();
+            switch (tok.kind) {
+                .question, .dollar_param, .at_param, .colon_param => {
+                    _ = self.advance();
+                    return try self.internName(tok.span, tok.text);
+                },
+                else => {},
+            }
+            if (self.atKw(.null)) {
+                _ = self.advance();
+                return try self.internName(tok.span, tok.text);
+            }
+            return self.parseNameOrString();
         }
 
         pub fn parseStatement(self: *@This()) Error!Statement {

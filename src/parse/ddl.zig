@@ -49,6 +49,12 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
         while (true) {
             if (self.atTableConstraintStart()) {
                 try constraints.append(self.arena, try self.parseTableConstraint());
+                // A CONSTRAINT name may follow a table
+                // constraint without a comma (it names
+                // the next constraint, or stands alone).
+                while (self.atKw(.constraint)) {
+                    try constraints.append(self.arena, try self.parseTableConstraint());
+                }
             } else {
                 try columns.append(self.arena, try self.parseColumnDef());
             }
@@ -235,7 +241,15 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         ct.if_not_exists = true;
     }
-    ct.name = try self.parseQualifiedNameOrString();
+    // SQLite accepts a trigger with no name.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+        (self.atKw(.before) or self.atKw(.after) or self.atKw(.instead) or
+            self.atKw(.insert) or self.atKw(.update) or self.atKw(.delete)))
+    {
+        ct.name = .{ .span = start.span, .parts = .{} };
+    } else {
+        ct.name = try self.parseQualifiedNameOrString();
+    }
     // SQLite makes the timing optional: an event keyword
     // directly after the name means BEFORE.
     switch (self.curKw() orelse return self.fail(.unexpected_token, "BEFORE, AFTER, INSTEAD OF, or trigger event")) {

@@ -227,10 +227,11 @@ pub fn printTableExpr(w: *Writer, ctx: Ctx, t: *const ast.TableExpr) Writer.Erro
                 }
             }
         },
-        .paren => |inner| {
+        .paren => |*p| {
             try w.writeByte('(');
-            try printTableExpr(w, ctx, inner);
+            try printTableExpr(w, ctx, p.inner);
             try w.writeByte(')');
+            if (p.alias) |alias| try printTableAlias(w, ctx, alias);
         },
     }
 }

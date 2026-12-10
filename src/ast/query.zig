@@ -162,7 +162,12 @@ pub const TableExpr = struct {
         function: Function,
         values: Values,
         join: Join,
-        paren: *TableExpr,
+        paren: Paren,
+    };
+
+    pub const Paren = struct {
+        inner: *TableExpr,
+        alias: ?TableAlias = null,
     };
 
     pub const TableRef = struct {

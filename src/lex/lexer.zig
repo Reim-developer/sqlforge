@@ -38,6 +38,11 @@ pub const Options = struct {
     /// E'...' escape strings. Without it, E lexes as a
     /// word and the string as a string token.
     e_strings: bool = true,
+    /// PostgreSQL operator runs: a run of operator
+    /// characters lexes as one operator (with the
+    /// trailing +/- rule). Without it, operators lex
+    /// as SQLite's known operators only.
+    pg_operator_runs: bool = true,
 };
 
 fn isSpace(c: u8) bool {
@@ -372,6 +377,55 @@ const Lexer = struct {
 
     fn lexOperator(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.pos;
+        if (!self.options.pg_operator_runs) {
+            // SQLite lexes only its known operators:
+            // longest match wins, anything else is a
+            // single-character custom operator.
+            const rest = self.source[start..];
+            const known = [_][]const u8{
+                "->>", "<=", ">=", "<>", "!=", "==", "||", "<<", ">>", "->",
+            };
+            for (known) |op| {
+                if (std.mem.startsWith(u8, rest, op)) {
+                    const kind: Kind = if (std.mem.eql(u8, op, "=="))
+                        .custom_op
+                    else if (std.mem.eql(u8, op, "->>"))
+                        .arrow_text
+                    else if (std.mem.eql(u8, op, "->"))
+                        .arrow
+                    else if (std.mem.eql(u8, op, "<="))
+                        .le
+                    else if (std.mem.eql(u8, op, ">="))
+                        .ge
+                    else if (std.mem.eql(u8, op, "<>") or std.mem.eql(u8, op, "!="))
+                        .ne
+                    else if (std.mem.eql(u8, op, "||"))
+                        .concat
+                    else if (std.mem.eql(u8, op, "<<"))
+                        .shift_left
+                    else
+                        .shift_right;
+                    try self.emit(alloc, kind, start, start + op.len);
+                    return;
+                }
+            }
+            const single: Kind = switch (rest[0]) {
+                '+' => .plus,
+                '-' => .minus,
+                '*' => .star,
+                '/' => .slash,
+                '%' => .percent,
+                '=' => .eq,
+                '<' => .lt,
+                '>' => .gt,
+                '&' => .amp,
+                '|' => .pipe,
+                '~' => .tilde,
+                else => .custom_op,
+            };
+            try self.emit(alloc, single, start, start + 1);
+            return;
+        }
         var i = self.pos;
         // A '?' continues a run only as its first
         // character (the ?| and ?& operators); elsewhere

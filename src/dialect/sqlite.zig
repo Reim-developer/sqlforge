@@ -50,6 +50,7 @@ pub const sqlite: dialect.Desc = .{
     .sqlite_fragments = true,
     .dollar_quoting = false,
     .e_strings = false,
+    .pg_operator_runs = false,
     .question_params = true,
     .named_params = true,
     .dollar_params = true,

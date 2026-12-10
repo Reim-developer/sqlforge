@@ -56,6 +56,10 @@ pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
     {
         col.opclass = try self.parseQualifiedNameLoose();
     }
+    // SQLite accepts AUTOINCREMENT after a column of a
+    // table PRIMARY KEY list; it carries no meaning
+    // there and is not represented.
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) _ = self.eatKw(.autoincrement);
     try self.parseOrderNulls(&col.order, &col.nulls);
     return col;
 }
@@ -423,7 +427,16 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
         if (self.eatKw(.constraint)) {
             cname = try self.parseNameOrString();
         }
-        const kw = self.curKw() orelse break;
+        const kw = self.curKw() orelse {
+            if (cname) |n| {
+                try constraints.append(self.arena, .{
+                    .span = n.span,
+                    .name = n,
+                    .kind = .empty,
+                });
+            }
+            break;
+        };
         switch (kw) {
             .primary,
             .not,
@@ -443,8 +456,17 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
                     !self.last_generated_explicit;
             },
             else => {
-                if (cname != null) return self.fail(.unexpected_token, "column constraint");
-                break;
+                // SQLite accepts a bare CONSTRAINT name
+                // with no constraint body; a following
+                // CONSTRAINT starts the next constraint.
+                if (cname) |n| {
+                    try constraints.append(self.arena, .{
+                        .span = n.span,
+                        .name = n,
+                        .kind = .empty,
+                    });
+                }
+                if (kw != .constraint) break;
             },
         }
     }
@@ -459,14 +481,10 @@ pub fn atTableConstraintStart(self: anytype) bool {
         .foreign => self.peekKw(1) == .key,
         .unique => self.peek(1).kind == .lparen,
         .check => self.peek(1).kind == .lparen,
-        .constraint => {
-            // CONSTRAINT name <constraint keyword>
-            const k2 = self.peekKw(2) orelse return false;
-            return switch (k2) {
-                .primary, .unique, .check, .foreign, .not => true,
-                else => false,
-            };
-        },
+        // CONSTRAINT is reserved and cannot start a
+        // column definition; a bare CONSTRAINT name
+        // with no body is a valid empty constraint.
+        .constraint => true,
         else => false,
     };
 }
@@ -476,6 +494,10 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
     var c: ast.TableConstraint = .{ .span = start.span, .kind = undefined };
     if (self.eatKw(.constraint)) {
         c.name = try self.parseNameOrString();
+        if (self.at(.comma) or self.at(.rparen)) {
+            c.kind = .empty;
+            return c;
+        }
     }
     switch (self.curKw() orelse return self.fail(.unexpected_token, "table constraint")) {
         .primary => {

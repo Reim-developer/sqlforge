@@ -190,8 +190,20 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             const col_infos = try self.colsFromResult(cols);
             try scope.bindings.append(self.alloc, try self.bindingFromCols(col_infos, v.alias, "", "", null));
         },
-        .paren => |inner| {
-            try self.addTableExpr(scope, inner, query_scope);
+        .paren => |*p| {
+            const start = scope.bindings.len;
+            try self.addTableExpr(scope, p.inner, query_scope);
+            if (p.alias) |alias| {
+                // The alias renames the merged columns
+                // of the parenthesized expression.
+                var cols: SmallVector(ColInfo, 8) = .{};
+                for (scope.bindings.items()[start..]) |b| {
+                    for (b.cols) |c| try cols.append(self.alloc, c);
+                }
+                scope.bindings.len = start;
+                const merged = try self.finish(ColInfo, 8, &cols);
+                try scope.bindings.append(self.alloc, try self.bindingFromCols(merged, alias, "", "", null));
+            }
         },
     }
 }

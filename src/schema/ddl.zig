@@ -245,7 +245,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     }
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
-            .primary_key => {},
+            .primary_key, .empty => {},
             .unique => |k| {
                 for (k.columns.constItems()) |indexed| {
                     try self.checkIndexedColumn(indexed, scope);
@@ -321,7 +321,7 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
             },
             .not_null => col.nullable = false,
             .null_ => col.nullable = true,
-            .unique => {},
+            .unique, .empty => {},
             .check => {},
             .default => col.has_default = true,
             .references => {},

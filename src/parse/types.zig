@@ -114,7 +114,9 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             }
             continue;
         }
-        if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
+        if (t.kind == .quoted_ident or t.kind == .backtick_ident or
+            (t.kind == .lbracket and @TypeOf(self.*).dialect_desc.sqlite_fragments))
+        {
             try names.append(self.arena, try self.parseName());
             span = span.join(names.constItems()[names.len - 1].span);
             continue;

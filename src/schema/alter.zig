@@ -234,6 +234,7 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                         };
                         try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
                     },
+                    .empty => {},
                 }
             },
             .drop_constraint => {

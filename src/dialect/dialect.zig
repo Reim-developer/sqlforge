@@ -96,6 +96,9 @@ pub const Desc = struct {
     dollar_quoting: bool,
     /// E'...' escape strings.
     e_strings: bool,
+    /// PostgreSQL operator runs in the lexer (see
+    /// lex.Options.pg_operator_runs).
+    pg_operator_runs: bool,
     /// `?` and `?NNN` parameters.
     question_params: bool,
     /// `:name`, `@name`, and `$name` parameters.

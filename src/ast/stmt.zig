@@ -77,6 +77,9 @@ pub const ColumnConstraint = struct {
         collate: Name,
         generated: Generated,
         deferrable: Deferrable,
+        /// A bare CONSTRAINT name with no constraint
+        /// body, which SQLite accepts.
+        empty,
     };
 
     /// A DEFERRABLE column constraint. `initially` is
@@ -123,6 +126,9 @@ pub const TableConstraint = struct {
         unique: Key,
         check: Check,
         foreign_key: ForeignKeyConstraint,
+        /// A bare CONSTRAINT name with no constraint
+        /// body, which SQLite accepts.
+        empty,
     };
 
     pub const Check = struct {
@@ -365,6 +371,9 @@ pub const Delete = struct {
 /// BEGIN.
 pub const Begin = struct {
     span: Span,
+    /// Optional transaction name (SQLite form:
+    /// BEGIN TRANSACTION name).
+    name: ?Name = null,
     mode: ?enum { deferred, immediate, exclusive } = null,
     isolation: ?enum { read_uncommitted, read_committed, repeatable_read, serializable } = null,
     access: ?enum { read_only, read_write } = null,
@@ -374,12 +383,14 @@ pub const Begin = struct {
 /// COMMIT or END.
 pub const Commit = struct {
     span: Span,
+    name: ?Name = null,
     chain: bool = false,
 };
 
 /// ROLLBACK.
 pub const Rollback = struct {
     span: Span,
+    name: ?Name = null,
     to_savepoint: ?Name = null,
     chain: bool = false,
 };
@@ -440,7 +451,7 @@ pub const Statement = struct {
         analyze: Analyze,
         reindex: Reindex,
         attach: Attach,
-        detach: Name,
+        detach: *Expr,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

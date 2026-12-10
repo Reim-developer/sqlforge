@@ -130,7 +130,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
         try printName(w, ctx, name);
-        try w.writeByte(' ');
+        if (c.kind != .empty) try w.writeByte(' ');
     }
     switch (c.kind) {
         .primary_key => |pk| {
@@ -173,6 +173,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
             try w.writeAll("REFERENCES ");
             try printForeignKey(w, ctx, fk);
         },
+        .empty => {},
         .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
         .generated => |g| {
             // The GENERATED form re-parses only as the
@@ -224,7 +225,7 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
         try printName(w, ctx, name);
-        try w.writeByte(' ');
+        if (c.kind != .empty) try w.writeByte(' ');
     }
     switch (c.kind) {
         .primary_key => |*key| {
@@ -244,6 +245,7 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
             try w.writeAll(" REFERENCES ");
             try printForeignKey(w, ctx, &fkc.fk);
         },
+        .empty => {},
     }
 }
 
@@ -264,10 +266,18 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .begin => |*b| try printBegin(w, ctx, b),
         .commit => |*c| {
             try w.writeAll("COMMIT");
+            if (c.name) |name| {
+                try w.writeAll(" TRANSACTION ");
+                try printName(w, ctx, name);
+            }
             if (c.chain) try w.writeAll(" AND CHAIN");
         },
         .rollback => |*r| {
             try w.writeAll("ROLLBACK");
+            if (r.name) |name| {
+                try w.writeAll(" TRANSACTION ");
+                try printName(w, ctx, name);
+            }
             if (r.to_savepoint) |name| {
                 try w.writeAll(" TO SAVEPOINT ");
                 try printName(w, ctx, name);
@@ -294,9 +304,9 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
             try printOptKeywordQualifiedName(w, ctx, " ", r.name);
         },
         .attach => |*a| try printAttach(w, ctx, a),
-        .detach => |name| {
+        .detach => |e| {
             try w.writeAll("DETACH ");
-            try printName(w, ctx, name);
+            try writeExpr(w, ctx, e, 0);
         },
     }
 }
@@ -499,7 +509,7 @@ fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error
     try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
 }
 
-fn printBegin(w: *Writer, _: Ctx, b: *const ast.Begin) Writer.Error!void {
+fn printBegin(w: *Writer, ctx: Ctx, b: *const ast.Begin) Writer.Error!void {
     try w.writeAll("BEGIN");
     if (b.mode) |mode| {
         try w.writeAll(enumText(@TypeOf(mode), mode, .{
@@ -508,9 +518,13 @@ fn printBegin(w: *Writer, _: Ctx, b: *const ast.Begin) Writer.Error!void {
             .exclusive = " EXCLUSIVE",
         }));
     }
+    if (b.name) |name| {
+        try w.writeAll(" TRANSACTION ");
+        try printName(w, ctx, name);
+    }
     const has_modes = b.isolation != null or b.access != null or b.deferrable != null;
     if (has_modes) {
-        try w.writeAll(" TRANSACTION");
+        if (b.name == null) try w.writeAll(" TRANSACTION");
         var joiner: Joiner = .{ .sep = "," };
         if (b.isolation) |iso| {
             try joiner.next(w);

@@ -70,6 +70,8 @@ const core_token_ops = [_]struct { lexer.Kind, ast.BinaryOp }{
 pub fn tokenBinaryOp(self: anytype, tok: Token) ?ast.BinaryOp {
     const desc = @TypeOf(self.*).dialect_desc;
     if (tok.kind == .custom_op) {
+        // SQLite spells equality == as well as =.
+        if (desc.sqlite_fragments and std.mem.eql(u8, tok.text, "==")) return .eq;
         // User-defined operators are a PostgreSQL form.
         if (!desc.pg_ops) return null;
         return .{ .custom = self.dupe(tok.text) catch return null };
@@ -733,8 +735,9 @@ pub fn parseFunctionCallRest(self: anytype, name: QualifiedName) Error!ast.Funct
             _ = self.eatKw(.all);
         }
         // SQLite parses DISTINCT with an empty argument
-        // list (arity is a semantic check, not syntax).
-        if (!self.at(.rparen)) {
+        // list (arity is a semantic check, not syntax),
+        // and an aggregate ORDER BY with no arguments.
+        if (!self.at(.rparen) and !self.atKw(.order)) {
             call.args = try self.parseCommaList(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseFunctionArg);
         }
         if (self.atKw(.order)) {

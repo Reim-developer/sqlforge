@@ -86,9 +86,6 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     } else {
         source = .{ .query = try self.parseQuery() };
     }
-    if (self.in_trigger_body and source == .default_values) {
-        return self.fail(.unexpected_token, "DEFAULT VALUES in a trigger body");
-    }
     var on_conflict: ?ast.Insert.OnConflict = null;
     if (self.atOnConflict()) {
         // SQLite has no ON CONFLICT clause after DEFAULT
@@ -224,7 +221,7 @@ fn rightmostCore(body: *const ast.QueryBody) ?ast.SelectCore {
 fn endsWithConstrainedJoin(expr: *const ast.TableExpr) bool {
     return switch (expr.kind) {
         .join => |j| j.constraint != null,
-        .paren => |inner| endsWithConstrainedJoin(inner),
+        .paren => |p| endsWithConstrainedJoin(p.inner),
         else => false,
     };
 }

@@ -166,6 +166,7 @@ fn parseMode(
     const lexed = try lexer.lexWithOptions(alloc, source, .{
         .dollar_quoting = desc.dollar_quoting,
         .e_strings = desc.e_strings,
+        .pg_operator_runs = desc.pg_operator_runs,
     });
     var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
