@@ -18,7 +18,7 @@ divergence from SQLite. The evidence surfaces are:
 
 - The accept/reject corpus differential against SQLite
   (`tools/differential.py`): the curated corpora plus the
-  SQLLogicTest statement corpus, 70,640 cases in the
+  SQLLogicTest statement corpus, 70,642 cases in the
   committed run, and 5,719,975 cases in the full
   SQLLogicTest run.
 - The grammar-based generator differential
