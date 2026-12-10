@@ -118,24 +118,23 @@ pub fn parseExplain(self: *Parser) Error!Statement {
     }
     if (self.eatKw(.analyze)) ex.analyze = true;
     if (self.eat(.lparen)) {
-        var options: SmallVector(ast.Explain.Option, 2) = .{};
-        while (true) {
-            const name = try self.parseNameLoose();
-            var value: ?[]const u8 = null;
-            const t = self.cur();
-            if (t.kind == .word or t.kind == .number) {
-                value = try self.dupe(t.text);
-                _ = self.advance();
-            }
-            try options.append(self.arena, .{ .name = name, .value = value });
-            if (!self.eat(.comma)) break;
-        }
+        ex.options = try self.parseCommaList(ast.Explain.Option, 2, Parser.parseExplainOption);
         _ = try self.expect(.rparen, "')'");
-        ex.options = options;
     }
     const inner = try self.parseStatement();
     ex.statement = try self.create(Statement, inner);
     return .{ .span = start.span, .kind = .{ .explain = ex } };
+}
+
+pub fn parseExplainOption(self: *Parser) Error!ast.Explain.Option {
+    const name = try self.parseNameLoose();
+    var value: ?[]const u8 = null;
+    const t = self.cur();
+    if (t.kind == .word or t.kind == .number) {
+        value = try self.dupe(t.text);
+        _ = self.advance();
+    }
+    return .{ .name = name, .value = value };
 }
 
 pub fn parsePragma(self: *Parser) Error!Statement {

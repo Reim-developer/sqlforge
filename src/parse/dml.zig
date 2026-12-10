@@ -89,13 +89,8 @@ pub fn parseOnConflict(self: *Parser) Error!ast.Insert.OnConflict {
     var target: ?ast.Insert.Target = null;
     if (self.eat(.lparen)) {
         var t: ast.Insert.Target = .{};
-        var cols: SmallVector(ast.IndexedColumn, 2) = .{};
-        while (true) {
-            try cols.append(self.arena, try self.parseIndexedColumn());
-            if (!self.eat(.comma)) break;
-        }
+        t.columns = try self.parseCommaList(ast.IndexedColumn, 2, Parser.parseIndexedColumn);
         _ = try self.expect(.rparen, "')'");
-        t.columns = cols;
         if (self.eatKw(.where)) t.where = try self.parseExpr();
         target = t;
     } else if (self.eatKw(.on)) {
@@ -118,13 +113,7 @@ pub fn parseOnConflict(self: *Parser) Error!ast.Insert.OnConflict {
 }
 
 pub fn parseAssignments(self: *Parser) Error!SmallVector(ast.Assignment, 4) {
-    var assignments: SmallVector(ast.Assignment, 4) = .{};
-    while (true) {
-        const first = try self.parseAssignment();
-        try assignments.append(self.arena, first);
-        if (!self.eat(.comma)) break;
-    }
-    return assignments;
+    return try self.parseCommaList(ast.Assignment, 4, Parser.parseAssignment);
 }
 
 pub fn parseAssignment(self: *Parser) Error!ast.Assignment {

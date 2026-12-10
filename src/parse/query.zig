@@ -37,12 +37,7 @@ pub fn atQueryStart(self: *const Parser) bool {
 pub fn parseOrderBy(self: *Parser) Error!SmallVector(ast.OrderItem, 2) {
     _ = try self.expectKw(.order, "ORDER");
     _ = try self.expectKw(.by, "BY");
-    var items: SmallVector(ast.OrderItem, 2) = .{};
-    while (true) {
-        try items.append(self.arena, try self.parseOrderItem());
-        if (!self.eat(.comma)) break;
-    }
-    return items;
+    return try self.parseCommaList(ast.OrderItem, 2, Parser.parseOrderItem);
 }
 
 pub fn parseOrderItem(self: *Parser) Error!ast.OrderItem {
@@ -70,35 +65,7 @@ pub fn parseOrderItem(self: *Parser) Error!ast.OrderItem {
 pub fn parseWith(self: *Parser) Error!ast.With {
     const start = try self.expectKw(.with, "WITH");
     const recursive = self.eatKw(.recursive);
-    var ctes: SmallVector(ast.Cte, 2) = .{};
-    while (true) {
-        const name = try self.parseName();
-        var columns: SmallVector(Name, 4) = .{};
-        if (self.eat(.lparen)) {
-            columns = try self.parseNameList(4);
-            _ = try self.expect(.rparen, "')'");
-        }
-        _ = try self.expectKw(.as, "AS");
-        var materialized: ?bool = null;
-        if (self.eatKw(.materialized)) {
-            materialized = true;
-        } else if (self.eatKw(.not)) {
-            _ = try self.expectKw(.materialized, "MATERIALIZED");
-            materialized = false;
-        }
-        _ = try self.expect(.lparen, "'('");
-        const q = try self.parseQuery();
-        const close = try self.expect(.rparen, "')'");
-        try ctes.append(self.arena, .{
-            .span = name.span.join(close.span),
-            .name = name,
-            .columns = columns,
-            .materialized = materialized,
-            .query = q,
-        });
-        if (!self.eat(.comma)) break;
-    }
-    const owned = ctes;
+    const owned = try self.parseCommaList(ast.Cte, 2, Parser.parseCte);
     return .{
         .span = start.span.join(owned.constItems()[owned.len - 1].span),
         .recursive = recursive,
@@ -106,13 +73,35 @@ pub fn parseWith(self: *Parser) Error!ast.With {
     };
 }
 
-pub fn parseNameList(self: *Parser, comptime N: usize) Error!SmallVector(Name, N) {
-    var names: SmallVector(Name, N) = .{};
-    while (true) {
-        try names.append(self.arena, try self.parseNameLoose());
-        if (!self.eat(.comma)) break;
+pub fn parseCte(self: *Parser) Error!ast.Cte {
+    const name = try self.parseName();
+    var columns: SmallVector(Name, 4) = .{};
+    if (self.eat(.lparen)) {
+        columns = try self.parseNameList(4);
+        _ = try self.expect(.rparen, "')'");
     }
-    return names;
+    _ = try self.expectKw(.as, "AS");
+    var materialized: ?bool = null;
+    if (self.eatKw(.materialized)) {
+        materialized = true;
+    } else if (self.eatKw(.not)) {
+        _ = try self.expectKw(.materialized, "MATERIALIZED");
+        materialized = false;
+    }
+    _ = try self.expect(.lparen, "'('");
+    const q = try self.parseQuery();
+    const close = try self.expect(.rparen, "')'");
+    return .{
+        .span = name.span.join(close.span),
+        .name = name,
+        .columns = columns,
+        .materialized = materialized,
+        .query = q,
+    };
+}
+
+pub fn parseNameList(self: *Parser, comptime N: usize) Error!SmallVector(Name, N) {
+    return try self.parseCommaList(Name, N, Parser.parseNameLoose);
 }
 
 pub fn parseQuery(self: *Parser) Error!*Query {
@@ -248,22 +237,17 @@ pub fn parseQueryBodyPrimary(self: *Parser) Error!*QueryBody {
 
 pub fn parseValuesRows(self: *Parser) Error![]SmallVector(*Expr, 4) {
     _ = try self.expectKw(.values, "VALUES");
-    var rows: std.ArrayList(SmallVector(*Expr, 4)) = .empty;
-    while (true) {
-        _ = try self.expect(.lparen, "'('");
-        var row: SmallVector(*Expr, 4) = .{};
-        const saved = self.allow_default;
-        self.allow_default = true;
-        while (true) {
-            try row.append(self.arena, try self.parseExpr());
-            if (!self.eat(.comma)) break;
-        }
-        self.allow_default = saved;
-        _ = try self.expect(.rparen, "')'");
-        try rows.append(self.arena, row);
-        if (!self.eat(.comma)) break;
-    }
-    return try self.finishList(SmallVector(*Expr, 4), &rows);
+    return try self.parseCommaListAlloc(SmallVector(*Expr, 4), Parser.parseValuesRow);
+}
+
+pub fn parseValuesRow(self: *Parser) Error!SmallVector(*Expr, 4) {
+    _ = try self.expect(.lparen, "'('");
+    const saved = self.allow_default;
+    self.allow_default = true;
+    const row = try self.parseCommaList(*Expr, 4, Parser.parseExpr);
+    self.allow_default = saved;
+    _ = try self.expect(.rparen, "')'");
+    return row;
 }
 
 pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
@@ -276,11 +260,7 @@ pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
     if (self.eatKw(.distinct)) {
         if (self.eatKw(.on)) {
             _ = try self.expect(.lparen, "'('");
-            var exprs: SmallVector(*Expr, 2) = .{};
-            while (true) {
-                try exprs.append(self.arena, try self.parseExpr());
-                if (!self.eat(.comma)) break;
-            }
+            const exprs = try self.parseCommaList(*Expr, 2, Parser.parseExpr);
             _ = try self.expect(.rparen, "')'");
             core.distinct = .{ .distinct_on = exprs };
         } else {
@@ -300,70 +280,46 @@ pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
     if (self.atKw(.group)) {
         _ = self.advance();
         _ = try self.expectKw(.by, "BY");
-        var items: SmallVector(ast.GroupItem, 2) = .{};
-        while (true) {
-            try items.append(self.arena, try self.parseGroupItem());
-            if (!self.eat(.comma)) break;
-        }
-        core.group_by = items;
+        core.group_by = try self.parseCommaList(ast.GroupItem, 2, Parser.parseGroupItem);
     }
     if (self.eatKw(.having)) {
         core.having = try self.parseExpr();
     }
     if (self.eatKw(.window)) {
-        var defs: SmallVector(ast.WindowDef, 1) = .{};
-        while (true) {
-            const name = try self.parseName();
-            _ = try self.expectKw(.as, "AS");
-            const window = try self.parseWindow();
-            try defs.append(self.arena, .{
-                .span = name.span.join(window.span),
-                .name = name,
-                .window = window,
-            });
-            if (!self.eat(.comma)) break;
-        }
-        core.windows = defs;
+        core.windows = try self.parseCommaList(ast.WindowDef, 1, Parser.parseWindowDef);
     }
     return core;
+}
+
+pub fn parseWindowDef(self: *Parser) Error!ast.WindowDef {
+    const name = try self.parseName();
+    _ = try self.expectKw(.as, "AS");
+    const window = try self.parseWindow();
+    return .{
+        .span = name.span.join(window.span),
+        .name = name,
+        .window = window,
+    };
 }
 
 pub fn parseGroupItem(self: *Parser) Error!ast.GroupItem {
     if (self.eatKw(.rollup)) {
         _ = try self.expect(.lparen, "'('");
-        var exprs: SmallVector(*Expr, 4) = .{};
-        if (!self.at(.rparen)) {
-            while (true) {
-                try exprs.append(self.arena, try self.parseExpr());
-                if (!self.eat(.comma)) break;
-            }
-        }
-        _ = try self.expect(.rparen, "')'");
-        return .{ .rollup = exprs };
+        const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rparen, "')'");
+        return .{ .rollup = res.items };
     }
     if (self.eatKw(.cube)) {
         _ = try self.expect(.lparen, "'('");
-        var exprs: SmallVector(*Expr, 4) = .{};
-        if (!self.at(.rparen)) {
-            while (true) {
-                try exprs.append(self.arena, try self.parseExpr());
-                if (!self.eat(.comma)) break;
-            }
-        }
-        _ = try self.expect(.rparen, "')'");
-        return .{ .cube = exprs };
+        const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rparen, "')'");
+        return .{ .cube = res.items };
     }
     if (self.atKw(.grouping)) {
         _ = self.advance();
         _ = try self.expectKw(.sets, "SETS");
         _ = try self.expect(.lparen, "'('");
-        var items: std.ArrayList(ast.GroupItem) = .empty;
-        while (true) {
-            try items.append(self.arena, try self.parseGroupItem());
-            if (!self.eat(.comma)) break;
-        }
+        const items = try self.parseCommaListAlloc(ast.GroupItem, Parser.parseGroupItem);
         _ = try self.expect(.rparen, "')'");
-        return .{ .grouping_sets = try self.finishList(ast.GroupItem, &items) };
+        return .{ .grouping_sets = items };
     }
     if (self.at(.lparen) and self.peek(1).kind == .rparen) {
         _ = self.advance();
@@ -374,12 +330,7 @@ pub fn parseGroupItem(self: *Parser) Error!ast.GroupItem {
 }
 
 pub fn parseSelectList(self: *Parser) Error!SmallVector(ast.SelectItem, 4) {
-    var items: SmallVector(ast.SelectItem, 4) = .{};
-    while (true) {
-        try items.append(self.arena, try self.parseSelectItem());
-        if (!self.eat(.comma)) break;
-    }
-    return items;
+    return try self.parseCommaList(ast.SelectItem, 4, Parser.parseSelectItem);
 }
 
 pub fn parseSelectItem(self: *Parser) Error!ast.SelectItem {
@@ -537,12 +488,7 @@ pub fn parseOptionalAlias(self: *Parser) Error!?Name {
 }
 
 pub fn parseTableExprList(self: *Parser) Error!SmallVector(ast.TableExpr, 2) {
-    var tables: SmallVector(ast.TableExpr, 2) = .{};
-    while (true) {
-        try tables.append(self.arena, try self.parseTableExpr());
-        if (!self.eat(.comma)) break;
-    }
-    return tables;
+    return try self.parseCommaList(ast.TableExpr, 2, Parser.parseTableExpr);
 }
 
 pub fn parseTableExpr(self: *Parser) Error!ast.TableExpr {
@@ -734,12 +680,7 @@ pub fn parseWindow(self: *Parser) Error!ast.Window {
     }
     if (self.eatKw(.partition)) {
         _ = try self.expectKw(.by, "BY");
-        var parts: SmallVector(*Expr, 2) = .{};
-        while (true) {
-            try parts.append(self.arena, try self.parseExpr());
-            if (!self.eat(.comma)) break;
-        }
-        window.partition_by = parts;
+        window.partition_by = try self.parseCommaList(*Expr, 2, Parser.parseExpr);
     }
     if (self.atKw(.order)) {
         window.order_by = try self.parseOrderBy();

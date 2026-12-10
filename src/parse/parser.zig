@@ -67,6 +67,7 @@ pub const Parser = struct {
     pub const parseOverlay = expr_mod.parseOverlay;
     pub const parseFunctionCallRest = expr_mod.parseFunctionCallRest;
     pub const parseFunctionArg = expr_mod.parseFunctionArg;
+    pub const parseExprAsArg = expr_mod.parseExprAsArg;
     pub const parseCallSuffixes = expr_mod.parseCallSuffixes;
     pub const parseWindow = query_mod.parseWindow;
     pub const parseFrame = query_mod.parseFrame;
@@ -76,6 +77,7 @@ pub const Parser = struct {
     pub const parseOrderItem = query_mod.parseOrderItem;
     pub const parseWith = query_mod.parseWith;
     pub const parseNameList = query_mod.parseNameList;
+    pub const parseCte = query_mod.parseCte;
     pub const parseQuery = query_mod.parseQuery;
     pub const parseQueryWith = query_mod.parseQueryWith;
     pub const parseLimitClause = query_mod.parseLimitClause;
@@ -83,8 +85,10 @@ pub const Parser = struct {
     pub const parseQueryBodySet = query_mod.parseQueryBodySet;
     pub const parseQueryBodyPrimary = query_mod.parseQueryBodyPrimary;
     pub const parseValuesRows = query_mod.parseValuesRows;
+    pub const parseValuesRow = query_mod.parseValuesRow;
     pub const parseSelectCore = query_mod.parseSelectCore;
     pub const parseGroupItem = query_mod.parseGroupItem;
+    pub const parseWindowDef = query_mod.parseWindowDef;
     pub const parseSelectList = query_mod.parseSelectList;
     pub const parseSelectItem = query_mod.parseSelectItem;
     pub const parseOptionalAlias = query_mod.parseOptionalAlias;
@@ -123,11 +127,14 @@ pub const Parser = struct {
     pub const parseDrop = ddl_mod.parseDrop;
     pub const parseAlterTable = ddl_mod.parseAlterTable;
     pub const parseAlterAction = ddl_mod.parseAlterAction;
+    pub const parseTypeParam = ddl_mod.parseTypeParam;
+    pub const parseTypeName = ddl_mod.parseTypeName;
     pub const parseBegin = stmt_mod.parseBegin;
     pub const parseCommit = stmt_mod.parseCommit;
     pub const parseRollback = stmt_mod.parseRollback;
     pub const parseExplain = stmt_mod.parseExplain;
     pub const parsePragma = stmt_mod.parsePragma;
+    pub const parseExplainOption = stmt_mod.parseExplainOption;
     pub const parsePragmaValue = stmt_mod.parsePragmaValue;
     pub const parseVacuum = stmt_mod.parseVacuum;
     pub const parseAttach = stmt_mod.parseAttach;
@@ -266,6 +273,66 @@ pub const Parser = struct {
 
     pub fn finishList(self: *Parser, comptime T: type, lst: *std.ArrayList(T)) Error![]T {
         return try lst.toOwnedSlice(self.arena);
+    }
+
+    // -- comma-separated lists ------------------------------------------
+
+    /// Parse one or more comma-separated items into a small vector.
+    pub fn parseCommaList(
+        self: *Parser,
+        comptime T: type,
+        comptime N: usize,
+        comptime parseFn: fn (*Parser) Error!T,
+    ) Error!SmallVector(T, N) {
+        var list: SmallVector(T, N) = .{};
+        try self.parseCommaListRest(T, N, parseFn, &list);
+        return list;
+    }
+
+    /// Append comma-separated items to `list`, parsing at least one
+    /// item. Used when earlier items are already parsed and the
+    /// separating comma has been consumed.
+    pub fn parseCommaListRest(
+        self: *Parser,
+        comptime T: type,
+        comptime N: usize,
+        comptime parseFn: fn (*Parser) Error!T,
+        list: *SmallVector(T, N),
+    ) Error!void {
+        while (true) {
+            try list.append(self.arena, try parseFn(self));
+            if (!self.eat(.comma)) break;
+        }
+    }
+
+    /// Parse a possibly empty comma-separated list up to a closing
+    /// token, which is consumed and returned with the items. The
+    /// opening token is already consumed by the caller.
+    pub fn parseParenCommaList(
+        self: *Parser,
+        comptime T: type,
+        comptime N: usize,
+        comptime parseFn: fn (*Parser) Error!T,
+        close: lexer.Kind,
+        close_msg: []const u8,
+    ) Error!struct { items: SmallVector(T, N), close: Token } {
+        var list: SmallVector(T, N) = .{};
+        if (!self.at(close)) try self.parseCommaListRest(T, N, parseFn, &list);
+        return .{ .items = list, .close = try self.expect(close, close_msg) };
+    }
+
+    /// Parse one or more comma-separated items into an owned slice.
+    pub fn parseCommaListAlloc(
+        self: *Parser,
+        comptime T: type,
+        comptime parseFn: fn (*Parser) Error!T,
+    ) Error![]T {
+        var list: std.ArrayList(T) = .empty;
+        while (true) {
+            try list.append(self.arena, try parseFn(self));
+            if (!self.eat(.comma)) break;
+        }
+        return try self.finishList(T, &list);
     }
 
     // -- names ----------------------------------------------------------
@@ -622,111 +689,6 @@ pub const Parser = struct {
                 return self.failAt(tok.span, .invalid_blob, "");
         }
         return out;
-    }
-
-    // -- type names -------------------------------------------------------
-
-    /// Keywords that may appear inside a type name. Most type
-    /// words (INT, VARCHAR, DOUBLE, INTERVAL, ...) are ordinary
-    /// identifiers and continue a type name automatically; only
-    /// WITH and WITHOUT (TIMESTAMP WITH TIME ZONE) are keywords.
-    pub fn isTypeWord(kw: Keyword) bool {
-        return switch (kw) {
-            .with, .without => true,
-            else => false,
-        };
-    }
-
-    /// Parse a type name. When `required` is false an empty type
-    /// (zero words) is returned instead of an error.
-    pub fn parseTypeName(self: *Parser, required: bool) Error!ast.TypeName {
-        var names: SmallVector(Name, 2) = .{};
-        var span: Span = self.cur().span;
-        while (true) {
-            const t = self.cur();
-            if (t.kind == .word) {
-                // A keyword continues a type name only when it is a
-                // type word (DOUBLE PRECISION, TIMESTAMP WITH TIME
-                // ZONE, INTERVAL, ...). Any other keyword ends the
-                // type name, so expression keywords such as LIKE
-                // are never swallowed by typed-literal speculation.
-                if (self.curKw()) |kw| {
-                    if (!isTypeWord(kw)) break;
-                }
-                if (names.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
-                _ = self.advance();
-                try names.append(self.arena, try self.internName(t.span, t.text));
-                span = if (names.len == 1) t.span else span.join(t.span);
-                if (self.at(.dot) and (self.peek(1).kind == .word or
-                    self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
-                {
-                    _ = self.advance();
-                }
-                continue;
-            }
-            if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
-                try names.append(self.arena, try self.parseName());
-                span = span.join(names.constItems()[names.len - 1].span);
-                continue;
-            }
-            break;
-        }
-        if (names.len == 0) {
-            if (required) return self.fail(.expected_identifier, "type name");
-            return .{ .span = self.cur().span, .names = .{} };
-        }
-        var params: SmallVector(i64, 2) = .{};
-        if (self.eat(.lparen)) {
-            while (true) {
-                const neg = self.eat(.minus);
-                _ = self.eat(.plus);
-                const n = try self.expect(.number, "type parameter");
-                var value = std.fmt.parseInt(i64, n.text, 10) catch
-                    return self.failAt(n.span, .invalid_number, "integer type parameter");
-                if (neg) value = -value;
-                try params.append(self.arena, value);
-                if (!self.eat(.comma)) break;
-            }
-            const close = try self.expect(.rparen, "')'");
-            span = span.join(close.span);
-        }
-        var dims: SmallVector(?i64, 1) = .{};
-        while (true) {
-            if (self.at(.lbracket)) {
-                _ = self.advance();
-                var dim: ?i64 = null;
-                if (self.at(.number)) {
-                    const n = self.advance();
-                    dim = std.fmt.parseInt(i64, n.text, 10) catch
-                        return self.failAt(n.span, .invalid_number, "");
-                }
-                const close = try self.expect(.rbracket, "']'");
-                span = span.join(close.span);
-                try dims.append(self.arena, dim);
-                continue;
-            }
-            if (self.cur().kind == .word and std.ascii.eqlIgnoreCase(self.cur().text, "array")) {
-                _ = self.advance();
-                var dim: ?i64 = null;
-                if (self.eat(.lbracket)) {
-                    if (self.at(.number)) {
-                        const n = self.advance();
-                        dim = std.fmt.parseInt(i64, n.text, 10) catch
-                            return self.failAt(n.span, .invalid_number, "");
-                    }
-                    _ = try self.expect(.rbracket, "']'");
-                }
-                try dims.append(self.arena, dim);
-                continue;
-            }
-            break;
-        }
-        return .{
-            .span = span,
-            .names = names,
-            .params = params,
-            .array_dims = dims,
-        };
     }
 
     // -- statement dispatch --------------------------------------------------

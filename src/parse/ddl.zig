@@ -59,12 +59,7 @@ pub fn parseIndexedColumn(self: *Parser) Error!ast.IndexedColumn {
 }
 
 pub fn parseIndexedColumnList(self: *Parser) Error!SmallVector(ast.IndexedColumn, 2) {
-    var cols: SmallVector(ast.IndexedColumn, 2) = .{};
-    while (true) {
-        try cols.append(self.arena, try self.parseIndexedColumn());
-        if (!self.eat(.comma)) break;
-    }
-    return cols;
+    return try self.parseCommaList(ast.IndexedColumn, 2, Parser.parseIndexedColumn);
 }
 
 pub fn parseFkAction(self: *Parser) Error!ast.ForeignKey.Action {
@@ -589,14 +584,8 @@ pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
         }
         const fname = try self.parseQualifiedName();
         _ = try self.expect(.lparen, "'('");
-        var args: SmallVector(*Expr, 2) = .{};
-        if (!self.at(.rparen)) {
-            while (true) {
-                try args.append(self.arena, try self.parseExpr());
-                if (!self.eat(.comma)) break;
-            }
-        }
-        _ = try self.expect(.rparen, "')'");
+        const res = try self.parseParenCommaList(*Expr, 2, Parser.parseExpr, .rparen, "')'");
+        const args = res.items;
         ct.body = .{ .execute = .{
             .procedure = procedure,
             .name = fname,
@@ -652,11 +641,7 @@ pub fn parseDrop(self: *Parser) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    var names: SmallVector(QualifiedName, 2) = .{};
-    while (true) {
-        try names.append(self.arena, try self.parseQualifiedName());
-        if (!self.eat(.comma)) break;
-    }
+    const names = try self.parseCommaList(QualifiedName, 2, Parser.parseQualifiedName);
     var on_table: ?QualifiedName = null;
     if (kind == .trigger and self.eatKw(.on)) {
         on_table = try self.parseQualifiedName();
@@ -689,11 +674,7 @@ pub fn parseAlterTable(self: *Parser) Error!Statement {
         if_exists = true;
     }
     const name = try self.parseQualifiedName();
-    var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
-    while (true) {
-        try actions.append(self.arena, try self.parseAlterAction());
-        if (!self.eat(.comma)) break;
-    }
+    const actions = try self.parseCommaList(ast.AlterTable.Action, 1, Parser.parseAlterAction);
     return .{
         .span = start.span,
         .kind = .{ .alter_table = .{
@@ -803,3 +784,107 @@ pub fn parseAlterAction(self: *Parser) Error!ast.AlterTable.Action {
 }
 
 // -- transactions and misc statements -----------------------------------
+
+/// Keywords that may appear inside a type name. Most type
+/// words (INT, VARCHAR, DOUBLE, INTERVAL, ...) are ordinary
+/// identifiers and continue a type name automatically; only
+/// WITH and WITHOUT (TIMESTAMP WITH TIME ZONE) are keywords.
+pub fn isTypeWord(kw: Keyword) bool {
+    return switch (kw) {
+        .with, .without => true,
+        else => false,
+    };
+}
+
+/// Parse a type name. When `required` is false an empty type
+/// (zero words) is returned instead of an error.
+pub fn parseTypeParam(self: *Parser) Error!i64 {
+    const neg = self.eat(.minus);
+    _ = self.eat(.plus);
+    const n = try self.expect(.number, "type parameter");
+    var value = std.fmt.parseInt(i64, n.text, 10) catch
+        return self.failAt(n.span, .invalid_number, "integer type parameter");
+    if (neg) value = -value;
+    return value;
+}
+
+pub fn parseTypeName(self: *Parser, required: bool) Error!ast.TypeName {
+    var names: SmallVector(Name, 2) = .{};
+    var span: Span = self.cur().span;
+    while (true) {
+        const t = self.cur();
+        if (t.kind == .word) {
+            // A keyword continues a type name only when it is a
+            // type word (DOUBLE PRECISION, TIMESTAMP WITH TIME
+            // ZONE, INTERVAL, ...). Any other keyword ends the
+            // type name, so expression keywords such as LIKE
+            // are never swallowed by typed-literal speculation.
+            if (self.curKw()) |kw| {
+                if (!isTypeWord(kw)) break;
+            }
+            if (names.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
+            _ = self.advance();
+            try names.append(self.arena, try self.internName(t.span, t.text));
+            span = if (names.len == 1) t.span else span.join(t.span);
+            if (self.at(.dot) and (self.peek(1).kind == .word or
+                self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
+            {
+                _ = self.advance();
+            }
+            continue;
+        }
+        if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
+            try names.append(self.arena, try self.parseName());
+            span = span.join(names.constItems()[names.len - 1].span);
+            continue;
+        }
+        break;
+    }
+    if (names.len == 0) {
+        if (required) return self.fail(.expected_identifier, "type name");
+        return .{ .span = self.cur().span, .names = .{} };
+    }
+    var params: SmallVector(i64, 2) = .{};
+    if (self.eat(.lparen)) {
+        params = try self.parseCommaList(i64, 2, Parser.parseTypeParam);
+        const close = try self.expect(.rparen, "')'");
+        span = span.join(close.span);
+    }
+    var dims: SmallVector(?i64, 1) = .{};
+    while (true) {
+        if (self.at(.lbracket)) {
+            _ = self.advance();
+            var dim: ?i64 = null;
+            if (self.at(.number)) {
+                const n = self.advance();
+                dim = std.fmt.parseInt(i64, n.text, 10) catch
+                    return self.failAt(n.span, .invalid_number, "");
+            }
+            const close = try self.expect(.rbracket, "']'");
+            span = span.join(close.span);
+            try dims.append(self.arena, dim);
+            continue;
+        }
+        if (self.cur().kind == .word and std.ascii.eqlIgnoreCase(self.cur().text, "array")) {
+            _ = self.advance();
+            var dim: ?i64 = null;
+            if (self.eat(.lbracket)) {
+                if (self.at(.number)) {
+                    const n = self.advance();
+                    dim = std.fmt.parseInt(i64, n.text, 10) catch
+                        return self.failAt(n.span, .invalid_number, "");
+                }
+                _ = try self.expect(.rbracket, "']'");
+            }
+            try dims.append(self.arena, dim);
+            continue;
+        }
+        break;
+    }
+    return .{
+        .span = span,
+        .names = names,
+        .params = params,
+        .array_dims = dims,
+    };
+}

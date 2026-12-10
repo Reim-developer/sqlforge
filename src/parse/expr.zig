@@ -231,15 +231,8 @@ pub fn parseInSource(self: *Parser) Error!Expr.InSource {
             _ = try self.expect(.rparen, "')'");
             return .{ .query = q };
         }
-        var items: SmallVector(*Expr, 4) = .{};
-        if (!self.at(.rparen)) {
-            while (true) {
-                try items.append(self.arena, try self.parseExpr());
-                if (!self.eat(.comma)) break;
-            }
-        }
-        _ = try self.expect(.rparen, "')'");
-        return .{ .list = items };
+        const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rparen, "')'");
+        return .{ .list = res.items };
     }
     // SQLite: IN table-name or IN table-function(args).
     const name = try self.parseQualifiedName();
@@ -412,10 +405,7 @@ pub fn parsePrimary(self: *Parser) Error!*Expr {
             if (self.eat(.comma)) {
                 var items: SmallVector(*Expr, 4) = .{};
                 try items.append(self.arena, first);
-                while (true) {
-                    try items.append(self.arena, try self.parseExpr());
-                    if (!self.eat(.comma)) break;
-                }
+                try self.parseCommaListRest(*Expr, 4, Parser.parseExpr, &items);
                 const close = try self.expect(.rparen, "')'");
                 return try self.makeExpr(t.span.join(close.span), .{ .row = items });
             }
@@ -541,15 +531,8 @@ pub fn parseWordPrimary(self: *Parser) Error!*Expr {
         if (self.peek(1).kind == .lbracket) {
             _ = self.advance();
             _ = self.advance();
-            var elems: SmallVector(*Expr, 4) = .{};
-            if (!self.at(.rbracket)) {
-                while (true) {
-                    try elems.append(self.arena, try self.parseExpr());
-                    if (!self.eat(.comma)) break;
-                }
-            }
-            const close = try self.expect(.rbracket, "']'");
-            return try self.makeExpr(t.span.join(close.span), .{ .array = .{ .elements = elems } });
+            const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rbracket, "']'");
+            return try self.makeExpr(t.span.join(res.close.span), .{ .array = .{ .elements = res.items } });
         }
         if (self.peek(1).kind == .lparen) {
             _ = self.advance();
@@ -691,8 +674,8 @@ pub fn parseSubstring(self: *Parser) Error!*Expr {
     // Comma form: an ordinary function call.
     var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
     try args.append(self.arena, .{ .expr = string });
-    while (self.eat(.comma)) {
-        try args.append(self.arena, .{ .expr = try self.parseExpr() });
+    if (self.eat(.comma)) {
+        try self.parseCommaListRest(ast.FunctionCall.Arg, 4, Parser.parseExprAsArg, &args);
     }
     const close = try self.expect(.rparen, "')'");
     const name: QualifiedName = .{
@@ -784,12 +767,7 @@ pub fn parseFunctionCallRest(self: *Parser, name: QualifiedName) Error!ast.Funct
         } else {
             _ = self.eatKw(.all);
         }
-        var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
-        while (true) {
-            try args.append(self.arena, try self.parseFunctionArg());
-            if (!self.eat(.comma)) break;
-        }
-        call.args = args;
+        call.args = try self.parseCommaList(ast.FunctionCall.Arg, 4, Parser.parseFunctionArg);
         if (self.atKw(.order)) {
             call.order_by = try self.parseOrderBy();
         }
@@ -798,6 +776,10 @@ pub fn parseFunctionCallRest(self: *Parser, name: QualifiedName) Error!ast.Funct
     call.span = name.span.join(close.span);
     try self.parseCallSuffixes(&call);
     return call;
+}
+
+pub fn parseExprAsArg(self: *Parser) Error!ast.FunctionCall.Arg {
+    return .{ .expr = try self.parseExpr() };
 }
 
 pub fn parseFunctionArg(self: *Parser) Error!ast.FunctionCall.Arg {
