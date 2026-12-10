@@ -123,3 +123,7 @@ DROP TABLE accounts, scratch;
 CREATE INDEX idx_accounts_nulls ON accounts (owner NULLS FIRST);
 SELECT * FROM accounts WHERE id = ANY (SELECT id FROM accounts);
 SELECT substring(owner FROM 'a.*' FOR '#') FROM accounts;
+CREATE INDEX ON accounts (owner);
+SELECT id FROM accounts UNION VALUES (1) ORDER BY 1;
+SELECT id FROM accounts WHERE id IN (TABLE accounts);
+SELECT id FROM accounts WHERE balance <> ALL (SELECT balance FROM accounts);

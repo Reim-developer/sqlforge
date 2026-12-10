@@ -32,6 +32,15 @@ without checker changes. See
 [docs/schema.md](docs/schema.md).
 ## Scope
 
+Dialect status:
+
+| Dialect | Status |
+| --- | --- |
+| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer, and the differential corpora report no unclassified divergence from SQLite (see [docs/grammar.md](docs/grammar.md)). |
+| PostgreSQL | Core grammar. The constructs listed in [docs/grammar.md](docs/grammar.md) parse and round-trip; verification against a live PostgreSQL oracle is in progress. |
+| MySQL | Planned. |
+| T-SQL | Planned. |
+
 - Dialects: SQLite and PostgreSQL core SQL in one grammar.
   Supported syntax, dialect differences, and limitations are
   specified in [docs/grammar.md](docs/grammar.md).
@@ -71,10 +80,6 @@ are in [examples/](examples/).
 Zig 0.17.0. No runtime dependencies. The benchmark step uses
 zbench, declared as a development-only dependency in
 `build.zig.zon`.
-The `WithDiagnostic` entry points additionally produce a
-positioned diagnostic that renders against the source text.
-The full API is specified in [docs/api.md](docs/api.md).
-Runnable examples are in [examples/](examples/).
 
 ## Verification
 
@@ -86,9 +91,6 @@ python3 tools/differential.py   # accept/reject vs real SQLite
 python3 tools/schema_differential.py  # schema verdicts vs real SQLite
 python3 tools/gen_differential.py   # generated SQL vs real SQLite
 zig build fuzz-scale    # seeded mutation fuzzing at scale
-zig build bench         # zbench throughput + allocation counts
-zig build check-tool    # build the differential check tool
-python3 tools/differential.py   # accept/reject verdicts vs real SQLite
 zig build bench         # benchmarks (see docs/performance.md)
 ```
 

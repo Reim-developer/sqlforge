@@ -41,6 +41,21 @@
 - The PostgreSQL `TABLE` command.
 - `docs/testing.md` specifying the verification
   surfaces.
+- Complete SQLite statement grammar: every statement
+  form in the SQLite language documentation parses and
+  round-trips, with no unclassified divergence on the
+  differential surfaces. The README carries a dialect
+  status table.
+- `CREATE VIRTUAL TABLE` with raw module argument text
+  in the AST, and virtual tables in the schema layer:
+  registered as present with module-defined columns
+  reported unchecked; indexes, triggers, and
+  non-rename alterations on them are rejected, as in
+  SQLite.
+- `VACUUM INTO` takes an expression.
+- Standalone `DEFERRABLE` column constraints and
+  `ON CONFLICT` clauses on table-level `CHECK`
+  constraints.
 
 ### Changed
 
@@ -69,8 +84,19 @@
   word defaults parse as string literals and signed
   literal defaults parse.
 - SQLite trigger body restrictions enforced.
-- `ON CONFLICT` rejected after `DEFAULT VALUES`, in
-  `REPLACE`, and after ambiguous `SELECT` sources.
+- `ON CONFLICT` rejected after `DEFAULT VALUES` and
+  after ambiguous `SELECT` sources; `REPLACE` takes
+  the clause, as in SQLite.
+- String-literal names accepted in the remaining
+  SQLite name positions: qualified parts after a dot,
+  aliases, window and collation names, type names,
+  and transaction, attach, detach, and pragma names.
+- `EXPLAIN ANALYZE` explains the SQLite `ANALYZE`
+  statement when no statement follows the option.
+- Out-of-order window frame bounds rejected.
+- Parenthesized `DEFAULT` assignments round-trip.
+- Schema derivation rejects tables of only generated
+  columns.
 - Operator runs stop at `@` parameters, and the prefix
   `@` operand prints parenthesized.
 - Chained unary operators, empty `DISTINCT` argument

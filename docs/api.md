@@ -122,7 +122,7 @@ the source). Node types are tagged unions and structs in
 
 | Type | Contents |
 | --- | --- |
-| `Statement` | `span`, `kind`: query, insert, update, delete, create table/index/view/trigger, drop, alter table, transaction control, explain, pragma, vacuum, analyze, reindex, attach, detach, savepoint, release. |
+| `Statement` | `span`, `kind`: query, insert, update, delete, create table/index/view/virtual table/trigger, drop, alter table, transaction control, explain, pragma, vacuum, analyze, reindex, attach, detach, savepoint, release. |
 | `Query` | optional `With` (CTEs), `body`, `order_by`, `limit`. |
 | `QueryBody` | select core, VALUES rows, set operation, or parenthesized query. |
 | `SelectCore` | distinct mode, select items, FROM table expressions, WHERE, GROUP BY items, HAVING, named windows. |
