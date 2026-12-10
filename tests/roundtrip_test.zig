@@ -1,1 +1,96 @@
-test {}
+//! Round-trip invariant: parse -> print -> parse yields a
+//! structurally equal AST, over the whole corpus and over targeted
+//! precedence cases.
+
+const std = @import("std");
+const sqlforge = @import("sqlforge");
+const testing = std.testing;
+
+fn expectRoundTrip(source: []const u8) !void {
+    const alloc = testing.allocator;
+    var first = try sqlforge.parse(alloc, source);
+    defer first.deinit();
+    const printed = try sqlforge.printStatementsAlloc(alloc, first.statements);
+    defer alloc.free(printed);
+    var second = sqlforge.parse(alloc, printed) catch |err| {
+        std.debug.print("reparse failed for:\n{s}\nprinted:\n{s}\n", .{ source, printed });
+        return err;
+    };
+    defer second.deinit();
+    try testing.expectEqual(first.statements.len, second.statements.len);
+    for (first.statements, second.statements) |*a, *b| {
+        if (!sqlforge.eqlStatement(a, b)) {
+            const reprinted = try sqlforge.printStatementsAlloc(alloc, second.statements);
+            defer alloc.free(reprinted);
+            std.debug.print("round-trip mismatch\nsource:\n{s}\nprinted:\n{s}\nreprinted:\n{s}\n", .{ source, printed, reprinted });
+            return error.RoundTripMismatch;
+        }
+    }
+}
+
+test "accept corpus round-trips" {
+    try expectRoundTrip(@embedFile("corpus/accept/basic.sql"));
+}
+
+test "postgresql corpus round-trips" {
+    try expectRoundTrip(@embedFile("corpus/pg/basic.sql"));
+}
+
+test "precedence round-trips" {
+    const cases = [_][]const u8{
+        "SELECT 1 + 2 * 3 - 4 / 5",
+        "SELECT (1 + 2) * (3 - 4)",
+        "SELECT a - (b - c), a - b - c, a + (b + c)",
+        "SELECT NOT a AND b OR NOT c",
+        "SELECT NOT (a AND b)",
+        "SELECT - -x, -(-x)",
+        "SELECT a = b = c",
+        "SELECT a IS b IS c",
+        "SELECT a || b || c, (a || b) || c",
+        "SELECT a BETWEEN b AND c AND d",
+        "SELECT a NOT IN (1, 2) AND b NOT LIKE 'x'",
+        "SELECT (a + b)[1], (a).b.c",
+        "SELECT -x::int, (-x)::int",
+        "SELECT a::int + b::text",
+        "SELECT 'a' COLLATE nocase || 'b'",
+        "SELECT ('a' || 'b') COLLATE nocase",
+        "SELECT a & b | c << 2 >> 1",
+        "SELECT 2 ^ 3 ^ 2",
+        "SELECT (2 ^ 3) ^ 2",
+        "SELECT CASE a WHEN 1 THEN 'x' ELSE 'y' END",
+        "SELECT a IS NOT NULL, b ISNULL, c NOTNULL",
+        "SELECT a IS DISTINCT FROM b, a IS NOT DISTINCT FROM b",
+        "SELECT x -> 'a' ->> 'b', y #> '{a}' #>> '{b}'",
+        "SELECT * FROM t WHERE a = ANY (SELECT b FROM u)",
+        "SELECT * FROM t WHERE a <> ALL (ARRAY[1, 2])",
+        "SELECT f(g(h(1)), 2)",
+        "SELECT (SELECT 1) + (SELECT 2)",
+        "SELECT EXISTS (SELECT 1), NOT EXISTS (SELECT 1)",
+        "SELECT (1, 2) = (1, 2), (a, b) IN ((1, 2), (3, 4))",
+        "SELECT * FROM t1 UNION SELECT * FROM t2 INTERSECT SELECT * FROM t3 UNION SELECT * FROM t4",
+        "SELECT * FROM t1 INTERSECT SELECT * FROM t2 UNION SELECT * FROM t3",
+        "SELECT * FROM (t1 JOIN t2 ON t1.id = t2.id) JOIN t3 ON t2.id = t3.id",
+        "SELECT * FROM t1 JOIN t2 ON t1.id = t2.id JOIN t3 ON t2.id = t3.id",
+        "INSERT INTO t VALUES (1, 'a'), (2, 'b') ON CONFLICT (id) DO UPDATE SET v = excluded.v RETURNING *",
+        "CREATE TABLE t (a INT PRIMARY KEY, b TEXT DEFAULT 'x' NOT NULL, c INT GENERATED ALWAYS AS (a + 1) STORED)",
+        "SELECT sum(x) OVER (PARTITION BY y ORDER BY z ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING)",
+        "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r",
+        "SELECT 'it''s', E'a\\nb', $$raw 'text'$$, X'00ff'",
+        "SELECT \"weird name\", [bracket name], `tick name` FROM t",
+        "SELECT 1 AS \"select\", 2 AS \"from\"",
+        "SELECT a AS order, b AS group FROM t",
+        "SELECT order, group, limit FROM t",
+        "SELECT * FROM t WHERE x = ?1 AND y = $2 AND z = :nm",
+        "UPDATE t SET (a, b) = (SELECT 1, 2) WHERE id = 1",
+        "DELETE FROM t USING u WHERE t.id = u.id RETURNING t.*",
+        "EXPLAIN QUERY PLAN SELECT * FROM t WHERE a IN (SELECT a FROM u)",
+        "CREATE UNIQUE INDEX i ON t (a COLLATE nocase DESC NULLS LAST, (b + 1)) WHERE a > 0",
+        "SELECT a FROM t ORDER BY a COLLATE nocase DESC NULLS FIRST LIMIT 1 + 2 OFFSET 3",
+    };
+    for (cases) |source| {
+        expectRoundTrip(source) catch |err| {
+            std.debug.print("failing case: {s}\n", .{source});
+            return err;
+        };
+    }
+}

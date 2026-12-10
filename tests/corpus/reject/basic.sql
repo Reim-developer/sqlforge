@@ -1,0 +1,157 @@
+-- Reject corpus: every statement must fail with a positioned error.
+-- Statements are separated by lines containing only --#.
+SELECT * FORM t
+--#
+SELECT FROM t
+--#
+SELECT a b c FROM t
+--#
+SELEC 1
+--#
+SELECT * FROM t WHERE
+--#
+SELECT * FROM t WHERE a =
+--#
+SELECT (1 + 2
+--#
+SELECT 'unterminated
+--#
+SELECT "unterminated
+--#
+SELECT /* unterminated
+--#
+SELECT $$unterminated
+--#
+INSERT INTO t VALUES (1,);
+--#
+INSERT INTO VALUES (1)
+--#
+INSERT t VALUES (1) INTO
+--#
+UPDATE SET a = 1
+--#
+UPDATE t SET = 1
+--#
+DELETE t WHERE a = 1
+--#
+CREATE TABLE t (a INT,);
+--#
+CREATE TABLE t ()
+--#
+CREATE TABLE t (a INT PRIMARY)
+--#
+CREATE TABLE t (a INT, PRIMARY KEY)
+--#
+CREATE TABLE t (a INT, FOREIGN KEY (a))
+--#
+CREATE INDEX i ON t ()
+--#
+CREATE VIEW v AS
+--#
+DROP TABLE
+--#
+DROP INDEX IF t
+--#
+ALTER TABLE t ADD
+--#
+ALTER TABLE t RENAME a
+--#
+SELECT CASE WHEN 1 THEN 2
+--#
+SELECT CASE WHEN 1 2 END
+--#
+SELECT CAST(1 AS)
+--#
+SELECT CAST(1 INT)
+--#
+SELECT * FROM t JOIN ON a = b
+--#
+SELECT * FROM t WHERE a BETWEEN 1
+--#
+SELECT * FROM t WHERE a BETWEEN AND 2
+--#
+SELECT * FROM t WHERE a LIKE
+--#
+SELECT * FROM t GROUP BY
+--#
+SELECT * FROM t ORDER BY
+--#
+SELECT * FROM t LIMIT
+--#
+SELECT * FROM t LIMIT 1 2
+--#
+WITH x AS SELECT 1 SELECT * FROM x
+--#
+WITH x AS (SELECT 1) DELETE
+--#
+SELECT 1 UNION
+--#
+SELECT 1 UNION SELECT
+--#
+SELECT f(1,
+--#
+SELECT f(,1)
+--#
+SELECT a..b FROM t
+--#
+SELECT .a FROM t
+--#
+SELECT 1 + * 2
+--#
+SELECT * FROM t WHERE a = = 1
+--#
+BEGIN TRANSACTION TRANSACTION
+--#
+COMMIT TRANSACTION TRANSACTION
+--#
+SAVEPOINT
+--#
+PRAGMA
+--#
+EXPLAIN
+--#
+SELECT 1; SELECT
+--#
+CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1;
+--#
+CREATE TRIGGER tr AFTER INSERT t BEGIN SELECT 1; END
+--#
+SELECT * FROM t WHERE a IS
+--#
+SELECT * FROM t WHERE EXISTS 1
+--#
+SELECT ARRAY[1,2
+--#
+SELECT a[1 FROM t
+--#
+SELECT $$x$tag$
+--#
+SELECT 1e
+--#
+SELECT 0x
+--#
+SELECT X'0'
+--#
+SELECT X'zz'
+--#
+SELECT @
+--#
+SELECT a b FROM t WHERE a = 1 ORDER
+--#
+INSERT INTO t (a, b) VALUES (1), (2, 3) ON CONFLICT DO
+--#
+SELECT * FROM t WHERE a IN (SELECT)
+--#
+VALUES ()
+--#
+VALUES (1), ()
+--#
+SELECT DISTINCT DISTINCT a FROM t
+--#
+SELECT * FROM t FETCH FIRST ROW
+--#
+SELECT sum(a) OVER (PARTITION a) FROM t
+--#
+SELECT sum(a) OVER (ROWS BETWEEN 1 FOLLOWING) FROM t
+--#
+SELECT sum(a) FILTER (a > 1) FROM t

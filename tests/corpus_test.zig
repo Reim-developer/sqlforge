@@ -1,1 +1,117 @@
-test {}
+//! Corpus tests: accept files must parse, reject statements must
+//! fail with a positioned diagnostic.
+
+const std = @import("std");
+const sqlforge = @import("sqlforge");
+const testing = std.testing;
+
+const accept_files = [_][]const u8{
+    @embedFile("corpus/accept/basic.sql"),
+};
+
+const pg_files = [_][]const u8{
+    @embedFile("corpus/pg/basic.sql"),
+};
+
+const reject_files = [_][]const u8{
+    @embedFile("corpus/reject/basic.sql"),
+};
+
+fn expectParses(source: []const u8) !usize {
+    var diag: sqlforge.Diagnostic = undefined;
+    var parsed = sqlforge.parseWithDiagnostic(testing.allocator, source, &diag) catch |err| {
+        var buf: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        diag.render(source, &w) catch {};
+        std.debug.print("corpus parse failure: {s}\n", .{w.buffered()});
+        return err;
+    };
+    defer parsed.deinit();
+    return parsed.statements.len;
+}
+
+test "accept corpus parses" {
+    for (accept_files) |source| {
+        const n = try expectParses(source);
+        try testing.expect(n > 100);
+    }
+}
+
+test "postgresql corpus parses" {
+    for (pg_files) |source| {
+        const n = try expectParses(source);
+        try testing.expect(n > 50);
+    }
+}
+
+test "reject corpus fails with positioned errors" {
+    for (reject_files) |source| {
+        var chunks = std.mem.splitSequence(u8, source, "\n--#\n");
+        var count: usize = 0;
+        while (chunks.next()) |chunk| {
+            const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            if (std.mem.startsWith(u8, trimmed, "-- Reject")) continue;
+            count += 1;
+            var diag: sqlforge.Diagnostic = undefined;
+            const result = sqlforge.parseOneWithDiagnostic(testing.allocator, trimmed, &diag);
+            if (result) |parsed| {
+                var p = parsed;
+                p.deinit();
+                std.debug.print("reject corpus statement parsed successfully:\n{s}\n", .{trimmed});
+                return error.RejectCorpusAccepted;
+            } else |err| {
+                try testing.expectEqual(error.ParseError, err);
+                try testing.expect(diag.span.start <= trimmed.len);
+            }
+        }
+        try testing.expect(count > 50);
+    }
+}
+
+test "statement shapes for representative cases" {
+    const alloc = testing.allocator;
+    var parsed = try sqlforge.parse(alloc,
+        \\SELECT a, count(*) AS n FROM t WHERE a > 1 GROUP BY a HAVING count(*) > 2 ORDER BY n DESC LIMIT 5
+    );
+    defer parsed.deinit();
+    const stmt = &parsed.statements[0];
+    try testing.expect(stmt.kind == .query);
+    const body = stmt.kind.query.body;
+    try testing.expect(body.kind == .select);
+    const core = &body.kind.select;
+    try testing.expectEqual(@as(usize, 2), core.items.len);
+    try testing.expectEqual(@as(usize, 1), core.from.len);
+    try testing.expect(core.where != null);
+    try testing.expectEqual(@as(usize, 1), core.group_by.len);
+    try testing.expect(core.having != null);
+    try testing.expectEqual(@as(usize, 1), stmt.kind.query.order_by.len);
+    try testing.expect(stmt.kind.query.limit != null);
+}
+
+test "create table shape" {
+    const alloc = testing.allocator;
+    var parsed = try sqlforge.parse(alloc,
+        \\CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ref_id INT REFERENCES other (id) ON DELETE CASCADE, CHECK (id > 0))
+    );
+    defer parsed.deinit();
+    const ct = &parsed.statements[0].kind.create_table;
+    try testing.expectEqual(@as(usize, 3), ct.columns.len);
+    try testing.expectEqual(@as(usize, 1), ct.constraints.len);
+    try testing.expectEqualStrings("id", ct.columns[0].name.text);
+    try testing.expect(ct.columns[0].constraints[0].kind == .primary_key);
+    try testing.expect(ct.columns[1].constraints[0].kind == .not_null);
+    try testing.expect(ct.columns[2].constraints[0].kind == .references);
+}
+
+test "error span points at the offending token" {
+    const alloc = testing.allocator;
+    var diag: sqlforge.Diagnostic = undefined;
+    try testing.expectError(error.ParseError, sqlforge.parseWithDiagnostic(
+        alloc,
+        "SELECT a FROM t WHERE a = = 1",
+        &diag,
+    ));
+    // Second '=' is at byte 26.
+    try testing.expectEqual(@as(u32, 26), diag.span.start);
+}
