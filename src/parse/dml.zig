@@ -13,7 +13,6 @@ const Token = lexer.Token;
 const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const Error = parser_mod.Error;
-const Parser = parser_mod.Parser;
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 const Query = ast.Query;
@@ -21,7 +20,7 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub fn parseConflictAlgo(self: *Parser) Error!?ast.ConflictAlgo {
+pub fn parseConflictAlgo(self: anytype) Error!?ast.ConflictAlgo {
     if (self.eatKw(.rollback)) return .rollback;
     if (self.eatKw(.abort)) return .abort;
     if (self.eatKw(.fail)) return .fail;
@@ -30,12 +29,12 @@ pub fn parseConflictAlgo(self: *Parser) Error!?ast.ConflictAlgo {
     return null;
 }
 
-pub fn parseReturning(self: *Parser) Error!SmallVector(ast.SelectItem, 4) {
+pub fn parseReturning(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
     if (!self.eatKw(.returning)) return .{};
     return try self.parseSelectList();
 }
 
-pub fn parseInsert(self: *Parser, with: ?ast.With, replace: bool) Error!Statement {
+pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statement {
     const start = self.advance(); // INSERT or REPLACE
     var or_conflict: ?ast.ConflictAlgo = null;
     if (!replace and self.eatKw(.or_)) {
@@ -83,13 +82,13 @@ pub fn parseInsert(self: *Parser, with: ?ast.With, replace: bool) Error!Statemen
     };
 }
 
-pub fn parseOnConflict(self: *Parser) Error!ast.Insert.OnConflict {
+pub fn parseOnConflict(self: anytype) Error!ast.Insert.OnConflict {
     _ = self.advance(); // ON
     _ = try self.expectKw(.conflict, "CONFLICT");
     var target: ?ast.Insert.Target = null;
     if (self.eat(.lparen)) {
         var t: ast.Insert.Target = .{};
-        t.columns = try self.parseCommaList(ast.IndexedColumn, 2, Parser.parseIndexedColumn);
+        t.columns = try self.parseCommaList(ast.IndexedColumn, 2, @TypeOf(self.*).parseIndexedColumn);
         _ = try self.expect(.rparen, "')'");
         if (self.eatKw(.where)) t.where = try self.parseExpr();
         target = t;
@@ -112,11 +111,11 @@ pub fn parseOnConflict(self: *Parser) Error!ast.Insert.OnConflict {
     };
 }
 
-pub fn parseAssignments(self: *Parser) Error!SmallVector(ast.Assignment, 4) {
-    return try self.parseCommaList(ast.Assignment, 4, Parser.parseAssignment);
+pub fn parseAssignments(self: anytype) Error!SmallVector(ast.Assignment, 4) {
+    return try self.parseCommaList(ast.Assignment, 4, @TypeOf(self.*).parseAssignment);
 }
 
-pub fn parseAssignment(self: *Parser) Error!ast.Assignment {
+pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     var columns: SmallVector(Name, 4) = .{};
     var span: Span = self.cur().span;
     if (self.eat(.lparen)) {
@@ -151,12 +150,12 @@ pub fn parseAssignment(self: *Parser) Error!ast.Assignment {
     };
 }
 
-pub fn peekQueryStart(self: *const Parser, off: usize) bool {
+pub fn peekQueryStart(self: anytype, off: usize) bool {
     const t = self.peek(off);
     return lexer.isKeyword(t, .select) or lexer.isKeyword(t, .with) or lexer.isKeyword(t, .values);
 }
 
-pub fn parseTableRef(self: *Parser) Error!ast.TableExpr.TableRef {
+pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
     const name = try self.parseQualifiedName();
     const alias = try self.parseOptionalTableAlias();
     var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
@@ -170,7 +169,7 @@ pub fn parseTableRef(self: *Parser) Error!ast.TableExpr.TableRef {
     return ref;
 }
 
-pub fn parseUpdate(self: *Parser, with: ?ast.With) Error!Statement {
+pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
     const start = try self.expectKw(.update, "UPDATE");
     var or_conflict: ?ast.ConflictAlgo = null;
     if (self.eatKw(.or_)) {
@@ -195,7 +194,7 @@ pub fn parseUpdate(self: *Parser, with: ?ast.With) Error!Statement {
     return .{ .span = start.span, .kind = .{ .update = upd } };
 }
 
-pub fn parseDelete(self: *Parser, with: ?ast.With) Error!Statement {
+pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
     const start = try self.expectKw(.delete, "DELETE");
     _ = try self.expectKw(.from, "FROM");
     const table = try self.parseTableRef();

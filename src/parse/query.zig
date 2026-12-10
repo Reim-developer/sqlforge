@@ -14,7 +14,6 @@ const Token = lexer.Token;
 const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const Error = parser_mod.Error;
-const Parser = parser_mod.Parser;
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 const Query = ast.Query;
@@ -22,7 +21,7 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub fn atQueryStart(self: *const Parser) bool {
+pub fn atQueryStart(self: anytype) bool {
     if (self.atKw(.select) or self.atKw(.with) or self.atKw(.values)) return true;
     if (self.at(.lparen)) {
         // Look past nested parens for a query keyword.
@@ -34,13 +33,13 @@ pub fn atQueryStart(self: *const Parser) bool {
     return false;
 }
 
-pub fn parseOrderBy(self: *Parser) Error!SmallVector(ast.OrderItem, 2) {
+pub fn parseOrderBy(self: anytype) Error!SmallVector(ast.OrderItem, 2) {
     _ = try self.expectKw(.order, "ORDER");
     _ = try self.expectKw(.by, "BY");
-    return try self.parseCommaList(ast.OrderItem, 2, Parser.parseOrderItem);
+    return try self.parseCommaList(ast.OrderItem, 2, @TypeOf(self.*).parseOrderItem);
 }
 
-pub fn parseOrderItem(self: *Parser) Error!ast.OrderItem {
+pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
     const e = try self.parseExpr();
     var item: ast.OrderItem = .{ .span = e.span, .expr = e };
     if (self.eatKw(.asc)) {
@@ -62,10 +61,10 @@ pub fn parseOrderItem(self: *Parser) Error!ast.OrderItem {
 
 // -- type names -------------------------------------------------------
 
-pub fn parseWith(self: *Parser) Error!ast.With {
+pub fn parseWith(self: anytype) Error!ast.With {
     const start = try self.expectKw(.with, "WITH");
     const recursive = self.eatKw(.recursive);
-    const owned = try self.parseCommaList(ast.Cte, 2, Parser.parseCte);
+    const owned = try self.parseCommaList(ast.Cte, 2, @TypeOf(self.*).parseCte);
     return .{
         .span = start.span.join(owned.constItems()[owned.len - 1].span),
         .recursive = recursive,
@@ -73,7 +72,7 @@ pub fn parseWith(self: *Parser) Error!ast.With {
     };
 }
 
-pub fn parseCte(self: *Parser) Error!ast.Cte {
+pub fn parseCte(self: anytype) Error!ast.Cte {
     const name = try self.parseName();
     var columns: SmallVector(Name, 4) = .{};
     if (self.eat(.lparen)) {
@@ -100,11 +99,11 @@ pub fn parseCte(self: *Parser) Error!ast.Cte {
     };
 }
 
-pub fn parseNameList(self: *Parser, comptime N: usize) Error!SmallVector(Name, N) {
-    return try self.parseCommaList(Name, N, Parser.parseNameLoose);
+pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
+    return try self.parseCommaList(Name, N, @TypeOf(self.*).parseNameLoose);
 }
 
-pub fn parseQuery(self: *Parser) Error!*Query {
+pub fn parseQuery(self: anytype) Error!*Query {
     try self.enter();
     defer self.leave();
     var with: ?ast.With = null;
@@ -112,7 +111,7 @@ pub fn parseQuery(self: *Parser) Error!*Query {
     return try self.parseQueryWith(with);
 }
 
-pub fn parseQueryWith(self: *Parser, with: ?ast.With) Error!*Query {
+pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
     const body = try self.parseQueryBodySet(0);
     var q: Query = .{
         .span = body.span,
@@ -129,7 +128,7 @@ pub fn parseQueryWith(self: *Parser, with: ?ast.With) Error!*Query {
     return try self.create(Query, q);
 }
 
-pub fn parseLimitClause(self: *Parser) Error!?ast.Limit {
+pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
     var limit: ast.Limit = .{ .span = self.cur().span, .count = null, .offset = null };
     var seen = false;
     // LIMIT and OFFSET in either order, plus FETCH FIRST.
@@ -181,7 +180,7 @@ pub fn parseLimitClause(self: *Parser) Error!?ast.Limit {
     return limit;
 }
 
-pub fn setOpPrec(self: *const Parser) ?struct { op: @FieldType(QueryBody.SetOp, "op"), prec: u8 } {
+pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"), prec: u8 } {
     const kw = self.curKw() orelse return null;
     return switch (kw) {
         .union_ => .{ .op = .union_, .prec = 1 },
@@ -191,7 +190,7 @@ pub fn setOpPrec(self: *const Parser) ?struct { op: @FieldType(QueryBody.SetOp, 
     };
 }
 
-pub fn parseQueryBodySet(self: *Parser, min_prec: u8) Error!*QueryBody {
+pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
     var left = try self.parseQueryBodyPrimary();
     while (self.setOpPrec()) |so| {
         if (so.prec <= min_prec) break;
@@ -211,7 +210,7 @@ pub fn parseQueryBodySet(self: *Parser, min_prec: u8) Error!*QueryBody {
     return left;
 }
 
-pub fn parseQueryBodyPrimary(self: *Parser) Error!*QueryBody {
+pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
     if (self.at(.lparen)) {
         const open = self.advance();
         const q = try self.parseQuery();
@@ -235,22 +234,22 @@ pub fn parseQueryBodyPrimary(self: *Parser) Error!*QueryBody {
     });
 }
 
-pub fn parseValuesRows(self: *Parser) Error![]SmallVector(*Expr, 4) {
+pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {
     _ = try self.expectKw(.values, "VALUES");
-    return try self.parseCommaListAlloc(SmallVector(*Expr, 4), Parser.parseValuesRow);
+    return try self.parseCommaListAlloc(SmallVector(*Expr, 4), @TypeOf(self.*).parseValuesRow);
 }
 
-pub fn parseValuesRow(self: *Parser) Error!SmallVector(*Expr, 4) {
+pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
     _ = try self.expect(.lparen, "'('");
     const saved = self.allow_default;
     self.allow_default = true;
-    const row = try self.parseCommaList(*Expr, 4, Parser.parseExpr);
+    const row = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
     self.allow_default = saved;
     _ = try self.expect(.rparen, "')'");
     return row;
 }
 
-pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
+pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
     const start = try self.expectKw(.select, "SELECT");
     var core: ast.SelectCore = .{
         .span = start.span,
@@ -260,7 +259,7 @@ pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
     if (self.eatKw(.distinct)) {
         if (self.eatKw(.on)) {
             _ = try self.expect(.lparen, "'('");
-            const exprs = try self.parseCommaList(*Expr, 2, Parser.parseExpr);
+            const exprs = try self.parseCommaList(*Expr, 2, @TypeOf(self.*).parseExpr);
             _ = try self.expect(.rparen, "')'");
             core.distinct = .{ .distinct_on = exprs };
         } else {
@@ -280,18 +279,18 @@ pub fn parseSelectCore(self: *Parser) Error!ast.SelectCore {
     if (self.atKw(.group)) {
         _ = self.advance();
         _ = try self.expectKw(.by, "BY");
-        core.group_by = try self.parseCommaList(ast.GroupItem, 2, Parser.parseGroupItem);
+        core.group_by = try self.parseCommaList(ast.GroupItem, 2, @TypeOf(self.*).parseGroupItem);
     }
     if (self.eatKw(.having)) {
         core.having = try self.parseExpr();
     }
     if (self.eatKw(.window)) {
-        core.windows = try self.parseCommaList(ast.WindowDef, 1, Parser.parseWindowDef);
+        core.windows = try self.parseCommaList(ast.WindowDef, 1, @TypeOf(self.*).parseWindowDef);
     }
     return core;
 }
 
-pub fn parseWindowDef(self: *Parser) Error!ast.WindowDef {
+pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
     const name = try self.parseName();
     _ = try self.expectKw(.as, "AS");
     const window = try self.parseWindow();
@@ -302,22 +301,22 @@ pub fn parseWindowDef(self: *Parser) Error!ast.WindowDef {
     };
 }
 
-pub fn parseGroupItem(self: *Parser) Error!ast.GroupItem {
+pub fn parseGroupItem(self: anytype) Error!ast.GroupItem {
     if (self.eatKw(.rollup)) {
         _ = try self.expect(.lparen, "'('");
-        const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rparen, "')'");
+        const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
         return .{ .rollup = res.items };
     }
     if (self.eatKw(.cube)) {
         _ = try self.expect(.lparen, "'('");
-        const res = try self.parseParenCommaList(*Expr, 4, Parser.parseExpr, .rparen, "')'");
+        const res = try self.parseParenCommaList(*Expr, 4, @TypeOf(self.*).parseExpr, .rparen, "')'");
         return .{ .cube = res.items };
     }
     if (self.atKw(.grouping)) {
         _ = self.advance();
         _ = try self.expectKw(.sets, "SETS");
         _ = try self.expect(.lparen, "'('");
-        const items = try self.parseCommaListAlloc(ast.GroupItem, Parser.parseGroupItem);
+        const items = try self.parseCommaListAlloc(ast.GroupItem, @TypeOf(self.*).parseGroupItem);
         _ = try self.expect(.rparen, "')'");
         return .{ .grouping_sets = items };
     }
@@ -329,11 +328,11 @@ pub fn parseGroupItem(self: *Parser) Error!ast.GroupItem {
     return .{ .expr = try self.parseExpr() };
 }
 
-pub fn parseSelectList(self: *Parser) Error!SmallVector(ast.SelectItem, 4) {
-    return try self.parseCommaList(ast.SelectItem, 4, Parser.parseSelectItem);
+pub fn parseSelectList(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
+    return try self.parseCommaList(ast.SelectItem, 4, @TypeOf(self.*).parseSelectItem);
 }
 
-pub fn parseSelectItem(self: *Parser) Error!ast.SelectItem {
+pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
     if (self.at(.star)) {
         const t = self.advance();
         return .{ .span = t.span, .kind = .star };
@@ -405,7 +404,7 @@ pub fn parseSelectItem(self: *Parser) Error!ast.SelectItem {
 
 /// Parse an optional [AS] alias for a select item. A string
 /// literal is accepted as an alias (SQLite).
-pub fn parseOptionalAlias(self: *Parser) Error!?Name {
+pub fn parseOptionalAlias(self: anytype) Error!?Name {
     if (self.eatKw(.as)) {
         if (self.at(.string)) {
             const t = self.advance();
@@ -487,11 +486,11 @@ pub fn parseOptionalAlias(self: *Parser) Error!?Name {
     return try self.parseNameLoose();
 }
 
-pub fn parseTableExprList(self: *Parser) Error!SmallVector(ast.TableExpr, 2) {
-    return try self.parseCommaList(ast.TableExpr, 2, Parser.parseTableExpr);
+pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
+    return try self.parseCommaList(ast.TableExpr, 2, @TypeOf(self.*).parseTableExpr);
 }
 
-pub fn parseTableExpr(self: *Parser) Error!ast.TableExpr {
+pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
     try self.enter();
     defer self.leave();
     var left = try self.parseTablePrimary();
@@ -547,7 +546,7 @@ pub fn parseTableExpr(self: *Parser) Error!ast.TableExpr {
     return left;
 }
 
-pub fn parseTablePrimary(self: *Parser) Error!ast.TableExpr {
+pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
     var lateral = false;
     if (self.cur().kind == .word and std.ascii.eqlIgnoreCase(self.cur().text, "lateral")) {
         _ = self.advance();
@@ -614,7 +613,7 @@ pub fn parseTablePrimary(self: *Parser) Error!ast.TableExpr {
     };
 }
 
-pub fn parseOptionalTableAlias(self: *Parser) Error!?ast.TableAlias {
+pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     var name: Name = undefined;
     if (self.eatKw(.as)) {
         name = try self.parseNameLoose();
@@ -666,7 +665,7 @@ pub fn parseOptionalTableAlias(self: *Parser) Error!?ast.TableAlias {
 
 // -- DML ---------------------------------------------------------------
 
-pub fn parseWindow(self: *Parser) Error!ast.Window {
+pub fn parseWindow(self: anytype) Error!ast.Window {
     if (!self.at(.lparen)) {
         const name = try self.parseName();
         return .{ .span = name.span, .name = name };
@@ -680,7 +679,7 @@ pub fn parseWindow(self: *Parser) Error!ast.Window {
     }
     if (self.eatKw(.partition)) {
         _ = try self.expectKw(.by, "BY");
-        window.partition_by = try self.parseCommaList(*Expr, 2, Parser.parseExpr);
+        window.partition_by = try self.parseCommaList(*Expr, 2, @TypeOf(self.*).parseExpr);
     }
     if (self.atKw(.order)) {
         window.order_by = try self.parseOrderBy();
@@ -693,7 +692,7 @@ pub fn parseWindow(self: *Parser) Error!ast.Window {
     return window;
 }
 
-pub fn parseFrame(self: *Parser) Error!ast.Window.Frame {
+pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
     const unit_tok = self.advance();
     const unit: @FieldType(ast.Window.Frame, "unit") = switch (lexer.classifyKeyword(unit_tok.text).?) {
         .range => .range,
@@ -726,7 +725,7 @@ pub fn parseFrame(self: *Parser) Error!ast.Window.Frame {
     return frame;
 }
 
-pub fn parseFrameBound(self: *Parser) Error!ast.Window.Bound {
+pub fn parseFrameBound(self: anytype) Error!ast.Window.Bound {
     if (self.eatKw(.unbounded)) {
         if (self.eatKw(.preceding)) return .unbounded_preceding;
         if (self.eatKw(.following)) return .unbounded_following;

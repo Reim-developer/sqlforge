@@ -13,7 +13,6 @@ const Token = lexer.Token;
 const Keyword = lexer.Keyword;
 const Diagnostic = errors.Diagnostic;
 const Error = parser_mod.Error;
-const Parser = parser_mod.Parser;
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 const Query = ast.Query;
@@ -21,7 +20,7 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub fn parseIndexedColumn(self: *Parser) Error!ast.IndexedColumn {
+pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
     const e = try self.parseExpr();
     var col: ast.IndexedColumn = .{ .span = e.span, .kind = undefined };
     var inner = e;
@@ -58,11 +57,11 @@ pub fn parseIndexedColumn(self: *Parser) Error!ast.IndexedColumn {
     return col;
 }
 
-pub fn parseIndexedColumnList(self: *Parser) Error!SmallVector(ast.IndexedColumn, 2) {
-    return try self.parseCommaList(ast.IndexedColumn, 2, Parser.parseIndexedColumn);
+pub fn parseIndexedColumnList(self: anytype) Error!SmallVector(ast.IndexedColumn, 2) {
+    return try self.parseCommaList(ast.IndexedColumn, 2, @TypeOf(self.*).parseIndexedColumn);
 }
 
-pub fn parseFkAction(self: *Parser) Error!ast.ForeignKey.Action {
+pub fn parseFkAction(self: anytype) Error!ast.ForeignKey.Action {
     if (self.eatKw(.cascade)) return .cascade;
     if (self.eatKw(.restrict)) return .restrict;
     if (self.eatKw(.set)) {
@@ -77,7 +76,7 @@ pub fn parseFkAction(self: *Parser) Error!ast.ForeignKey.Action {
     return self.fail(.unexpected_token, "foreign key action");
 }
 
-pub fn parseForeignKeyRest(self: *Parser, start_span: Span) Error!ast.ForeignKey {
+pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey {
     const table = try self.parseQualifiedName();
     var fk: ast.ForeignKey = .{ .span = start_span, .table = table };
     if (self.eat(.lparen)) {
@@ -132,7 +131,7 @@ pub fn parseForeignKeyRest(self: *Parser, start_span: Span) Error!ast.ForeignKey
     return fk;
 }
 
-pub fn parseColumnConstraint(self: *Parser, name: ?Name) Error!ast.ColumnConstraint {
+pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstraint {
     const start = self.cur();
     var c: ast.ColumnConstraint = .{ .span = start.span, .name = name, .kind = undefined };
     if (self.eatKw(.primary)) {
@@ -188,7 +187,7 @@ pub fn parseColumnConstraint(self: *Parser, name: ?Name) Error!ast.ColumnConstra
     return c;
 }
 
-pub fn parseDefaultExpr(self: *Parser) Error!*Expr {
+pub fn parseDefaultExpr(self: anytype) Error!*Expr {
     // SQLite: signed number, literal, keyword constant, or a
     // parenthesized expression. PostgreSQL: a b_expr. Parse a
     // full expression; constraint keywords stop it naturally
@@ -196,7 +195,7 @@ pub fn parseDefaultExpr(self: *Parser) Error!*Expr {
     return try self.parseExprBp(0);
 }
 
-pub fn parseGenerated(self: *Parser) Error!ast.ColumnConstraint.Generated {
+pub fn parseGenerated(self: anytype) Error!ast.ColumnConstraint.Generated {
     if (self.eatKw(.always)) {
         if (self.eatKw(.as)) {
             if (self.eatKw(.identity)) {
@@ -227,7 +226,7 @@ pub fn parseGenerated(self: *Parser) Error!ast.ColumnConstraint.Generated {
     return .{ .virtual = e };
 }
 
-pub fn parseSequenceOptions(self: *Parser) Error!?[]const u8 {
+pub fn parseSequenceOptions(self: anytype) Error!?[]const u8 {
     if (!self.at(.lparen)) return null;
     const open = self.advance();
     var depth: usize = 1;
@@ -249,7 +248,7 @@ pub fn parseSequenceOptions(self: *Parser) Error!?[]const u8 {
     return raw;
 }
 
-pub fn parseColumnDef(self: *Parser) Error!ast.ColumnDef {
+pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
     const name = try self.parseName();
     var def: ast.ColumnDef = .{ .span = name.span, .name = name, .type_name = null };
     const ty = try self.parseTypeName(false);
@@ -282,7 +281,7 @@ pub fn parseColumnDef(self: *Parser) Error!ast.ColumnDef {
     return def;
 }
 
-pub fn atTableConstraintStart(self: *const Parser) bool {
+pub fn atTableConstraintStart(self: anytype) bool {
     const kw = self.curKw() orelse return false;
     return switch (kw) {
         .primary => self.peekKw(1) == .key,
@@ -301,7 +300,7 @@ pub fn atTableConstraintStart(self: *const Parser) bool {
     };
 }
 
-pub fn parseTableConstraint(self: *Parser) Error!ast.TableConstraint {
+pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
     const start = self.cur();
     var c: ast.TableConstraint = .{ .span = start.span, .kind = undefined };
     if (self.eatKw(.constraint)) {
@@ -349,7 +348,7 @@ pub fn parseTableConstraint(self: *Parser) Error!ast.TableConstraint {
     return c;
 }
 
-pub fn parseCreateTable(self: *Parser, temp: bool) Error!Statement {
+pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
     const start = try self.expectKw(.table, "TABLE");
     var ct: ast.CreateTable = .{
         .span = start.span,
@@ -394,7 +393,7 @@ pub fn parseCreateTable(self: *Parser, temp: bool) Error!Statement {
     return self.fail(.unexpected_token, "'(' or AS");
 }
 
-pub fn tryParseAsColumns(self: *Parser, ct: *ast.CreateTable) Error!bool {
+pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     // Speculative: '(' name [, name...] ')' AS query.
     const save = self.pos;
     const save_diag = self.diag;
@@ -423,7 +422,7 @@ pub fn tryParseAsColumns(self: *Parser, ct: *ast.CreateTable) Error!bool {
     return false;
 }
 
-pub fn parseTableOptions(self: *Parser, ct: *ast.CreateTable) Error!void {
+pub fn parseTableOptions(self: anytype, ct: *ast.CreateTable) Error!void {
     while (true) {
         if (self.eatKw(.without)) {
             _ = try self.expectKw(.rowid, "ROWID");
@@ -453,7 +452,7 @@ pub fn parseTableOptions(self: *Parser, ct: *ast.CreateTable) Error!void {
     }
 }
 
-pub fn parseCreateIndex(self: *Parser, unique: bool) Error!Statement {
+pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
     const start = try self.expectKw(.index, "INDEX");
     var ci: ast.CreateIndex = .{
         .span = start.span,
@@ -490,7 +489,7 @@ pub fn parseCreateIndex(self: *Parser, unique: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_index = ci } };
 }
 
-pub fn parseCreateView(self: *Parser, temp: bool) Error!Statement {
+pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
     const start = try self.expectKw(.view, "VIEW");
     var cv: ast.CreateView = .{
         .span = start.span,
@@ -514,7 +513,7 @@ pub fn parseCreateView(self: *Parser, temp: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_view = cv } };
 }
 
-pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
+pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
     const start = try self.expectKw(.trigger, "TRIGGER");
     var ct: ast.CreateTrigger = .{
         .span = start.span,
@@ -584,7 +583,7 @@ pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
         }
         const fname = try self.parseQualifiedName();
         _ = try self.expect(.lparen, "'('");
-        const res = try self.parseParenCommaList(*Expr, 2, Parser.parseExpr, .rparen, "')'");
+        const res = try self.parseParenCommaList(*Expr, 2, @TypeOf(self.*).parseExpr, .rparen, "')'");
         const args = res.items;
         ct.body = .{ .execute = .{
             .procedure = procedure,
@@ -593,7 +592,7 @@ pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
         } };
     } else {
         _ = try self.expectKw(.begin, "BEGIN");
-        var stmts: std.ArrayList(Statement) = .empty;
+        var stmts: SmallVector(Statement, 4) = .{};
         while (!self.atKw(.end)) {
             while (self.eat(.semicolon)) {}
             if (self.atKw(.end)) break;
@@ -604,12 +603,12 @@ pub fn parseCreateTrigger(self: *Parser, temp: bool) Error!Statement {
             }
         }
         _ = try self.expectKw(.end, "END");
-        ct.body = .{ .statements = try self.finishList(Statement, &stmts) };
+        ct.body = .{ .statements = try self.finishList(Statement, 4, &stmts) };
     }
     return .{ .span = start.span, .kind = .{ .create_trigger = ct } };
 }
 
-pub fn parseCreate(self: *Parser) Error!Statement {
+pub fn parseCreate(self: anytype) Error!Statement {
     _ = try self.expectKw(.create, "CREATE");
     _ = self.eatKw(.global) or self.eatKw(.local);
     var temp = false;
@@ -622,7 +621,7 @@ pub fn parseCreate(self: *Parser) Error!Statement {
     return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
 }
 
-pub fn parseDrop(self: *Parser) Error!Statement {
+pub fn parseDrop(self: anytype) Error!Statement {
     const start = try self.expectKw(.drop, "DROP");
     var kind: @FieldType(ast.Drop, "kind") = undefined;
     if (self.eatKw(.table)) {
@@ -641,7 +640,7 @@ pub fn parseDrop(self: *Parser) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
-    const names = try self.parseCommaList(QualifiedName, 2, Parser.parseQualifiedName);
+    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
     var on_table: ?QualifiedName = null;
     if (kind == .trigger and self.eatKw(.on)) {
         on_table = try self.parseQualifiedName();
@@ -665,7 +664,7 @@ pub fn parseDrop(self: *Parser) Error!Statement {
     };
 }
 
-pub fn parseAlterTable(self: *Parser) Error!Statement {
+pub fn parseAlterTable(self: anytype) Error!Statement {
     const start = try self.expectKw(.alter, "ALTER");
     _ = try self.expectKw(.table, "TABLE");
     var if_exists = false;
@@ -674,7 +673,7 @@ pub fn parseAlterTable(self: *Parser) Error!Statement {
         if_exists = true;
     }
     const name = try self.parseQualifiedName();
-    const actions = try self.parseCommaList(ast.AlterTable.Action, 1, Parser.parseAlterAction);
+    const actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
     return .{
         .span = start.span,
         .kind = .{ .alter_table = .{
@@ -686,7 +685,7 @@ pub fn parseAlterTable(self: *Parser) Error!Statement {
     };
 }
 
-pub fn parseAlterAction(self: *Parser) Error!ast.AlterTable.Action {
+pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     if (self.eatKw(.add)) {
         if (self.atTableConstraintStart()) {
             return .{ .add_constraint = try self.parseTableConstraint() };
@@ -798,7 +797,7 @@ pub fn isTypeWord(kw: Keyword) bool {
 
 /// Parse a type name. When `required` is false an empty type
 /// (zero words) is returned instead of an error.
-pub fn parseTypeParam(self: *Parser) Error!i64 {
+pub fn parseTypeParam(self: anytype) Error!i64 {
     const neg = self.eat(.minus);
     _ = self.eat(.plus);
     const n = try self.expect(.number, "type parameter");
@@ -808,7 +807,7 @@ pub fn parseTypeParam(self: *Parser) Error!i64 {
     return value;
 }
 
-pub fn parseTypeName(self: *Parser, required: bool) Error!ast.TypeName {
+pub fn parseTypeName(self: anytype, required: bool) Error!ast.TypeName {
     var names: SmallVector(Name, 2) = .{};
     var span: Span = self.cur().span;
     while (true) {
@@ -846,7 +845,7 @@ pub fn parseTypeName(self: *Parser, required: bool) Error!ast.TypeName {
     }
     var params: SmallVector(i64, 2) = .{};
     if (self.eat(.lparen)) {
-        params = try self.parseCommaList(i64, 2, Parser.parseTypeParam);
+        params = try self.parseCommaList(i64, 2, @TypeOf(self.*).parseTypeParam);
         const close = try self.expect(.rparen, "')'");
         span = span.join(close.span);
     }

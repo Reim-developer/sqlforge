@@ -33,6 +33,59 @@ pub fn finishSlice(
     return alloc.dupe(T, items);
 }
 
+
+/// Bump allocator for comptime byte allocations. Standard
+/// allocators compute alignment from pointer addresses, which
+/// comptime evaluation cannot do; this allocator aligns by
+/// offset arithmetic over a caller-provided buffer. It serves
+/// byte allocations only (string copies, byte lists): typed
+/// storage at comptime goes through the pools in
+/// `SmallVector` and `finishSlice`. Freeing is a no-op and
+/// growth past the buffer fails with `error.OutOfMemory`.
+pub const ComptimeBump = struct {
+    buf: []align(64) u8,
+    offset: usize = 0,
+
+    pub fn init(buf: []align(64) u8) ComptimeBump {
+        return .{ .buf = buf };
+    }
+
+    pub fn allocator(self: *ComptimeBump) std.mem.Allocator {
+        return .{
+            .ptr = self,
+            .vtable = &.{
+                .alloc = allocFn,
+                .resize = resizeFn,
+                .remap = remapFn,
+                .free = freeFn,
+            },
+        };
+    }
+
+    fn allocFn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        _ = ret_addr;
+        const self: *ComptimeBump = @ptrCast(@alignCast(ctx));
+        const aligned = std.mem.alignForward(usize, self.offset, alignment.toByteUnits());
+        if (aligned + len > self.buf.len) return null;
+        self.offset = aligned + len;
+        return self.buf.ptr + aligned;
+    }
+
+    fn resizeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        _ = .{ ctx, alignment, ret_addr };
+        return new_len <= memory.len;
+    }
+
+    fn remapFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        _ = .{ ctx, memory, alignment, new_len, ret_addr };
+        return null;
+    }
+
+    fn freeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        _ = .{ ctx, memory, alignment, ret_addr };
+    }
+};
+
 test {
     _ = small_vector;
     _ = sso_string;

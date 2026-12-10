@@ -33,12 +33,17 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub const Parser = struct {
+/// The parser, generic over the interner implementation: the
+/// runtime `Parser` uses the allocator-backed `Interner`,
+/// while comptime evaluation uses `ComptimeInterner`. The
+/// grammar logic is shared; only name storage differs.
+pub fn ParserType(comptime InternerT: type) type {
+    return struct {
     source: []const u8,
     tokens: []const Token,
     lex_diag: ?Diagnostic,
     arena: std.mem.Allocator,
-    interner: *interner_mod.Interner,
+    interner: *InternerT,
     pos: usize = 0,
     depth: u32 = 0,
     diag: ?Diagnostic = null,
@@ -141,10 +146,10 @@ pub const Parser = struct {
 
     pub fn init(
         arena: std.mem.Allocator,
-        interner: *interner_mod.Interner,
+        interner: *InternerT,
         source: []const u8,
         lexed: lexer.Result,
-    ) Parser {
+    ) @This() {
         return .{
             .source = source,
             .tokens = lexed.tokens,
@@ -155,36 +160,36 @@ pub const Parser = struct {
     }
 
     /// Build a Name by interning its decoded text.
-    pub fn internName(self: *Parser, span: Span, text: []const u8) Error!Name {
+    pub fn internName(self: *@This(), span: Span, text: []const u8) Error!Name {
         return .{ .span = span, .id = try self.interner.intern(text) };
     }
 
     // -- token helpers -------------------------------------------------
 
-    pub fn cur(self: *const Parser) Token {
+    pub fn cur(self: *const @This()) Token {
         return self.tokens[self.pos];
     }
 
-    pub fn peek(self: *const Parser, n: usize) Token {
+    pub fn peek(self: *const @This(), n: usize) Token {
         const i = @min(self.pos + n, self.tokens.len - 1);
         return self.tokens[i];
     }
 
-    pub fn advance(self: *Parser) Token {
+    pub fn advance(self: *@This()) Token {
         const t = self.cur();
         if (self.pos + 1 < self.tokens.len) self.pos += 1;
         return t;
     }
 
-    pub fn at(self: *const Parser, kind: lexer.Kind) bool {
+    pub fn at(self: *const @This(), kind: lexer.Kind) bool {
         return self.cur().kind == kind;
     }
 
-    pub fn atEof(self: *const Parser) bool {
+    pub fn atEof(self: *const @This()) bool {
         return self.cur().kind == .eof;
     }
 
-    pub fn eat(self: *Parser, kind: lexer.Kind) bool {
+    pub fn eat(self: *@This(), kind: lexer.Kind) bool {
         if (self.at(kind)) {
             _ = self.advance();
             return true;
@@ -192,21 +197,21 @@ pub const Parser = struct {
         return false;
     }
 
-    pub fn curKw(self: *const Parser) ?Keyword {
+    pub fn curKw(self: *const @This()) ?Keyword {
         return lexer.classifyKeyword(self.cur().text);
     }
 
-    pub fn peekKw(self: *const Parser, n: usize) ?Keyword {
+    pub fn peekKw(self: *const @This(), n: usize) ?Keyword {
         const t = self.peek(n);
         if (t.kind != .word) return null;
         return lexer.classifyKeyword(t.text);
     }
 
-    pub fn atKw(self: *const Parser, kw: Keyword) bool {
+    pub fn atKw(self: *const @This(), kw: Keyword) bool {
         return lexer.isKeyword(self.cur(), kw);
     }
 
-    pub fn eatKw(self: *Parser, kw: Keyword) bool {
+    pub fn eatKw(self: *@This(), kw: Keyword) bool {
         if (self.atKw(kw)) {
             _ = self.advance();
             return true;
@@ -216,7 +221,7 @@ pub const Parser = struct {
 
     // -- errors --------------------------------------------------------
 
-    pub fn fail(self: *Parser, kind: errors.Kind, expected: []const u8) Error {
+    pub fn fail(self: *@This(), kind: errors.Kind, expected: []const u8) Error {
         if (self.diag == null) {
             const t = self.cur();
             if (t.kind == .invalid and self.lex_diag != null) {
@@ -233,56 +238,63 @@ pub const Parser = struct {
         return error.ParseError;
     }
 
-    pub fn failAt(self: *Parser, span: Span, kind: errors.Kind, expected: []const u8) Error {
+    pub fn failAt(self: *@This(), span: Span, kind: errors.Kind, expected: []const u8) Error {
         if (self.diag == null) {
             self.diag = .{ .span = span, .kind = kind, .expected = expected, .found = "" };
         }
         return error.ParseError;
     }
 
-    pub fn expect(self: *Parser, kind: lexer.Kind, expected: []const u8) Error!Token {
+    pub fn expect(self: *@This(), kind: lexer.Kind, expected: []const u8) Error!Token {
         if (self.at(kind)) return self.advance();
         return self.fail(.unexpected_token, expected);
     }
 
-    pub fn expectKw(self: *Parser, kw: Keyword, expected: []const u8) Error!Token {
+    pub fn expectKw(self: *@This(), kw: Keyword, expected: []const u8) Error!Token {
         if (self.atKw(kw)) return self.advance();
         return self.fail(.unexpected_token, expected);
     }
 
-    pub fn enter(self: *Parser) Error!void {
+    pub fn enter(self: *@This()) Error!void {
         self.depth += 1;
         if (self.depth > max_depth) return self.fail(.too_deep, "");
     }
 
-    pub fn leave(self: *Parser) void {
+    pub fn leave(self: *@This()) void {
         self.depth -= 1;
     }
 
     // -- allocation helpers ---------------------------------------------
 
-    pub fn create(self: *Parser, comptime T: type, value: T) Error!*T {
+    pub fn create(self: *@This(), comptime T: type, value: T) Error!*T {
+        if (@inComptime()) {
+            // Typed comptime storage: allocator byte memory
+            // cannot be dereferenced as `T` at comptime.
+            comptime var storage: [1]T = undefined;
+            storage[0] = value;
+            return &storage[0];
+        }
         const ptr = try self.arena.create(T);
         ptr.* = value;
         return ptr;
     }
 
-    pub fn dupe(self: *Parser, text: []const u8) Error![]const u8 {
+    pub fn dupe(self: *@This(), text: []const u8) Error![]const u8 {
         return try self.arena.dupe(u8, text);
     }
 
-    pub fn finishList(self: *Parser, comptime T: type, lst: *std.ArrayList(T)) Error![]T {
-        return try lst.toOwnedSlice(self.arena);
+    pub fn finishList(self: *@This(), comptime T: type, comptime N: usize, lst: *SmallVector(T, N)) Error![]T {
+        return try mem.finishSlice(self.arena, T, lst.constItems());
     }
 
     // -- comma-separated lists ------------------------------------------
 
     /// Parse one or more comma-separated items into a small vector.
     pub fn parseCommaList(
-        self: *Parser,
+        self: *@This(),
         comptime T: type,
         comptime N: usize,
-        comptime parseFn: fn (*Parser) Error!T,
+        comptime parseFn: anytype,
     ) Error!SmallVector(T, N) {
         var list: SmallVector(T, N) = .{};
         try self.parseCommaListRest(T, N, parseFn, &list);
@@ -293,10 +305,10 @@ pub const Parser = struct {
     /// item. Used when earlier items are already parsed and the
     /// separating comma has been consumed.
     pub fn parseCommaListRest(
-        self: *Parser,
+        self: *@This(),
         comptime T: type,
         comptime N: usize,
-        comptime parseFn: fn (*Parser) Error!T,
+        comptime parseFn: anytype,
         list: *SmallVector(T, N),
     ) Error!void {
         while (true) {
@@ -309,10 +321,10 @@ pub const Parser = struct {
     /// token, which is consumed and returned with the items. The
     /// opening token is already consumed by the caller.
     pub fn parseParenCommaList(
-        self: *Parser,
+        self: *@This(),
         comptime T: type,
         comptime N: usize,
-        comptime parseFn: fn (*Parser) Error!T,
+        comptime parseFn: anytype,
         close: lexer.Kind,
         close_msg: []const u8,
     ) Error!struct { items: SmallVector(T, N), close: Token } {
@@ -323,16 +335,16 @@ pub const Parser = struct {
 
     /// Parse one or more comma-separated items into an owned slice.
     pub fn parseCommaListAlloc(
-        self: *Parser,
+        self: *@This(),
         comptime T: type,
-        comptime parseFn: fn (*Parser) Error!T,
+        comptime parseFn: anytype,
     ) Error![]T {
-        var list: std.ArrayList(T) = .empty;
+        var list: SmallVector(T, 4) = .{};
         while (true) {
             try list.append(self.arena, try parseFn(self));
             if (!self.eat(.comma)) break;
         }
-        return try self.finishList(T, &list);
+        return try self.finishList(T, 4, &list);
     }
 
     // -- names ----------------------------------------------------------
@@ -447,7 +459,7 @@ pub const Parser = struct {
         };
     }
 
-    pub fn unescapeQuoted(self: *Parser, tok: Token, quote: u8) Error![]const u8 {
+    pub fn unescapeQuoted(self: *@This(), tok: Token, quote: u8) Error![]const u8 {
         const raw = tok.text[1 .. tok.text.len - 1];
         if (std.mem.indexOfScalar(u8, raw, quote) == null) return try self.dupe(raw);
         var out: std.ArrayList(u8) = .empty;
@@ -464,7 +476,7 @@ pub const Parser = struct {
         return try out.toOwnedSlice(self.arena);
     }
 
-    pub fn parseBracketName(self: *Parser) Error!Name {
+    pub fn parseBracketName(self: *@This()) Error!Name {
         const open = self.cur();
         std.debug.assert(open.kind == .lbracket);
         const close = std.mem.indexOfScalarPos(u8, self.source, open.span.end(), ']') orelse {
@@ -478,7 +490,7 @@ pub const Parser = struct {
         return try self.internName(span, self.source[open.span.end()..close]);
     }
 
-    pub fn atNameStart(self: *const Parser) bool {
+    pub fn atNameStart(self: *const @This()) bool {
         return switch (self.cur().kind) {
             .quoted_ident, .backtick_ident, .lbracket => true,
             .word => {
@@ -490,7 +502,7 @@ pub const Parser = struct {
     }
 
     /// Parse an identifier in a strict position.
-    pub fn parseName(self: *Parser) Error!Name {
+    pub fn parseName(self: *@This()) Error!Name {
         const t = self.cur();
         switch (t.kind) {
             .word => {
@@ -515,7 +527,7 @@ pub const Parser = struct {
 
     /// Parse an identifier in a loose position (after a dot, alias,
     /// function name): any word is accepted.
-    pub fn parseNameLoose(self: *Parser) Error!Name {
+    pub fn parseNameLoose(self: *@This()) Error!Name {
         const t = self.cur();
         switch (t.kind) {
             .word => {
@@ -535,7 +547,7 @@ pub const Parser = struct {
         }
     }
 
-    pub fn atLooseNameStart(self: *const Parser) bool {
+    pub fn atLooseNameStart(self: *const @This()) bool {
         return switch (self.cur().kind) {
             .word, .quoted_ident, .backtick_ident, .lbracket => true,
             else => false,
@@ -544,7 +556,7 @@ pub const Parser = struct {
 
     /// Parse a dotted name. The first component is strict, later
     /// components are loose.
-    pub fn parseQualifiedName(self: *Parser) Error!QualifiedName {
+    pub fn parseQualifiedName(self: *@This()) Error!QualifiedName {
         const first = try self.parseName();
         var parts: SmallVector(Name, 2) = .{};
         try parts.append(self.arena, first);
@@ -563,7 +575,7 @@ pub const Parser = struct {
     }
 
     /// Parse a dotted name with all components loose (function names).
-    pub fn parseQualifiedNameLoose(self: *Parser) Error!QualifiedName {
+    pub fn parseQualifiedNameLoose(self: *@This()) Error!QualifiedName {
         const first = try self.parseNameLoose();
         var parts: SmallVector(Name, 2) = .{};
         try parts.append(self.arena, first);
@@ -580,7 +592,7 @@ pub const Parser = struct {
 
     // -- literal decoding -------------------------------------------------
 
-    pub fn decodeString(self: *Parser, tok: Token) Error![]const u8 {
+    pub fn decodeString(self: *@This(), tok: Token) Error![]const u8 {
         const raw = tok.text[1 .. tok.text.len - 1];
         if (std.mem.indexOfScalar(u8, raw, '\'') == null) return try self.dupe(raw);
         var out: std.ArrayList(u8) = .empty;
@@ -597,7 +609,7 @@ pub const Parser = struct {
         return try out.toOwnedSlice(self.arena);
     }
 
-    pub fn decodeEString(self: *Parser, tok: Token) Error![]const u8 {
+    pub fn decodeEString(self: *@This(), tok: Token) Error![]const u8 {
         const raw = tok.text[2 .. tok.text.len - 1];
         var out: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -671,7 +683,7 @@ pub const Parser = struct {
         return try out.toOwnedSlice(self.arena);
     }
 
-    pub fn decodeDollarString(self: *Parser, tok: Token) Error![]const u8 {
+    pub fn decodeDollarString(self: *@This(), tok: Token) Error![]const u8 {
         const text = tok.text;
         // Opening delimiter: $tag$ up to and including the second $.
         var i: usize = 1;
@@ -680,7 +692,7 @@ pub const Parser = struct {
         return try self.dupe(text[open_len .. text.len - open_len]);
     }
 
-    pub fn decodeBlob(self: *Parser, tok: Token) Error![]const u8 {
+    pub fn decodeBlob(self: *@This(), tok: Token) Error![]const u8 {
         const raw = tok.text[2 .. tok.text.len - 1];
         const out = try self.arena.alloc(u8, raw.len / 2);
         var i: usize = 0;
@@ -694,7 +706,7 @@ pub const Parser = struct {
     // -- statement dispatch --------------------------------------------------
 
     /// Statement handlers dispatched by leading keyword.
-    const StatementHandler = *const fn (*Parser, ?ast.With) Error!Statement;
+    const StatementHandler = *const fn (*@This(), ?ast.With) Error!Statement;
 
     const statement_handlers = blk: {
         var table: [@typeInfo(Keyword).@"enum".field_names.len]?StatementHandler = @splat(null);
@@ -717,99 +729,99 @@ pub const Parser = struct {
         break :blk table;
     };
 
-    fn stmtQuery(self: *Parser, with: ?ast.With) Error!Statement {
+    fn stmtQuery(self: *@This(), with: ?ast.With) Error!Statement {
         const q = if (with) |w| try self.parseQueryWith(w) else try self.parseQuery();
         return .{ .span = q.span, .kind = .{ .query = q } };
     }
 
-    fn stmtInsert(self: *Parser, with: ?ast.With) Error!Statement {
+    fn stmtInsert(self: *@This(), with: ?ast.With) Error!Statement {
         return try self.parseInsert(with, false);
     }
 
-    fn stmtReplace(self: *Parser, with: ?ast.With) Error!Statement {
+    fn stmtReplace(self: *@This(), with: ?ast.With) Error!Statement {
         return try self.parseInsert(with, true);
     }
 
-    fn stmtUpdate(self: *Parser, with: ?ast.With) Error!Statement {
+    fn stmtUpdate(self: *@This(), with: ?ast.With) Error!Statement {
         return try self.parseUpdate(with);
     }
 
-    fn stmtDelete(self: *Parser, with: ?ast.With) Error!Statement {
+    fn stmtDelete(self: *@This(), with: ?ast.With) Error!Statement {
         return try self.parseDelete(with);
     }
 
-    fn stmtCreate(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseCreate();
     }
 
-    fn stmtDrop(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtDrop(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseDrop();
     }
 
-    fn stmtAlter(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtAlter(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseAlterTable();
     }
 
-    fn stmtBegin(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtBegin(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseBegin();
     }
 
-    fn stmtCommit(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtCommit(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseCommit();
     }
 
-    fn stmtRollback(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtRollback(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseRollback();
     }
 
-    fn stmtSavepoint(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtSavepoint(self: *@This(), _: ?ast.With) Error!Statement {
         const start = self.advance();
         return .{ .span = start.span, .kind = .{ .savepoint = try self.parseName() } };
     }
 
-    fn stmtRelease(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtRelease(self: *@This(), _: ?ast.With) Error!Statement {
         const start = self.advance();
         _ = self.eatKw(.savepoint);
         return .{ .span = start.span, .kind = .{ .release = try self.parseName() } };
     }
 
-    fn stmtExplain(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtExplain(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseExplain();
     }
 
-    fn stmtPragma(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtPragma(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parsePragma();
     }
 
-    fn stmtVacuum(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtVacuum(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseVacuum();
     }
 
-    fn stmtAnalyze(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtAnalyze(self: *@This(), _: ?ast.With) Error!Statement {
         const start = self.advance();
         var name: ?QualifiedName = null;
         if (self.atNameStart()) name = try self.parseQualifiedName();
         return .{ .span = start.span, .kind = .{ .analyze = .{ .name = name } } };
     }
 
-    fn stmtReindex(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtReindex(self: *@This(), _: ?ast.With) Error!Statement {
         const start = self.advance();
         var name: ?QualifiedName = null;
         if (self.atNameStart()) name = try self.parseQualifiedName();
         return .{ .span = start.span, .kind = .{ .reindex = .{ .name = name } } };
     }
 
-    fn stmtAttach(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtAttach(self: *@This(), _: ?ast.With) Error!Statement {
         return try self.parseAttach();
     }
 
-    fn stmtDetach(self: *Parser, _: ?ast.With) Error!Statement {
+    fn stmtDetach(self: *@This(), _: ?ast.With) Error!Statement {
         const start = self.advance();
         _ = self.eatKw(.database);
         return .{ .span = start.span, .kind = .{ .detach = try self.parseNameLoose() } };
     }
 
-    pub fn parseStatement(self: *Parser) Error!Statement {
+    pub fn parseStatement(self: *@This()) Error!Statement {
         try self.enter();
         defer self.leave();
         if (self.at(.invalid)) return self.fail(.unexpected_token, "");
@@ -835,8 +847,8 @@ pub const Parser = struct {
 
     /// Parse all statements in the input. Empty statements (stray
     /// semicolons) are skipped.
-    pub fn parseStatements(self: *Parser) Error![]Statement {
-        var stmts: std.ArrayList(Statement) = .empty;
+    pub fn parseStatements(self: *@This()) Error![]Statement {
+        var stmts: SmallVector(Statement, 4) = .{};
         while (true) {
             while (self.eat(.semicolon)) {}
             if (self.atEof()) break;
@@ -845,6 +857,31 @@ pub const Parser = struct {
                 return self.fail(.unexpected_token, "';' or end of input");
             }
         }
-        return try self.finishList(Statement, &stmts);
+        return try self.finishList(Statement, 4, &stmts);
     }
-};
+    };
+}
+
+/// The runtime parser: `ParserType` over the allocator-backed
+/// interner.
+pub const Parser = ParserType(interner_mod.Interner);
+
+test "parser runs at comptime" {
+    const ok = comptime blk: {
+        @setEvalBranchQuota(10_000_000);
+        var buf: [256 * 1024]u8 align(64) = undefined;
+        var bump = mem.ComptimeBump.init(&buf);
+        const alloc = bump.allocator();
+        var interner_state = interner_mod.ComptimeInterner.init();
+        const src = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); " ++
+            "SELECT name FROM people WHERE id = 1 AND name <> 'x'";
+        const lexed = try lexer.lex(alloc, src);
+        var p = ParserType(interner_mod.ComptimeInterner).init(alloc, &interner_state, src, lexed);
+        const stmts = try p.parseStatements();
+        const col = stmts[0].kind.create_table.columns.constItems()[1];
+        break :blk stmts.len == 2 and
+            std.mem.eql(u8, interner_state.str(col.name.id), "name") and
+            stmts[1].kind == .query;
+    };
+    try std.testing.expect(ok);
+}
