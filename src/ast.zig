@@ -1,0 +1,896 @@
+//! Typed SQL abstract syntax tree.
+//!
+//! Every node carries a source span. Names and literal values are
+//! stored decoded (quotes and escapes resolved) in arena-owned
+//! memory. Name resolution and type checking belong to a later
+//! layer; the AST records syntax only.
+
+const std = @import("std");
+const span_mod = @import("span.zig");
+pub const Span = span_mod.Span;
+
+/// An identifier with its decoded text (quotes removed, escapes
+/// resolved). Case is preserved as written.
+pub const Name = struct {
+    span: Span,
+    text: []const u8,
+};
+
+/// A dotted name such as `t.col` or `schema.t.col`.
+pub const QualifiedName = struct {
+    span: Span,
+    parts: []const Name,
+
+    /// The final component.
+    pub fn last(qn: QualifiedName) Name {
+        return qn.parts[qn.parts.len - 1];
+    }
+};
+
+/// A literal value.
+pub const Literal = union(enum) {
+    null,
+    true_,
+    false_,
+    /// Raw numeric text as written (for example "1.5e3" or "0x1F").
+    number: []const u8,
+    /// Decoded string bytes.
+    string: []const u8,
+    /// Decoded blob bytes.
+    blob: []const u8,
+    /// Bit string digits ("0" and "1" characters).
+    bit_string: []const u8,
+    current_date,
+    /// Optional fractional-seconds precision.
+    current_time: ?u32,
+    /// Optional fractional-seconds precision.
+    current_timestamp: ?u32,
+    current_user,
+    session_user,
+};
+
+/// A parameter placeholder.
+pub const Parameter = union(enum) {
+    /// Bare `?`.
+    anonymous,
+    /// `?NNN`.
+    indexed: u32,
+    /// `$n`.
+    dollar: u32,
+    /// `:name` or `@name`.
+    named: Named,
+
+    pub const Named = struct {
+        sigil: u8, // ':' or '@'
+        name: []const u8,
+    };
+};
+
+/// Binary operators. `custom` carries the raw operator text for
+/// operators outside the built-in set.
+pub const BinaryOp = union(enum) {
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    concat,
+    eq,
+    ne,
+    lt,
+    le,
+    gt,
+    ge,
+    and_,
+    or_,
+    bit_and,
+    bit_or,
+    shift_left,
+    shift_right,
+    pow,
+    json_arrow,
+    json_arrow_text,
+    json_path,
+    json_path_text,
+    contains,
+    contained_by,
+    key_exists,
+    key_exists_any,
+    key_exists_all,
+    regex_match,
+    regex_imatch,
+    regex_not_match,
+    regex_not_imatch,
+    starts_with,
+    at_at,
+    custom: []const u8,
+};
+
+/// Prefix operators.
+pub const UnaryOp = enum {
+    neg,
+    pos,
+    not_,
+    bit_not,
+    abs,
+    sqrt,
+    cbrt,
+};
+
+/// One expression node.
+pub const Expr = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        literal: Literal,
+        column: QualifiedName,
+        parameter: Parameter,
+        unary: Unary,
+        binary: Binary,
+        is_null: IsNull,
+        is_truth: IsTruth,
+        is_distinct_from: IsDistinctFrom,
+        between: Between,
+        in_: In,
+        like: Like,
+        case_: Case,
+        cast: Cast,
+        function_call: FunctionCall,
+        extract: Extract,
+        substring: Substring,
+        trim: Trim,
+        position: Position,
+        overlay: Overlay,
+        subquery: *Query,
+        exists: *Query,
+        row: []*Expr,
+        array: Array,
+        subscript: Subscript,
+        field: Field,
+        collate: Collate,
+        typed_literal: TypedLiteral,
+        /// The DEFAULT keyword in VALUES rows and SET assignments.
+        default,
+    };
+
+    pub const Unary = struct { op: UnaryOp, expr: *Expr };
+    pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
+    pub const IsNull = struct { expr: *Expr, negated: bool };
+    pub const IsTruth = struct {
+        expr: *Expr,
+        negated: bool,
+        value: enum { true_, false_, unknown },
+    };
+    pub const IsDistinctFrom = struct { left: *Expr, right: *Expr, negated: bool };
+    pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
+    pub const In = struct { expr: *Expr, negated: bool, source: InSource };
+    pub const InSource = union(enum) {
+        list: []*Expr,
+        query: *Query,
+        table: QualifiedName,
+        table_function: FunctionCall,
+    };
+    pub const Like = struct {
+        expr: *Expr,
+        negated: bool,
+        op: enum { like, ilike, glob, regexp, match, similar },
+        pattern: *Expr,
+        escape: ?*Expr,
+    };
+    pub const Case = struct {
+        operand: ?*Expr,
+        whens: []When,
+        else_: ?*Expr,
+    };
+    pub const When = struct { condition: *Expr, result: *Expr };
+    pub const Cast = struct { expr: *Expr, type_name: TypeName };
+    pub const Extract = struct { field: Name, source: *Expr };
+    pub const Substring = struct { string: *Expr, from: ?*Expr, for_: ?*Expr };
+    pub const Trim = struct {
+        mode: enum { both, leading, trailing },
+        chars: ?*Expr,
+        source: *Expr,
+    };
+    pub const Position = struct { substring: *Expr, string: *Expr };
+    pub const Overlay = struct {
+        string: *Expr,
+        placing: *Expr,
+        from: *Expr,
+        for_: ?*Expr,
+    };
+    pub const Array = union(enum) {
+        elements: []*Expr,
+        query: *Query,
+    };
+    pub const Subscript = struct {
+        base: *Expr,
+        index: ?*Expr,
+        slice: ?Slice,
+    };
+    pub const Slice = struct { lower: ?*Expr, upper: ?*Expr };
+    pub const Field = struct { base: *Expr, name: Name };
+    pub const Collate = struct { expr: *Expr, name: Name };
+    pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
+};
+
+/// A function call.
+pub const FunctionCall = struct {
+    span: Span,
+    name: QualifiedName,
+    args: []Arg,
+    star: bool = false,
+    distinct: bool = false,
+    order_by: []OrderItem = &.{},
+    filter: ?*Expr = null,
+    over: ?Window = null,
+    within_group: ?[]OrderItem = null,
+
+    pub const Arg = union(enum) {
+        expr: *Expr,
+        named: Named,
+
+        pub const Named = struct {
+            name: Name,
+            value: *Expr,
+            /// True for `=>`, false for `:=`.
+            fat_arrow: bool,
+        };
+    };
+};
+
+/// A window specification for OVER.
+pub const Window = struct {
+    span: Span,
+    name: ?Name,
+    partition_by: []*Expr = &.{},
+    order_by: []OrderItem = &.{},
+    frame: ?Frame = null,
+
+    pub const Frame = struct {
+        unit: enum { rows, range, groups },
+        start: Bound,
+        end: ?Bound,
+        exclude: ?enum { current_row, group, ties, no_others },
+    };
+
+    pub const Bound = union(enum) {
+        unbounded_preceding,
+        unbounded_following,
+        current_row,
+        preceding: *Expr,
+        following: *Expr,
+    };
+};
+
+/// A named window definition in a WINDOW clause.
+pub const WindowDef = struct {
+    span: Span,
+    name: Name,
+    window: Window,
+};
+
+/// One ORDER BY item.
+pub const OrderItem = struct {
+    span: Span,
+    expr: *Expr,
+    order: ?enum { asc, desc } = null,
+    nulls: ?enum { first, last } = null,
+};
+
+/// A LIMIT/OFFSET pair. A null count means ALL (or OFFSET only).
+pub const Limit = struct {
+    span: Span,
+    count: ?*Expr,
+    offset: ?*Expr,
+};
+
+/// A WITH clause.
+pub const With = struct {
+    span: Span,
+    recursive: bool,
+    ctes: []Cte,
+};
+
+/// One common table expression.
+pub const Cte = struct {
+    span: Span,
+    name: Name,
+    columns: []Name = &.{},
+    materialized: ?bool = null,
+    query: *Query,
+};
+
+/// A query: optional WITH, a body, and trailing ORDER BY / LIMIT.
+pub const Query = struct {
+    span: Span,
+    with: ?With,
+    body: *QueryBody,
+    order_by: []OrderItem = &.{},
+    limit: ?Limit = null,
+};
+
+/// The body of a query.
+pub const QueryBody = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        select: SelectCore,
+        values: [][]*Expr,
+        set_op: SetOp,
+        paren: *Query,
+    };
+
+    pub const SetOp = struct {
+        op: enum { union_, intersect, except },
+        all: bool,
+        left: *QueryBody,
+        right: *QueryBody,
+    };
+};
+
+/// A SELECT core without trailing ORDER BY / LIMIT.
+pub const SelectCore = struct {
+    span: Span,
+    distinct: Distinct,
+    items: []SelectItem,
+    from: []TableExpr = &.{},
+    where: ?*Expr = null,
+    group_by: []GroupItem = &.{},
+    having: ?*Expr = null,
+    windows: []WindowDef = &.{},
+
+    pub const Distinct = union(enum) {
+        all,
+        distinct,
+        distinct_on: []*Expr,
+    };
+};
+
+/// One GROUP BY element.
+pub const GroupItem = union(enum) {
+    expr: *Expr,
+    rollup: []*Expr,
+    cube: []*Expr,
+    grouping_sets: []GroupItem,
+    empty,
+};
+
+/// One item of a select list.
+pub const SelectItem = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        star,
+        qualified_star: QualifiedName,
+        expr: AliasedExpr,
+    };
+
+    pub const AliasedExpr = struct {
+        expr: *Expr,
+        alias: ?Name,
+    };
+};
+
+/// A table alias with optional column aliases.
+pub const TableAlias = struct {
+    span: Span,
+    name: Name,
+    columns: []Name = &.{},
+};
+
+/// One FROM-clause table expression.
+pub const TableExpr = struct {
+    span: Span,
+    lateral: bool = false,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        table: TableRef,
+        subquery: Subquery,
+        function: Function,
+        values: Values,
+        join: Join,
+        paren: *TableExpr,
+    };
+
+    pub const TableRef = struct {
+        name: QualifiedName,
+        alias: ?TableAlias,
+        indexed_by: ?Name = null,
+        not_indexed: bool = false,
+    };
+
+    pub const Subquery = struct {
+        query: *Query,
+        alias: ?TableAlias,
+    };
+
+    pub const Function = struct {
+        call: FunctionCall,
+        alias: ?TableAlias,
+        with_ordinality: bool = false,
+    };
+
+    pub const Values = struct {
+        rows: [][]*Expr,
+        alias: ?TableAlias,
+    };
+
+    pub const Join = struct {
+        left: *TableExpr,
+        kind: JoinKind,
+        natural: bool,
+        right: *TableExpr,
+        constraint: ?Constraint,
+    };
+
+    pub const JoinKind = enum { cross, inner, left, right, full };
+
+    pub const Constraint = union(enum) {
+        on: *Expr,
+        using: []Name,
+    };
+};
+
+/// A type name in DDL or CAST: one or more words, optional integer
+/// parameters, and array dimensions (null dimension = unsized).
+pub const TypeName = struct {
+    span: Span,
+    names: []Name,
+    params: []i64 = &.{},
+    array_dims: []?i64 = &.{},
+};
+
+/// SQLite conflict-resolution algorithms.
+pub const ConflictAlgo = enum { rollback, abort, fail, ignore, replace };
+
+/// One indexed column or expression in an index or key constraint.
+pub const IndexedColumn = struct {
+    span: Span,
+    kind: Kind,
+    collate: ?Name = null,
+    order: ?enum { asc, desc } = null,
+    nulls: ?enum { first, last } = null,
+
+    pub const Kind = union(enum) {
+        column: Name,
+        expr: *Expr,
+    };
+};
+
+/// A foreign key reference.
+pub const ForeignKey = struct {
+    span: Span,
+    table: QualifiedName,
+    columns: []Name = &.{},
+    on_delete: ?Action = null,
+    on_update: ?Action = null,
+    match: ?enum { full, partial, simple } = null,
+    deferrable: ?Deferrable = null,
+
+    pub const Action = enum { cascade, restrict, set_null, set_default, no_action };
+    pub const Deferrable = struct { initially_deferred: bool };
+};
+
+/// One column constraint.
+pub const ColumnConstraint = struct {
+    span: Span,
+    name: ?Name = null,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        primary_key: PrimaryKey,
+        not_null: NotNull,
+        null_,
+        unique: Unique,
+        check: *Expr,
+        default: *Expr,
+        references: ForeignKey,
+        collate: Name,
+        generated: Generated,
+    };
+
+    pub const PrimaryKey = struct {
+        order: ?enum { asc, desc } = null,
+        conflict: ?ConflictAlgo = null,
+        autoincrement: bool = false,
+    };
+    pub const NotNull = struct { conflict: ?ConflictAlgo = null };
+    pub const Unique = struct { conflict: ?ConflictAlgo = null };
+    pub const Generated = union(enum) {
+        stored: *Expr,
+        virtual: *Expr,
+        /// Raw sequence-option text inside the parentheses, when present.
+        identity_always: ?[]const u8,
+        identity_by_default: ?[]const u8,
+    };
+};
+
+/// One column definition in CREATE TABLE or ADD COLUMN.
+pub const ColumnDef = struct {
+    span: Span,
+    name: Name,
+    type_name: ?TypeName,
+    constraints: []ColumnConstraint = &.{},
+};
+
+/// One table-level constraint.
+pub const TableConstraint = struct {
+    span: Span,
+    name: ?Name = null,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        primary_key: Key,
+        unique: Key,
+        check: *Expr,
+        foreign_key: ForeignKeyConstraint,
+    };
+
+    pub const Key = struct {
+        columns: []IndexedColumn,
+        conflict: ?ConflictAlgo = null,
+    };
+
+    pub const ForeignKeyConstraint = struct {
+        columns: []Name,
+        fk: ForeignKey,
+    };
+};
+
+/// CREATE TABLE.
+pub const CreateTable = struct {
+    span: Span,
+    temp: bool,
+    if_not_exists: bool,
+    name: QualifiedName,
+    columns: []ColumnDef = &.{},
+    constraints: []TableConstraint = &.{},
+    without_rowid: bool = false,
+    strict: bool = false,
+    on_commit: ?enum { preserve_rows, delete_rows, drop } = null,
+    tablespace: ?Name = null,
+    as_query: ?*Query = null,
+    as_columns: []Name = &.{},
+};
+
+/// CREATE INDEX.
+pub const CreateIndex = struct {
+    span: Span,
+    unique: bool,
+    if_not_exists: bool,
+    name: ?QualifiedName,
+    table: QualifiedName,
+    method: ?Name = null,
+    columns: []IndexedColumn,
+    include: []Name = &.{},
+    where: ?*Expr = null,
+};
+
+/// CREATE VIEW.
+pub const CreateView = struct {
+    span: Span,
+    temp: bool,
+    if_not_exists: bool,
+    name: QualifiedName,
+    columns: []Name = &.{},
+    query: *Query,
+};
+
+/// CREATE TRIGGER.
+pub const CreateTrigger = struct {
+    span: Span,
+    temp: bool,
+    if_not_exists: bool,
+    name: QualifiedName,
+    timing: enum { before, after, instead_of },
+    events: []Event,
+    table: QualifiedName,
+    for_each: ?enum { row, statement } = null,
+    when: ?*Expr = null,
+    body: Body,
+
+    pub const Event = union(enum) {
+        insert,
+        update: []Name,
+        delete,
+    };
+
+    pub const Body = union(enum) {
+        statements: []Statement,
+        execute: Execute,
+    };
+
+    pub const Execute = struct {
+        procedure: bool,
+        name: QualifiedName,
+        args: []*Expr,
+    };
+};
+
+/// DROP TABLE / INDEX / VIEW / TRIGGER.
+pub const Drop = struct {
+    span: Span,
+    kind: enum { table, index, view, trigger },
+    if_exists: bool,
+    names: []QualifiedName,
+    behavior: ?enum { cascade, restrict } = null,
+};
+
+/// ALTER TABLE.
+pub const AlterTable = struct {
+    span: Span,
+    if_exists: bool,
+    name: QualifiedName,
+    actions: []Action,
+
+    pub const Action = union(enum) {
+        add_column: AddColumn,
+        drop_column: DropColumn,
+        rename_to: Name,
+        rename_column: RenameColumn,
+        alter_column: AlterColumn,
+        add_constraint: TableConstraint,
+        drop_constraint: DropConstraint,
+    };
+
+    pub const AddColumn = struct { if_not_exists: bool, column: ColumnDef };
+    pub const DropColumn = struct {
+        if_exists: bool,
+        name: Name,
+        behavior: ?enum { cascade, restrict },
+    };
+    pub const RenameColumn = struct { from: Name, to: Name };
+    pub const AlterColumn = struct { name: Name, action: ColumnAction };
+    pub const ColumnAction = union(enum) {
+        set_type: SetType,
+        set_default: *Expr,
+        drop_default,
+        set_not_null,
+        drop_not_null,
+    };
+    pub const SetType = struct { type_name: TypeName, using: ?*Expr };
+    pub const DropConstraint = struct {
+        if_exists: bool,
+        name: Name,
+        behavior: ?enum { cascade, restrict },
+    };
+};
+
+/// INSERT (or REPLACE).
+pub const Insert = struct {
+    span: Span,
+    with: ?With,
+    replace: bool,
+    or_conflict: ?ConflictAlgo,
+    table: QualifiedName,
+    alias: ?Name = null,
+    columns: []Name = &.{},
+    source: Source,
+    on_conflict: ?OnConflict = null,
+    returning: []SelectItem = &.{},
+
+    pub const Source = union(enum) {
+        values: [][]*Expr,
+        query: *Query,
+        default_values,
+    };
+
+    pub const OnConflict = struct {
+        target: ?Target,
+        action: Action,
+    };
+
+    pub const Target = struct {
+        columns: []IndexedColumn = &.{},
+        constraint_name: ?Name = null,
+        where: ?*Expr = null,
+    };
+
+    pub const Action = union(enum) {
+        nothing,
+        update: UpdateAction,
+    };
+
+    pub const UpdateAction = struct {
+        assignments: []Assignment,
+        where: ?*Expr,
+    };
+};
+
+/// One SET assignment.
+pub const Assignment = struct {
+    span: Span,
+    columns: []Name,
+    value: Value,
+
+    pub const Value = union(enum) {
+        expr: *Expr,
+        query: *Query,
+        default,
+    };
+};
+
+/// UPDATE.
+pub const Update = struct {
+    span: Span,
+    with: ?With,
+    or_conflict: ?ConflictAlgo,
+    table: TableExpr.TableRef,
+    assignments: []Assignment,
+    from: []TableExpr = &.{},
+    where: ?*Expr = null,
+    returning: []SelectItem = &.{},
+    order_by: []OrderItem = &.{},
+    limit: ?Limit = null,
+};
+
+/// DELETE.
+pub const Delete = struct {
+    span: Span,
+    with: ?With,
+    table: TableExpr.TableRef,
+    using: []TableExpr = &.{},
+    where: ?*Expr = null,
+    returning: []SelectItem = &.{},
+    order_by: []OrderItem = &.{},
+    limit: ?Limit = null,
+};
+
+/// BEGIN.
+pub const Begin = struct {
+    span: Span,
+    mode: ?enum { deferred, immediate, exclusive } = null,
+    isolation: ?enum { read_uncommitted, read_committed, repeatable_read, serializable } = null,
+    access: ?enum { read_only, read_write } = null,
+    deferrable: ?bool = null,
+};
+
+/// COMMIT or END.
+pub const Commit = struct {
+    span: Span,
+    chain: bool = false,
+};
+
+/// ROLLBACK.
+pub const Rollback = struct {
+    span: Span,
+    to_savepoint: ?Name = null,
+    chain: bool = false,
+};
+
+/// EXPLAIN.
+pub const Explain = struct {
+    span: Span,
+    analyze: bool = false,
+    query_plan: bool = false,
+    options: []Option = &.{},
+    statement: *Statement,
+
+    pub const Option = struct {
+        name: Name,
+        value: ?[]const u8,
+    };
+};
+
+/// PRAGMA.
+pub const Pragma = struct {
+    span: Span,
+    schema: ?Name,
+    name: Name,
+    arg: Arg,
+
+    pub const Arg = union(enum) {
+        none,
+        eq: *Expr,
+        paren: *Expr,
+    };
+};
+
+/// One statement.
+pub const Statement = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        query: *Query,
+        insert: Insert,
+        update: Update,
+        delete: Delete,
+        create_table: CreateTable,
+        create_index: CreateIndex,
+        create_view: CreateView,
+        create_trigger: CreateTrigger,
+        drop: Drop,
+        alter_table: AlterTable,
+        begin: Begin,
+        commit: Commit,
+        rollback: Rollback,
+        savepoint: Name,
+        release: Name,
+        explain: Explain,
+        pragma: Pragma,
+        vacuum: Vacuum,
+        analyze: Analyze,
+        reindex: Reindex,
+        attach: Attach,
+        detach: Name,
+    };
+
+    pub const Vacuum = struct { schema: ?Name, into: ?[]const u8 };
+    pub const Analyze = struct { name: ?QualifiedName };
+    pub const Reindex = struct { name: ?QualifiedName };
+    pub const Attach = struct { expr: *Expr, name: Name, key: ?*Expr };
+};
+
+/// Structural equality of two AST values, ignoring source spans.
+/// Works for any AST type: pointers are followed, slices compare
+/// elementwise, and fields named `span` are skipped.
+pub fn eql(comptime T: type, a: T, b: T) bool {
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            inline for (info.field_names) |field_name| {
+                if (comptime std.mem.eql(u8, field_name, "span")) continue;
+                if (!eql(@FieldType(T, field_name), @field(a, field_name), @field(b, field_name)))
+                    return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            inline for (info.field_names) |field_name| {
+                if (std.meta.activeTag(a) == @field(std.meta.Tag(T), field_name)) {
+                    return eql(@FieldType(T, field_name), @field(a, field_name), @field(b, field_name));
+                }
+            }
+            unreachable;
+        },
+        .optional => |info| {
+            if (a == null and b == null) return true;
+            if (a == null or b == null) return false;
+            return eql(info.child, a.?, b.?);
+        },
+        .pointer => |info| {
+            switch (info.size) {
+                .one => return eql(info.child, a.*, b.*),
+                .slice => {
+                    if (info.child == u8) return std.mem.eql(u8, a, b);
+                    if (a.len != b.len) return false;
+                    for (a, b) |x, y| {
+                        if (!eql(info.child, x, y)) return false;
+                    }
+                    return true;
+                },
+                else => return a == b,
+            }
+        },
+        .array => |info| {
+            for (a, b) |x, y| {
+                if (!eql(info.child, x, y)) return false;
+            }
+            return true;
+        },
+        else => return a == b,
+    }
+}
+
+/// Structural equality of two statements, ignoring spans.
+pub fn eqlStatement(a: *const Statement, b: *const Statement) bool {
+    return eql(Statement, a.*, b.*);
+}
+
+/// Structural equality of two expressions, ignoring spans.
+pub fn eqlExpr(a: *const Expr, b: *const Expr) bool {
+    return eql(Expr, a.*, b.*);
+}
+
+test "ast eql ignores spans" {
+    const a: Name = .{ .span = .{ .start = 0, .len = 1 }, .text = "x" };
+    const b: Name = .{ .span = .{ .start = 9, .len = 1 }, .text = "x" };
+    try std.testing.expect(eql(Name, a, b));
+    const c: Name = .{ .span = .{ .start = 0, .len = 1 }, .text = "y" };
+    try std.testing.expect(!eql(Name, a, c));
+}
