@@ -934,9 +934,17 @@ pub fn Ctx(comptime InternerT: type) type {
             _ = self;
             const table = binding.table orelse return null;
             if (table.without_rowid or table.is_view) return null;
-            if (table.hasIntegerPrimaryKey()) return null;
             if (!std.mem.eql(u8, key, "rowid") and !std.mem.eql(u8, key, "_rowid_") and
                 !std.mem.eql(u8, key, "oid")) return null;
+            // An INTEGER PRIMARY KEY column is a rowid alias:
+            // rowid resolves to that column.
+            if (table.hasIntegerPrimaryKey()) {
+                for (binding.cols, 0..) |c, ci| {
+                    if (c.primary_key and c.class == .integer) {
+                        return bindingCol(binding, ci);
+                    }
+                }
+            }
             return .{
                 .binding_id = binding.id,
                 .col_index = std.math.maxInt(usize),
@@ -1181,8 +1189,13 @@ pub fn Ctx(comptime InternerT: type) type {
                     return .real;
                 },
                 .blob => {
-                    try self.fail(span, .type_mismatch, "", "blob operand in arithmetic", .{});
-                    return .any;
+                    // SQLite coerces blobs numerically at
+                    // runtime; strict dialects reject them.
+                    if (self.dialect.strict_types) {
+                        try self.fail(span, .type_mismatch, "", "blob operand in arithmetic", .{});
+                        return .any;
+                    }
+                    return .real;
                 },
             }
         }
@@ -1884,7 +1897,9 @@ pub fn Ctx(comptime InternerT: type) type {
                         try self.fail(span, .function_arity, name_text, "wrong number of arguments to function {s}: {d}", .{ name_text, arg_count });
                     }
                 }
-                if (call.distinct and !is_aggregate) {
+                if (call.distinct and !is_aggregate and self.dialect.strict_types) {
+                    // SQLite accepts DISTINCT in any function
+                    // call (a no-op for scalar functions).
                     try self.fail(span, .aggregate_misuse, name_text, "DISTINCT requires an aggregate function: {s}", .{name_text});
                 }
                 info.class = self.fnReturnClass(f, arg_infos.constItems());
@@ -2607,8 +2622,33 @@ pub fn Ctx(comptime InternerT: type) type {
             const plain: ExprCtx = .{ .allow_agg = false, .allow_window = false };
             const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
 
+            const items = try self.checkSelectItems(core.items.constItems(), scope, with_agg);
+
             if (core.where) |where| {
-                const info = try self.checkExpr(where, scope, plain);
+                // SQLite resolves output aliases in WHERE as
+                // a fallback when no input column matches.
+                const saved_aliases = self.aliases;
+                defer self.aliases = saved_aliases;
+                self.aliases = items.aliases;
+                const mode: AliasMode = if (self.dialect.aliases_in_where) .fallback else .none;
+                const diags_before = self.diags.len;
+                const info = try self.checkExpr(where, scope, .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .alias_mode = mode,
+                });
+                // An alias can carry an aggregate or window
+                // function into WHERE; direct uses already
+                // failed inside checkFunctionCall.
+                if (info.has_agg or info.has_window) {
+                    var already_reported = false;
+                    for (self.diags.constItems()[diags_before..]) |d| {
+                        if (d.kind == .aggregate_misuse) already_reported = true;
+                    }
+                    if (!already_reported) {
+                        try self.checkNoAggWindow(where.span, info, "WHERE");
+                    }
+                }
                 try self.checkBooleanOperand(where.span, info, "WHERE");
             }
             switch (core.distinct) {
@@ -2620,8 +2660,6 @@ pub fn Ctx(comptime InternerT: type) type {
                 },
                 else => {},
             }
-
-            const items = try self.checkSelectItems(core.items.constItems(), scope, with_agg);
 
             // GROUP BY.
             var group: GroupCtx = .{};
@@ -2822,9 +2860,14 @@ pub fn Ctx(comptime InternerT: type) type {
                         try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
                         continue;
                     }
-                    for (targets.constItems()) |t| {
-                        if (t == found.?) {
-                            try self.fail(col_name.span, .duplicate_column, self.nameText(col_name), "duplicate column in INSERT list: {s}", .{self.nameText(col_name)});
+                    // PostgreSQL rejects a column specified
+                    // more than once; SQLite accepts it (the
+                    // later value wins).
+                    if (self.dialect.strict_types) {
+                        for (targets.constItems()) |t| {
+                            if (t == found.?) {
+                                try self.fail(col_name.span, .duplicate_column, self.nameText(col_name), "duplicate column in INSERT list: {s}", .{self.nameText(col_name)});
+                            }
                         }
                     }
                     if (cols[found.?].generated) {
@@ -3652,11 +3695,10 @@ pub fn Ctx(comptime InternerT: type) type {
                             }
                         }
                         if (!col.nullable and !col.has_default) {
-                            if (self.dialect.strict_types) {
-                                try self.noteUnchecked(add.column.span, "ADD COLUMN NOT NULL without default on a possibly non-empty table");
-                            } else {
-                                try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a NOT NULL column with a NULL default: {s}", .{col.name});
-                            }
+                            // Both dialects accept this at
+                            // prepare time and fail only when
+                            // the table is non-empty.
+                            try self.noteUnchecked(add.column.span, "ADD COLUMN NOT NULL without default on a possibly non-empty table");
                         }
                         try columns.append(self.alloc, col);
                         const scope = try self.scopeFromColumns(name, table_key, columns.constItems());
@@ -3684,6 +3726,10 @@ pub fn Ctx(comptime InternerT: type) type {
                         }
                         if (columns.constItems()[index.?].primary_key) {
                             try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop a PRIMARY KEY column: {s}", .{self.nameText(drop_col.name)});
+                            continue;
+                        }
+                        if (columns.len == 1) {
+                            try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop the only column of a table: {s}", .{self.nameText(drop_col.name)});
                             continue;
                         }
                         var kept: SmallVector(Column, 8) = .{};

@@ -1,0 +1,51 @@
+# Classified divergences between the sqlforge schema checker
+# and SQLite prepare verdicts.
+# Format: regex :: reason. The regex matches the flattened
+# (single-line) statement text. Every divergence the harness
+# reports must match an entry here or be fixed.
+
+# The checker rejects type mismatches at check time; SQLite
+# affinity accepts them at prepare and coerces at execution.
+WHERE age = 'abc' :: checker rejects an integer/text comparison SQLite affinity accepts
+WHERE age BETWEEN 'a' AND 'z' :: checker rejects an integer/text comparison SQLite affinity accepts
+WHERE name = 42 :: checker rejects a text/integer comparison SQLite affinity accepts
+WHERE data = 1 :: checker rejects a blob/integer comparison SQLite affinity accepts
+VALUES \('Ada', 'abc'\) :: checker rejects a text value for an integer column; SQLite affinity stores it
+SET age = 'abc' :: checker rejects a text value for an integer column; SQLite affinity stores it
+SET salary = data :: checker rejects a blob value for a real column; SQLite affinity stores it
+
+# The checker enforces NOT NULL at check time; SQLite
+# defers NOT NULL failures to execution.
+INSERT INTO people \(age\) VALUES :: checker reports an omitted NOT NULL column; SQLite fails at execution
+INSERT INTO people \(name\) VALUES \(NULL\) :: checker reports NULL into a NOT NULL column; SQLite fails at execution
+UPDATE people SET name = NULL :: checker reports NULL into a NOT NULL column; SQLite fails at execution
+
+# The checker requires an integer LIMIT; SQLite coerces.
+LIMIT 'x' :: checker requires an integer LIMIT; SQLite coerces text to 0
+LIMIT 1\.5 :: checker requires an integer LIMIT; SQLite truncates
+
+# Unknown functions are reported unchecked by design
+# (user-defined functions exist); SQLite prepare rejects
+# functions it does not know.
+nosuchfn :: unknown functions are unchecked by design; SQLite prepare rejects them
+
+# PostgreSQL syntax the unified grammar accepts; SQLite
+# rejects it at parse time.
+DELETE FROM posts USING :: PostgreSQL DELETE USING; SQLite rejects
+ALTER TABLE IF EXISTS :: PostgreSQL ALTER TABLE IF EXISTS; SQLite rejects
+
+# The checker validates eagerly what SQLite defers to
+# execution or use time.
+CREATE VIEW v AS SELECT missing :: checker validates view bodies eagerly; SQLite defers view validation to use
+CREATE VIEW v \(x\) AS SELECT :: checker validates view column arity eagerly; SQLite defers view validation to use
+CREATE VIEW v AS SELECT missing FROM t :: checker validates view bodies eagerly; SQLite defers view validation to use
+REFERENCES people \(missing\) :: checker validates foreign-key target columns eagerly; SQLite defers to DML execution
+UPDATE OF missing ON people :: checker validates trigger UPDATE OF columns eagerly; SQLite defers to trigger execution
+GENERATED ALWAYS AS \(b \+ 1\) :: checker rejects a self-referencing generated column; SQLite defers loop detection to execution
+RENAME COLUMN age TO name :: checker rejects a rename to an existing column; SQLite prepare defers the check
+
+# DEFAULT expressions are type-checked by the checker;
+# SQLite applies affinity at execution and treats a bare
+# word as a string literal.
+DEFAULT b\) :: checker validates DEFAULT expressions; SQLite treats a bare word as a string literal
+DEFAULT 'abc' :: checker type-checks DEFAULT expressions; SQLite applies affinity at execution

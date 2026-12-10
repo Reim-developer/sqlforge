@@ -49,19 +49,25 @@ pub const Dialect = struct {
     /// conversions, boolean operands must be boolean, and
     /// ungrouped columns in aggregate queries are errors.
     strict_types: bool,
-    /// Output aliases are visible in HAVING (SQLite extension).
+    /// Output aliases are visible in HAVING as a fallback
+    /// when no input column matches (SQLite extension).
     aliases_in_having: bool,
+    /// Output aliases are visible in WHERE as a fallback
+    /// when no input column matches (SQLite extension).
+    aliases_in_where: bool,
     /// GROUP BY name resolution prefers input columns over
-    /// output aliases (PostgreSQL); otherwise aliases win
-    /// (SQLite).
+    /// output aliases; otherwise aliases win. Both shipped
+    /// dialects prefer input columns (verified against
+    /// SQLite: GROUP BY resolves a name matching both a
+    /// column and an alias to the column).
     group_by_prefers_input: bool,
     /// GROUP BY accepts ordinal references to select items
-    /// (PostgreSQL); otherwise an integer in GROUP BY is a
-    /// constant expression (SQLite).
+    /// (both shipped dialects; an out-of-range ordinal is
+    /// an error).
     group_by_ordinals: bool,
-    /// A scalar subquery returning more than one column is an
-    /// error (PostgreSQL); otherwise the first column is used
-    /// with an unchecked note (SQLite).
+    /// A scalar subquery returning more than one column is
+    /// an error (both shipped dialects; SQLite reports
+    /// "row value misused").
     scalar_subquery_multi_col_error: bool,
     /// Tables expose implicit rowid columns (SQLite).
     rowid_columns: bool,
@@ -197,12 +203,13 @@ pub const sqlite: Dialect = .{
     .quoted_names_case_sensitive = false,
     .strict_types = false,
     .aliases_in_having = true,
-    .group_by_prefers_input = false,
-    .group_by_ordinals = false,
-    .scalar_subquery_multi_col_error = false,
+    .aliases_in_where = true,
+    .group_by_prefers_input = true,
+    .group_by_ordinals = true,
+    .scalar_subquery_multi_col_error = true,
     .rowid_columns = true,
     .primary_key_implies_not_null = false,
-    .known_schemas = &.{ "main", "temp" },
+    .known_schemas = &.{"main"},
     .class_of_declared = sqliteClassOfDeclared,
     .class_of_number_literal = sqliteNumberClass,
 };
@@ -215,6 +222,7 @@ pub const postgres: Dialect = .{
     .quoted_names_case_sensitive = true,
     .strict_types = true,
     .aliases_in_having = false,
+    .aliases_in_where = false,
     .group_by_prefers_input = true,
     .group_by_ordinals = true,
     .scalar_subquery_multi_col_error = true,

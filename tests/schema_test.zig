@@ -386,7 +386,9 @@ test "type mismatch diagnostics" {
     try checkFails(&s, "SELECT * FROM people WHERE name = 42", .type_mismatch);
     try checkFails(&s, "SELECT * FROM people WHERE data = 1", .type_mismatch);
     try checkFails(&s, "SELECT * FROM people WHERE age = 'abc'", .type_mismatch);
-    try checkFails(&s, "SELECT * FROM people WHERE data + 1 > 0", .type_mismatch);
+    // Blob arithmetic coerces under SQLite affinity.
+    var blob_ok = try checkOk(&s, "SELECT * FROM people WHERE data + 1 > 0");
+    defer blob_ok.deinit();
     try checkFails(&s, "INSERT INTO people (name, age) VALUES ('x', 'abc')", .type_mismatch);
     try checkFails(&s, "UPDATE people SET salary = data", .type_mismatch);
     // A numeric string literal adapts.
@@ -399,7 +401,9 @@ test "arity and nullability diagnostics" {
     defer s.deinit();
     try checkFails(&s, "INSERT INTO people (name, age) VALUES ('x')", .arity_mismatch);
     try checkFails(&s, "INSERT INTO people (name) VALUES ('x', 1)", .arity_mismatch);
-    try checkFails(&s, "INSERT INTO people (name, name) VALUES ('x', 'y')", .duplicate_column);
+    // SQLite accepts a duplicated INSERT column (later wins).
+    var dup_ok = try checkOk(&s, "INSERT INTO people (name, name) VALUES ('x', 'y')");
+    defer dup_ok.deinit();
     try checkFails(&s, "INSERT INTO people (age) VALUES (3)", .not_null_violation); // name omitted
     try checkFails(&s, "INSERT INTO people (name) VALUES (NULL)", .not_null_violation);
     try checkFails(&s, "UPDATE people SET name = NULL", .not_null_violation);
@@ -514,8 +518,24 @@ test "sqlite leniencies: bare columns and alias visibility" {
     defer ok2.deinit();
     var ok3 = try checkOk(&s, "SELECT count(*) AS n FROM people HAVING n > 0");
     defer ok3.deinit();
-    // Aliases are not visible in WHERE.
+    // SQLite resolves output aliases in WHERE as a
+    // fallback; an alias carrying an aggregate is misuse.
+    var ok4 = try checkOk(&s, "SELECT age + 1 AS next_age FROM people WHERE next_age > 0");
+    defer ok4.deinit();
+    try checkFails(&s, "SELECT count(*) AS n FROM people WHERE n > 0", .aggregate_misuse);
+    // GROUP BY ordinals work under SQLite too.
+    var ok5 = try checkOk(&s, "SELECT age + 1, count(*) FROM people GROUP BY 1");
+    defer ok5.deinit();
+    try checkFails(&s, "SELECT age + 1, count(*) FROM people GROUP BY 5", .ordinal_out_of_range);
+}
+
+test "postgres rejects aliases in WHERE and blob arithmetic" {
+    var s = try derivePg();
+    defer s.deinit();
     try checkFails(&s, "SELECT age + 1 AS next_age FROM people WHERE next_age > 0", .unknown_column);
+    try checkFails(&s, "SELECT * FROM people WHERE data + 1 > 0", .type_mismatch);
+    try checkFails(&s, "SELECT abs(DISTINCT age) FROM people", .aggregate_misuse);
+    try checkFails(&s, "INSERT INTO people (name, name) VALUES ('x', 'y')", .duplicate_column);
 }
 
 test "postgres quoted identifiers are case-sensitive" {
