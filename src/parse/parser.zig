@@ -8,6 +8,7 @@ const std = @import("std");
 const ast = @import("ast");
 const lexer = @import("lex");
 const errors = @import("diag");
+const interner_mod = @import("interner");
 const Span = ast.Span;
 const Token = lexer.Token;
 const Keyword = lexer.Keyword;
@@ -30,18 +31,30 @@ pub const Parser = struct {
     tokens: []const Token,
     lex_diag: ?Diagnostic,
     arena: std.mem.Allocator,
+    interner: *interner_mod.Interner,
     pos: usize = 0,
     depth: u32 = 0,
     diag: ?Diagnostic = null,
     allow_default: bool = false,
 
-    pub fn init(arena: std.mem.Allocator, source: []const u8, lexed: lexer.Result) Parser {
+    pub fn init(
+        arena: std.mem.Allocator,
+        interner: *interner_mod.Interner,
+        source: []const u8,
+        lexed: lexer.Result,
+    ) Parser {
         return .{
             .source = source,
             .tokens = lexed.tokens,
             .lex_diag = lexed.diag,
             .arena = arena,
+            .interner = interner,
         };
+    }
+
+    /// Build a Name by interning its decoded text.
+    fn internName(self: *Parser, span: Span, text: []const u8) Error!Name {
+        return .{ .span = span, .id = try self.interner.intern(text) };
     }
 
     // -- token helpers -------------------------------------------------
@@ -214,13 +227,12 @@ pub const Parser = struct {
         const close = std.mem.indexOfScalarPos(u8, self.source, open.span.end(), ']') orelse {
             return self.failAt(open.span, .unterminated_quoted_ident, "");
         };
-        const text = try self.dupe(self.source[open.span.end()..close]);
         const span: Span = .{ .start = open.span.start, .len = @intCast(close + 1 - open.span.start) };
         // Skip every token that starts inside the brackets.
         while (self.cur().span.start <= close and !self.atEof()) {
             _ = self.advance();
         }
-        return .{ .span = span, .text = text };
+        return try self.internName(span, self.source[open.span.end()..close]);
     }
 
     fn atNameStart(self: *const Parser) bool {
@@ -243,15 +255,15 @@ pub const Parser = struct {
                     if (isHardReserved(kw)) return self.fail(.expected_identifier, "");
                 }
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.dupe(t.text) };
+                return try self.internName(t.span, t.text);
             },
             .quoted_ident => {
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.unescapeQuoted(t, '"') };
+                return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
             },
             .backtick_ident => {
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.unescapeQuoted(t, '`') };
+                return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
             },
             .lbracket => return try self.parseBracketName(),
             else => return self.fail(.expected_identifier, ""),
@@ -265,15 +277,15 @@ pub const Parser = struct {
         switch (t.kind) {
             .word => {
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.dupe(t.text) };
+                return try self.internName(t.span, t.text);
             },
             .quoted_ident => {
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.unescapeQuoted(t, '"') };
+                return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
             },
             .backtick_ident => {
                 _ = self.advance();
-                return .{ .span = t.span, .text = try self.unescapeQuoted(t, '`') };
+                return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
             },
             .lbracket => return try self.parseBracketName(),
             else => return self.fail(.expected_identifier, ""),
@@ -850,14 +862,14 @@ pub const Parser = struct {
                 }
                 return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
                     .sigil = '$',
-                    .name = try self.dupe(t.text[1..]),
+                    .name = try self.interner.intern(t.text[1..]),
                 } } });
             },
             .colon_param, .at_param => {
                 _ = self.advance();
                 return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
                     .sigil = t.text[0],
-                    .name = try self.dupe(t.text[1..]),
+                    .name = try self.interner.intern(t.text[1..]),
                 } } });
             },
             .lparen => {
@@ -1118,7 +1130,7 @@ pub const Parser = struct {
         const field = blk: {
             if (self.at(.string)) {
                 const t = self.advance();
-                break :blk Name{ .span = t.span, .text = try self.decodeString(t) };
+                break :blk try self.internName(t.span, try self.decodeString(t));
             }
             break :blk try self.parseNameLoose();
         };
@@ -1153,7 +1165,7 @@ pub const Parser = struct {
         const close = try self.expect(.rparen, "')'");
         const name: QualifiedName = .{
             .span = start.span,
-            .parts = try self.arena.dupe(Name, &.{.{ .span = start.span, .text = "substring" }}),
+            .parts = try self.arena.dupe(Name, &.{try self.internName(start.span, "substring")}),
         };
         var call: ast.FunctionCall = .{
             .span = start.span.join(close.span),
@@ -1429,7 +1441,7 @@ pub const Parser = struct {
                 }
                 if (names.items.len > 0 and std.ascii.eqlIgnoreCase(t.text, "array")) break;
                 _ = self.advance();
-                try names.append(self.arena, .{ .span = t.span, .text = try self.dupe(t.text) });
+                try names.append(self.arena, try self.internName(t.span, t.text));
                 span = if (names.items.len == 1) t.span else span.join(t.span);
                 if (self.at(.dot) and (self.peek(1).kind == .word or
                     self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
@@ -1896,13 +1908,13 @@ pub const Parser = struct {
         if (self.eatKw(.as)) {
             if (self.at(.string)) {
                 const t = self.advance();
-                return .{ .span = t.span, .text = try self.decodeString(t) };
+                return try self.internName(t.span, try self.decodeString(t));
             }
             return try self.parseNameLoose();
         }
         if (self.at(.string)) {
             const t = self.advance();
-            return .{ .span = t.span, .text = try self.decodeString(t) };
+            return try self.internName(t.span, try self.decodeString(t));
         }
         if (!self.atLooseNameStart()) return null;
         const kw = self.curKw();

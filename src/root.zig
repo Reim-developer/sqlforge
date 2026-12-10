@@ -21,6 +21,7 @@ pub const lex = @import("lex");
 pub const ast = @import("ast");
 pub const parse_mod = @import("parser");
 pub const print_mod = @import("printer");
+pub const interner = @import("interner");
 pub const walk = ast.walk;
 
 // Descriptive aliases for the subsystem modules.
@@ -31,6 +32,9 @@ pub const printer = print_mod;
 
 pub const Span = span.Span;
 pub const Diagnostic = errors.Diagnostic;
+pub const Interner = interner.Interner;
+pub const InternedId = interner.InternedId;
+pub const Name = ast.Name;
 pub const Statement = ast.Statement;
 pub const Expr = ast.Expr;
 pub const Query = ast.Query;
@@ -43,15 +47,42 @@ pub const version = "0.1.0";
 /// positioned diagnostic.
 pub const Error = error{ ParseError, OutOfMemory };
 
-/// The result of a successful parse: the statements plus the arena
-/// that owns them.
+/// The result of a successful parse: the statements, the arena
+/// that owns every AST node, and the interner that owns every
+/// identifier text.
 pub const Parsed = struct {
     arena: std.heap.ArenaAllocator,
+    interner: Interner,
     statements: []Statement,
 
-    /// Release the arena and every AST node it holds.
+    /// Release the arena, the interner, and everything they hold.
     pub fn deinit(self: *Parsed) void {
+        self.interner.deinit();
         self.arena.deinit();
+    }
+
+    /// The decoded text of a name from this parse.
+    pub fn nameText(self: *const Parsed, name: Name) []const u8 {
+        return self.interner.str(name.id);
+    }
+
+    /// Print one statement of this parse in canonical form.
+    pub fn printStatement(self: *const Parsed, writer: *std.Io.Writer, stmt: *const Statement) !void {
+        try printer.printStatement(writer, &self.interner, stmt);
+    }
+
+    /// Print all statements of this parse into a new string.
+    pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        try printer.printStatements(&aw.writer, &self.interner, self.statements);
+        return try aw.toOwnedSlice();
+    }
+
+    /// Structural equality with a statement from another parse,
+    /// ignoring spans.
+    pub fn eqlStatement(self: *const Parsed, a: *const Statement, other: *const Parsed, b: *const Statement) bool {
+        return ast.eqlStatement(&self.interner, a, &other.interner, b);
     }
 };
 
@@ -72,13 +103,15 @@ pub fn parseWithDiagnostic(
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const alloc = arena.allocator();
+    var interner_state = Interner.init(allocator);
+    errdefer interner_state.deinit();
     const lexed = try lexer.lex(alloc, source);
-    var p = parser.Parser.init(alloc, source, lexed);
+    var p = parser.Parser.init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
-    return .{ .arena = arena, .statements = statements };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements };
 }
 
 /// Parse exactly one statement. Zero statements is an `empty_input`
@@ -112,22 +145,24 @@ pub fn parseOneWithDiagnostic(
     return parsed;
 }
 
-/// Print one statement in canonical form.
-pub fn printStatement(writer: *std.Io.Writer, stmt: *const Statement) !void {
-    try printer.printStatement(writer, stmt);
+/// Print one statement in canonical form. Names resolve through
+/// the interner of the parse that produced the statement.
+pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, stmt: *const Statement) !void {
+    try printer.printStatement(writer, interner_, stmt);
 }
 
 /// Print all statements, semicolon-separated, into a new string.
-pub fn printStatementsAlloc(allocator: std.mem.Allocator, stmts: []const Statement) ![]u8 {
+pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
-    try printer.printStatements(&aw.writer, stmts);
+    try printer.printStatements(&aw.writer, interner_, stmts);
     return try aw.toOwnedSlice();
 }
 
-/// Structural equality of two statements, ignoring spans.
-pub fn eqlStatement(a: *const Statement, b: *const Statement) bool {
-    return ast.eqlStatement(a, b);
+/// Structural equality of two statements, ignoring spans. Each
+/// statement resolves its names through its own parse's interner.
+pub fn eqlStatement(a_interner: *const Interner, a: *const Statement, b_interner: *const Interner, b: *const Statement) bool {
+    return ast.eqlStatement(a_interner, a, b_interner, b);
 }
 
 test {
@@ -139,11 +174,11 @@ test "parse and round-trip a select" {
     var parsed = try parse(alloc, "SELECT a, b + 1 AS c FROM t WHERE a > 2 ORDER BY c LIMIT 10");
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
-    const printed = try printStatementsAlloc(alloc, parsed.statements);
+    const printed = try parsed.printStatementsAlloc(alloc);
     defer alloc.free(printed);
     var reparsed = try parse(alloc, printed);
     defer reparsed.deinit();
-    try std.testing.expect(eqlStatement(&parsed.statements[0], &reparsed.statements[0]));
+    try std.testing.expect(parsed.eqlStatement(&parsed.statements[0], &reparsed, &reparsed.statements[0]));
 }
 
 test "parse error carries a diagnostic" {

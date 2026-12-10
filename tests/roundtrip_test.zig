@@ -10,7 +10,7 @@ fn expectRoundTrip(source: []const u8) !void {
     const alloc = testing.allocator;
     var first = try sqlforge.parse(alloc, source);
     defer first.deinit();
-    const printed = try sqlforge.printStatementsAlloc(alloc, first.statements);
+    const printed = try first.printStatementsAlloc(alloc);
     defer alloc.free(printed);
     var second = sqlforge.parse(alloc, printed) catch |err| {
         std.debug.print("reparse failed for:\n{s}\nprinted:\n{s}\n", .{ source, printed });
@@ -19,8 +19,8 @@ fn expectRoundTrip(source: []const u8) !void {
     defer second.deinit();
     try testing.expectEqual(first.statements.len, second.statements.len);
     for (first.statements, second.statements) |*a, *b| {
-        if (!sqlforge.eqlStatement(a, b)) {
-            const reprinted = try sqlforge.printStatementsAlloc(alloc, second.statements);
+        if (!first.eqlStatement(a, &second, b)) {
+            const reprinted = try second.printStatementsAlloc(alloc);
             defer alloc.free(reprinted);
             std.debug.print("round-trip mismatch\nsource:\n{s}\nprinted:\n{s}\nreprinted:\n{s}\n", .{ source, printed, reprinted });
             return error.RoundTripMismatch;

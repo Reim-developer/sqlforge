@@ -7,14 +7,17 @@
 
 const std = @import("std");
 const span_mod = @import("span");
+const interner_mod = @import("interner");
 pub const Span = span_mod.Span;
+pub const InternedId = interner_mod.InternedId;
 pub const walk = @import("walk.zig");
 
-/// An identifier with its decoded text (quotes removed, escapes
-/// resolved). Case is preserved as written.
+/// An identifier. The decoded text (quotes removed, escapes
+/// resolved, case preserved) lives in the parse's interner;
+/// resolve it with `Interner.str(name.id)`.
 pub const Name = struct {
     span: Span,
-    text: []const u8,
+    id: InternedId,
 };
 
 /// A dotted name such as `t.col` or `schema.t.col`.
@@ -62,8 +65,8 @@ pub const Parameter = union(enum) {
     named: Named,
 
     pub const Named = struct {
-        sigil: u8, // ':' or '@'
-        name: []const u8,
+        sigil: u8, // ':', '@', or '$'
+        name: InternedId,
     };
 };
 
@@ -840,13 +843,28 @@ pub const Statement = struct {
 
 /// Structural equality of two AST values, ignoring source spans.
 /// Works for any AST type: pointers are followed, slices compare
-/// elementwise, and fields named `span` are skipped.
-pub fn eql(comptime T: type, a: T, b: T) bool {
+/// elementwise, and fields named `span` are skipped. Interned
+/// names compare by resolved text, so values from two parses
+/// (with different interners) compare correctly.
+pub fn eql(
+    comptime T: type,
+    a_interner: *const interner_mod.Interner,
+    a: T,
+    b_interner: *const interner_mod.Interner,
+    b: T,
+) bool {
+    if (T == Name) {
+        return std.mem.eql(u8, a_interner.str(a.id), b_interner.str(b.id));
+    }
+    if (T == Parameter.Named) {
+        return a.sigil == b.sigil and
+            std.mem.eql(u8, a_interner.str(a.name), b_interner.str(b.name));
+    }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |field_name| {
                 if (comptime std.mem.eql(u8, field_name, "span")) continue;
-                if (!eql(@FieldType(T, field_name), @field(a, field_name), @field(b, field_name)))
+                if (!eql(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name)))
                     return false;
             }
             return true;
@@ -855,7 +873,7 @@ pub fn eql(comptime T: type, a: T, b: T) bool {
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
             inline for (info.field_names) |field_name| {
                 if (std.meta.activeTag(a) == @field(std.meta.Tag(T), field_name)) {
-                    return eql(@FieldType(T, field_name), @field(a, field_name), @field(b, field_name));
+                    return eql(@FieldType(T, field_name), a_interner, @field(a, field_name), b_interner, @field(b, field_name));
                 }
             }
             unreachable;
@@ -863,16 +881,16 @@ pub fn eql(comptime T: type, a: T, b: T) bool {
         .optional => |info| {
             if (a == null and b == null) return true;
             if (a == null or b == null) return false;
-            return eql(info.child, a.?, b.?);
+            return eql(info.child, a_interner, a.?, b_interner, b.?);
         },
         .pointer => |info| {
             switch (info.size) {
-                .one => return eql(info.child, a.*, b.*),
+                .one => return eql(info.child, a_interner, a.*, b_interner, b.*),
                 .slice => {
                     if (info.child == u8) return std.mem.eql(u8, a, b);
                     if (a.len != b.len) return false;
                     for (a, b) |x, y| {
-                        if (!eql(info.child, x, y)) return false;
+                        if (!eql(info.child, a_interner, x, b_interner, y)) return false;
                     }
                     return true;
                 },
@@ -881,7 +899,7 @@ pub fn eql(comptime T: type, a: T, b: T) bool {
         },
         .array => |info| {
             for (a, b) |x, y| {
-                if (!eql(info.child, x, y)) return false;
+                if (!eql(info.child, a_interner, x, b_interner, y)) return false;
             }
             return true;
         },
@@ -890,19 +908,36 @@ pub fn eql(comptime T: type, a: T, b: T) bool {
 }
 
 /// Structural equality of two statements, ignoring spans.
-pub fn eqlStatement(a: *const Statement, b: *const Statement) bool {
-    return eql(Statement, a.*, b.*);
+pub fn eqlStatement(
+    a_interner: *const interner_mod.Interner,
+    a: *const Statement,
+    b_interner: *const interner_mod.Interner,
+    b: *const Statement,
+) bool {
+    return eql(Statement, a_interner, a.*, b_interner, b.*);
 }
 
 /// Structural equality of two expressions, ignoring spans.
-pub fn eqlExpr(a: *const Expr, b: *const Expr) bool {
-    return eql(Expr, a.*, b.*);
+pub fn eqlExpr(
+    a_interner: *const interner_mod.Interner,
+    a: *const Expr,
+    b_interner: *const interner_mod.Interner,
+    b: *const Expr,
+) bool {
+    return eql(Expr, a_interner, a.*, b_interner, b.*);
 }
 
-test "ast eql ignores spans" {
-    const a: Name = .{ .span = .{ .start = 0, .len = 1 }, .text = "x" };
-    const b: Name = .{ .span = .{ .start = 9, .len = 1 }, .text = "x" };
-    try std.testing.expect(eql(Name, a, b));
-    const c: Name = .{ .span = .{ .start = 0, .len = 1 }, .text = "y" };
-    try std.testing.expect(!eql(Name, a, c));
+test "ast eql ignores spans and resolves interned names" {
+    var interner_a = interner_mod.Interner.init(std.testing.allocator);
+    defer interner_a.deinit();
+    var interner_b = interner_mod.Interner.init(std.testing.allocator);
+    defer interner_b.deinit();
+    const x_a = try interner_a.intern("x");
+    const x_b = try interner_b.intern("x");
+    const y_b = try interner_b.intern("y");
+    const a: Name = .{ .span = .{ .start = 0, .len = 1 }, .id = x_a };
+    const b: Name = .{ .span = .{ .start = 9, .len = 1 }, .id = x_b };
+    try std.testing.expect(eql(Name, &interner_a, a, &interner_b, b));
+    const c: Name = .{ .span = .{ .start = 0, .len = 1 }, .id = y_b };
+    try std.testing.expect(!eql(Name, &interner_a, a, &interner_b, c));
 }

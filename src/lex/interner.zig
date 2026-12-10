@@ -1,0 +1,112 @@
+//! String interner for identifiers.
+//!
+//! Every distinct identifier text maps to a small integer id;
+//! AST `Name` nodes store the id instead of a string slice, so
+//! name equality is an integer comparison and repeated names
+//! cost one entry. Entries are stored as SsoStrings in
+//! fixed-size blocks that never move, so the slices handed out
+//! by `str` stay valid for the interner's lifetime.
+
+const std = @import("std");
+const mem = @import("mem");
+
+pub const InternedId = u32;
+
+pub const Interner = struct {
+    alloc: std.mem.Allocator,
+    map: std.StringHashMapUnmanaged(InternedId) = .empty,
+    blocks: std.ArrayListUnmanaged(*Block) = .empty,
+    count: usize = 0,
+
+    const Block = [64]mem.SsoString;
+
+    pub fn init(alloc: std.mem.Allocator) Interner {
+        return .{ .alloc = alloc };
+    }
+
+    pub fn deinit(self: *Interner) void {
+        for (0..self.count) |i| {
+            self.entry(@intCast(i)).deinit(self.alloc);
+        }
+        for (self.blocks.items) |block| self.alloc.destroy(block);
+        self.blocks.deinit(self.alloc);
+        self.map.deinit(self.alloc);
+        self.count = 0;
+    }
+
+    /// Return the id for `s`, interning it on first sight.
+    pub fn intern(self: *Interner, s: []const u8) std.mem.Allocator.Error!InternedId {
+        if (self.map.get(s)) |id| return id;
+        const id: InternedId = @intCast(self.count);
+        const slot = try self.nextSlot();
+        slot.* = try mem.SsoString.init(self.alloc, s);
+        try self.map.put(self.alloc, slot.str(), id);
+        self.count += 1;
+        return id;
+    }
+
+    /// The text for an id previously returned by `intern`.
+    pub fn str(self: *const Interner, id: InternedId) []const u8 {
+        return self.entryConst(id).str();
+    }
+
+    /// Number of distinct interned strings.
+    pub fn len(self: *const Interner) usize {
+        return self.count;
+    }
+
+    fn entry(self: *Interner, id: InternedId) *mem.SsoString {
+        return &self.blocks.items[id / 64][id % 64];
+    }
+
+    fn entryConst(self: *const Interner, id: InternedId) *const mem.SsoString {
+        return &self.blocks.items[id / 64][id % 64];
+    }
+
+    fn nextSlot(self: *Interner) std.mem.Allocator.Error!*mem.SsoString {
+        const idx = self.count;
+        if (idx / 64 == self.blocks.items.len) {
+            const block = try self.alloc.create(Block);
+            for (block) |*slot| slot.* = .{};
+            try self.blocks.append(self.alloc, block);
+        }
+        return &self.blocks.items[idx / 64][idx % 64];
+    }
+};
+
+const testing = std.testing;
+
+test "interner deduplicates and resolves" {
+    var interner = Interner.init(testing.allocator);
+    defer interner.deinit();
+    const a = try interner.intern("people");
+    const b = try interner.intern("posts");
+    const a2 = try interner.intern("people");
+    try testing.expectEqual(a, a2);
+    try testing.expect(a != b);
+    try testing.expectEqualStrings("people", interner.str(a));
+    try testing.expectEqualStrings("posts", interner.str(b));
+    try testing.expectEqual(@as(usize, 2), interner.len());
+}
+
+test "interner handles block boundaries and long names" {
+    var interner = Interner.init(testing.allocator);
+    defer interner.deinit();
+    var ids: [200]InternedId = undefined;
+    var buf: [32]u8 = undefined;
+    for (0..200) |i| {
+        const name = try std.fmt.bufPrint(&buf, "col_{d}", .{i});
+        ids[i] = try interner.intern(name);
+    }
+    for (0..200) |i| {
+        const name = try std.fmt.bufPrint(&buf, "col_{d}", .{i});
+        try testing.expectEqualStrings(name, interner.str(ids[i]));
+        try testing.expectEqual(ids[i], try interner.intern(name));
+    }
+    const long = try interner.intern("a_very_long_identifier_name_beyond_sso_capacity");
+    try testing.expectEqualStrings(
+        "a_very_long_identifier_name_beyond_sso_capacity",
+        interner.str(long),
+    );
+    try testing.expectEqual(@as(usize, 201), interner.len());
+}
