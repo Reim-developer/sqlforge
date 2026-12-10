@@ -213,4 +213,3 @@ pub const postgres: dialect.Desc = .{
 // error.NotImplemented. The descriptor and hooks
 // below remain as the seam the PostgreSQL round
 // will build on.
-

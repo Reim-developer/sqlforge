@@ -178,8 +178,8 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
     if (dialect.mode == .postgres)
-            @compileError("the PostgreSQL schema dialect is not implemented yet");
-        const desc = parse_dialect.descForMode(dialect.mode);
+        @compileError("the PostgreSQL schema dialect is not implemented yet");
+    const desc = parse_dialect.descForMode(dialect.mode);
     const lexed = lexer.lexWithOptions(alloc, ddl, .{
         .dollar_quoting = desc.dollar_quoting,
         .e_strings = desc.e_strings,
@@ -288,8 +288,8 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
     if (copts.dialect.mode == .postgres)
-                @compileError("the PostgreSQL schema dialect is not implemented yet");
-            const desc = parse_dialect.descForMode(copts.dialect.mode);
+        @compileError("the PostgreSQL schema dialect is not implemented yet");
+    const desc = parse_dialect.descForMode(copts.dialect.mode);
     const lexed = lexer.lexWithOptions(alloc, sql, .{
         .dollar_quoting = desc.dollar_quoting,
         .e_strings = desc.e_strings,

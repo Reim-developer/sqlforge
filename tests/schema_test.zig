@@ -117,7 +117,6 @@ test "sqlite legacy primary key columns stay nullable" {
     try std.testing.expect(t.column("b").?.nullable);
 }
 
-
 test "compound arm clauses are misplaced" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
@@ -503,7 +502,6 @@ test "rowid pseudo-columns resolve under sqlite" {
 // Dialect differences
 // ---------------------------------------------------------------------
 
-
 test "sqlite leniencies: bare columns and alias visibility" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
@@ -523,8 +521,6 @@ test "sqlite leniencies: bare columns and alias visibility" {
     defer ok5.deinit();
     try checkFails(&s, "SELECT age + 1, count(*) FROM people GROUP BY 5", .ordinal_out_of_range);
 }
-
-
 
 // ---------------------------------------------------------------------
 // Comptime layer
@@ -601,4 +597,3 @@ test "comptime and runtime diagnostics agree" {
         }
     }
 }
-
