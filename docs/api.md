@@ -1,0 +1,196 @@
+# sqlforge API reference
+
+sqlforge parses SQL text into a typed abstract syntax tree (AST).
+This document specifies the public API: entry points, ownership
+rules, the error model, AST structure, printing, traversal, and
+the module layout. Supported syntax is specified in
+[grammar.md](grammar.md); benchmarking is specified in
+[performance.md](performance.md).
+
+## Entry points
+
+All entry points are exported from the `sqlforge` module
+(`src/root.zig`).
+
+| Function | Behavior |
+| --- | --- |
+| `parse(allocator, source)` | Parse all statements in `source`. Empty input yields zero statements. The first syntax error aborts the parse. |
+| `parseWithDiagnostic(allocator, source, out_diag)` | As `parse`; on failure writes the positioned `Diagnostic` to `out_diag`. |
+| `parseOne(allocator, source)` | Parse exactly one statement. Zero statements is an `empty_input` error; more than one is a `trailing_input` error. |
+| `parseOneWithDiagnostic(allocator, source, out_diag)` | As `parseOne`, with diagnostic output. |
+| `printStatement(writer, interner, stmt)` | Print one statement in canonical form. |
+| `printStatementsAlloc(allocator, interner, stmts)` | Print statements, semicolon-separated, into a new string owned by the caller. |
+| `eqlStatement(a_interner, a, b_interner, b)` | Structural equality of two statements, ignoring spans. |
+
+`Parsed` provides method forms of printing and equality that use
+its own interner: `printStatement`, `printStatementsAlloc`, and
+`eqlStatement`. Prefer the methods; the free functions exist for
+statements held outside a `Parsed` handle.
+
+Example: [examples/parse_inspect.zig](../examples/parse_inspect.zig)
+parses a query and reads typed fields from the AST.
+
+## Ownership
+
+`parse` returns a `Parsed` handle:
+
+```zig
+var parsed = try sqlforge.parse(allocator, source);
+defer parsed.deinit();
+```
+
+Ownership rules:
+
+- `Parsed` owns an arena holding every AST node and literal, and
+  an interner holding every identifier text. `deinit` releases
+  both. Individual AST nodes are never freed separately.
+- The source text is not retained. AST string fields hold decoded
+  copies (string literals, custom operator text, number text);
+  identifier text is interned (see below).
+- `parsed.statements` is valid until `deinit`. Pointers into the
+  AST (`*Expr`, `*Query`, and similar) are valid until `deinit`.
+- `printStatementsAlloc` returns memory owned by the caller,
+  allocated with the allocator passed to it.
+
+### Interned names
+
+Identifier text is stored once per distinct name in the parse's
+interner. AST `Name` nodes carry a `span` and an `id`
+(`InternedId`, a `u32`). Resolve an id to text with
+`parsed.nameText(name)` or `parsed.interner.str(id)`. Name
+equality within one parse is integer equality of ids; across
+parses, compare resolved text (the equality functions do this).
+
+Interned text is the decoded identifier: quoting is removed and
+doubled quote escapes are folded. `"a""b"` interns as `a"b`.
+Case is preserved as written; case folding for name resolution
+is left to later layers.
+
+### Child lists
+
+AST child lists that are usually small (select items, function
+arguments, column definitions, constraints, names, order and
+group items, CTEs, assignments, index columns) use
+`mem.SmallVector(T, N)`: inline storage for up to `N` elements,
+heap storage beyond that. Read them with `constItems()` (a
+slice) or `items()`; `len` is a field. Unbounded lists
+(statements, VALUES rows) and the recursive grouping-sets list
+are plain slices.
+
+## Error model
+
+Parse entry points return `sqlforge.Error`:
+
+```zig
+pub const Error = error{ ParseError, OutOfMemory };
+```
+
+`ParseError` covers every syntax failure. The `WithDiagnostic`
+variants also produce a `Diagnostic`:
+
+```zig
+pub const Diagnostic = struct {
+    span: Span,
+    kind: Kind,
+    expected: []const u8 = "",
+    found: []const u8 = "",
+};
+```
+
+`span` is a byte range in the source. `kind` classifies the
+failure (`unexpected_token`, `unterminated_string`, `too_deep`,
+and others; see `src/diag/errors.zig`). `expected` and `found`
+are static descriptions. `diag.render(source, writer)` renders
+`line:col: message`. `sqlforge.span.lineCol(source, offset)`
+converts a byte offset to a 1-based line and column.
+
+Example: [examples/error_report.zig](../examples/error_report.zig)
+renders a diagnostic with a source caret.
+
+The parser never panics and never loops on hostile input:
+nesting beyond the depth limit (256) is a `too_deep` error, and
+every other malformed input produces a positioned diagnostic.
+
+## AST structure
+
+Every node carries a `span: Span` (byte offset and length in
+the source). Node types are tagged unions and structs in
+`sqlforge.ast`. Principal types:
+
+| Type | Contents |
+| --- | --- |
+| `Statement` | `span`, `kind`: query, insert, update, delete, create table/index/view/trigger, drop, alter table, transaction control, explain, pragma, vacuum, analyze, reindex, attach, detach, savepoint, release. |
+| `Query` | optional `With` (CTEs), `body`, `order_by`, `limit`. |
+| `QueryBody` | select core, VALUES rows, set operation, or parenthesized query. |
+| `SelectCore` | distinct mode, select items, FROM table expressions, WHERE, GROUP BY items, HAVING, named windows. |
+| `TableExpr` | table, subquery, VALUES, function call, join (kind, left, right, ON/USING/NATURAL), parenthesized. |
+| `Expr` | `span`, `kind`: literal, column, parameter, unary, binary, function call, CASE, CAST, subquery, EXISTS, IN, BETWEEN, LIKE family, IS NULL / truth / distinct-from, quantified comparison, row, array, subscript, field access, collate, window application, aggregate FILTER. |
+| `Name` | `span`, interned `id`. |
+| `QualifiedName` | one to three name parts (schema.table.column forms). |
+| `TypeName` | name parts, integer parameters, array dimensions. |
+
+`BinaryOp` exposes `bindingPower()` and `isComparison()`, backed
+by comptime tables shared by the parser and the printer.
+
+## Printing
+
+The printer emits canonical SQL: uppercase keywords, one space
+between tokens, precedence-driven parentheses, identifiers
+quoted only when required. Round-trip invariant: for any input
+the parser accepts, parsing the printed form yields a
+structurally equal AST (spans and identifier quoting may
+differ). String literals print in plain `''`-escaped form;
+blobs print as `X'hex'`; numbers print as written.
+
+Example: [examples/round_trip.zig](../examples/round_trip.zig)
+verifies the invariant on a sample query.
+
+## Traversal
+
+`sqlforge.walk` provides comptime traversal helpers:
+
+| Function | Behavior |
+| --- | --- |
+| `walkNodes(Node, Root, root, ctx, visit)` | Visit every `Node` reachable from `root`, pre-order. Generic over node and root types; recurses by reflection through structs, unions, optionals, slices, pointers, and SmallVectors. |
+| `walkExprs(stmt, ctx, visit)` | Visit every `Expr` in a statement. |
+| `walkQueryExprs(query, ctx, visit)` | Visit every `Expr` in a query. |
+| `countExprs(stmt)` | Number of expression nodes in a statement. |
+| `findExpr(stmt, ctx, pred)` | First expression matching a predicate, pre-order. |
+
+Visitors receive `(ctx, *const Node)` and cannot fail; collect
+results in the context. Example:
+[examples/walk_ast.zig](../examples/walk_ast.zig) collects column
+references and function calls.
+
+## Lexer API
+
+`sqlforge.lex.lex(allocator, source)` tokenizes without
+parsing. It returns the token slice (terminated by an `eof`
+token) plus, on failure, the first diagnostic; malformed input
+produces an `invalid` token carrying the diagnostic instead of
+an error, so callers can inspect partial token streams. Tokens
+borrow text slices from the source. `sqlforge.lex.classifyKeyword`
+maps identifier text to the `Keyword` enum case-insensitively.
+
+## Module layout
+
+Source is grouped by subsystem under `src/`:
+
+| Directory | Contents |
+| --- | --- |
+| `src/lex/` | Lexer (`lexer.zig`), keyword and token tables, string interner (`interner.zig`). |
+| `src/ast/` | AST node types (`ast.zig`), source spans (`span.zig`), traversal (`walk.zig`). |
+| `src/parse/` | Recursive-descent statement parser with Pratt expression parsing (`parser.zig`). |
+| `src/print/` | Canonical SQL printer (`printer.zig`). |
+| `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
+| `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives. |
+| `src/root.zig` | Public barrel re-exporting the API. |
+
+Cross-subsystem imports go through named modules wired in
+`build.zig` (`span`, `mem`, `diag`, `lex`, `interner`, `ast`,
+`parser`, `printer`); files inside one subsystem import each
+other by relative path. The root module re-exports each
+subsystem as `sqlforge.span`, `sqlforge.mem`, `sqlforge.diag`,
+`sqlforge.lex`, `sqlforge.interner`, `sqlforge.ast`,
+`sqlforge.parse_mod`, `sqlforge.print_mod`, and `sqlforge.walk`,
+with `errors`, `lexer`, `parser`, and `printer` as aliases.
