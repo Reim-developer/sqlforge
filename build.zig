@@ -121,6 +121,7 @@ pub fn build(b: *std.Build) void {
         "tests/corpus_test.zig",
         "tests/roundtrip_test.zig",
         "tests/fuzz_test.zig",
+        "tests/schema_test.zig",
         "tests/regressions.zig",
     };
     for (integration_tests) |path| {
