@@ -228,6 +228,20 @@ pub const ExprInfo = struct {
         self.has_window = self.has_window or other.has_window;
         self.has_subquery = self.has_subquery or other.has_subquery;
     }
+
+    /// Drop the literal and column-reference identity:
+    /// the value is computed, not a direct column or
+    /// literal.
+    pub fn clearValue(self: *ExprInfo) void {
+        self.literal = null;
+        self.col_ref = null;
+    }
+
+    /// Reclassify a computed value.
+    pub fn reclassify(self: *ExprInfo, class: TypeClass) void {
+        self.class = class;
+        self.clearValue();
+    }
 };
 
 pub const AliasMode = enum {
