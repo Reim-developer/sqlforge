@@ -29,11 +29,11 @@ test "regression 011: BETWEEN operand precedence" {
         "SELECT a BETWEEN b IS TRUE AND c FROM t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],
@@ -46,7 +46,7 @@ test "regression 011: BETWEEN operand precedence" {
 test "regression 011: BETWEEN low operand holds comparison" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT a BETWEEN b = c AND d FROM t",
+        "SELECT a BETWEEN b = c AND d FROM t", .unified,
     );
     defer parsed.deinit();
     const item = parsed.statements[0].kind.query.body.kind.select.items.items()[0];
@@ -59,7 +59,7 @@ test "regression 011: BETWEEN low operand holds comparison" {
 test "regression 011: comparison after BETWEEN applies outside" {
     var parsed = try sqlforge.parseOne(
         testing.allocator,
-        "SELECT 2 BETWEEN 0 AND 1 = 0",
+        "SELECT 2 BETWEEN 0 AND 1 = 0", .unified,
     );
     defer parsed.deinit();
     const item = parsed.statements[0].kind.query.body.kind.select.items.items()[0];

@@ -27,7 +27,7 @@ test "regression 019: restricted trigger body forms reject" {
     for (cases) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
 }
@@ -42,7 +42,7 @@ test "regression 019: valid trigger bodies parse" {
         "DELETE FROM u AS p WHERE x = 1 RETURNING x",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
     }
 }

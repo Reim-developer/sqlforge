@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
     const source =
         "SELECT id, upper(name) FROM people " ++
         "WHERE age > 18 AND salary * 12 > 60000";
-    var parsed = try sqlforge.parse(alloc, source);
+    var parsed = try sqlforge.parse(alloc, source, .sqlite);
     defer parsed.deinit();
 
     var collector: Collector = .{ .parsed = &parsed, .alloc = alloc };

@@ -24,7 +24,7 @@ test "regression 042: adjacent double generated forms" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
     const accept = [_][]const u8{
@@ -33,7 +33,7 @@ test "regression 042: adjacent double generated forms" {
         "CREATE TABLE t (a INT AS (1) AS (2), b INT)",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
     }
 }

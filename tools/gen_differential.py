@@ -58,7 +58,7 @@ def sqlforge_batch(check_bin: str, stmts: list[str]):
     """Return (accepted, roundtrip_ok, detail) per statement."""
     payload = "\n--#\n".join(stmts)
     proc = subprocess.run(
-        [check_bin, "--batch", "--multi", "--roundtrip"],
+        [check_bin, "--batch", "--multi", "--roundtrip", "--dialect", "sqlite"],
         input=payload.encode(),
         capture_output=True,
         timeout=3600,

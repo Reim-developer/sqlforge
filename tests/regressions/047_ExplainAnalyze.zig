@@ -23,7 +23,7 @@ test "regression 047: EXPLAIN of the ANALYZE statement" {
         "EXPLAIN ANALYZE main.t",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
         const stmt = parsed.statements[0];
         try testing.expect(stmt.kind == .explain);
@@ -33,7 +33,7 @@ test "regression 047: EXPLAIN of the ANALYZE statement" {
 }
 
 test "regression 047: EXPLAIN ANALYZE option still parses" {
-    var parsed = try sqlforge.parseOne(testing.allocator, "EXPLAIN ANALYZE SELECT 1");
+    var parsed = try sqlforge.parseOne(testing.allocator, "EXPLAIN ANALYZE SELECT 1", .unified);
     defer parsed.deinit();
     const stmt = parsed.statements[0];
     try testing.expect(stmt.kind == .explain);

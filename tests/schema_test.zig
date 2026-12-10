@@ -462,12 +462,17 @@ test "unknown functions are unchecked by default, errors on request" {
 }
 
 test "table functions and triggers report unchecked constructs" {
-    var s = try derive(schema.sqlite);
-    defer s.deinit();
-    var report = try schema.check(alloc, &s, "SELECT * FROM generate_series(1, 10) AS g(x)", .{});
+    // Alias column lists are a PostgreSQL form, so the
+    // table-function case runs under the PG dialect.
+    var pg = try derivePg();
+    defer pg.deinit();
+    var report = try schema.check(alloc, &pg, "SELECT * FROM generate_series(1, 10) AS g(x)", .{});
     defer report.deinit();
     try std.testing.expectEqual(schema.Status.ok_with_unchecked, report.status);
     try expectCols(&report, &.{"x"});
+
+    var s = try derive(schema.sqlite);
+    defer s.deinit();
 
     var report2 = try schema.check(alloc, &s,
         \\CREATE TRIGGER trg AFTER INSERT ON people BEGIN SELECT 1; END

@@ -24,11 +24,11 @@ test "regression 050: parenthesized DEFAULT assignment round-trips" {
         "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = (DEFAULT)",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
         defer reparsed.deinit();
         try testing.expect(
             parsed.eqlStatement(&parsed.statements[0], &reparsed, &reparsed.statements[0]),
@@ -37,7 +37,7 @@ test "regression 050: parenthesized DEFAULT assignment round-trips" {
 }
 
 test "regression 050: parenthesized DEFAULT is the default variant" {
-    var parsed = try sqlforge.parseOne(testing.allocator, "UPDATE t SET a = (DEFAULT)");
+    var parsed = try sqlforge.parseOne(testing.allocator, "UPDATE t SET a = (DEFAULT)", .unified);
     defer parsed.deinit();
     const assignment = parsed.statements[0].kind.update.assignments.constItems()[0];
     try testing.expect(assignment.value == .default);

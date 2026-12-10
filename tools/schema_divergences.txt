@@ -29,10 +29,10 @@ LIMIT 1\.5 :: checker requires an integer LIMIT; SQLite truncates
 # functions it does not know.
 nosuchfn :: unknown functions are unchecked by design; SQLite prepare rejects them
 
-# PostgreSQL syntax the unified grammar accepts; SQLite
-# rejects it at parse time.
-DELETE FROM posts USING :: PostgreSQL DELETE USING; SQLite rejects
-ALTER TABLE IF EXISTS :: PostgreSQL ALTER TABLE IF EXISTS; SQLite rejects
+# PostgreSQL syntax (DELETE USING, ALTER TABLE IF
+# EXISTS, alias column lists) no longer appears here:
+# the checker parses in SQLite mode and rejects it,
+# agreeing with SQLite.
 
 # The checker validates eagerly what SQLite defers to
 # execution or use time.
@@ -59,4 +59,3 @@ nosuch FROM docs :: virtual table columns are module-defined and unmodeled; the 
 INSERT INTO docs VALUES \('a', 'b', 'c'\) :: virtual table arity is module-defined and unmodeled; the insert resolves unchecked
 INSERT INTO docs \(nosuch\) :: virtual table columns are module-defined and unmodeled; the target list resolves unchecked
 SET nosuch = 'x' :: virtual table columns are module-defined and unmodeled; the assignment resolves unchecked
-AS d \(t1, t2\) :: PostgreSQL table alias column list over module-defined columns; SQLite rejects the alias list

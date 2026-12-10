@@ -26,7 +26,7 @@ test "regression 034: GENERATED position is enforced" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
     const accept = [_][]const u8{
@@ -36,11 +36,11 @@ test "regression 034: GENERATED position is enforced" {
         "CREATE TABLE t (a INT CONSTRAINT c GENERATED ALWAYS AS IDENTITY, b INT)",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOne(testing.allocator, printed);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .unified);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],

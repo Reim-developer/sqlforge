@@ -69,23 +69,23 @@ fn appendStatement(alloc: std.mem.Allocator, list: *std.ArrayList([]const u8), c
 }
 
 fn expectAccepts(mode: sqlforge.DialectMode, sql: []const u8) !void {
-    var parsed = try sqlforge.parseOneWithDialect(testing.allocator, sql, mode);
+    var parsed = try sqlforge.parseOne(testing.allocator, sql, mode);
     defer parsed.deinit();
 }
 
 fn expectRejects(mode: sqlforge.DialectMode, sql: []const u8) !void {
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOneWithDialect(testing.allocator, sql, mode),
+        sqlforge.parseOne(testing.allocator, sql, mode),
     );
 }
 
 fn expectRoundTrips(mode: sqlforge.DialectMode, sql: []const u8) !void {
-    var parsed = try sqlforge.parseOneWithDialect(testing.allocator, sql, mode);
+    var parsed = try sqlforge.parseOne(testing.allocator, sql, mode);
     defer parsed.deinit();
     const printed = try parsed.printStatementsAlloc(testing.allocator);
     defer testing.allocator.free(printed);
-    var reparsed = try sqlforge.parseOneWithDialect(testing.allocator, printed, mode);
+    var reparsed = try sqlforge.parseOne(testing.allocator, printed, mode);
     defer reparsed.deinit();
     try testing.expect(parsed.eqlStatement(
         &parsed.statements[0],
@@ -129,11 +129,11 @@ test "hook constructs (SELECT INTO, DML CTEs) are pg-mode only" {
 }
 
 test "pg corpus round-trips in pg mode" {
-    var parsed = try sqlforge.parseWithDialect(testing.allocator, pg_corpus, .postgres);
+    var parsed = try sqlforge.parse(testing.allocator, pg_corpus, .postgres);
     defer parsed.deinit();
     const printed = try parsed.printStatementsAlloc(testing.allocator);
     defer testing.allocator.free(printed);
-    var reparsed = try sqlforge.parseWithDialect(testing.allocator, printed, .postgres);
+    var reparsed = try sqlforge.parse(testing.allocator, printed, .postgres);
     defer reparsed.deinit();
     try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
     for (parsed.statements, reparsed.statements) |*a, *b| {
@@ -156,7 +156,7 @@ test "accept corpus round-trips in sqlite mode" {
     }
     var rejected: usize = 0;
     for (stmts) |sql| {
-        var parsed = sqlforge.parseOneWithDialect(testing.allocator, sql, .sqlite) catch |err| {
+        var parsed = sqlforge.parseOne(testing.allocator, sql, .sqlite) catch |err| {
             if (err != error.ParseError) return err;
             rejected += 1;
             const known_pg = std.mem.indexOf(u8, sql, "ctas2") != null or
@@ -171,7 +171,7 @@ test "accept corpus round-trips in sqlite mode" {
         defer parsed.deinit();
         const printed = try parsed.printStatementsAlloc(testing.allocator);
         defer testing.allocator.free(printed);
-        var reparsed = try sqlforge.parseOneWithDialect(testing.allocator, printed, .sqlite);
+        var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
         try testing.expect(parsed.eqlStatement(
             &parsed.statements[0],
@@ -222,9 +222,9 @@ test "sqlite-only constructs reject in pg mode" {
 }
 
 fn expectSameTree(mode: sqlforge.DialectMode, a_sql: []const u8, b_sql: []const u8) !void {
-    var a = try sqlforge.parseOneWithDialect(testing.allocator, a_sql, mode);
+    var a = try sqlforge.parseOne(testing.allocator, a_sql, mode);
     defer a.deinit();
-    var b = try sqlforge.parseOneWithDialect(testing.allocator, b_sql, mode);
+    var b = try sqlforge.parseOne(testing.allocator, b_sql, mode);
     defer b.deinit();
     try testing.expect(a.eqlStatement(&a.statements[0], &b, &b.statements[0]));
 }

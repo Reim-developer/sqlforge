@@ -19,7 +19,7 @@ const Interner = interner_mod.Interner;
 /// unified mode matches the historical printer.
 pub const Ctx = struct {
     interner: *const Interner,
-    mode: dialect_mod.Mode = .unified,
+    mode: dialect_mod.Mode,
 };
 
 pub const expr_mod = @import("expr.zig");

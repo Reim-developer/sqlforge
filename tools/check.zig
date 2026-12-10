@@ -18,7 +18,7 @@ const std = @import("std");
 const sqlforge = @import("sqlforge");
 const schema = sqlforge.schema;
 
-fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, mode: sqlforge.DialectMode, out: *std.Io.Writer) !bool {
+fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, mode: sqlforge.Dialect, out: *std.Io.Writer) !bool {
     var diag: sqlforge.Diagnostic = undefined;
     var parsed = (if (multi)
         sqlforge.parseWithOptionsDiagnostic(alloc, source, .{ .dialect = mode }, &diag)
@@ -70,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
     var multi = false;
     var batch = false;
     var roundtrip = false;
-    var mode: sqlforge.DialectMode = .unified;
+    var mode: ?sqlforge.Dialect = null;
     var schema_ddl_path: ?[]const u8 = null;
     var args = init.minimal.args.iterate();
     _ = args.next();
@@ -85,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
             schema_ddl_path = args.next();
         } else if (std.mem.eql(u8, arg, "--dialect")) {
             const value = args.next() orelse "";
-            mode = std.meta.stringToEnum(sqlforge.DialectMode, value) orelse {
+            mode = std.meta.stringToEnum(sqlforge.Dialect, value) orelse {
                 std.debug.print("unknown dialect: {s}\n", .{value});
                 std.process.exit(2);
             };
@@ -95,12 +95,16 @@ pub fn main(init: std.process.Init) !void {
     if (schema_ddl_path) |ddl_path| {
         return schemaCheck(init, alloc, ddl_path, source);
     }
+    const dialect_mode = mode orelse {
+        std.debug.print("--dialect is required (sqlite, postgres, or unified)\n", .{});
+        std.process.exit(2);
+    };
 
     var out_buf: [65536]u8 = undefined;
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
 
     if (!batch) {
-        const ok = try checkOne(alloc, source, multi, roundtrip, mode, &out.interface);
+        const ok = try checkOne(alloc, source, multi, roundtrip, dialect_mode, &out.interface);
         try out.interface.flush();
         if (!ok) std.process.exit(1);
         return;
@@ -122,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
         if (trimmed.len == 0) continue;
         var verdict_buf: [4096]u8 = undefined;
         var verdict: std.Io.Writer = .fixed(&verdict_buf);
-        const ok = try checkOne(alloc, trimmed, multi, roundtrip, mode, &verdict);
+        const ok = try checkOne(alloc, trimmed, multi, roundtrip, dialect_mode, &verdict);
         if (ok) {
             try out.interface.writeAll("OK\n");
         } else {

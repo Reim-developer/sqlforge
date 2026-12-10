@@ -15,14 +15,14 @@ pub fn main(init: std.process.Init) !void {
     const w = &out.interface;
 
     const source = "select id,name from people where age>18 order by name limit 10";
-    var parsed = try sqlforge.parse(alloc, source);
+    var parsed = try sqlforge.parse(alloc, source, .sqlite);
     defer parsed.deinit();
 
     const printed = try parsed.printStatementsAlloc(alloc);
     defer alloc.free(printed);
     try w.writeAll(printed);
 
-    var reparsed = try sqlforge.parse(alloc, printed);
+    var reparsed = try sqlforge.parse(alloc, printed, .sqlite);
     defer reparsed.deinit();
     const equal = parsed.eqlStatement(
         &parsed.statements[0],

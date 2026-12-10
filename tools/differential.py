@@ -247,7 +247,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
     parser.add_argument("--full", action="store_true", help="use the full SQLLogicTest shard set")
-    parser.add_argument("--dialect", choices=("unified", "sqlite", "postgres"), default="unified", help="sqlforge dialect mode")
+    parser.add_argument("--dialect", choices=("unified", "sqlite", "postgres"), default="sqlite", help="sqlforge dialect mode")
     args = parser.parse_args()
 
     print(f"sqlite3 library version: {sqlite3.sqlite_version}")

@@ -24,9 +24,9 @@ test "regression 035: trigger body semicolons are required" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
-    var parsed = try sqlforge.parseOne(testing.allocator, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; UPDATE t SET a = 1; END");
+    var parsed = try sqlforge.parseOne(testing.allocator, "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; UPDATE t SET a = 1; END", .unified);
     defer parsed.deinit();
 }

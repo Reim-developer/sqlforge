@@ -62,7 +62,7 @@ test "sqllogictest corpus parses and round-trips" {
             if (std.mem.startsWith(u8, trimmed, "-- SQLLogicTest")) continue;
             total += 1;
             var diag: sqlforge.Diagnostic = undefined;
-            var parsed = sqlforge.parseWithDiagnostic(testing.allocator, trimmed, &diag) catch |err| {
+            var parsed = sqlforge.parseWithDiagnostic(testing.allocator, trimmed, .sqlite, &diag) catch |err| {
                 if (err != error.ParseError) return err;
                 var body = trimmed;
                 if (std.mem.startsWith(u8, body, "-- source:")) {
@@ -80,7 +80,7 @@ test "sqllogictest corpus parses and round-trips" {
             defer parsed.deinit();
             const printed = try parsed.printStatementsAlloc(testing.allocator);
             defer testing.allocator.free(printed);
-            var reparsed = try sqlforge.parse(testing.allocator, printed);
+            var reparsed = try sqlforge.parse(testing.allocator, printed, .sqlite);
             defer reparsed.deinit();
             try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
             for (parsed.statements, reparsed.statements) |*a, *b| {
@@ -92,9 +92,9 @@ test "sqllogictest corpus parses and round-trips" {
     try testing.expect(total >= rejected);
 }
 
-fn expectParses(source: []const u8) !usize {
+fn expectParses(source: []const u8, dialect_: sqlforge.Dialect) !usize {
     var diag: sqlforge.Diagnostic = undefined;
-    var parsed = sqlforge.parseWithDiagnostic(testing.allocator, source, &diag) catch |err| {
+    var parsed = sqlforge.parseWithDiagnostic(testing.allocator, source, dialect_, &diag) catch |err| {
         var buf: [512]u8 = undefined;
         var w: std.Io.Writer = .fixed(&buf);
         diag.render(source, &w) catch {};
@@ -106,15 +106,16 @@ fn expectParses(source: []const u8) !usize {
 }
 
 test "accept corpus parses" {
+    // The accept corpus is the unified-grammar corpus.
     for (accept_files) |source| {
-        const n = try expectParses(source);
+        const n = try expectParses(source, .unified);
         try testing.expect(n > 100);
     }
 }
 
 test "postgresql corpus parses" {
     for (pg_files) |source| {
-        const n = try expectParses(source);
+        const n = try expectParses(source, .postgres);
         try testing.expect(n > 50);
     }
 }
@@ -129,7 +130,7 @@ test "reject corpus fails with positioned errors" {
             if (std.mem.startsWith(u8, trimmed, "-- Reject")) continue;
             count += 1;
             var diag: sqlforge.Diagnostic = undefined;
-            const result = sqlforge.parseOneWithDiagnostic(testing.allocator, trimmed, &diag);
+            const result = sqlforge.parseOneWithDiagnostic(testing.allocator, trimmed, .unified, &diag);
             if (result) |parsed| {
                 var p = parsed;
                 p.deinit();
@@ -148,7 +149,7 @@ test "statement shapes for representative cases" {
     const alloc = testing.allocator;
     var parsed = try sqlforge.parse(alloc,
         \\SELECT a, count(*) AS n FROM t WHERE a > 1 GROUP BY a HAVING count(*) > 2 ORDER BY n DESC LIMIT 5
-    );
+    , .sqlite);
     defer parsed.deinit();
     const stmt = &parsed.statements[0];
     try testing.expect(stmt.kind == .query);
@@ -168,7 +169,7 @@ test "create table shape" {
     const alloc = testing.allocator;
     var parsed = try sqlforge.parse(alloc,
         \\CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ref_id INT REFERENCES other (id) ON DELETE CASCADE, CHECK (id > 0))
-    );
+    , .sqlite);
     defer parsed.deinit();
     const ct = &parsed.statements[0].kind.create_table;
     try testing.expectEqual(@as(usize, 3), ct.columns.len);
@@ -185,6 +186,7 @@ test "error span points at the offending token" {
     try testing.expectError(error.ParseError, sqlforge.parseWithDiagnostic(
         alloc,
         "SELECT a FROM t WHERE a = = 1",
+        .sqlite,
         &diag,
     ));
     // Second '=' is at byte 26.

@@ -23,7 +23,7 @@ test "regression 032: ON CONFLICT after constrained joins" {
         "INSERT INTO t VALUES (1) UNION SELECT x FROM u JOIN t ON x = a ON CONFLICT DO NOTHING",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
     }
     const reject = [_][]const u8{
@@ -34,7 +34,7 @@ test "regression 032: ON CONFLICT after constrained joins" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
 }

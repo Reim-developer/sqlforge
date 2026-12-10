@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
 
     const source = "SELECT id, name FROM people WHERE age > ;";
     var diag: sqlforge.Diagnostic = undefined;
-    _ = sqlforge.parseWithDiagnostic(alloc, source, &diag) catch |err| switch (err) {
+    _ = sqlforge.parseWithDiagnostic(alloc, source, .sqlite, &diag) catch |err| switch (err) {
         error.ParseError => {
             try diag.render(source, w);
             try w.writeByte('\n');

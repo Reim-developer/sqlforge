@@ -6,13 +6,13 @@ const std = @import("std");
 const sqlforge = @import("sqlforge");
 const testing = std.testing;
 
-fn expectRoundTrip(source: []const u8) !void {
+fn expectRoundTrip(source: []const u8, dialect_: sqlforge.Dialect) !void {
     const alloc = testing.allocator;
-    var first = try sqlforge.parse(alloc, source);
+    var first = try sqlforge.parse(alloc, source, dialect_);
     defer first.deinit();
     const printed = try first.printStatementsAlloc(alloc);
     defer alloc.free(printed);
-    var second = sqlforge.parse(alloc, printed) catch |err| {
+    var second = sqlforge.parse(alloc, printed, dialect_) catch |err| {
         std.debug.print("reparse failed for:\n{s}\nprinted:\n{s}\n", .{ source, printed });
         return err;
     };
@@ -30,15 +30,17 @@ fn expectRoundTrip(source: []const u8) !void {
 
 fn expectRoundTripCase(source: []const u8) !void {
     errdefer std.debug.print("failing case: {s}\n", .{source});
-    try expectRoundTrip(source);
+    // Targeted precedence cases mix dialect constructs;
+    // they run in explicit unified mode.
+    try expectRoundTrip(source, .unified);
 }
 
 test "accept corpus round-trips" {
-    try expectRoundTrip(@embedFile("corpus/accept/basic.sql"));
+    try expectRoundTrip(@embedFile("corpus/accept/basic.sql"), .unified);
 }
 
 test "postgresql corpus round-trips" {
-    try expectRoundTrip(@embedFile("corpus/pg/basic.sql"));
+    try expectRoundTrip(@embedFile("corpus/pg/basic.sql"), .postgres);
 }
 
 test "precedence round-trips" {
@@ -97,21 +99,21 @@ test "precedence round-trips" {
 
 test "equality ignores spans but not structure" {
     const alloc = testing.allocator;
-    var plain = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a > 2");
+    var plain = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a > 2", .sqlite);
     defer plain.deinit();
-    var shifted = try sqlforge.parse(alloc, "  SELECT   a,\n b + 1\nFROM t WHERE a > 2");
+    var shifted = try sqlforge.parse(alloc, "  SELECT   a,\n b + 1\nFROM t WHERE a > 2", .sqlite);
     defer shifted.deinit();
     try testing.expect(plain.eqlStatement(&plain.statements[0], &shifted, &shifted.statements[0]));
 
-    var other_col = try sqlforge.parse(alloc, "SELECT a, c + 1 FROM t WHERE a > 2");
+    var other_col = try sqlforge.parse(alloc, "SELECT a, c + 1 FROM t WHERE a > 2", .sqlite);
     defer other_col.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_col, &other_col.statements[0]));
 
-    var other_table = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM u WHERE a > 2");
+    var other_table = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM u WHERE a > 2", .sqlite);
     defer other_table.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_table, &other_table.statements[0]));
 
-    var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2");
+    var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2", .sqlite);
     defer other_op.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_op, &other_op.statements[0]));
 }

@@ -23,7 +23,7 @@ test "regression 040: bare grouping words parse as expressions" {
         "SELECT a FROM t GROUP BY GROUPING SETS ((a))",
     };
     for (cases) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
     }
 }

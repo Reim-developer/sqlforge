@@ -21,9 +21,9 @@ test "regression 036: target alias column lists reject" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
-    var parsed = try sqlforge.parseOne(testing.allocator, "SELECT * FROM (SELECT a FROM t) AS x (a)");
+    var parsed = try sqlforge.parseOne(testing.allocator, "SELECT * FROM (SELECT a FROM t) AS x (a)", .unified);
     defer parsed.deinit();
 }

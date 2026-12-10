@@ -20,11 +20,11 @@ test "regression 041: operator class position is restricted" {
         "CREATE INDEX i ON t (abs(a))",
     };
     for (accept) |sql| {
-        var parsed = try sqlforge.parseOne(testing.allocator, sql);
+        var parsed = try sqlforge.parseOne(testing.allocator, sql, .unified);
         defer parsed.deinit();
     }
     try testing.expectError(
         error.ParseError,
-        sqlforge.parseOne(testing.allocator, "CREATE INDEX i ON kv (v, v, 'x' k)"),
+        sqlforge.parseOne(testing.allocator, "CREATE INDEX i ON kv (v, v, 'x' k)", .unified),
     );
 }

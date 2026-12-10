@@ -14,6 +14,7 @@ const errors = @import("diag");
 const mem = @import("mem");
 const lexer = @import("lex");
 const parser_mod = @import("parser");
+const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
 const check_mod = @import("check.zig");
@@ -67,7 +68,7 @@ pub fn fromDdlWithDiagnostic(
     const a = arena.allocator();
 
     var parse_diag: errors.Diagnostic = undefined;
-    var parsed = parseAll(a, ddl, &parse_diag) catch |err| switch (err) {
+    var parsed = parseAll(a, ddl, dialect.mode, &parse_diag) catch |err| switch (err) {
         error.OutOfMemory => {
             arena.deinit();
             alloc.destroy(arena);
@@ -307,14 +308,24 @@ const ParsedAll = struct {
     }
 };
 
-fn parseAll(alloc: std.mem.Allocator, source: []const u8, out_diag: *errors.Diagnostic) !ParsedAll {
+fn parseAll(alloc: std.mem.Allocator, source: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedAll {
+    return switch (mode) {
+        inline else => |m| try parseAllMode(m, alloc, source, out_diag),
+    };
+}
+
+fn parseAllMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, source: []const u8, out_diag: *errors.Diagnostic) !ParsedAll {
+    const desc = parse_dialect.descForMode(mode);
     var arena = std.heap.ArenaAllocator.init(alloc);
     errdefer arena.deinit();
     const a = arena.allocator();
     var interner_state = interner_mod.Interner.init(alloc);
     errdefer interner_state.deinit();
-    const lexed = try lexer.lex(a, source);
-    var p = parser_mod.Parser.init(a, &interner_state, source, lexed);
+    const lexed = try lexer.lexWithOptions(a, source, .{
+        .dollar_quoting = desc.dollar_quoting,
+        .e_strings = desc.e_strings,
+    });
+    var p = parser_mod.ParserFor(mode).init(a, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;

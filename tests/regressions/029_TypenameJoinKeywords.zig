@@ -23,9 +23,9 @@ test "regression 029: join keywords reject as type words" {
     for (reject) |sql| {
         try testing.expectError(
             error.ParseError,
-            sqlforge.parseOne(testing.allocator, sql),
+            sqlforge.parseOne(testing.allocator, sql, .unified),
         );
     }
-    var parsed = try sqlforge.parseOne(testing.allocator, "CREATE TABLE t (a DOUBLE PRECISION, b TIMESTAMP WITH TIME ZONE)");
+    var parsed = try sqlforge.parseOne(testing.allocator, "CREATE TABLE t (a DOUBLE PRECISION, b TIMESTAMP WITH TIME ZONE)", .unified);
     defer parsed.deinit();
 }
