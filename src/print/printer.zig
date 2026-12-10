@@ -183,6 +183,182 @@ pub fn printCommaList(w: *Writer, interner: *const Interner, items: anytype, sep
     }
 }
 
+/// Comptime dispatch table from an enum tag to a value.
+/// The table literal must name every tag; a missing tag
+/// is a compile error.
+pub fn enumLookup(comptime E: type, comptime V: type, value: E, comptime values: anytype) V {
+    const info = @typeInfo(E).@"enum";
+    const table = comptime blk: {
+        var t: [info.field_names.len]V = undefined;
+        for (info.field_names, 0..) |name, i| t[i] = @field(values, name);
+        break :blk t;
+    };
+    const sequential = comptime blk: {
+        for (info.field_values, 0..) |v, i| {
+            if (v != i) break :blk false;
+        }
+        break :blk true;
+    };
+    if (sequential) return table[@backingInt(value)];
+    inline for (info.field_values, 0..) |v, i| {
+        if (@backingInt(value) == v) return table[i];
+    }
+    unreachable;
+}
+
+/// Comptime dispatch table from an enum tag to its
+/// canonical text.
+pub fn enumText(comptime E: type, value: E, comptime texts: anytype) []const u8 {
+    return enumLookup(E, []const u8, value, texts);
+}
+
+/// Joiner emits a separator before every part after the
+/// first. Used for clauses assembled from optional parts.
+pub const Joiner = struct {
+    first: bool = true,
+    sep: []const u8 = " ",
+
+    pub fn next(self: *Joiner, w: *Writer) Writer.Error!void {
+        if (!self.first) try w.writeAll(self.sep);
+        self.first = false;
+    }
+};
+
+/// Print a delimited comma list: open, list, close.
+pub fn printDelimitedList(w: *Writer, interner: *const Interner, open: []const u8, close: u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+    try w.writeAll(open);
+    try printCommaList(w, interner, items, ", ", printFn);
+    try w.writeByte(close);
+}
+
+/// Print a parenthesized comma list: prefix, list, ")".
+/// The prefix carries the opening parenthesis and any
+/// keyword before it.
+pub fn printParenList(w: *Writer, interner: *const Interner, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+    try printDelimitedList(w, interner, prefix, ')', items, printFn);
+}
+
+/// Print a parenthesized comma list when non-empty.
+pub fn printOptParenList(w: *Writer, interner: *const Interner, prefix: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+    const list = if (comptime @typeInfo(@TypeOf(items)) == .@"struct") items.constItems() else items;
+    if (list.len == 0) return;
+    try printParenList(w, interner, prefix, items, printFn);
+}
+
+/// Print a keyword and an expression when present. The
+/// keyword text carries its own spacing.
+pub fn printOptKeywordExpr(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?*const Expr) Writer.Error!void {
+    if (opt) |e| {
+        try w.writeAll(keyword);
+        try expr_mod.writeExpr(w, interner, e, 0);
+    }
+}
+
+/// Print a keyword and a comma list when non-empty.
+pub fn printOptKeywordList(w: *Writer, interner: *const Interner, keyword: []const u8, items: anytype, comptime printFn: anytype) Writer.Error!void {
+    const list = if (comptime @typeInfo(@TypeOf(items)) == .@"struct") items.constItems() else items;
+    if (list.len == 0) return;
+    try w.writeAll(keyword);
+    try printCommaList(w, interner, items, ", ", printFn);
+}
+
+/// Print a keyword and a name when present.
+pub fn printOptKeywordName(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?ast.Name) Writer.Error!void {
+    if (opt) |name| {
+        try w.writeAll(keyword);
+        try printName(w, interner, name);
+    }
+}
+
+/// Print a keyword and a qualified name when present.
+pub fn printOptKeywordQualifiedName(w: *Writer, interner: *const Interner, keyword: []const u8, opt: ?ast.QualifiedName) Writer.Error!void {
+    if (opt) |name| {
+        try w.writeAll(keyword);
+        try printQualifiedName(w, interner, name);
+    }
+}
+
+/// Print a parenthesized expression.
+pub fn printParenExpr(w: *Writer, interner: *const Interner, e: *const Expr) Writer.Error!void {
+    try w.writeByte('(');
+    try expr_mod.writeExpr(w, interner, e, 0);
+    try w.writeByte(')');
+}
+
+/// Print a parenthesized query.
+pub fn printParenQuery(w: *Writer, interner: *const Interner, q: *const ast.Query) Writer.Error!void {
+    try w.writeByte('(');
+    try query_mod.printQuery(w, interner, q);
+    try w.writeByte(')');
+}
+
+/// Print the sort-order and nulls-order suffixes shared
+/// by ORDER BY items and indexed columns.
+pub fn printOrderNulls(w: *Writer, order: anytype, nulls: anytype) Writer.Error!void {
+    if (order) |o| try w.writeAll(enumText(@TypeOf(o), o, .{ .asc = " ASC", .desc = " DESC" }));
+    if (nulls) |n| try w.writeAll(enumText(@TypeOf(n), n, .{ .first = " NULLS FIRST", .last = " NULLS LAST" }));
+}
+
+/// Print a DROP behavior suffix when present.
+pub fn printOptBehavior(w: *Writer, behavior: anytype) Writer.Error!void {
+    if (behavior) |b| try w.writeAll(enumText(@TypeOf(b), b, .{ .cascade = " CASCADE", .restrict = " RESTRICT" }));
+}
+
+/// Print an ORDER BY clause (with its leading space)
+/// when the item list is non-empty.
+pub fn printOptOrderBy(w: *Writer, interner: *const Interner, items: []const ast.OrderItem) Writer.Error!void {
+    if (items.len == 0) return;
+    try w.writeByte(' ');
+    try expr_mod.printOrderBy(w, interner, items);
+}
+
+/// Print the trailing ORDER BY and LIMIT clauses of a
+/// query or DML statement.
+pub fn printOrderLimit(w: *Writer, interner: *const Interner, order_by: []const ast.OrderItem, limit: ?ast.Limit) Writer.Error!void {
+    try printOptOrderBy(w, interner, order_by);
+    if (limit) |l| try expr_mod.printLimit(w, interner, l);
+}
+
+/// Print a keyword-led parenthesized expression:
+/// prefix, expression, ")".
+pub fn printKeywordParenExpr(w: *Writer, interner: *const Interner, prefix: []const u8, e: *const Expr) Writer.Error!void {
+    try w.writeAll(prefix);
+    try expr_mod.writeExpr(w, interner, e, 0);
+    try w.writeByte(')');
+}
+
+/// Print a WITH prefix when present.
+pub fn printOptWith(w: *Writer, interner: *const Interner, opt: ?ast.With) Writer.Error!void {
+    if (opt) |with| try query_mod.printWithPrefix(w, interner, &with);
+}
+
+/// Print an OR conflict-algorithm suffix when present.
+pub fn printOptOrConflict(w: *Writer, opt: ?ast.ConflictAlgo) Writer.Error!void {
+    if (opt) |algo| try w.print(" OR {s}", .{stmt_mod.conflictAlgoText(algo)});
+}
+
+/// Print an ON CONFLICT suffix when present.
+pub fn printOptOnConflict(w: *Writer, opt: ?ast.ConflictAlgo) Writer.Error!void {
+    if (opt) |algo| try w.print(" ON CONFLICT {s}", .{stmt_mod.conflictAlgoText(algo)});
+}
+
+/// Print a RETURNING clause when the list is non-empty.
+pub fn printReturning(w: *Writer, interner: *const Interner, items: []const ast.SelectItem) Writer.Error!void {
+    if (items.len == 0) return;
+    try w.writeAll(" RETURNING ");
+    try query_mod.printSelectList(w, interner, items);
+}
+
+/// Print a CREATE head: CREATE [TEMP] kind
+/// [IF NOT EXISTS]. The kind text carries its trailing
+/// space.
+pub fn printCreateHead(w: *Writer, temp: bool, kind: []const u8, if_not_exists: bool) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (temp) try w.writeAll("TEMP ");
+    try w.writeAll(kind);
+    if (if_not_exists) try w.writeAll("IF NOT EXISTS ");
+}
+
 /// Print a dotted name.
 pub fn printQualifiedName(w: *Writer, interner: *const Interner, qn: ast.QualifiedName) Writer.Error!void {
     try printCommaList(w, interner, qn.parts, ".", printName);
@@ -197,11 +373,7 @@ fn printTypeParam(w: *Writer, _: *const Interner, p: i64) Writer.Error!void {
 
 pub fn printTypeName(w: *Writer, interner: *const Interner, ty: *const ast.TypeName) Writer.Error!void {
     try printCommaList(w, interner, ty.names, " ", printName);
-    if (ty.params.len > 0) {
-        try w.writeByte('(');
-        try printCommaList(w, interner, ty.params, ", ", printTypeParam);
-        try w.writeByte(')');
-    }
+    try printOptParenList(w, interner, "(", ty.params, printTypeParam);
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');
         if (dim) |d| try w.print("{d}", .{d});

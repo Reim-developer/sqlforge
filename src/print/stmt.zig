@@ -18,6 +18,25 @@ const printName = printer_core.printName;
 const printQualifiedName = printer_core.printQualifiedName;
 const printCommaList = printer_core.printCommaList;
 const printTypeName = printer_core.printTypeName;
+const enumText = printer_core.enumText;
+const Joiner = printer_core.Joiner;
+const printParenList = printer_core.printParenList;
+const printOptParenList = printer_core.printOptParenList;
+const printOptKeywordExpr = printer_core.printOptKeywordExpr;
+const printOptKeywordList = printer_core.printOptKeywordList;
+const printOptKeywordName = printer_core.printOptKeywordName;
+const printOptKeywordQualifiedName = printer_core.printOptKeywordQualifiedName;
+const printParenExpr = printer_core.printParenExpr;
+const printParenQuery = printer_core.printParenQuery;
+const printKeywordParenExpr = printer_core.printKeywordParenExpr;
+const printOrderNulls = printer_core.printOrderNulls;
+const printOptBehavior = printer_core.printOptBehavior;
+const printOrderLimit = printer_core.printOrderLimit;
+const printOptWith = printer_core.printOptWith;
+const printOptOrConflict = printer_core.printOptOrConflict;
+const printOptOnConflict = printer_core.printOptOnConflict;
+const printReturning = printer_core.printReturning;
+const printCreateHead = printer_core.printCreateHead;
 const printStringLiteral = expr_mod.printStringLiteral;
 const writeExpr = expr_mod.writeExpr;
 const printExpr = expr_mod.printExpr;
@@ -33,13 +52,13 @@ const printTableAlias = query_mod.printTableAlias;
 const printWithPrefix = query_mod.printWithPrefix;
 
 pub fn conflictAlgoText(algo: ast.ConflictAlgo) []const u8 {
-    return switch (algo) {
-        .rollback => "ROLLBACK",
-        .abort => "ABORT",
-        .fail => "FAIL",
-        .ignore => "IGNORE",
-        .replace => "REPLACE",
-    };
+    return enumText(ast.ConflictAlgo, algo, .{
+        .rollback = "ROLLBACK",
+        .abort = "ABORT",
+        .fail = "FAIL",
+        .ignore = "IGNORE",
+        .replace = "REPLACE",
+    });
 }
 
 pub fn printAssignment(w: *Writer, interner: *const Interner, a: *const ast.Assignment) Writer.Error!void {
@@ -53,11 +72,7 @@ pub fn printAssignment(w: *Writer, interner: *const Interner, a: *const ast.Assi
     try w.writeAll(" = ");
     switch (a.value) {
         .expr => |e| try writeExpr(w, interner, e, 0),
-        .query => |q| {
-            try w.writeByte('(');
-            try printQuery(w, interner, q);
-            try w.writeByte(')');
-        },
+        .query => |q| try printParenQuery(w, interner, q),
         .default => try w.writeAll("DEFAULT"),
     }
 }
@@ -69,51 +84,26 @@ pub fn printAssignments(w: *Writer, interner: *const Interner, assignments: []co
 pub fn printIndexedColumn(w: *Writer, interner: *const Interner, col: *const ast.IndexedColumn) Writer.Error!void {
     switch (col.kind) {
         .column => |name| try printName(w, interner, name),
-        .expr => |e| {
-            try w.writeByte('(');
-            try writeExpr(w, interner, e, 0);
-            try w.writeByte(')');
-        },
+        .expr => |e| try printParenExpr(w, interner, e),
     }
-    if (col.collate) |name| {
-        try w.writeAll(" COLLATE ");
-        try printName(w, interner, name);
-    }
-    if (col.opclass) |opclass| {
-        try w.writeByte(' ');
-        try printQualifiedName(w, interner, opclass);
-    }
-    if (col.order) |order| {
-        try w.writeAll(switch (order) {
-            .asc => " ASC",
-            .desc => " DESC",
-        });
-    }
-    if (col.nulls) |nulls| {
-        try w.writeAll(switch (nulls) {
-            .first => " NULLS FIRST",
-            .last => " NULLS LAST",
-        });
-    }
+    try printOptKeywordName(w, interner, " COLLATE ", col.collate);
+    try printOptKeywordQualifiedName(w, interner, " ", col.opclass);
+    try printOrderNulls(w, col.order, col.nulls);
 }
 
 pub fn printFkAction(w: *Writer, action: ast.ForeignKey.Action) Writer.Error!void {
-    try w.writeAll(switch (action) {
-        .cascade => "CASCADE",
-        .restrict => "RESTRICT",
-        .set_null => "SET NULL",
-        .set_default => "SET DEFAULT",
-        .no_action => "NO ACTION",
-    });
+    try w.writeAll(enumText(ast.ForeignKey.Action, action, .{
+        .cascade = "CASCADE",
+        .restrict = "RESTRICT",
+        .set_null = "SET NULL",
+        .set_default = "SET DEFAULT",
+        .no_action = "NO ACTION",
+    }));
 }
 
 pub fn printForeignKey(w: *Writer, interner: *const Interner, fk: *const ast.ForeignKey) Writer.Error!void {
     try printQualifiedName(w, interner, fk.table);
-    if (fk.columns.len > 0) {
-        try w.writeAll(" (");
-        try printCommaList(w, interner, fk.columns, ", ", printName);
-        try w.writeByte(')');
-    }
+    try printOptParenList(w, interner, " (", fk.columns, printName);
     if (fk.on_delete) |action| {
         try w.writeAll(" ON DELETE ");
         try printFkAction(w, action);
@@ -123,11 +113,11 @@ pub fn printForeignKey(w: *Writer, interner: *const Interner, fk: *const ast.For
         try printFkAction(w, action);
     }
     if (fk.match) |m| {
-        try w.writeAll(switch (m) {
-            .full => " MATCH FULL",
-            .partial => " MATCH PARTIAL",
-            .simple => " MATCH SIMPLE",
-        });
+        try w.writeAll(enumText(@TypeOf(m), m, .{
+            .full = " MATCH FULL",
+            .partial = " MATCH PARTIAL",
+            .simple = " MATCH SIMPLE",
+        }));
     }
     if (fk.deferrable) |d| {
         try w.writeAll(" DEFERRABLE");
@@ -145,28 +135,21 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
         .primary_key => |pk| {
             try w.writeAll("PRIMARY KEY");
             if (pk.order) |order| {
-                try w.writeAll(switch (order) {
-                    .asc => " ASC",
-                    .desc => " DESC",
-                });
+                try w.writeAll(enumText(@TypeOf(order), order, .{ .asc = " ASC", .desc = " DESC" }));
             }
-            if (pk.conflict) |algo| try w.print(" ON CONFLICT {s}", .{conflictAlgoText(algo)});
+            try printOptOnConflict(w, pk.conflict);
             if (pk.autoincrement) try w.writeAll(" AUTOINCREMENT");
         },
         .not_null => |nn| {
             try w.writeAll("NOT NULL");
-            if (nn.conflict) |algo| try w.print(" ON CONFLICT {s}", .{conflictAlgoText(algo)});
+            try printOptOnConflict(w, nn.conflict);
         },
         .null_ => try w.writeAll("NULL"),
         .unique => |uq| {
             try w.writeAll("UNIQUE");
-            if (uq.conflict) |algo| try w.print(" ON CONFLICT {s}", .{conflictAlgoText(algo)});
+            try printOptOnConflict(w, uq.conflict);
         },
-        .check => |e| {
-            try w.writeAll("CHECK (");
-            try writeExpr(w, interner, e, 0);
-            try w.writeByte(')');
-        },
+        .check => |e| try printKeywordParenExpr(w, interner, "CHECK (", e),
         .default => |e| {
             try w.writeAll("DEFAULT ");
             try writeExpr(w, interner, e, 0);
@@ -175,21 +158,16 @@ pub fn printColumnConstraint(w: *Writer, interner: *const Interner, c: *const as
             try w.writeAll("REFERENCES ");
             try printForeignKey(w, interner, fk);
         },
-        .collate => |name| {
-            try w.writeAll("COLLATE ");
-            try printName(w, interner, name);
-        },
+        .collate => |name| try printOptKeywordName(w, interner, "COLLATE ", name),
         .generated => |g| {
             switch (g) {
                 .stored => |e| {
-                    try w.writeAll("GENERATED ALWAYS AS (");
-                    try writeExpr(w, interner, e, 0);
-                    try w.writeAll(") STORED");
+                    try printKeywordParenExpr(w, interner, "GENERATED ALWAYS AS (", e);
+                    try w.writeAll(" STORED");
                 },
                 .virtual => |e| {
-                    try w.writeAll("GENERATED ALWAYS AS (");
-                    try writeExpr(w, interner, e, 0);
-                    try w.writeAll(") VIRTUAL");
+                    try printKeywordParenExpr(w, interner, "GENERATED ALWAYS AS (", e);
+                    try w.writeAll(" VIRTUAL");
                 },
                 .identity_always => |opts| {
                     try w.writeAll("GENERATED ALWAYS AS IDENTITY");
@@ -224,26 +202,17 @@ pub fn printTableConstraint(w: *Writer, interner: *const Interner, c: *const ast
     }
     switch (c.kind) {
         .primary_key => |*key| {
-            try w.writeAll("PRIMARY KEY (");
-            try printCommaList(w, interner, key.columns, ", ", printIndexedColumn);
-            try w.writeByte(')');
-            if (key.conflict) |algo| try w.print(" ON CONFLICT {s}", .{conflictAlgoText(algo)});
+            try printParenList(w, interner, "PRIMARY KEY (", key.columns, printIndexedColumn);
+            try printOptOnConflict(w, key.conflict);
         },
         .unique => |*key| {
-            try w.writeAll("UNIQUE (");
-            try printCommaList(w, interner, key.columns, ", ", printIndexedColumn);
-            try w.writeByte(')');
-            if (key.conflict) |algo| try w.print(" ON CONFLICT {s}", .{conflictAlgoText(algo)});
+            try printParenList(w, interner, "UNIQUE (", key.columns, printIndexedColumn);
+            try printOptOnConflict(w, key.conflict);
         },
-        .check => |e| {
-            try w.writeAll("CHECK (");
-            try writeExpr(w, interner, e, 0);
-            try w.writeByte(')');
-        },
+        .check => |e| try printKeywordParenExpr(w, interner, "CHECK (", e),
         .foreign_key => |*fkc| {
-            try w.writeAll("FOREIGN KEY (");
-            try printCommaList(w, interner, fkc.columns, ", ", printName);
-            try w.writeAll(") REFERENCES ");
+            try printParenList(w, interner, "FOREIGN KEY (", fkc.columns, printName);
+            try w.writeAll(" REFERENCES ");
             try printForeignKey(w, interner, &fkc.fk);
         },
     }
@@ -254,22 +223,13 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
     switch (stmt.kind) {
         .query => |q| try printQuery(w, interner, q),
         .insert => |*ins| {
-            if (ins.with) |with| {
-                try printWithPrefix(w, interner, &with);
-            }
+            try printOptWith(w, interner, ins.with);
             try w.writeAll(if (ins.replace) "REPLACE" else "INSERT");
-            if (ins.or_conflict) |algo| try w.print(" OR {s}", .{conflictAlgoText(algo)});
+            try printOptOrConflict(w, ins.or_conflict);
             try w.writeAll(" INTO ");
             try printQualifiedName(w, interner, ins.table);
-            if (ins.alias) |alias| {
-                try w.writeAll(" AS ");
-                try printName(w, interner, alias);
-            }
-            if (ins.columns.len > 0) {
-                try w.writeAll(" (");
-                try printCommaList(w, interner, ins.columns, ", ", printName);
-                try w.writeByte(')');
-            }
+            try printOptKeywordName(w, interner, " AS ", ins.alias);
+            try printOptParenList(w, interner, " (", ins.columns, printName);
             try w.writeByte(' ');
             switch (ins.source) {
                 .values => |rows| try printValues(w, interner, rows),
@@ -280,134 +240,84 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                 try w.writeAll(" ON CONFLICT");
                 if (oc.target) |*target| {
                     if (target.constraint_name) |name| {
-                        try w.writeAll(" ON CONSTRAINT ");
-                        try printName(w, interner, name);
-                    } else if (target.columns.len > 0) {
-                        try w.writeAll(" (");
-                        try printCommaList(w, interner, target.columns, ", ", printIndexedColumn);
-                        try w.writeByte(')');
+                        try printOptKeywordName(w, interner, " ON CONSTRAINT ", name);
+                    } else {
+                        try printOptParenList(w, interner, " (", target.columns, printIndexedColumn);
                     }
-                    if (target.where) |where| {
-                        try w.writeAll(" WHERE ");
-                        try writeExpr(w, interner, where, 0);
-                    }
+                    try printOptKeywordExpr(w, interner, " WHERE ", target.where);
                 }
                 switch (oc.action) {
                     .nothing => try w.writeAll(" DO NOTHING"),
                     .update => |*ua| {
                         try w.writeAll(" DO UPDATE SET ");
                         try printAssignments(w, interner, ua.assignments.constItems());
-                        if (ua.where) |where| {
-                            try w.writeAll(" WHERE ");
-                            try writeExpr(w, interner, where, 0);
-                        }
+                        try printOptKeywordExpr(w, interner, " WHERE ", ua.where);
                     },
                 }
             }
-            if (ins.returning.len > 0) {
-                try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, ins.returning.constItems());
-            }
+            try printReturning(w, interner, ins.returning.constItems());
         },
         .update => |*upd| {
-            if (upd.with) |with| try printWithPrefix(w, interner, &with);
+            try printOptWith(w, interner, upd.with);
             try w.writeAll("UPDATE");
-            if (upd.or_conflict) |algo| try w.print(" OR {s}", .{conflictAlgoText(algo)});
+            try printOptOrConflict(w, upd.or_conflict);
             try w.writeByte(' ');
             try printTableRef(w, interner, &upd.table);
             try w.writeAll(" SET ");
             try printAssignments(w, interner, upd.assignments.constItems());
-            if (upd.from.len > 0) {
-                try w.writeAll(" FROM ");
-                try printCommaList(w, interner, upd.from, ", ", printTableExpr);
-            }
-            if (upd.where) |where| {
-                try w.writeAll(" WHERE ");
-                try writeExpr(w, interner, where, 0);
-            }
-            if (upd.returning.len > 0) {
-                try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, upd.returning.constItems());
-            }
-            if (upd.order_by.len > 0) {
-                try w.writeByte(' ');
-                try printOrderBy(w, interner, upd.order_by.constItems());
-            }
-            if (upd.limit) |limit| try printLimit(w, interner, limit);
+            try printOptKeywordList(w, interner, " FROM ", upd.from, printTableExpr);
+            try printOptKeywordExpr(w, interner, " WHERE ", upd.where);
+            try printReturning(w, interner, upd.returning.constItems());
+            try printOrderLimit(w, interner, upd.order_by.constItems(), upd.limit);
         },
         .delete => |*del| {
-            if (del.with) |with| try printWithPrefix(w, interner, &with);
+            try printOptWith(w, interner, del.with);
             try w.writeAll("DELETE FROM ");
             try printTableRef(w, interner, &del.table);
-            if (del.using.len > 0) {
-                try w.writeAll(" USING ");
-                try printCommaList(w, interner, del.using, ", ", printTableExpr);
-            }
-            if (del.where) |where| {
-                try w.writeAll(" WHERE ");
-                try writeExpr(w, interner, where, 0);
-            }
-            if (del.returning.len > 0) {
-                try w.writeAll(" RETURNING ");
-                try printSelectList(w, interner, del.returning.constItems());
-            }
-            if (del.order_by.len > 0) {
-                try w.writeByte(' ');
-                try printOrderBy(w, interner, del.order_by.constItems());
-            }
-            if (del.limit) |limit| try printLimit(w, interner, limit);
+            try printOptKeywordList(w, interner, " USING ", del.using, printTableExpr);
+            try printOptKeywordExpr(w, interner, " WHERE ", del.where);
+            try printReturning(w, interner, del.returning.constItems());
+            try printOrderLimit(w, interner, del.order_by.constItems(), del.limit);
         },
         .create_table => |*ct| {
-            try w.writeAll("CREATE ");
-            if (ct.temp) try w.writeAll("TEMP ");
-            try w.writeAll("TABLE ");
-            if (ct.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printCreateHead(w, ct.temp, "TABLE ", ct.if_not_exists);
             try printQualifiedName(w, interner, ct.name);
             if (ct.as_query) |q| {
-                if (ct.as_columns.len > 0) {
-                    try w.writeAll(" (");
-                    try printCommaList(w, interner, ct.as_columns, ", ", printName);
-                    try w.writeByte(')');
-                }
+                try printOptParenList(w, interner, " (", ct.as_columns, printName);
                 try w.writeAll(" AS ");
                 try printQuery(w, interner, q);
             } else {
                 try w.writeAll(" (");
-                var first = true;
+                var joiner: Joiner = .{ .sep = ", " };
                 for (ct.columns.constItems()) |*def| {
-                    if (!first) try w.writeAll(", ");
+                    try joiner.next(w);
                     try printColumnDef(w, interner, def);
-                    first = false;
                 }
                 for (ct.constraints.constItems()) |*c| {
-                    if (!first) try w.writeAll(", ");
+                    try joiner.next(w);
                     try printTableConstraint(w, interner, c);
-                    first = false;
                 }
                 try w.writeByte(')');
-                var opts: usize = 0;
+                var opts: Joiner = .{ .sep = "," };
                 if (ct.without_rowid) {
+                    try opts.next(w);
                     try w.writeAll(" WITHOUT ROWID");
-                    opts += 1;
                 }
                 if (ct.strict) {
-                    if (opts > 0) try w.writeByte(',');
+                    try opts.next(w);
                     try w.writeAll(" STRICT");
-                    opts += 1;
                 }
                 if (ct.on_commit) |oc| {
-                    if (opts > 0) try w.writeByte(',');
-                    try w.writeAll(switch (oc) {
-                        .preserve_rows => " ON COMMIT PRESERVE ROWS",
-                        .delete_rows => " ON COMMIT DELETE ROWS",
-                        .drop => " ON COMMIT DROP",
-                    });
-                    opts += 1;
+                    try opts.next(w);
+                    try w.writeAll(enumText(@TypeOf(oc), oc, .{
+                        .preserve_rows = " ON COMMIT PRESERVE ROWS",
+                        .delete_rows = " ON COMMIT DELETE ROWS",
+                        .drop = " ON COMMIT DROP",
+                    }));
                 }
                 if (ct.tablespace) |ts| {
-                    if (opts > 0) try w.writeByte(',');
-                    try w.writeAll(" TABLESPACE ");
-                    try printName(w, interner, ts);
+                    try opts.next(w);
+                    try printOptKeywordName(w, interner, " TABLESPACE ", ts);
                 }
             }
         },
@@ -422,61 +332,36 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             }
             try w.writeAll("ON ");
             try printQualifiedName(w, interner, ci.table);
-            if (ci.method) |method| {
-                try w.writeAll(" USING ");
-                try printName(w, interner, method);
-            }
-            try w.writeAll(" (");
-            try printCommaList(w, interner, ci.columns, ", ", printIndexedColumn);
-            try w.writeByte(')');
-            if (ci.include.len > 0) {
-                try w.writeAll(" INCLUDE (");
-                try printCommaList(w, interner, ci.include, ", ", printName);
-                try w.writeByte(')');
-            }
-            if (ci.where) |where| {
-                try w.writeAll(" WHERE ");
-                try writeExpr(w, interner, where, 0);
-            }
+            try printOptKeywordName(w, interner, " USING ", ci.method);
+            try printParenList(w, interner, " (", ci.columns, printIndexedColumn);
+            try printOptParenList(w, interner, " INCLUDE (", ci.include, printName);
+            try printOptKeywordExpr(w, interner, " WHERE ", ci.where);
         },
         .create_view => |*cv| {
-            try w.writeAll("CREATE ");
-            if (cv.temp) try w.writeAll("TEMP ");
-            try w.writeAll("VIEW ");
-            if (cv.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printCreateHead(w, cv.temp, "VIEW ", cv.if_not_exists);
             try printQualifiedName(w, interner, cv.name);
-            if (cv.columns.len > 0) {
-                try w.writeAll(" (");
-                try printCommaList(w, interner, cv.columns, ", ", printName);
-                try w.writeByte(')');
-            }
+            try printOptParenList(w, interner, " (", cv.columns, printName);
             try w.writeAll(" AS ");
             try printQuery(w, interner, cv.query);
         },
         .create_trigger => |*ct| {
-            try w.writeAll("CREATE ");
-            if (ct.temp) try w.writeAll("TEMP ");
-            try w.writeAll("TRIGGER ");
-            if (ct.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printCreateHead(w, ct.temp, "TRIGGER ", ct.if_not_exists);
             try printQualifiedName(w, interner, ct.name);
-            try w.writeAll(switch (ct.timing) {
-                .before => " BEFORE ",
-                .after => " AFTER ",
-                .instead_of => " INSTEAD OF ",
-            });
+            try w.writeAll(enumText(@TypeOf(ct.timing), ct.timing, .{
+                .before = " BEFORE ",
+                .after = " AFTER ",
+                .instead_of = " INSTEAD OF ",
+            }));
             try printCommaList(w, interner, ct.events, " OR ", printTriggerEvent);
             try w.writeAll(" ON ");
             try printQualifiedName(w, interner, ct.table);
             if (ct.for_each) |fe| {
-                try w.writeAll(switch (fe) {
-                    .row => " FOR EACH ROW",
-                    .statement => " FOR EACH STATEMENT",
-                });
+                try w.writeAll(enumText(@TypeOf(fe), fe, .{
+                    .row = " FOR EACH ROW",
+                    .statement = " FOR EACH STATEMENT",
+                }));
             }
-            if (ct.when) |when| {
-                try w.writeAll(" WHEN ");
-                try writeExpr(w, interner, when, 0);
-            }
+            try printOptKeywordExpr(w, interner, " WHEN ", ct.when);
             switch (ct.body) {
                 .statements => |stmts| {
                     try w.writeAll(" BEGIN ");
@@ -486,32 +371,22 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                 .execute => |*ex| {
                     try w.writeAll(if (ex.procedure) " EXECUTE PROCEDURE " else " EXECUTE FUNCTION ");
                     try printQualifiedName(w, interner, ex.name);
-                    try w.writeByte('(');
-                    try printCommaList(w, interner, ex.args, ", ", printExpr);
-                    try w.writeByte(')');
+                    try printParenList(w, interner, "(", ex.args, printExpr);
                 },
             }
         },
         .drop => |*d| {
             try w.writeAll("DROP ");
-            try w.writeAll(switch (d.kind) {
-                .table => "TABLE ",
-                .index => "INDEX ",
-                .view => "VIEW ",
-                .trigger => "TRIGGER ",
-            });
+            try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
+                .table = "TABLE ",
+                .index = "INDEX ",
+                .view = "VIEW ",
+                .trigger = "TRIGGER ",
+            }));
             if (d.if_exists) try w.writeAll("IF EXISTS ");
             try printCommaList(w, interner, d.names, ", ", printQualifiedName);
-            if (d.on_table) |table| {
-                try w.writeAll(" ON ");
-                try printQualifiedName(w, interner, table);
-            }
-            if (d.behavior) |behavior| {
-                try w.writeAll(switch (behavior) {
-                    .cascade => " CASCADE",
-                    .restrict => " RESTRICT",
-                });
-            }
+            try printOptKeywordQualifiedName(w, interner, " ON ", d.on_table);
+            try printOptBehavior(w, d.behavior);
         },
         .alter_table => |*at| {
             try w.writeAll("ALTER TABLE ");
@@ -523,35 +398,34 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
         .begin => |*b| {
             try w.writeAll("BEGIN");
             if (b.mode) |mode| {
-                try w.writeAll(switch (mode) {
-                    .deferred => " DEFERRED",
-                    .immediate => " IMMEDIATE",
-                    .exclusive => " EXCLUSIVE",
-                });
+                try w.writeAll(enumText(@TypeOf(mode), mode, .{
+                    .deferred = " DEFERRED",
+                    .immediate = " IMMEDIATE",
+                    .exclusive = " EXCLUSIVE",
+                }));
             }
             const has_modes = b.isolation != null or b.access != null or b.deferrable != null;
             if (has_modes) {
                 try w.writeAll(" TRANSACTION");
-                var first = true;
+                var joiner: Joiner = .{ .sep = "," };
                 if (b.isolation) |iso| {
-                    try w.writeAll(switch (iso) {
-                        .read_uncommitted => " ISOLATION LEVEL READ UNCOMMITTED",
-                        .read_committed => " ISOLATION LEVEL READ COMMITTED",
-                        .repeatable_read => " ISOLATION LEVEL REPEATABLE READ",
-                        .serializable => " ISOLATION LEVEL SERIALIZABLE",
-                    });
-                    first = false;
+                    try joiner.next(w);
+                    try w.writeAll(enumText(@TypeOf(iso), iso, .{
+                        .read_uncommitted = " ISOLATION LEVEL READ UNCOMMITTED",
+                        .read_committed = " ISOLATION LEVEL READ COMMITTED",
+                        .repeatable_read = " ISOLATION LEVEL REPEATABLE READ",
+                        .serializable = " ISOLATION LEVEL SERIALIZABLE",
+                    }));
                 }
                 if (b.access) |access| {
-                    if (!first) try w.writeByte(',');
-                    try w.writeAll(switch (access) {
-                        .read_only => " READ ONLY",
-                        .read_write => " READ WRITE",
-                    });
-                    first = false;
+                    try joiner.next(w);
+                    try w.writeAll(enumText(@TypeOf(access), access, .{
+                        .read_only = " READ ONLY",
+                        .read_write = " READ WRITE",
+                    }));
                 }
                 if (b.deferrable) |d| {
-                    if (!first) try w.writeByte(',');
+                    try joiner.next(w);
                     try w.writeAll(if (d) " DEFERRABLE" else " NOT DEFERRABLE");
                 }
             }
@@ -580,11 +454,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
             try w.writeAll("EXPLAIN");
             if (ex.query_plan) try w.writeAll(" QUERY PLAN");
             if (ex.analyze) try w.writeAll(" ANALYZE");
-            if (ex.options.len > 0) {
-                try w.writeAll(" (");
-                try printCommaList(w, interner, ex.options, ", ", printExplainOption);
-                try w.writeByte(')');
-            }
+            try printOptParenList(w, interner, " (", ex.options, printExplainOption);
             try w.writeByte(' ');
             try printStatement(w, interner, ex.statement);
         },
@@ -601,11 +471,7 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
                     try w.writeByte('=');
                     try writeExpr(w, interner, e, 0);
                 },
-                .paren => |e| {
-                    try w.writeByte('(');
-                    try writeExpr(w, interner, e, 0);
-                    try w.writeByte(')');
-                },
+                .paren => |e| try printParenExpr(w, interner, e),
             }
         },
         .vacuum => |*v| {
@@ -621,27 +487,18 @@ pub fn printStatement(w: *Writer, interner: *const Interner, stmt: *const ast.St
         },
         .analyze => |*a| {
             try w.writeAll("ANALYZE");
-            if (a.name) |name| {
-                try w.writeByte(' ');
-                try printQualifiedName(w, interner, name);
-            }
+            try printOptKeywordQualifiedName(w, interner, " ", a.name);
         },
         .reindex => |*r| {
             try w.writeAll("REINDEX");
-            if (r.name) |name| {
-                try w.writeByte(' ');
-                try printQualifiedName(w, interner, name);
-            }
+            try printOptKeywordQualifiedName(w, interner, " ", r.name);
         },
         .attach => |*a| {
             try w.writeAll("ATTACH ");
             try writeExpr(w, interner, a.expr, 0);
             try w.writeAll(" AS ");
             try printName(w, interner, a.name);
-            if (a.key) |key| {
-                try w.writeAll(" KEY ");
-                try writeExpr(w, interner, key, 0);
-            }
+            try printOptKeywordExpr(w, interner, " KEY ", a.key);
         },
         .detach => |name| {
             try w.writeAll("DETACH ");
@@ -656,10 +513,7 @@ pub fn printTriggerEvent(w: *Writer, interner: *const Interner, event: *const as
         .delete => try w.writeAll("DELETE"),
         .update => |cols| {
             try w.writeAll("UPDATE");
-            if (cols.len > 0) {
-                try w.writeAll(" OF ");
-                try printCommaList(w, interner, cols, ", ", printName);
-            }
+            try printOptKeywordList(w, interner, " OF ", cols, printName);
         },
     }
 }
@@ -699,12 +553,7 @@ pub fn printAlterAction(w: *Writer, interner: *const Interner, action: *const as
             try w.writeAll("DROP COLUMN ");
             if (dc.if_exists) try w.writeAll("IF EXISTS ");
             try printName(w, interner, dc.name);
-            if (dc.behavior) |behavior| {
-                try w.writeAll(switch (behavior) {
-                    .cascade => " CASCADE",
-                    .restrict => " RESTRICT",
-                });
-            }
+            try printOptBehavior(w, dc.behavior);
         },
         .rename_to => |name| {
             try w.writeAll("RENAME TO ");
@@ -723,10 +572,7 @@ pub fn printAlterAction(w: *Writer, interner: *const Interner, action: *const as
                 .set_type => |*st| {
                     try w.writeAll(" SET DATA TYPE ");
                     try printTypeName(w, interner, &st.type_name);
-                    if (st.using) |using| {
-                        try w.writeAll(" USING ");
-                        try writeExpr(w, interner, using, 0);
-                    }
+                    try printOptKeywordExpr(w, interner, " USING ", st.using);
                 },
                 .set_default => |e| {
                     try w.writeAll(" SET DEFAULT ");
@@ -745,12 +591,7 @@ pub fn printAlterAction(w: *Writer, interner: *const Interner, action: *const as
             try w.writeAll("DROP CONSTRAINT ");
             if (dc.if_exists) try w.writeAll("IF EXISTS ");
             try printName(w, interner, dc.name);
-            if (dc.behavior) |behavior| {
-                try w.writeAll(switch (behavior) {
-                    .cascade => " CASCADE",
-                    .restrict => " RESTRICT",
-                });
-            }
+            try printOptBehavior(w, dc.behavior);
         },
     }
 }
