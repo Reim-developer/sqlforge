@@ -323,14 +323,21 @@ The checker validates, for every statement kind:
 - Subqueries with scoped environments: scalar, `EXISTS`,
   and `IN` subqueries correlate with outer scopes; `FROM`
   subqueries correlate only when `LATERAL`.
-- Grouping: aggregate placement (aggregates are forbidden
-  in `WHERE`, `GROUP BY`, join conditions, `LIMIT`, and
-  window specifications; aggregates do not nest), `FILTER`
-  and `WITHIN GROUP` restrictions, and, under strict
-  dialects, that selected columns are grouped, aggregated,
-  or functionally dependent on a grouped primary key.
-  `ROLLUP`, `CUBE`, and `GROUPING SETS` group by the union
-  of their columns.
+- Grouping: aggregate placement follows SQL evaluation
+  order. Aggregates are forbidden in `WHERE`, `GROUP BY`,
+  join conditions, and `LIMIT`; aggregates do not nest
+  inside aggregate arguments, `FILTER`, or `WITHIN GROUP`
+  expressions. Aggregates inside scalar-function arguments
+  (`coalesce(max(x), 0)`) and inside window-call arguments
+  and specifications (`lag(sum(x)) OVER ()`,
+  `PARTITION BY sum(y)`), which are evaluated after
+  grouping, are permitted; window functions do not nest
+  inside arguments. `FILTER` and `WITHIN GROUP` require
+  aggregate functions. Under strict dialects, selected
+  columns and window-specification columns must be
+  grouped, aggregated, or functionally dependent on a
+  grouped primary key. `ROLLUP`, `CUBE`, and
+  `GROUPING SETS` group by the union of their columns.
 - Set operations: branch arities must match; result
   classes join, with incompatibilities reported under
   strict dialects. `VALUES` rows must agree in arity.
@@ -418,6 +425,9 @@ validated:
 - `ADD COLUMN` with `NOT NULL` and no default: whether
   the table is empty is not known statically.
 - Named window references, window frame exclusions, the
+  restriction that frame-bound expressions contain no
+  variables (frame bounds are name- and type-checked, but
+  column references in them are accepted), the
   `DISTINCT ON` ordering rule, array types and values,
   composite field access, custom operators, and
   three-part names under unknown schemas.

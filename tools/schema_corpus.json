@@ -846,5 +846,61 @@
  {
   "ddl": "CREATE TABLE t (a INTEGER); CREATE INDEX i ON t (missing);",
   "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT coalesce(max(age), 0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(sum(age)) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT coalesce(sum(age), 0) FROM people GROUP BY active"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(sum(age)) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(sum(age)) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(row_number() OVER ()) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(age) OVER (PARTITION BY sum(salary)) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(abs(sum(age))) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(row_number() OVER ()) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT lag(lag(age) OVER ()) OVER () FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(age) FILTER (WHERE max(age) > 0) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT abs(sum(age)) FROM people WHERE abs(sum(age)) > 0"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT sum(age) OVER (ORDER BY age ROWS BETWEEN sum(salary) PRECEDING AND CURRENT ROW) FROM people"
+ },
+ {
+  "ddl": "CREATE TABLE people (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  age INTEGER,\n  salary REAL,\n  active BOOLEAN NOT NULL DEFAULT 1,\n  created DATETIME,\n  data BLOB\n);\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER NOT NULL REFERENCES people(id),\n  title TEXT NOT NULL,\n  body TEXT,\n  likes INTEGER NOT NULL DEFAULT 0\n);",
+  "sql": "SELECT row_number() OVER w FROM people WINDOW w AS (PARTITION BY sum(age))"
  }
 ]

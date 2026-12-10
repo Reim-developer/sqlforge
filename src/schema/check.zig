@@ -1083,10 +1083,15 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn checkGrouped(self: *Self, expr: *const Expr, info: ExprInfo, group: *const GroupCtx, what: []const u8) CheckError!void {
             if (!self.dialect.strict_types) return;
             if (group.hasExprKey(try self.exprKey(expr))) return;
+            try self.checkGroupedRefs(expr.span, info, group, what);
+        }
+
+        pub fn checkGroupedRefs(self: *Self, span: Span, info: ExprInfo, group: *const GroupCtx, what: []const u8) CheckError!void {
+            if (!self.dialect.strict_types) return;
             for (info.refs.constItems()) |ref| {
                 if (ref.in_agg) continue;
                 if (!group.hasCol(ref.resolved)) {
-                    try self.fail(expr.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate ({s})", .{ ref.resolved.display, what });
+                    try self.fail(span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate ({s})", .{ ref.resolved.display, what });
                     return;
                 }
             }

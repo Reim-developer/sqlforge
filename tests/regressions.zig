@@ -8,3 +8,6 @@ comptime {
 comptime {
     _ = @import("regressions/002_ComptimeParseSpeculation.zig");
 }
+comptime {
+    _ = @import("regressions/003_AggregateInScalarArgument.zig");
+}

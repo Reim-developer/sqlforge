@@ -635,6 +635,18 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
         having_info = info;
     }
 
+    // Named window definitions. Their expressions are
+    // evaluated after grouping, so their references take
+    // part in grouping validation like select items do.
+    const WindowInfo = struct { span: Span, info: ExprInfo };
+    var window_infos: SmallVector(WindowInfo, 2) = .{};
+    var windows_have_agg = false;
+    for (core.windows.constItems()) |w| {
+        const wi = try self.checkWindowSpec(w.window, scope);
+        if (wi.has_agg) windows_have_agg = true;
+        try window_infos.append(self.alloc, .{ .span = w.window.span, .info = wi });
+    }
+
     // Grouping validation.
     if (has_group_by) {
         for (items.infos, items.item_exprs) |info, expr| {
@@ -645,7 +657,10 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
                 try self.checkGrouped(having, info, &group, "HAVING");
             }
         }
-    } else if (items.has_agg and self.dialect.strict_types) {
+        for (window_infos.constItems()) |wi| {
+            try self.checkGroupedRefs(wi.span, wi.info, &group, "window specification");
+        }
+    } else if ((items.has_agg or windows_have_agg) and self.dialect.strict_types) {
         for (items.infos, items.item_exprs) |info, expr| {
             for (info.refs.constItems()) |ref| {
                 if (!ref.in_agg) {
@@ -654,10 +669,14 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
                 }
             }
         }
-    }
-
-    for (core.windows.constItems()) |w| {
-        try self.checkWindowSpec(w.window, scope);
+        for (window_infos.constItems()) |wi| {
+            for (wi.info.refs.constItems()) |ref| {
+                if (!ref.in_agg) {
+                    try self.fail(wi.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (window specification)", .{ref.resolved.display});
+                    break;
+                }
+            }
+        }
     }
 
     const group_ptr: ?*const GroupCtx = if (has_group_by)
@@ -668,7 +687,7 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
         .cols = items.cols,
         .order_scope = scope,
         .group = group_ptr,
-        .has_agg = items.has_agg,
+        .has_agg = items.has_agg or windows_have_agg,
     };
 }
 

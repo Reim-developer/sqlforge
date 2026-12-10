@@ -669,10 +669,36 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
 
     var info: ExprInfo = .{ .class = .any, .nullable = true };
     var arg_infos: SmallVector(ExprInfo, 4) = .{};
-    const arg_ectx: ExprCtx = .{
+    // Argument contexts follow SQL evaluation order. A plain
+    // aggregate's arguments are row-level inputs: aggregates
+    // and window functions are forbidden inside them. A
+    // window call's arguments are evaluated after grouping,
+    // so aggregates are permitted but window functions are
+    // not. A scalar call's arguments inherit the surrounding
+    // context, so `coalesce(max(x), 0)` is legal wherever
+    // `max(x)` is.
+    const arg_ectx: ExprCtx = if (call.over != null) .{
+        .allow_agg = ectx.allow_agg,
+        .allow_window = false,
+        .in_agg_arg = ectx.in_agg_arg,
+        .alias_mode = ectx.alias_mode,
+    } else if (is_aggregate) .{
         .allow_agg = false,
         .allow_window = false,
-        .in_agg_arg = ectx.in_agg_arg or is_aggregate,
+        .in_agg_arg = true,
+        .alias_mode = ectx.alias_mode,
+    } else .{
+        .allow_agg = ectx.allow_agg,
+        .allow_window = ectx.allow_window,
+        .in_agg_arg = ectx.in_agg_arg,
+        .alias_mode = ectx.alias_mode,
+    };
+    // FILTER and WITHIN GROUP expressions are row-level
+    // inputs even on window aggregates.
+    const row_ectx: ExprCtx = .{
+        .allow_agg = false,
+        .allow_window = false,
+        .in_agg_arg = true,
         .alias_mode = ectx.alias_mode,
     };
     if (call.star) {
@@ -690,12 +716,6 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
         };
         const ai = try self.checkExpr(arg_expr, scope, arg_ectx);
         try info.mergeRefs(self.alloc, ai);
-        if (ai.has_agg) {
-            try self.fail(span, .aggregate_misuse, name_text, "nested aggregate function: {s}", .{name_text});
-        }
-        if (ai.has_window) {
-            try self.fail(span, .aggregate_misuse, name_text, "window function in function argument: {s}", .{name_text});
-        }
         try arg_infos.append(self.alloc, ai);
     }
     for (call.order_by.constItems()) |term| {
@@ -703,7 +723,7 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
         try info.mergeRefs(self.alloc, ti);
     }
     if (call.filter) |filter_expr| {
-        const fi = try self.checkExpr(filter_expr, scope, arg_ectx);
+        const fi = try self.checkExpr(filter_expr, scope, row_ectx);
         try info.mergeRefs(self.alloc, fi);
         try self.checkBooleanOperand(span, fi, "FILTER");
         if (!is_aggregate) {
@@ -712,7 +732,7 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     }
     if (call.within_group) |wg| {
         for (wg.constItems()) |term| {
-            const ti = try self.checkExpr(term.expr, scope, arg_ectx);
+            const ti = try self.checkExpr(term.expr, scope, row_ectx);
             try info.mergeRefs(self.alloc, ti);
         }
         if (!is_aggregate) {
@@ -743,9 +763,13 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     }
 
     if (call.over) |window| {
-        try self.checkWindowSpec(window, scope);
+        const wi = try self.checkWindowSpec(window, scope);
+        try info.mergeRefs(self.alloc, wi);
         info.has_window = true;
-        if (is_aggregate) info.has_agg = false;
+        // A window aggregate does not itself make the query
+        // an aggregate query, but aggregates inside its
+        // arguments or window specification do; mergeRefs
+        // has already propagated those.
         if (builtin) |f| {
             if (!f.aggregate and !f.window_only) {
                 try self.fail(span, .aggregate_misuse, name_text, "OVER requires an aggregate or window function: {s}", .{name_text});
@@ -758,7 +782,11 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
         if (is_aggregate) {
             info.has_agg = true;
             if (!ectx.allow_agg) {
-                try self.fail(span, .aggregate_misuse, name_text, "aggregate function not allowed here: {s}", .{name_text});
+                if (ectx.in_agg_arg) {
+                    try self.fail(span, .aggregate_misuse, name_text, "nested aggregate function: {s}", .{name_text});
+                } else {
+                    try self.fail(span, .aggregate_misuse, name_text, "aggregate function not allowed here: {s}", .{name_text});
+                }
             }
         }
     }
@@ -768,33 +796,45 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     return info;
 }
 
-pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!void {
+pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
     if (window.name != null and window.partition_by.len == 0 and
         window.order_by.len == 0 and window.frame == null)
     {
         try self.noteUnchecked(window.span, "named window reference");
     }
-    const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
+    // Window specification expressions are evaluated after
+    // grouping: aggregates are permitted, window functions
+    // are not. Their column references and aggregate
+    // presence feed the enclosing query's grouping checks.
+    const ectx: ExprCtx = .{ .allow_agg = true, .allow_window = false };
+    var info: ExprInfo = .{ .class = .any, .nullable = true };
     for (window.partition_by.constItems()) |e| {
-        _ = try self.checkExpr(e, scope, ectx);
+        const ei = try self.checkExpr(e, scope, ectx);
+        try info.mergeRefs(self.alloc, ei);
     }
     for (window.order_by.constItems()) |term| {
-        _ = try self.checkExpr(term.expr, scope, ectx);
+        const ei = try self.checkExpr(term.expr, scope, ectx);
+        try info.mergeRefs(self.alloc, ei);
     }
     if (window.frame) |frame| {
-        try self.checkFrameBound(frame.start, scope, ectx);
-        if (frame.end) |end| try self.checkFrameBound(end, scope, ectx);
+        const si = try self.checkFrameBound(frame.start, scope, ectx);
+        try info.mergeRefs(self.alloc, si);
+        if (frame.end) |end| {
+            const ei = try self.checkFrameBound(end, scope, ectx);
+            try info.mergeRefs(self.alloc, ei);
+        }
         if (frame.exclude != null) {
             try self.noteUnchecked(window.span, "window frame exclusion");
         }
     }
+    return info;
 }
 
-pub fn checkFrameBound(self: anytype, bound: ast.Window.Bound, scope: *Scope, ectx: ExprCtx) CheckError!void {
+pub fn checkFrameBound(self: anytype, bound: ast.Window.Bound, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
     switch (bound) {
         .preceding, .following => |e| {
-            _ = try self.checkExpr(e, scope, ectx);
+            return self.checkExpr(e, scope, ectx);
         },
-        else => {},
+        else => return .{ .class = .any, .nullable = true },
     }
 }
