@@ -4,12 +4,61 @@
 //! one. With --schema <ddl-file>, derives a schema from the
 //! DDL file (SQLite dialect) and schema-checks the stdin SQL,
 //! printing the verdict, result columns, diagnostics, and
-//! unchecked constructs. Used by tools/differential.py and
-//! tools/schema_differential.py.
+//! unchecked constructs.
+//! one. With --batch, reads statements separated by lines
+//! containing only "--#" and prints one verdict line per
+//! statement ("OK" or "ERR <diagnostic>"), for scale runs.
+//! With --roundtrip, accepted statements must also print
+//! and reparse to an equal AST; mismatches report
+//! "ERR roundtrip ...". Used by tools/differential.py,
+//! tools/schema_differential.py, and
+//! tools/gen_differential.py.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const schema = sqlforge.schema;
+
+fn checkOne(alloc: std.mem.Allocator, source: []const u8, multi: bool, roundtrip: bool, out: *std.Io.Writer) !bool {
+    var diag: sqlforge.Diagnostic = undefined;
+    var parsed = (if (multi)
+        sqlforge.parseWithDiagnostic(alloc, source, &diag)
+    else
+        sqlforge.parseOneWithDiagnostic(alloc, source, &diag)) catch |err| switch (err) {
+        error.ParseError => {
+            try diag.render(source, out);
+            try out.writeByte('\n');
+            return false;
+        },
+        error.OutOfMemory => return err,
+    };
+    defer parsed.deinit();
+    if (roundtrip) {
+        const printed = try parsed.printStatementsAlloc(alloc);
+        defer alloc.free(printed);
+        var reparsed = sqlforge.parseWithDiagnostic(alloc, printed, &diag) catch |err| switch (err) {
+            error.ParseError => {
+                try out.writeAll("roundtrip reparse failed: ");
+                try diag.render(printed, out);
+                try out.writeByte('\n');
+                return false;
+            },
+            error.OutOfMemory => return err,
+        };
+        defer reparsed.deinit();
+        if (parsed.statements.len != reparsed.statements.len) {
+            try out.writeAll("roundtrip statement count mismatch\n");
+            return false;
+        }
+        for (parsed.statements, reparsed.statements) |*a, *b| {
+            if (!parsed.eqlStatement(a, &reparsed, b)) {
+                try out.writeAll("roundtrip AST mismatch\n");
+                return false;
+            }
+        }
+    }
+    try out.writeAll("OK\n");
+    return true;
+}
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
@@ -19,12 +68,18 @@ pub fn main(init: std.process.Init) !void {
     defer alloc.free(source);
 
     var multi = false;
+    var batch = false;
+    var roundtrip = false;
     var schema_ddl_path: ?[]const u8 = null;
     var args = init.minimal.args.iterate();
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--multi")) {
             multi = true;
+        } else if (std.mem.eql(u8, arg, "--batch")) {
+            batch = true;
+        } else if (std.mem.eql(u8, arg, "--roundtrip")) {
+            roundtrip = true;
         } else if (std.mem.eql(u8, arg, "--schema")) {
             schema_ddl_path = args.next();
         }
@@ -34,26 +89,40 @@ pub fn main(init: std.process.Init) !void {
         return schemaCheck(init, alloc, ddl_path, source);
     }
 
-    var diag: sqlforge.Diagnostic = undefined;
-    var parsed = (if (multi)
-        sqlforge.parseWithDiagnostic(alloc, source, &diag)
-    else
-        sqlforge.parseOneWithDiagnostic(alloc, source, &diag)) catch |err| switch (err) {
-        error.ParseError => {
-            var out_buf: [4096]u8 = undefined;
-            var out = std.Io.File.stdout().writer(init.io, &out_buf);
-            try diag.render(source, &out.interface);
-            try out.interface.writeByte('\n');
-            try out.interface.flush();
-            std.process.exit(1);
-        },
-        error.OutOfMemory => return err,
-    };
-    defer parsed.deinit();
-
-    var out_buf: [64]u8 = undefined;
+    var out_buf: [65536]u8 = undefined;
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
-    try out.interface.writeAll("OK\n");
+
+    if (!batch) {
+        const ok = try checkOne(alloc, source, multi, roundtrip, &out.interface);
+        try out.interface.flush();
+        if (!ok) std.process.exit(1);
+        return;
+    }
+
+    // Batch mode: statements separated by lines holding only
+    // "--#", the corpus shard convention. Each verdict is one
+    // line: "OK" or "ERR" plus the rendered diagnostic.
+    var chunks = std.mem.splitSequence(u8, source, "\n--#\n");
+    var first = true;
+    while (chunks.next()) |chunk| {
+        const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+        if (first) {
+            first = false;
+            // Skip a leading file-header chunk of comment
+            // lines (shard headers start with the marker).
+            if (std.mem.startsWith(u8, trimmed, "-- SQLLogicTest")) continue;
+        }
+        if (trimmed.len == 0) continue;
+        var verdict_buf: [4096]u8 = undefined;
+        var verdict: std.Io.Writer = .fixed(&verdict_buf);
+        const ok = try checkOne(alloc, trimmed, multi, roundtrip, &verdict);
+        if (ok) {
+            try out.interface.writeAll("OK\n");
+        } else {
+            try out.interface.writeAll("ERR ");
+            try out.interface.writeAll(verdict.buffered());
+        }
+    }
     try out.interface.flush();
 }
 

@@ -8,12 +8,19 @@ a syntax problem count as reject; every other outcome (success,
 or a semantic error such as "no such table") counts as accept,
 because the statement parsed.
 
-sqlforge verdict: run the sqlforge-check tool (parseOne).
+sqlforge verdict: run the sqlforge-check tool in --batch
+--multi mode (one process for the whole run; chunks may hold
+several statements, matching the SQLite multi verdict).
 
 Every divergence must be classified in tools/divergences.txt;
 the harness exits nonzero when an unclassified divergence exists.
 
-Usage: python3 tools/differential.py [--check-bin PATH]
+Usage: python3 tools/differential.py [--check-bin PATH] [--full]
+
+--full compares against the complete SQLLogicTest shard set
+under tests/corpus/sqllogictest/full/ (produced by
+tools/extract_sqllogictest.py) instead of the committed
+sample shards.
 """
 
 import argparse
@@ -128,9 +135,21 @@ def split_all(text: str) -> list[str]:
 
 def sqlite_verdict_multi(con: sqlite3.Connection, text: str) -> tuple[bool, str]:
     """Verdict for a chunk that may hold several statements."""
+    # Fast path: a single statement (no interior semicolon)
+    # skips the character-wise split, which matters at
+    # million-statement scale.
+    stripped = text.strip().rstrip(";")
+    if ";" not in stripped:
+        ok, detail = sqlite_verdict(con, text)
+        if ok and "already exists" in detail:
+            bare = sqlite3.connect(":memory:", isolation_level=None)
+            ok, detail = sqlite_verdict(bare, text)
+            bare.close()
+        return ok, detail
     parts = split_all(text)
     if not parts:
         return sqlite_verdict(con, text)
+    semantic = None
     for part in parts:
         ok, detail = sqlite_verdict(con, part)
         if ok and "already exists" in detail:
@@ -142,7 +161,9 @@ def sqlite_verdict_multi(con: sqlite3.Connection, text: str) -> tuple[bool, str]
             bare.close()
         if not ok:
             return ok, detail
-    return True, "ok"
+        if detail.startswith("semantic:") and semantic is None:
+            semantic = detail
+    return True, semantic if semantic is not None else "ok"
 
 
 def sqlforge_verdict(check_bin: str, stmt: str) -> tuple[bool, str]:
@@ -150,6 +171,54 @@ def sqlforge_verdict(check_bin: str, stmt: str) -> tuple[bool, str]:
         [check_bin], input=stmt.encode(), capture_output=True, timeout=30
     )
     return proc.returncode == 0, proc.stdout.decode().strip()
+
+
+def sqlforge_verdict_multi(check_bin: str, stmt: str) -> tuple[bool, str]:
+    """Multi-statement verdict matching sqlite_verdict_multi:
+    corpus chunks may hold several statements."""
+    proc = subprocess.run(
+        [check_bin, "--multi"],
+        input=stmt.encode(),
+        capture_output=True,
+        timeout=30,
+    )
+    return proc.returncode == 0, proc.stdout.decode().strip()
+
+
+def sqlforge_verdicts(
+    check_bin: str, stmts: list[str]
+) -> list[tuple[bool, str]]:
+    """Batch sqlforge verdicts through one check-tool process
+    per slice. Statements are joined with the corpus --#
+    separator; a statement containing that separator falls
+    back to a single-statement run."""
+    verdicts: list[tuple[bool, str]] = []
+    slice_size = 5000
+    for start in range(0, len(stmts), slice_size):
+        batch = stmts[start : start + slice_size]
+        if any("\n--#\n" in s for s in batch):
+            verdicts.extend(
+            sqlforge_verdict_multi(check_bin, s) for s in batch
+        )
+            continue
+        payload = "\n--#\n".join(batch)
+        proc = subprocess.run(
+            [check_bin, "--batch", "--multi"],
+            input=payload.encode(),
+            capture_output=True,
+            timeout=3600,
+        )
+        lines = proc.stdout.decode().splitlines()
+        if len(lines) != len(batch):
+            raise RuntimeError(
+                f"batch verdict count {len(lines)} != {len(batch)}"
+            )
+        for line in lines:
+            if line == "OK":
+                verdicts.append((True, "ok"))
+            else:
+                verdicts.append((False, line[4:] if line.startswith("ERR ") else line))
+    return verdicts
 
 
 def load_divergences() -> list[tuple[re.Pattern[str], str]]:
@@ -177,6 +246,7 @@ def classify(stmt: str, divergences: list[tuple[re.Pattern[str], str]]) -> str |
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
+    parser.add_argument("--full", action="store_true", help="use the full SQLLogicTest shard set")
     args = parser.parse_args()
 
     print(f"sqlite3 library version: {sqlite3.sqlite_version}")
@@ -203,51 +273,71 @@ def main() -> int:
     accept_src = (ROOT / "tests" / "corpus" / "accept" / "basic.sql").read_text()
     reject_src = (ROOT / "tests" / "corpus" / "reject" / "basic.sql").read_text()
 
-    cases: list[tuple[str, str]] = []
-    for stmt in split_statements(accept_src):
-        cases.append(("accept", stmt))
-    for stmt in split_reject(reject_src):
-        cases.append(("reject", stmt))
-    # SQLLogicTest statements (generated by
-    # tools/extract_sqllogictest.py): verdicts compared the
-    # same way; divergences classified in divergences.txt.
-    slt_path = ROOT / "tests" / "corpus" / "sqllogictest" / "statements.sql"
-    if slt_path.exists():
-        for stmt in split_reject(slt_path.read_text()):
-            body = "\n".join(
-                line for line in stmt.splitlines()
-                if not line.strip().startswith("--")
-            ).strip()
-            if body:
-                cases.append(("sqllogictest", stmt))
+    # Case groups stream through the comparison one at a
+    # time so the full 5.7M-statement set never sits in
+    # memory at once.
+    def case_groups():
+        group: list[tuple[str, str]] = []
+        for stmt in split_statements(accept_src):
+            group.append(("accept", stmt))
+        for stmt in split_reject(reject_src):
+            group.append(("reject", stmt))
+        yield group
+        slt_dir = ROOT / "tests" / "corpus" / "sqllogictest"
+        if args.full:
+            slt_dir = slt_dir / "full"
+        for shard in sorted(slt_dir.glob("statements-*.sql")):
+            group = []
+            for stmt in split_reject(shard.read_text()):
+                body = "\n".join(
+                    line for line in stmt.splitlines()
+                    if not line.strip().startswith("--")
+                ).strip()
+                if body:
+                    group.append(("sqllogictest", stmt))
+            yield group
 
     unclassified: list[str] = []
+    classified_by_reason: dict[str, list[str]] = {}
     classified = 0
     agree = 0
-    for kind, stmt in cases:
-        sqlite_ok, sqlite_detail = sqlite_verdict_multi(con, stmt)
-        sf_ok, sf_detail = sqlforge_verdict(args.check_bin, stmt)
-        if sqlite_ok == sf_ok:
-            agree += 1
+    total = 0
+    for group in case_groups():
+        if not group:
             continue
-        flat = " ".join(stmt.split())
-        reason = classify(stmt, divergences)
-        direction = (
-            "sqlforge accepts, sqlite rejects"
-            if sf_ok
-            else "sqlforge rejects, sqlite accepts"
+        sf_verdicts = sqlforge_verdicts(
+            args.check_bin, [stmt for _, stmt in group]
         )
-        line = f"[{kind}] {direction}: {flat[:140]}"
-        if reason is None:
-            unclassified.append(
-                f"{line}\n    sqlite: {sqlite_detail}\n    sqlforge: {sf_detail}"
+        for (kind, stmt), (sf_ok, sf_detail) in zip(group, sf_verdicts):
+            total += 1
+            if total % 200000 == 0:
+                print(f"progress: {total}")
+            sqlite_ok, sqlite_detail = sqlite_verdict_multi(con, stmt)
+            if sqlite_ok == sf_ok:
+                agree += 1
+                continue
+            flat = " ".join(stmt.split())
+            reason = classify(stmt, divergences)
+            direction = (
+                "sqlforge accepts, sqlite rejects"
+                if sf_ok
+                else "sqlforge rejects, sqlite accepts"
             )
-        else:
-            classified += 1
-            print(f"classified divergence ({reason}): {line}")
+            line = f"[{kind}] {direction}: {flat[:140]}"
+            if reason is None:
+                unclassified.append(
+                    f"{line}\n    sqlite: {sqlite_detail}\n    sqlforge: {sf_detail}"
+                )
+            else:
+                classified += 1
+                classified_by_reason.setdefault(reason, []).append(line)
+
+    for reason, lines in sorted(classified_by_reason.items()):
+        print(f"classified divergence ({reason}): {len(lines)} case(s)")
+        print(f"  example: {lines[0]}")
 
     print(
-        f"cases={len(cases)} agree={agree} classified={classified} "
+        f"cases={total} agree={agree} classified={classified} "
         f"unclassified={len(unclassified)}"
     )
     for entry in unclassified:
