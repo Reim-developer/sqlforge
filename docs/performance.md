@@ -20,9 +20,9 @@ description that reports them.
 After the timed runs, the bench prints allocation counts for
 one accept-corpus parse and one typical-query parse, measured
 with a counting allocator: allocation calls, allocated bytes,
-and calls per statement. Allocation counts are the primary
-signal for small-buffer optimization changes; time is the
-primary signal for algorithmic changes.
+and calls per statement. Small-buffer changes are evaluated
+by allocation counts; algorithmic changes are evaluated by
+time.
 
 ## Commands
 
@@ -35,8 +35,8 @@ build's optimize option. To run a single workload repeatedly,
 use zbench's filtering through the bench binary arguments
 (`--help` lists them).
 
-Correctness gates that must pass before any measurement is
-meaningful:
+The following correctness gates must pass before a
+measurement is reported:
 
 ```sh
 zig build test
