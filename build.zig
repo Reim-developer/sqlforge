@@ -207,8 +207,8 @@ pub fn build(b: *std.Build) void {
     bench_exe.addAnonymousImport("accept_corpus", .{
         .root_source_file = b.path("tests/corpus/accept/basic.sql"),
     });
-    bench_exe.addAnonymousImport("pg_corpus", .{
-        .root_source_file = b.path("tests/corpus/pg/basic.sql"),
+    bench_exe.addAnonymousImport("tcl_corpus", .{
+        .root_source_file = b.path("tests/corpus/sqlite_tcl/statements-00.sql"),
     });
     const bench = b.addExecutable(.{
         .name = "sqlforge-bench",
