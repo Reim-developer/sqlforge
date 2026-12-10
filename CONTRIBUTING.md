@@ -53,7 +53,7 @@ These checks run in CI and must be green:
 | Examples | `test` | `zig build examples` passes. |
 | Bench build | `test` | `zig build bench` builds. |
 | Differential | `differential` | `python3 tools/differential.py` reports 0 unclassified divergences. |
-| Schema differential | `differential` | The schema checker differential reports 0 unclassified divergences, once the schema layer is present. |
+| Schema differential | `differential` | The schema checker differential reports 0 unclassified divergences. |
 
 The test suite includes the round-trip invariant (parse,
 print, and re-parse yield structurally equal ASTs) and the
