@@ -1,0 +1,8 @@
+# Classified divergences between sqlforge and SQLite.
+# Format: regex :: reason. The regex matches the flattened
+# (single-line) statement text. Every divergence the harness
+# reports must match an entry here or be fixed.
+CREATE TABLE \w+ \([^)]*\) AS SELECT :: PostgreSQL CREATE TABLE AS with a column name list; SQLite rejects
+AS \w+ \( :: PostgreSQL table alias with a column name list; SQLite rejects
+^\(SELECT :: PostgreSQL parenthesized query operands in set operations; SQLite rejects
+\$\$ :: SQLite lexes $$ as a $-parameter; sqlforge follows PostgreSQL dollar-quoted strings and rejects unterminated quotes

@@ -842,9 +842,16 @@ pub const Parser = struct {
             },
             .dollar_param => {
                 _ = self.advance();
-                const index = std.fmt.parseInt(u32, t.text[1..], 10) catch
-                    return self.failAt(t.span, .invalid_parameter, "");
-                return try self.makeExpr(t.span, .{ .parameter = .{ .dollar = index } });
+                // $1 positional (PostgreSQL) or $name (SQLite).
+                if (t.text.len > 1 and std.ascii.isDigit(t.text[1])) {
+                    const index = std.fmt.parseInt(u32, t.text[1..], 10) catch
+                        return self.failAt(t.span, .invalid_parameter, "");
+                    return try self.makeExpr(t.span, .{ .parameter = .{ .dollar = index } });
+                }
+                return try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
+                    .sigil = '$',
+                    .name = try self.dupe(t.text[1..]),
+                } } });
             },
             .colon_param, .at_param => {
                 _ = self.advance();
@@ -1098,7 +1105,9 @@ pub const Parser = struct {
         _ = try self.expect(.lparen, "'('");
         const expr = try self.parseExpr();
         _ = try self.expectKw(.as, "AS");
-        const ty = try self.parseTypeName(true);
+        // SQLite permits an empty type name in CAST; PostgreSQL
+        // requires one. Accept empty to match SQLite.
+        const ty = try self.parseTypeName(false);
         const close = try self.expect(.rparen, "')'");
         return try self.makeExpr(start.span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
     }

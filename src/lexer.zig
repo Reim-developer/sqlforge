@@ -614,6 +614,13 @@ const Lexer = struct {
             while (i < self.source.len and (isIdentCont(self.source[i]) and self.source[i] != '$')) i += 1;
         }
         if (i >= self.source.len or self.source[i] != '$') {
+            // No closing $: a SQLite-style named parameter $name
+            // when an identifier follows, otherwise invalid.
+            if (i > self.pos) {
+                self.pos = i;
+                try self.emit(alloc, .dollar_param, start, self.pos);
+                return;
+            }
             try self.fail(alloc, .invalid_character, start, self.pos);
             return;
         }

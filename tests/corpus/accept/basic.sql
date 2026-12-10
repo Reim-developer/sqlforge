@@ -195,3 +195,4 @@ SELECT a FROM t WHERE a = 1;
 SELECT * FROM people LEFT JOIN posts;
 SELECT 'a' 'b';
 SELECT * FROM people WHERE id IN ();
+SELECT CAST(1 AS), $abc;
