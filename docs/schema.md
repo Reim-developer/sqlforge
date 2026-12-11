@@ -181,60 +181,44 @@ tables; both rules are enforced at `CREATE TABLE`, as in
 SQLite. Datatype enforcement on written values is an
 execution-time rule and is not checked.
 
-Under a strict dialect, declared types map by name from a
-fixed table, and a declared type outside the table is an
-`unknown_type` diagnostic.
-
 ## Dialects
 
-All dialect-specific rules live in one value, `Dialect`.
-The checker core is generic over the dialect's answers and
-contains no SQLite rules of its own. One dialect ships:
-`schema.sqlite`. `schema.postgres` is a reserved value;
-derivation and checking with it return
+All dialect-specific rules live in one value, `Dialect`;
+the checker core contains no SQLite rules of its own. One
+dialect ships: `schema.sqlite`. `schema.postgres` is a
+reserved value; derivation and checking with it return
 `error.NotImplemented`, and the compile-time layer rejects
-it at compile time. The rule descriptions below state the
-SQLite answers and the strict-dialect answers the seam
-carries for future dialects.
+it at compile time. The dialect is chosen once, when the
+schema is built, and travels with the schema.
 
-A `Dialect` carries:
+The SQLite answers the seam carries:
 
-- `strict_types`: when true, the dialect's own prepare
-  semantics reject type mismatches (incompatible
-  comparisons, assignments across classes, ungrouped
-  columns, boolean misuse, invalid date literals, and
-  similar). This flag exists for dialects whose engines
-  decide these questions at prepare time; SQLite does not
-  set it, because SQLite decides them at execution.
-- Name rules: whether quoted names are case-sensitive, and
-  the match-key function. SQLite folds ASCII case for all
-  names.
-- Alias visibility: whether output aliases resolve in
-  `WHERE`, `HAVING`, and `GROUP BY`, and whether `GROUP BY`
-  ordinals are accepted. Name resolution prefers input
-  columns over aliases in `GROUP BY`, `HAVING`, and `WHERE`
-  in both dialects; `ORDER BY` prefers aliases.
-- `rowid_columns`: whether `rowid`, `_rowid_`, and `oid`
-  resolve as pseudo-columns. SQLite only, and not for
-  `WITHOUT ROWID` tables. With an `INTEGER PRIMARY KEY`
-  column, the pseudo-columns resolve to that column.
-- `primary_key_implies_not_null`: SQLite only for
-  `INTEGER PRIMARY KEY`, `STRICT`, and `WITHOUT ROWID`
-  tables.
-- `known_schemas`: schema qualifiers that resolve to
-  modeled tables (`main` and `temp` for SQLite). Temporary
-  relations shadow main relations of the same name, and a
-  qualified name resolves within its namespace. Other
-  qualifiers are reported unchecked or as unknown, per
-  position.
-- `class_of_declared` and `class_of_number_literal`:
-  function pointers mapping declared type text and number
-  literals to type classes.
+- Typing is settled at execution, so type mismatches,
+  ungrouped columns, and literal validity are never
+  rejected; type classes describe result columns only.
+- Name matching folds ASCII case for all names, quoted or
+  not.
+- Name resolution prefers input columns over aliases in
+  `GROUP BY`, `HAVING`, and `WHERE`; `ORDER BY` prefers
+  aliases.
+- `rowid`, `_rowid_`, and `oid` resolve as pseudo-columns,
+  except on `WITHOUT ROWID` tables. With an `INTEGER
+  PRIMARY KEY` column, the pseudo-columns resolve to that
+  column.
+- A primary key implies `NOT NULL` only for `INTEGER
+  PRIMARY KEY`, `STRICT`, and `WITHOUT ROWID` tables.
+- The schema qualifiers `main` and `temp` resolve to
+  modeled tables. Temporary relations shadow main
+  relations of the same name, and a qualified name resolves
+  within its namespace. Other qualifiers are reported
+  unchecked or as unknown, per position.
 
-A future dialect is a new `Dialect` value supplying these
-answers; the checker requires no changes. The dialect is
-chosen once, when the schema is built, and travels with
-the schema.
+Diagnostic kinds that only a prepare-time-typing dialect
+produces (`type_mismatch`, `ungrouped_column`,
+`invalid_literal`, `unknown_type`, `missing_alias`) are
+never emitted under SQLite. `duplicate_alias` and
+`unsupported_ddl` are reserved kinds with no emitter in
+the current checker.
 
 ## Compile-time API
 
@@ -323,21 +307,27 @@ offending `name` where applicable, and a rendered
 | `duplicate_column` | A column name is defined twice. |
 | `duplicate_alias` | A table alias or output alias is defined twice. |
 | `arity_mismatch` | A value list, row, or subquery has the wrong number of columns. |
-| `type_mismatch` | Operand or assigned types are incompatible (strict dialects only; SQLite resolves typing at execution). |
+| `type_mismatch` | Operand or assigned types are incompatible. Never emitted under SQLite. |
 | `unknown_index` | A referenced index does not exist, or does not belong to the named table. |
 | `unknown_trigger` | A referenced trigger does not exist. |
 | `generated_column_write` | An INSERT or UPDATE writes a generated column. |
 | `unknown_function` | A function is not in the built-in set, as a vanilla engine prepare rejects it (the default; see `unknown_functions` below). |
 | `function_arity` | A built-in function receives the wrong number of arguments. |
 | `aggregate_misuse` | An aggregate or window function appears where aggregates are not permitted, aggregates nest, or a window-only function lacks `OVER`. |
-| `ungrouped_column` | A selected column is neither grouped nor aggregated (strict dialects). |
-| `invalid_literal` | A date or time literal is not a valid date (strict dialects). |
-| `unknown_type` | A declared or cast type is not known to the dialect. |
+| `ungrouped_column` | A selected column is neither grouped nor aggregated. Never emitted under SQLite. |
+| `invalid_literal` | A date or time literal is not a valid date. Never emitted under SQLite. |
+| `unknown_type` | A declared or cast type is not known to the dialect. Never emitted under SQLite. |
 | `ordinal_out_of_range` | An `ORDER BY` or `GROUP BY` ordinal names no result column. |
 | `subquery_arity` | A scalar subquery returns more than one column. |
-| `missing_alias` | A subquery in `FROM` or a table function has no alias (strict dialects). |
+| `missing_alias` | A subquery in `FROM` or a table function has no alias. Never emitted under SQLite. |
 | `constraint_violation` | A DDL or DML statement violates a structural constraint (for example two primary keys, writing a view, dropping the only column). |
-| `unsupported_ddl` | A DDL statement cannot be modeled. |
+| `unsupported_ddl` | Reserved; no emitter in the current checker. |
+| `misplaced_clause` | A clause appears where the dialect forbids it (for example `ORDER BY` on a compound arm). |
+| `too_many_from_terms` | The `FROM` clause exceeds the dialect bound (200 terms; 64 tables per join). |
+| `too_many_compound_terms` | The compound query exceeds the dialect arm bound (500 under SQLite counting). |
+
+Triggering inputs and fixes for every kind are cataloged
+in [api.md](api.md), "Diagnostic catalog".
 
 `Options.unknown_functions` selects whether calls to
 functions outside the built-in set are `unknown_function`
@@ -380,14 +370,12 @@ The checker validates, for every statement kind:
   `PARTITION BY sum(y)`), which are evaluated after
   grouping, are permitted; window functions do not nest
   inside arguments. `FILTER` and `WITHIN GROUP` require
-  aggregate functions. Under strict dialects, selected
-  columns and window-specification columns must be
-  grouped, aggregated, or functionally dependent on a
-  grouped primary key. `ROLLUP`, `CUBE`, and
-  `GROUPING SETS` group by the union of their columns.
+  aggregate functions. Selected columns need not be
+  grouped or aggregated: SQLite's bare-column rule accepts
+  them at prepare. `ROLLUP`, `CUBE`, and `GROUPING SETS`
+  group by the union of their columns.
 - Set operations: branch arities must match; result
-  classes join, with incompatibilities reported under
-  strict dialects. `VALUES` rows must agree in arity.
+  classes join. `VALUES` rows must agree in arity.
 - `INSERT`: column list existence, `VALUES` arity against
   the column list or the insertable columns (generated
   columns excluded), `DEFAULT` handling, `INSERT ...
@@ -429,8 +417,7 @@ The checker validates, for every statement kind:
   the engine's function registry: arity ranges, return
   classes, nullability rules, aggregate and window-only
   flags, and dialect availability. `count(*)` is the only
-  starred call. `EXTRACT` field names are validated under
-  strict dialects. Collation names validate where the
+  starred call. Collation names validate where the
   collation is used - comparisons, `ORDER BY`, `GROUP BY`,
   `DISTINCT`, `min`/`max`, `DISTINCT` aggregates, and
   indexed columns - with structural propagation through
@@ -456,9 +443,6 @@ writing NULL into a `NOT NULL` column all prepare
 successfully and are accepted here. `LIMIT` and `OFFSET`
 expressions are likewise untyped, except that column
 references in them are rejected, as prepare rejects them.
-Under a strict dialect (`strict_types`), the same
-positions enforce class compatibility, because that
-dialect's engine decides them at prepare time.
 
 Parameters (`?`, `$1`, `:name`, and the other forms) have
 class `any` and are compatible with every context. Their

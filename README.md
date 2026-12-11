@@ -8,9 +8,12 @@ a canonical form with a parse/print/parse round-trip
 guarantee.
 
 On top of the parser, the schema layer derives a schema from
-DDL at compile time and checks queries against it, so unknown
-tables, unknown columns, arity errors, and type mismatches
-fail at compile time instead of at runtime:
+DDL at compile time and checks queries against it, so the
+failures SQLite decides at prepare time - unknown tables,
+unknown columns, arity errors, aggregate misuse - fail at
+compile time instead of at runtime. Typing that SQLite
+settles at execution is not rejected; checking mirrors
+SQLite's prepare verdicts:
 
 ```zig
 const schema = sqlforge.schema;
@@ -25,11 +28,9 @@ const Q = People.check("SELECT id, name FROM people WHERE id = 1");
 The same validation core serves runtime checking of dynamic
 SQL, returning structured diagnostics. Constructs the checker
 does not validate are reported as unchecked, never silently
-passed. Checking mirrors SQLite's prepare verdicts:
-statements SQLite accepts at prepare are accepted here,
-including the runtime typing SQLite settles at execution.
-The dialect rules sit behind one seam so further dialects
-plug in without checker changes. See
+passed. Statements SQLite accepts at prepare are accepted
+here. The dialect rules sit behind one seam so further
+dialects plug in without checker changes. See
 [docs/schema.md](docs/schema.md).
 
 The identifier layer (`sqlforge.utils`) extracts every
@@ -44,7 +45,7 @@ Dialect status:
 
 | Dialect | Status |
 | --- | --- |
-| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from SQLite, classified or otherwise (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). |
+| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Older SQLite versions differ from current SQLite in a few documented places (digit separators, hex-literal separators, expression-height accounting); where they do, sqlforge follows current SQLite. |
 | PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
@@ -80,9 +81,26 @@ against the source text. The full API is specified in
 [docs/api.md](docs/api.md), the supported grammar in
 [docs/grammar.md](docs/grammar.md), schema checking in
 [docs/schema.md](docs/schema.md), benchmarking in
-[docs/performance.md](docs/performance.md), and testing in
-[docs/testing.md](docs/testing.md). Runnable examples
-are in [examples/](examples/).
+[docs/performance.md](docs/performance.md), testing in
+[docs/testing.md](docs/testing.md), and versioning and API
+stability in [docs/stability.md](docs/stability.md).
+
+## Examples
+
+Each example is a self-contained program in
+[examples/](examples/), built and run by `zig build examples`:
+
+| Example | Shows |
+| --- | --- |
+| `parse_inspect.zig` | Parse a query and read typed AST fields. |
+| `round_trip.zig` | Parse, print canonical SQL, reparse, require equal ASTs. |
+| `error_report.zig` | Render a positioned diagnostic with a source caret. |
+| `walk_ast.zig` | Collect column references and function calls with the traversal helpers. |
+| `comment_trivia.zig` | Read comment trivia and print with comments at statement boundaries. |
+| `schema_check.zig` | Derive a schema at compile time and check a query literal against it. |
+| `schema_runtime.zig` | Build a schema from DDL text and check dynamic SQL at runtime. |
+| `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
+| `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 
 ## Requirements
 
@@ -92,18 +110,10 @@ zbench, declared as a development-only dependency in
 
 ## Verification
 
-```sh
-zig build test          # unit, corpus, round-trip, fuzz, and regression tests
-zig build examples      # build and run the examples
-zig build check-tool    # differential check tool
-python3 tools/differential.py --dialect sqlite   # accept/reject vs real SQLite
-python3 tools/schema_differential.py  # schema verdicts vs real SQLite
-python3 tools/corpus_differential.py --corpus tests/corpus/sqlite_tcl --divergences tools/tcl_divergences.txt   # TCL corpus vs real SQLite
-zig build fuzz-scale    # seeded mutation fuzzing at scale
-zig build bench         # benchmarks (see docs/performance.md)
-```
-
-Contribution requirements are specified in
+The test suites, the differential checks against real
+SQLite, and the regression rule are specified in
+[docs/testing.md](docs/testing.md). Contribution
+requirements are specified in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

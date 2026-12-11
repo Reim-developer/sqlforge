@@ -205,6 +205,19 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run all tests");
 
+    // API reference: Zig autodoc over the public module,
+    // generated from doc comments in the source.
+    const docs_obj = b.addObject(.{
+        .name = "sqlforge",
+        .root_module = mod,
+    });
+    const docs_step = b.step("docs", "Generate the API reference (autodoc)");
+    docs_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = docs_obj.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    }).step);
+
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
         span_mod, mem_mod, interner_mod, diag_mod, lex_mod, ast_mod, dialect_mod, parser_mod, printer_mod, schema_mod, utils_mod, mod,

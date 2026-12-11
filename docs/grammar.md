@@ -85,47 +85,35 @@ reasons in the divergence lists under `tools/`.
 
 ## Statements
 
+The statement catalog is SQLite's: every statement form in
+the syntax diagrams at sqlite.org/lang.html is supported.
+This section records only the points where sqlforge's
+behavior needs stating beyond the diagrams - loose forms
+SQLite accepts, rejections, and the parse/checker split.
+
 ### Queries
 
-- `SELECT` with `ALL` / `DISTINCT`.
-- Select items: expressions with optional `AS` or bare alias
-  (a string literal is accepted as an alias), `*`, `table.*`,
-  `(name).*`. String-first qualified names (`'t'.a`,
-  `'t'.*`) follow the SQLite `nm` rule.
-- `FROM` with comma lists and joins: `INNER`, `LEFT [OUTER]`,
-  `RIGHT [OUTER]`, `FULL [OUTER]`, `CROSS`, `NATURAL`
-  variants; `ON expr`, `USING (names)`, or no condition.
-  SQLite's loose join-word forms parse (up to three join
+- Select items accept a string literal as an alias, and
+  string-first qualified names (`'t'.a`, `'t'.*`) under the
+  SQLite `nm` rule.
+- SQLite's loose join-word forms parse (up to three join
   words; constraints after `NATURAL` and join-less `ON` /
   `USING` parse and are dropped, as SQLite reports those
-  problems semantically). Table aliases, subqueries, VALUES
-  lists, table functions, and parenthesized table expressions
-  in FROM. `INDEXED BY` and `NOT INDEXED`.
-- `WHERE`, `GROUP BY`, `HAVING`. Bare `ROLLUP`, `CUBE`, and
-  `GROUPING` in `GROUP BY` read as column references, as in
-  SQLite.
-- Named windows (`WINDOW name AS (...)`) and window functions:
-  `OVER (PARTITION BY ... ORDER BY ... frame)` with `ROWS`,
-  `RANGE`, and `GROUPS` frames and `EXCLUDE` clauses, and
-  `FILTER (WHERE ...)` on aggregates. Frame bounds must be in
-  frame order (`UNBOUNDED PRECEDING`, `expr PRECEDING`,
-  `CURRENT ROW`, `expr FOLLOWING`, `UNBOUNDED FOLLOWING`);
-  out-of-order bounds are rejected, as in SQLite.
-- Set operations `UNION`, `INTERSECT`, `EXCEPT` with `ALL` /
-  `DISTINCT`, and trailing `ORDER BY` / `LIMIT`. Parenthesized
-  operands are rejected, as in SQLite; a parenthesized query
-  body is admitted only inside expression and table
-  parentheses. `ORDER BY` and `LIMIT` on a compound arm parse
-  and are reported by the schema checker as `misplaced_clause`
-  (SQLite rejects the combination semantically). A `VALUES`
-  tail takes no `ORDER BY` or `LIMIT`.
-- `ORDER BY` with `ASC` / `DESC`, `NULLS FIRST` / `NULLS
-  LAST`, and collations. `LIMIT count [OFFSET n]` and
-  `LIMIT offset, count`. A bare `OFFSET` without `LIMIT` is
-  rejected.
-- Common table expressions: `WITH [RECURSIVE] name [(columns)]
-  AS [MATERIALIZED | NOT MATERIALIZED] (query), ...` before
-  queries, INSERT, UPDATE, and DELETE.
+  problems semantically).
+- Bare `ROLLUP`, `CUBE`, and `GROUPING` in `GROUP BY` read
+  as column references, as in SQLite.
+- Window frame bounds must be in frame order
+  (`UNBOUNDED PRECEDING`, `expr PRECEDING`, `CURRENT ROW`,
+  `expr FOLLOWING`, `UNBOUNDED FOLLOWING`); out-of-order
+  bounds are rejected, as in SQLite.
+- Parenthesized set-operation operands are rejected, as in
+  SQLite; a parenthesized query body is admitted only
+  inside expression and table parentheses. `ORDER BY` and
+  `LIMIT` on a compound arm parse and are reported by the
+  schema checker as `misplaced_clause` (SQLite rejects the
+  combination semantically). A `VALUES` tail takes no
+  `ORDER BY` or `LIMIT`.
+- A bare `OFFSET` without `LIMIT` is rejected.
 
 ### Expressions
 
@@ -170,69 +158,32 @@ Expression forms:
   trigger bodies; the message is a string literal or a bare
   identifier.
 
-### Data manipulation
+### Data manipulation and definition
 
-- `INSERT` / `REPLACE`: optional `OR conflict-algorithm`,
-  column lists, multi-row `VALUES`, query sources, `DEFAULT
-  VALUES`, one or more `ON CONFLICT [target] DO NOTHING | DO
-  UPDATE SET ... [WHERE ...]` clauses, `RETURNING`. `INTO` is
-  optional.
-- `UPDATE`: optional `OR conflict-algorithm`, `SET`
-  assignments (including multi-column `(a, b) = (1, 2)`),
-  `FROM`, `WHERE`, `RETURNING`, `ORDER BY` / `LIMIT`.
-- `DELETE`: `WHERE`, `RETURNING`, `ORDER BY` / `LIMIT`.
-
-### Data definition
-
-- `CREATE [TEMP|TEMPORARY] TABLE [IF NOT EXISTS]`: column
-  definitions with type names (multi-word, parameters, and
-  bracket suffixes such as `TEXT[5]` kept in the type-name
-  text), column constraints (`PRIMARY KEY`, `NOT NULL`,
-  `NULL`, `UNIQUE`, `CHECK`, `DEFAULT` including quoted-string
-  and signed and expression defaults, `REFERENCES`,
-  `COLLATE`, `GENERATED ... AS (...) [STORED|VIRTUAL]` and
-  the short `AS (...)` form, `AUTOINCREMENT`, `ON CONFLICT`
-  clauses, standalone `[NOT] DEFERRABLE [INITIALLY
-  DEFERRED|IMMEDIATE]` constraints, and bare `CONSTRAINT
-  name` forms), table constraints (`PRIMARY KEY`, `UNIQUE`,
-  and `CHECK` with `ON CONFLICT` clauses, `FOREIGN KEY` with
-  `DEFERRABLE` / `INITIALLY` clauses), table options
-  (`WITHOUT ROWID`, `STRICT`, and unknown options, which parse
-  and are rejected semantically by the schema checker), `AS
-  query`.
-- `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING
-  module [(arguments)]`. Module arguments are an arbitrary
-  balanced token sequence; each argument is stored as its raw
-  source text with its span and printed as written. `CREATE
-  TEMP VIRTUAL TABLE` is rejected, as in SQLite; temporary
-  virtual tables use the `temp` schema qualifier.
-- `CREATE [UNIQUE] INDEX [IF NOT EXISTS]`: indexed columns
-  and expressions, `ASC`/`DESC`, `NULLS` ordering, collations,
-  partial `WHERE`.
-- `CREATE [TEMP] VIEW [(columns)] AS query`.
-- `CREATE TRIGGER`: `BEFORE` / `AFTER` / `INSTEAD OF`,
-  `INSERT` / `UPDATE [OF columns]` / `DELETE` events, `WHEN`,
-  `BEGIN ... END` bodies. The trigger name is optional, as in
+- `INSERT` accepts one or more `ON CONFLICT` clauses.
+  `INTO` is optional. `UPDATE` assignments include the
+  multi-column form `(a, b) = (1, 2)`.
+- Column type names keep multi-word text, parameters, and
+  bracket suffixes such as `TEXT[5]` in the type-name text.
+  Unknown table options parse and are rejected semantically
+  by the schema checker, as in SQLite.
+- `CREATE VIRTUAL TABLE` module arguments are an arbitrary
+  balanced token sequence; each argument is stored as its
+  raw source text with its span and printed as written.
+  `CREATE TEMP VIRTUAL TABLE` is rejected, as in SQLite;
+  temporary virtual tables use the `temp` schema qualifier.
+- The trigger name in `CREATE TRIGGER` is optional, as in
   SQLite.
-- `DROP TABLE|INDEX|VIEW|TRIGGER [IF EXISTS] name`.
-- `ALTER TABLE`: `ADD COLUMN`, `DROP COLUMN`, `RENAME TO`,
-  `RENAME [COLUMN] a TO b`.
 
 ### Transactions and utilities
 
-- `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION] [name]`,
-  `COMMIT [TRANSACTION] [name]`, `END`, `ROLLBACK
-  [TRANSACTION] [name] [TO [SAVEPOINT] name]`, `SAVEPOINT
-  name`, `RELEASE [SAVEPOINT] name`. The transaction name is a
-  string literal or a bare name, as in SQLite.
-- `EXPLAIN [QUERY PLAN] statement`. `EXPLAIN ANALYZE` explains
-  the `ANALYZE` statement; the PostgreSQL option form
-  (`EXPLAIN ANALYZE SELECT ...`) is rejected.
-- `PRAGMA [schema.]name [(value) | = value]`, parsed
-  generically.
-- `VACUUM [schema] [INTO expr]`, `ANALYZE [name]`, `REINDEX
-  [name]`, `ATTACH [DATABASE] expr AS name [KEY expr]`,
-  `DETACH [DATABASE] expr`.
+- The transaction name in `BEGIN` / `COMMIT` / `ROLLBACK`
+  is a string literal or a bare name, as in SQLite.
+- `EXPLAIN ANALYZE` explains the `ANALYZE` statement; the
+  PostgreSQL option form (`EXPLAIN ANALYZE SELECT ...`) is
+  rejected.
+- `PRAGMA` is parsed generically; pragma names and values
+  are not validated against SQLite's pragma list.
 
 ## SQLite notes
 
@@ -260,16 +211,35 @@ Expression forms:
 ## PostgreSQL status
 
 PostgreSQL support is not implemented yet. The `.postgres`
-dialect value exists so call sites state their dialect today;
-selecting it returns `error.NotImplemented`. PostgreSQL-only
-constructs (`::` casts, `ILIKE`, quantified comparisons,
-`DISTINCT ON`, `GROUPING SETS`, `FETCH FIRST`, `LIMIT ALL`,
-the `TABLE` command, `SELECT ... INTO`, data-modifying CTEs,
-identity columns, operator classes, dollar-quoted and
-`E'...'` strings, custom operators, and the rest of the
-PostgreSQL grammar) are rejected in SQLite mode. The
-PostgreSQL corpus under `tests/corpus/pg/` is parked future
-material; no gate depends on PostgreSQL acceptance.
+dialect value exists so call sites state their dialect
+today; selecting it returns `error.NotImplemented` before
+any lexing. In SQLite mode, constructs outside the SQLite
+grammar are rejected, including constructs PostgreSQL
+accepts.
+
+## Dialect differences
+
+Verdicts are dialect-relative. The table states the
+SQLite verdict sqlforge implements for constructs where
+SQLite and PostgreSQL differ. The PostgreSQL column is
+uniform: `.postgres` returns `error.NotImplemented` for
+every input until the dialect lands.
+
+| Construct | SQLite mode |
+| --- | --- |
+| `::` cast operator | Rejected; use `CAST`. |
+| `ILIKE`, `SIMILAR TO` | Rejected. |
+| Quantified comparisons (`= ANY (...)`) | Rejected. |
+| `DISTINCT ON`, `GROUPING SETS`, `ROLLUP`, `CUBE` | Rejected as constructs; the bare words read as column references where SQLite reads them so. |
+| `FETCH FIRST`, `LIMIT ALL`, bare `OFFSET` | Rejected. |
+| `SELECT ... INTO` | Rejected. |
+| Data-modifying CTE bodies | Rejected; CTE bodies are queries. |
+| Dollar-quoted strings, `E'...'` strings | Not recognized as strings; `$name` reads as a parameter, and `E` reads as an identifier. |
+| `->` / `->>` JSON operators | Accepted, with SQLite binding power 80. |
+| `||` precedence | Binds tighter than `+` / `-` (power 80). |
+| String literal as identifier (`'t'.a`, `x 'y'`) | Accepted under the `nm` rule. |
+| `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. |
+| Type checking at prepare | Typing is settled at execution; the checker mirrors prepare verdicts only (see [schema.md](schema.md)). |
 
 ## Limitations
 
@@ -290,16 +260,14 @@ material; no gate depends on PostgreSQL acceptance.
   these bounds are rejected with the corresponding
   diagnostic (`too_deep`, `too_many_compound_terms`,
   `too_many_from_terms`).
-- Parsing, printing, schema checking, and AST comparison
-  run on explicit frame stacks allocated from the parse
-  arena (inline buffers cover ordinary nesting), so
-  call-stack use is constant in nesting depth and the
+- Call-stack use in parsing, printing, schema checking,
+  and AST comparison is constant in nesting depth; the
   bounds above are the only nesting limits. A default
   SQLite build rejects some deeply nested input earlier
-  with "parser stack overflow": its Lemon parser stack
-  depth (`YYSTACKDEPTH`, 100 by default) is a compile-time
-  build parameter rather than a documented SQL limit, and
-  sqlforge follows the documented bounds instead.
+  with "parser stack overflow": its parser stack depth is
+  a compile-time build parameter rather than a documented
+  SQL limit, and sqlforge follows the documented bounds
+  instead.
 - The printer emits one canonical form; original formatting
   is not preserved. Comments print only on request, at
   statement boundaries (see docs/api.md).

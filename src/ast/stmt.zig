@@ -23,8 +23,11 @@ const Limit = ast.Limit;
 /// parameters, and array dimensions (null dimension = unsized).
 pub const TypeName = struct {
     span: Span,
+    /// Type name words in order.
     names: SmallVector(Name, 2),
+    /// Integer type parameters, for example the 10 in VARCHAR(10).
     params: SmallVector(i64, 2) = .{},
+    /// Array dimensions; a null dimension is unsized.
     array_dims: SmallVector(?i64, 1) = .{},
 };
 
@@ -34,6 +37,7 @@ pub const ConflictAlgo = enum { rollback, abort, fail, ignore, replace };
 /// One indexed column or expression in an index or key constraint.
 pub const IndexedColumn = struct {
     span: Span,
+    /// The statement form.
     kind: Kind,
     collate: ?Name = null,
     opclass: ?QualifiedName = null,
@@ -49,6 +53,7 @@ pub const IndexedColumn = struct {
 /// A foreign key reference.
 pub const ForeignKey = struct {
     span: Span,
+    /// The indexed or owning table.
     table: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
     on_delete: ?Action = null,
@@ -64,6 +69,7 @@ pub const ForeignKey = struct {
 pub const ColumnConstraint = struct {
     span: Span,
     name: ?Name = null,
+    /// The statement form.
     kind: Kind,
 
     pub const Kind = union(enum) {
@@ -119,6 +125,7 @@ pub const ColumnDef = struct {
 pub const TableConstraint = struct {
     span: Span,
     name: ?Name = null,
+    /// The statement form.
     kind: Kind,
 
     pub const Kind = union(enum) {
@@ -150,15 +157,22 @@ pub const TableConstraint = struct {
 /// CREATE TABLE.
 pub const CreateTable = struct {
     span: Span,
+    /// True for TEMP/TEMPORARY.
     temp: bool,
+    /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
+    /// Column definitions; empty for the AS query form.
     columns: SmallVector(ColumnDef, 8) = .{},
+    /// Table-level constraints.
     constraints: SmallVector(TableConstraint, 2) = .{},
+    /// True for WITHOUT ROWID.
     without_rowid: bool = false,
+    /// True for STRICT tables.
     strict: bool = false,
     on_commit: ?enum { preserve_rows, delete_rows, drop } = null,
     tablespace: ?Name = null,
+    /// CREATE TABLE ... AS source query, if present.
     as_query: ?*Query = null,
     as_columns: SmallVector(Name, 4) = .{},
 };
@@ -166,23 +180,33 @@ pub const CreateTable = struct {
 /// CREATE INDEX.
 pub const CreateIndex = struct {
     span: Span,
+    /// True for CREATE UNIQUE INDEX.
     unique: bool,
+    /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: ?QualifiedName,
+    /// The indexed or owning table.
     table: QualifiedName,
+    /// Index access method (USING ...), if present.
     method: ?Name = null,
     columns: SmallVector(IndexedColumn, 2),
+    /// INCLUDE columns.
     include: SmallVector(Name, 2) = .{},
+    /// Partial-index predicate, if present.
     where: ?*Expr = null,
 };
 
 /// CREATE VIEW.
 pub const CreateView = struct {
     span: Span,
+    /// True for TEMP/TEMPORARY.
     temp: bool,
+    /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
+    /// A query statement.
+    /// The view query.
     query: *Query,
 };
 
@@ -193,10 +217,13 @@ pub const CreateView = struct {
 /// with its span.
 pub const CreateVirtualTable = struct {
     span: Span,
+    /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
+    /// Virtual-table module name.
     module: Name,
     /// True when the parenthesized argument list was present.
+    /// True when the parenthesized argument list was written.
     args_present: bool = false,
     args: SmallVector(Arg, 4) = .{},
 
@@ -209,13 +236,19 @@ pub const CreateVirtualTable = struct {
 /// CREATE TRIGGER.
 pub const CreateTrigger = struct {
     span: Span,
+    /// True for TEMP/TEMPORARY.
     temp: bool,
+    /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
+    /// Trigger timing.
     timing: enum { before, after, instead_of },
+    /// Trigger events.
     events: SmallVector(Event, 2),
+    /// The indexed or owning table.
     table: QualifiedName,
     for_each: ?enum { row, statement } = null,
+    /// WHEN predicate, if present.
     when: ?*Expr = null,
     body: Body,
 
@@ -241,7 +274,9 @@ pub const CreateTrigger = struct {
 pub const Drop = struct {
     span: Span,
     kind: enum { table, index, view, trigger },
+    /// True when IF EXISTS was written.
     if_exists: bool,
+    /// Names being dropped.
     names: SmallVector(QualifiedName, 2),
     /// For DROP TRIGGER: the table the trigger belongs to.
     on_table: ?QualifiedName = null,
@@ -251,8 +286,10 @@ pub const Drop = struct {
 /// ALTER TABLE.
 pub const AlterTable = struct {
     span: Span,
+    /// True when IF EXISTS was written.
     if_exists: bool,
     name: QualifiedName,
+    /// ALTER TABLE actions.
     actions: SmallVector(Action, 1),
 
     pub const Action = union(enum) {
@@ -267,6 +304,7 @@ pub const AlterTable = struct {
 
     pub const AddColumn = struct { if_not_exists: bool, column: ColumnDef };
     pub const DropColumn = struct {
+        /// True when IF EXISTS was written.
         if_exists: bool,
         name: Name,
         behavior: ?enum { cascade, restrict },
@@ -282,6 +320,7 @@ pub const AlterTable = struct {
     };
     pub const SetType = struct { type_name: TypeName, using: ?*Expr };
     pub const DropConstraint = struct {
+        /// True when IF EXISTS was written.
         if_exists: bool,
         name: Name,
         behavior: ?enum { cascade, restrict },
@@ -292,17 +331,26 @@ pub const AlterTable = struct {
 pub const Insert = struct {
     span: Span,
     with: ?With,
+    /// True for the REPLACE form.
     replace: bool,
+    /// OR <algorithm> clause, if present.
     or_conflict: ?ConflictAlgo,
+    /// The indexed or owning table.
     table: QualifiedName,
+    /// Target alias for UPSERT references, if present.
     alias: ?Name = null,
     columns: SmallVector(Name, 4) = .{},
+    /// VALUES rows, a query, or DEFAULT VALUES.
     source: Source,
+    /// ON CONFLICT clauses.
     on_conflicts: SmallVector(OnConflict, 1) = .{},
+    /// RETURNING items.
     returning: SmallVector(SelectItem, 4) = .{},
 
     pub const Source = union(enum) {
         values: []SmallVector(*Expr, 4),
+        /// A query statement.
+        /// The view query.
         query: *Query,
         default_values,
     };
@@ -315,6 +363,7 @@ pub const Insert = struct {
     pub const Target = struct {
         columns: SmallVector(IndexedColumn, 2) = .{},
         constraint_name: ?Name = null,
+        /// Partial-index predicate, if present.
         where: ?*Expr = null,
     };
 
@@ -324,6 +373,7 @@ pub const Insert = struct {
     };
 
     pub const UpdateAction = struct {
+        /// SET assignments.
         assignments: SmallVector(Assignment, 4),
         where: ?*Expr,
     };
@@ -337,6 +387,8 @@ pub const Assignment = struct {
 
     pub const Value = union(enum) {
         expr: *Expr,
+        /// A query statement.
+        /// The view query.
         query: *Query,
         default,
     };
@@ -346,11 +398,16 @@ pub const Assignment = struct {
 pub const Update = struct {
     span: Span,
     with: ?With,
+    /// OR <algorithm> clause, if present.
     or_conflict: ?ConflictAlgo,
+    /// Target table reference.
     table: TableExpr.TableRef,
+    /// SET assignments.
     assignments: SmallVector(Assignment, 4),
     from: SmallVector(TableExpr, 2) = .{},
+    /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// RETURNING items.
     returning: SmallVector(SelectItem, 4) = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
@@ -360,9 +417,12 @@ pub const Update = struct {
 pub const Delete = struct {
     span: Span,
     with: ?With,
+    /// Target table reference.
     table: TableExpr.TableRef,
     using: SmallVector(TableExpr, 2) = .{},
+    /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// RETURNING items.
     returning: SmallVector(SelectItem, 4) = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
@@ -398,9 +458,12 @@ pub const Rollback = struct {
 /// EXPLAIN.
 pub const Explain = struct {
     span: Span,
+    /// True for EXPLAIN ANALYZE (explains the ANALYZE statement in SQLite mode).
     analyze: bool = false,
+    /// True for EXPLAIN QUERY PLAN.
     query_plan: bool = false,
     options: SmallVector(Option, 2) = .{},
+    /// The explained statement.
     statement: *Statement,
 
     pub const Option = struct {
@@ -412,8 +475,10 @@ pub const Explain = struct {
 /// PRAGMA.
 pub const Pragma = struct {
     span: Span,
+    /// Schema qualifier, if present.
     schema: ?Name,
     name: Name,
+    /// Pragma argument form.
     arg: Arg,
 
     pub const Arg = union(enum) {
@@ -426,31 +491,56 @@ pub const Pragma = struct {
 /// One statement.
 pub const Statement = struct {
     span: Span,
+    /// The statement form.
     kind: Kind,
 
     pub const Kind = union(enum) {
+        /// A query statement.
+        /// The view query.
         query: *Query,
+        /// INSERT or REPLACE.
         insert: Insert,
+        /// UPDATE.
         update: Update,
+        /// DELETE.
         delete: Delete,
+        /// CREATE TABLE.
         create_table: CreateTable,
+        /// CREATE INDEX.
         create_index: CreateIndex,
+        /// CREATE VIEW.
         create_view: CreateView,
+        /// CREATE VIRTUAL TABLE.
         create_virtual_table: CreateVirtualTable,
+        /// CREATE TRIGGER.
         create_trigger: CreateTrigger,
+        /// DROP TABLE, INDEX, VIEW, or TRIGGER.
         drop: Drop,
+        /// ALTER TABLE.
         alter_table: AlterTable,
+        /// BEGIN.
         begin: Begin,
+        /// COMMIT or END.
         commit: Commit,
+        /// ROLLBACK.
         rollback: Rollback,
+        /// SAVEPOINT name.
         savepoint: Name,
+        /// RELEASE name.
         release: Name,
+        /// EXPLAIN.
         explain: Explain,
+        /// PRAGMA.
         pragma: Pragma,
+        /// VACUUM.
         vacuum: Vacuum,
+        /// ANALYZE.
         analyze: Analyze,
+        /// REINDEX.
         reindex: Reindex,
+        /// ATTACH.
         attach: Attach,
+        /// DETACH expression.
         detach: *Expr,
     };
 

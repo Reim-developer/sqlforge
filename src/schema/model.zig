@@ -205,32 +205,59 @@ pub const Schema = struct {
 
 /// Classification of a schema-checking failure.
 pub const DiagnosticKind = enum {
+    /// The statement did not parse.
     parse_error,
+    /// A referenced table or view does not exist.
     unknown_table,
+    /// A referenced column does not exist, or its qualifier names no table in scope.
     unknown_column,
+    /// A referenced index does not exist, or does not belong to the named table.
     unknown_index,
+    /// A referenced trigger does not exist.
     unknown_trigger,
+    /// An unqualified column matches more than one table in scope.
     ambiguous_column,
+    /// A schema qualifier is not one the dialect resolves.
     unknown_schema,
+    /// A table or view name is defined twice.
     duplicate_table,
+    /// A column name is defined twice.
     duplicate_column,
+    /// Reserved; no emitter in the current checker.
     duplicate_alias,
+    /// A value list, row, or subquery has the wrong number of columns.
     arity_mismatch,
+    /// Operand or assigned types are incompatible. Never emitted under SQLite.
     type_mismatch,
+    /// An INSERT or UPDATE writes a generated column.
     generated_column_write,
+    /// A function is not in the built-in set (see `Options.unknown_functions`).
     unknown_function,
+    /// A built-in function receives the wrong number of arguments.
     function_arity,
+    /// An aggregate or window function appears where aggregates are not permitted, aggregates nest, or a window-only function lacks OVER.
     aggregate_misuse,
+    /// A selected column is neither grouped nor aggregated. Never emitted under SQLite.
     ungrouped_column,
+    /// A date or time literal is not a valid date. Never emitted under SQLite.
     invalid_literal,
+    /// A declared or cast type is not known to the dialect. Never emitted under SQLite.
     unknown_type,
+    /// An ORDER BY or GROUP BY ordinal names no result column.
     ordinal_out_of_range,
+    /// A scalar subquery returns more than one column.
     subquery_arity,
+    /// A subquery in FROM or a table function has no alias. Never emitted under SQLite.
     missing_alias,
+    /// A DDL or DML statement violates a structural constraint; the message names it.
     constraint_violation,
+    /// Reserved; no emitter in the current checker.
     unsupported_ddl,
+    /// A clause appears where the dialect forbids it (for example ORDER BY on a compound arm).
     misplaced_clause,
+    /// The FROM clause exceeds the dialect bound (200 terms; 64 tables per join).
     too_many_from_terms,
+    /// The compound query exceeds the dialect arm bound (500 under SQLite counting).
     too_many_compound_terms,
 };
 

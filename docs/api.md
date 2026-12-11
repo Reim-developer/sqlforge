@@ -130,11 +130,12 @@ pub const Diagnostic = struct {
 ```
 
 `span` is a byte range in the source. `kind` classifies the
-failure (`unexpected_token`, `unterminated_string`, `too_deep`,
-and others; see `src/diag/errors.zig`). `expected` and `found`
-are static descriptions. `diag.render(source, writer)` renders
-`line:col: message`. `sqlforge.span.lineCol(source, offset)`
-converts a byte offset to a 1-based line and column.
+failure; every kind, with a triggering input and the fix, is
+cataloged under "Diagnostic catalog" below. `expected` and
+`found` are static descriptions. `diag.render(source,
+writer)` renders `line:col: message`.
+`sqlforge.span.lineCol(source, offset)` converts a byte
+offset to a 1-based line and column.
 
 Example: [examples/error_report.zig](../examples/error_report.zig)
 renders a diagnostic with a source caret.
@@ -143,33 +144,121 @@ The parser never panics and never loops on hostile input:
 expression trees beyond SQLite's height bound (1000) are a
 `too_deep` error, and every other malformed input produces a
 positioned diagnostic. Query nesting has no separate cap:
-parsing, printing, checking, and AST comparison run on heap
-frame stacks, so call-stack use is constant in nesting depth
-(see docs/grammar.md, "Limitations").
+call-stack use is constant in nesting depth (see
+docs/grammar.md, "Limitations").
+
+### Allocation failure
+
+Allocation failure surfaces as `error.OutOfMemory` from
+every fallible entry point. A failed parse returns no
+partial result: the arena built so far is released before
+the error propagates, and `out_diag` contents are
+unspecified on `OutOfMemory`. Schema derivation and
+checking likewise return `error.OutOfMemory` without a
+partial `Schema` or `Report`. Allocation-failure behavior
+is covered by failing-allocator tests in the test suite.
+
+### Thread safety
+
+The library holds no shared mutable state: there are no
+mutable globals, and all parser, printer, and checker state
+lives in per-call values (`Parsed`, the schema, the
+report). Independent calls on separate threads with
+separate allocators (or a thread-safe allocator) do not
+interfere. A single `Parsed` handle is read-only after
+parsing and may be read concurrently; `deinit` must not
+race with reads.
+
+## Diagnostic catalog
+
+Every parse diagnostic kind (`sqlforge.Diagnostic.Kind`)
+and schema diagnostic kind (`schema.DiagnosticKind`), with
+a minimal triggering input and the fix. Parse examples are
+single statements in SQLite mode; schema examples check
+against the schema
+`CREATE TABLE t (a INTEGER, b TEXT); CREATE TABLE u (a INTEGER);`
+unless stated otherwise. Each example was verified to
+produce the stated kind.
+
+### Parse diagnostics
+
+| Kind | Trigger | Fix |
+| --- | --- | --- |
+| `not_implemented` | Any input with dialect `.postgres`. | Select `.sqlite`; PostgreSQL support is not implemented yet. |
+| `unexpected_token` | `SELECT 1 FORM t` | Replace the token at the span with one the grammar admits there; `expected` names it. |
+| `unexpected_eof` | `DROP` | Complete the statement; the input ended mid-construct. |
+| `unterminated_string` | `SELECT 'abc` | Close the string literal; double an embedded quote (`''`). |
+| `unterminated_quoted_ident` | `SELECT "abc` | Close the quoted identifier. |
+| `unterminated_comment` | `SELECT 1 /*` | Close the block comment, or remove the bare `/*`. |
+| `unterminated_dollar_string` | Not reachable in SQLite mode: dollar quoting is a PostgreSQL fragment, and `.postgres` returns `not_implemented` before lexing. | Close the dollar-quoted string with its opening tag. |
+| `invalid_number` | `SELECT 1e` | Write a well-formed numeric literal; an exponent needs digits. |
+| `invalid_character` | `SELECT @` | Remove the byte; it starts no token. A bare `@` or `$` needs a parameter name after it. |
+| `invalid_escape` | Not reachable in SQLite mode: `E'...'` strings are a PostgreSQL fragment. | Write a valid escape (`\xHH`, `\uHHHH`, octal) in the E-string. |
+| `invalid_blob` | `SELECT X'0'` | Blob literals need an even count of hex digits. |
+| `expected_expression` | `SELECT` | Supply the missing expression. |
+| `expected_identifier` | `SELECT * FROM` | Supply the missing identifier; a hard-reserved word cannot stand here unquoted. |
+| `expected_statement` | `GRANT SELECT ON t TO u` | Start the input with a statement keyword of the dialect grammar. |
+| `too_deep` | An expression chain of 1001 `+` terms. | Reduce expression height below 1000 (SQLite's `SQLITE_MAX_EXPR_DEPTH`); split the expression. |
+| `trailing_input` | `SELECT 1; SELECT 2` given to `parseOne`. | Use `parse` for multiple statements, or pass one statement. |
+| `invalid_parameter` | `SELECT ?99999999999999999999` | Keep the `?NNN` index within `u32` range. |
+| `empty_input` | Empty input given to `parseOne`. | Pass a statement, or use `parse`, which yields zero statements. |
+| `unsupported` | Reserved kind; no emitter in the current parser. Constructs outside the grammar report `unexpected_token` or `expected_statement`. | Rewrite the construct in the dialect grammar. |
+
+### Schema diagnostics
+
+| Kind | Trigger | Fix |
+| --- | --- | --- |
+| `parse_error` | `SELECT a FROM t WHERE a =` | Fix the syntax error named in the message; checking never ran. |
+| `unknown_table` | `SELECT * FROM nope` | Create the table, or correct the name. |
+| `unknown_column` | `SELECT c FROM t` | Correct the column name, or add the column. |
+| `unknown_index` | `DROP INDEX nope` | Correct the index name. |
+| `unknown_trigger` | `DROP TRIGGER nope` | Correct the trigger name. |
+| `ambiguous_column` | `SELECT a FROM t, u` | Qualify the column (`t.a`). |
+| `unknown_schema` | `CREATE TABLE x.y (a INTEGER)` | Qualify with `main` or `temp`, or drop the qualifier. |
+| `duplicate_table` | `CREATE TABLE t (x INTEGER)` | The name exists; use `IF NOT EXISTS` or a new name. |
+| `duplicate_column` | `CREATE TABLE v (x INTEGER, x TEXT)` | Rename one of the columns. |
+| `duplicate_alias` | Reserved kind; no emitter in the current checker. | Rename one of the aliases. |
+| `arity_mismatch` | `INSERT INTO t VALUES (1)` | Supply one value per target column. |
+| `type_mismatch` | Never emitted under SQLite; typing is settled at execution. | - |
+| `generated_column_write` | `INSERT INTO g (b) VALUES (1)` where `b` is generated. | Write the base columns; the generated value follows. |
+| `unknown_function` | `SELECT nosuchfn(a) FROM t` | Use a built-in function, or set `Options.unknown_functions` to report unchecked for connections with user functions. |
+| `function_arity` | `SELECT abs(a, b) FROM t` | Pass the argument count the function takes. |
+| `aggregate_misuse` | `SELECT sum(sum(a)) FROM t` | Do not nest aggregates; aggregate in a subquery instead. |
+| `ungrouped_column` | Never emitted under SQLite; bare columns are accepted at prepare. | - |
+| `invalid_literal` | Never emitted under SQLite. | - |
+| `unknown_type` | Never emitted under SQLite; every type name classifies by affinity. | - |
+| `ordinal_out_of_range` | `SELECT a FROM t ORDER BY 5` | Use an ordinal within the result-column count. |
+| `subquery_arity` | `SELECT (SELECT a, b FROM t) FROM t` | A scalar subquery returns exactly one column. |
+| `missing_alias` | Never emitted under SQLite; FROM subqueries need no alias. | - |
+| `constraint_violation` | `SELECT a FROM t ORDER BY a COLLATE nosuch` | The message names the violated constraint; here, use a known collation (`BINARY`, `NOCASE`, `RTRIM`). |
+| `unsupported_ddl` | Reserved kind; no emitter in the current checker. | - |
+| `misplaced_clause` | `SELECT a FROM t LIMIT 1 UNION SELECT a, b FROM t` | Move `LIMIT`/`ORDER BY` after the set operation. |
+| `too_many_from_terms` | A `FROM` clause with 201 table terms. | Stay within 200 FROM terms and 64 tables per join; split the query. |
+| `too_many_compound_terms` | A compound of 501 `SELECT` arms. | Stay within 500 arms under SQLite counting; split the query. |
 
 ## AST structure
 
 Every node carries a `span: Span` (byte offset and length in
 the source). Node types are tagged unions and structs in
-`sqlforge.ast`. Principal types:
+`sqlforge.ast`. The field-level reference for every public
+type is generated from the doc comments in the source, so
+it cannot drift from the declarations:
 
-| Type | Contents |
-| --- | --- |
-| `Statement` | `span`, `kind`: query, insert, update, delete, create table/index/view/virtual table/trigger, drop, alter table, transaction control, explain, pragma, vacuum, analyze, reindex, attach, detach, savepoint, release. |
-| `Query` | optional `With` (CTEs), `body`, `order_by`, `limit`. |
-| `QueryBody` | select core, VALUES rows, set operation, or parenthesized query. |
-| `SelectCore` | distinct mode, select items, FROM table expressions, WHERE, GROUP BY items, HAVING, named windows. |
-| `TableExpr` | table, subquery, VALUES, function call, join (kind, left, right, ON/USING/NATURAL), parenthesized. |
-| `Expr` | `span`, `kind`: literal, column, parameter, unary, binary, function call, CASE, CAST, subquery, EXISTS, IN, BETWEEN, LIKE family, IS NULL / truth / distinct-from, row, field access, collate, window application, aggregate FILTER. Node kinds reserved for future dialects (quantified comparison, array, subscript) exist in the union but are never produced by the SQLite parser. |
-| `Name` | `span`, interned `id`. |
-| `QualifiedName` | one or more dotted name parts. |
-| `TypeName` | name parts, integer parameters, array dimensions. |
+```sh
+zig build docs   # writes zig-out/docs/index.html
+```
 
-`BinaryOp` exposes `bindingPower()` and `isComparison()`, backed
-by comptime tables shared by the parser and the printer. The
-dialect descriptor overrides binding powers per dialect (for
-example `||`); the printer resolves precedence through the
-dialect it is given.
+The generated reference is also published with the
+documentation site under `api/`. Variants for constructs
+outside the SQLite grammar exist in the unions and are
+never produced by the SQLite parser; the generated
+reference marks them as superset variants.
+
+`BinaryOp` exposes `bindingPower()` and `isComparison()`,
+backed by comptime tables shared by the parser and the
+printer. The dialect descriptor overrides binding powers
+per dialect (for example `||`); the printer resolves
+precedence through the dialect it is given.
 
 ## Printing
 
@@ -388,16 +477,10 @@ Source is grouped by subsystem under `src/`:
 | `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives (`small_vector.zig`, `sso_string.zig`, barrel `mem.zig`). |
 | `src/root.zig` | Public barrel re-exporting the API. |
 
-Cross-subsystem imports go through named modules wired in
-`build.zig` (`span`, `mem`, `diag`, `lex`, `interner`, `ast`,
-`dialect`, `parser`, `printer`, `schema`, `utils`); files
-inside one subsystem import each other by relative path. The
-dialect modules import only the seam surface (`ast`, `lex`,
-`diag`, `mem`) and the hook context; a test in `src/dialect/`
-verifies the isolation mechanically. The root module
-re-exports each subsystem as `sqlforge.span`, `sqlforge.mem`,
-`sqlforge.diag`, `sqlforge.lex`, `sqlforge.interner`,
-`sqlforge.ast`, `sqlforge.dialect`, `sqlforge.parse_mod`,
+The root module re-exports each subsystem as
+`sqlforge.span`, `sqlforge.mem`, `sqlforge.diag`,
+`sqlforge.lex`, `sqlforge.interner`, `sqlforge.ast`,
+`sqlforge.dialect`, `sqlforge.parse_mod`,
 `sqlforge.print_mod`, `sqlforge.schema`, `sqlforge.utils`,
-and `sqlforge.walk`,
-with `errors`, `lexer`, `parser`, and `printer` as aliases.
+and `sqlforge.walk`, with `errors`, `lexer`, `parser`, and
+`printer` as aliases.

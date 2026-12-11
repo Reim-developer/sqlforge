@@ -1,8 +1,8 @@
 //! Compile-time schema checking: derive a schema type from
 //! DDL at comptime, validate a query literal against it
-//! (unknown tables, columns, arity, and type mismatches are
-//! compile errors), and read the result-column metadata that
-//! is known at comptime. The checked query still parses at
+//! (unknown tables, columns, arity errors, and aggregate
+//! misuse are compile errors), and read the result-column
+//! metadata that is known at comptime. The checked query still parses at
 //! runtime for execution.
 //!
 //! Expected output:
