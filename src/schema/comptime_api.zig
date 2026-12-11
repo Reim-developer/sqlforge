@@ -16,8 +16,6 @@ const std = @import("std");
 const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const printer = @import("printer");
 const interner_mod = @import("interner");
@@ -25,6 +23,8 @@ const model = @import("model.zig");
 const dialect_mod = @import("dialect.zig");
 const check_mod = @import("check.zig");
 const derive_mod = @import("derive.zig");
+const parse_with = @import("parse_with.zig");
+const errors = @import("diag");
 
 const Schema = model.Schema;
 const Dialect = model.Dialect;
@@ -116,21 +116,11 @@ fn CheckedQuery(
         /// query (it succeeded at comptime); only allocation
         /// can fail.
         pub fn parse(allocator: std.mem.Allocator) error{ OutOfMemory, ParseError }!ParsedQuery {
-            var arena = std.heap.ArenaAllocator.init(allocator);
-            errdefer arena.deinit();
-            const a = arena.allocator();
-            var interner_state = interner_mod.Interner.init(allocator);
-            errdefer interner_state.deinit();
             if (copts.dialect.mode == .postgres)
                 @compileError("the PostgreSQL schema dialect is not implemented yet");
-            const desc = parse_dialect.descForMode(copts.dialect.mode);
-            const lexed = try lexer.lexWithOptions(a, sql_text, .{
-                .dollar_quoting = desc.dollar_quoting,
-                .e_strings = desc.e_strings,
-            });
-            var p = parser_mod.ParserFor(copts.dialect.mode).init(a, &interner_state, sql_text, lexed);
-            const statements = try p.parseStatements();
-            return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = copts.dialect.mode };
+            var diag: errors.Diagnostic = undefined;
+            const parsed = try parse_with.parseOwned(allocator, sql_text, copts.dialect.mode, &diag);
+            return .{ .arena = parsed.arena, .interner = parsed.interner, .statements = parsed.statements, .dialect = copts.dialect.mode };
         }
     };
 }
@@ -180,16 +170,11 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     if (dialect.mode == .postgres)
         @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(dialect.mode);
-    const lexed = lexer.lexWithOptions(alloc, ddl, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    }) catch
-        @compileError("sqlforge: comptime schema derivation exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, ddl, lexed);
-    const statements = p.parseStatements() catch |err| switch (err) {
+    var diag: ?errors.Diagnostic = null;
+    const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, ddl, desc, &diag) catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime schema derivation exceeded its memory limit"),
         error.ParseError => {
-            const d = p.diag orelse @compileError("sqlforge: DDL parse failed");
+            const d = diag orelse @compileError("sqlforge: DDL parse failed");
             const lc = span_mod.lineCol(ddl, d.span.start);
             @compileError(std.fmt.comptimePrint(
                 "sqlforge: DDL parse error at {d}:{d} (byte {d})",
@@ -234,16 +219,11 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     if (copts.dialect.mode == .postgres)
         @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(copts.dialect.mode);
-    const lexed = lexer.lexWithOptions(alloc, sql, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    }) catch
-        @compileError("sqlforge: comptime query checking exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, sql, lexed);
-    const statements = p.parseStatements() catch |err| switch (err) {
+    var diag: ?errors.Diagnostic = null;
+    const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, sql, desc, &diag) catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime query checking exceeded its memory limit"),
         error.ParseError => {
-            const d = p.diag orelse @compileError("sqlforge: query parse failed");
+            const d = diag orelse @compileError("sqlforge: query parse failed");
             const lc = span_mod.lineCol(sql, d.span.start);
             const message = std.fmt.comptimePrint("parse error at {d}:{d}: {s}", .{ lc.line, lc.col, check_mod.parseDiagText(d) });
             return .{

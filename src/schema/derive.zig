@@ -12,12 +12,11 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const errors = @import("diag");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
 const check_mod = @import("check.zig");
+const parse_with = @import("parse_with.zig");
 
 const Schema = model.Schema;
 const Table = model.Table;
@@ -78,7 +77,7 @@ pub fn fromDdlWithDiagnostic(
         error.ParseError => {
             const lc = span_mod.lineCol(ddl, parse_diag.span.start);
             const message = std.fmt.allocPrint(a, "parse error at {d}:{d}: {s}", .{
-                lc.line, lc.col, diagText(parse_diag.kind),
+                lc.line, lc.col, check_mod.parseDiagText(parse_diag),
             }) catch {
                 arena.deinit();
                 alloc.destroy(arena);
@@ -450,62 +449,8 @@ pub fn deriveCore(
     };
 }
 
-const ParsedAll = struct {
-    arena: std.heap.ArenaAllocator,
-    interner: interner_mod.Interner,
-    statements: []ast.Statement,
-
-    fn deinit(self: *ParsedAll) void {
-        self.interner.deinit();
-        self.arena.deinit();
-    }
-};
+const ParsedAll = parse_with.ParsedOwned;
 
 fn parseAll(alloc: std.mem.Allocator, source: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedAll {
-    return switch (mode) {
-        inline else => |m| try parseAllMode(m, alloc, source, out_diag),
-    };
-}
-
-fn parseAllMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, source: []const u8, out_diag: *errors.Diagnostic) !ParsedAll {
-    const desc = parse_dialect.descForMode(mode);
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    var interner_state = interner_mod.Interner.init(alloc);
-    errdefer interner_state.deinit();
-    const lexed = try lexer.lexWithOptions(a, source, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    });
-    var p = parser_mod.ParserFor(mode).init(a, &interner_state, source, lexed);
-    const statements = p.parseStatements() catch |err| {
-        if (p.diag) |pd| out_diag.* = pd;
-        return err;
-    };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
-}
-
-fn diagText(kind: errors.Kind) []const u8 {
-    return switch (kind) {
-        .not_implemented => "dialect not implemented",
-        .unexpected_token => "unexpected token",
-        .unexpected_eof => "unexpected end of input",
-        .unterminated_string => "unterminated string literal",
-        .unterminated_quoted_ident => "unterminated quoted identifier",
-        .unterminated_comment => "unterminated comment",
-        .unterminated_dollar_string => "unterminated dollar-quoted string",
-        .invalid_number => "invalid numeric literal",
-        .invalid_character => "invalid character",
-        .invalid_escape => "invalid escape sequence",
-        .invalid_blob => "invalid blob literal",
-        .expected_expression => "expected expression",
-        .expected_identifier => "expected identifier",
-        .expected_statement => "expected statement",
-        .empty_input => "empty input",
-        .trailing_input => "unexpected trailing input",
-        .too_deep => "nesting too deep",
-        .invalid_parameter => "invalid parameter",
-        .unsupported => "unsupported construct",
-    };
+    return parse_with.parseOwned(alloc, source, mode, out_diag);
 }

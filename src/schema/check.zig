@@ -20,8 +20,6 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const errors = @import("diag");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
@@ -31,6 +29,7 @@ const query_mod = @import("query.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const builtins_mod = @import("builtins.zig");
+const parse_with = @import("parse_with.zig");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -283,48 +282,20 @@ pub fn checkStatementWithResolutions(
     };
 }
 
-const ParsedOne = struct {
-    arena: std.heap.ArenaAllocator,
-    interner: interner_mod.Interner,
-    statements: []Statement,
-
-    pub fn deinit(self: *ParsedOne) void {
-        self.interner.deinit();
-        self.arena.deinit();
-    }
-};
+const ParsedOne = parse_with.ParsedOwned;
 
 fn parseOne(alloc: std.mem.Allocator, sql: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedOne {
-    return switch (mode) {
-        inline else => |m| try parseOneMode(m, alloc, sql, out_diag),
-    };
-}
-
-fn parseOneMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, sql: []const u8, out_diag: *errors.Diagnostic) !ParsedOne {
-    const desc = parse_dialect.descForMode(mode);
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    var interner_state = interner_mod.Interner.init(alloc);
-    errdefer interner_state.deinit();
-    const lexed = try lexer.lexWithOptions(a, sql, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    });
-    var p = parser_mod.ParserFor(mode).init(a, &interner_state, sql, lexed);
-    const statements = p.parseStatements() catch |err| {
-        if (p.diag) |pd| out_diag.* = pd;
-        return err;
-    };
-    if (statements.len == 0) {
+    var parsed = try parse_with.parseOwned(alloc, sql, mode, out_diag);
+    errdefer parsed.deinit();
+    if (parsed.statements.len == 0) {
         out_diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
         return error.ParseError;
     }
-    if (statements.len > 1) {
-        out_diag.* = .{ .span = statements[1].span, .kind = .trailing_input, .expected = "end of input" };
+    if (parsed.statements.len > 1) {
+        out_diag.* = .{ .span = parsed.statements[1].span, .kind = .trailing_input, .expected = "end of input" };
         return error.ParseError;
     }
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
+    return parsed;
 }
 
 pub fn parseDiagText(diag: errors.Diagnostic) []const u8 {
