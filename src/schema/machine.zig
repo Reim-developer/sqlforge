@@ -1251,6 +1251,16 @@ fn pushChild(self: anytype, f: *ExprFrame, child: *const Expr, stage: @TypeOf(f.
 
 fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
+        .start => try stepExprStart(self, f),
+        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done => try stepExprDone(self, f),
+        .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done => try stepExprSpine(self, f),
+    }
+}
+
+/// Expression entry: descend the spine, or dispatch
+/// a leaf form to its child frame or finish.
+fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .start => {
             if (spineChild(f.expr) != null) {
                 var cur: *const Expr = f.expr;
@@ -1335,6 +1345,14 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
                 .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified => unreachable,
             }
         },
+        else => unreachable,
+    }
+}
+
+/// Expression completions: fold a finished child's
+/// information into this frame's result.
+fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .passthrough_done => popFrame(self),
         .unary_done => {
             var info = self.takeInfo();
@@ -1429,6 +1447,14 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
             try self.noteUnchecked(f.expr.span, "array value type");
             finishExpr(self, .{ .class = .any, .nullable = false, .has_subquery = true });
         },
+        else => unreachable,
+    }
+}
+
+/// Spine walk: combine the left operand's
+/// information with each spine node's right side.
+fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .spine_left_done => {
             f.a = self.takeInfo();
             f.spine_i = f.spine.len;
@@ -1635,6 +1661,7 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
             f.a = f.info;
             f.stage = .spine_next;
         },
+        else => unreachable,
     }
 }
 
