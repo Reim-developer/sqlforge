@@ -116,6 +116,19 @@
 
 ### Fixed
 
+- UPSERT conflict targets match partial indexes and
+  expression targets structurally, mirroring SQLite's
+  `sqlite3ExprCompare`: qualified or parenthesized
+  predicates, `==` for `=`, and integer literals in any
+  radix within 32 bits now match, while stronger,
+  reordered, or extended inference predicates reject
+  exactly as SQLite rejects them (SQLite performs no
+  implication reasoning for UPSERT targets). Target
+  collations follow SQLite's rule that an explicit
+  target collation must equal the index column's
+  effective collation, and target columns match as a
+  multiset. Targets whose constructs have no
+  structural rule here defer to unchecked.
 - Schema checking now mirrors SQLite prepare verdicts
   exactly. Rejections SQLite does not make at prepare are
   removed: type-affinity mismatches in comparisons and
