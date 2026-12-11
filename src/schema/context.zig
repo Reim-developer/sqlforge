@@ -970,7 +970,5 @@ pub fn Ctx(comptime InternerT: type) type {
         // -- statement dispatch -------------------------------------------
 
         pub const tableResultColumns = ddl_mod.tableResultColumns;
-
-        pub const checkStatementKind = ddl_mod.checkStatementKind;
     };
 }

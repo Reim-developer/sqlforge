@@ -119,6 +119,11 @@ fn stepFrame(self: anytype) CheckError!void {
 /// Run `frame` on the machine, returning when the
 /// stack is back to its entry length.
 fn enter(self: anytype, frame: Frame) CheckError!void {
+    // Registers are assert-and-clear: a completed
+    // frame's result is taken before any new entry,
+    // so both registers are empty here.
+    std.debug.assert(self.res_info == null);
+    std.debug.assert(self.res_outcome == null);
     const target = self.frames.len;
     try pushFrame(self, frame);
     try runMachine(self, target);
@@ -325,6 +330,7 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
         .order_item => {
             const terms = f.query.order_by.constItems();
             if (f.index >= terms.len) {
+                std.debug.assert(self.aliases.len == f.outcome.cols.len);
                 self.aliases = f.saved_aliases;
                 f.stage = .limit_count;
                 return;
@@ -818,6 +824,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
                 }
             }
             try self.checkBooleanOperand(where.span, info, "WHERE");
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .distinct;
         },
@@ -867,6 +874,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
         },
         .group_done => {
             try self.computePkGrouped(&f.group, f.scope);
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .having_start;
         },
@@ -890,6 +898,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             const info = self.takeInfo();
             try self.checkBooleanOperand(having.span, info, "HAVING");
             f.having_info = info;
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .validate;
         },
@@ -940,6 +949,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
                 try self.create(GroupCtx, f.group)
             else
                 null;
+            std.debug.assert(self.window_defs.len == f.defs.len);
             self.window_defs = f.saved_window_defs;
             self.res_outcome = .{
                 .cols = f.items.cols,
