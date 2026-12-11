@@ -222,24 +222,35 @@ pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckEr
 // -- bounds -------------------------------------------
 
 /// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: a
-/// compound query holds at most 500 arms. Arms are
+/// compound query holds at most 500 counted arms.
+/// Oracle-verified counting (SQLite 3.46): a SELECT
+/// arm counts one; a VALUES arm counts one only
+/// when it holds more than one row - a single-row
+/// VALUES arm does not count, so a compound of
+/// single-row VALUES arms is unbounded. Arms are
 /// counted per query; a parenthesized arm is its
 /// own query and counts separately when checked.
 fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
-    var set_ops: u32 = 0;
+    var counted: u32 = 0;
     var stack: SmallVector(*const ast.QueryBody, 8) = .{};
     defer stack.deinit(self.alloc);
     try stack.append(self.alloc, query.body);
     while (stack.len > 0) {
         const body = stack.constItems()[stack.len - 1];
         stack.len -= 1;
-        if (body.kind == .set_op) {
-            set_ops += 1;
-            try stack.append(self.alloc, body.kind.set_op.left);
-            try stack.append(self.alloc, body.kind.set_op.right);
+        switch (body.kind) {
+            .set_op => |so| {
+                try stack.append(self.alloc, so.left);
+                try stack.append(self.alloc, so.right);
+            },
+            .select => counted += 1,
+            .values => |rows| {
+                if (rows.len != 1) counted += 1;
+            },
+            .paren => {},
         }
     }
-    if (set_ops + 1 > 500) {
+    if (counted > 500) {
         try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
     }
 }
