@@ -47,6 +47,20 @@ pub const Column = struct {
     collation: []const u8 = "",
 };
 
+/// A column identity: a table match key and a column
+/// match key as separate fields, so keys containing
+/// '.' cannot collide the way a joined
+/// "tablekey.colkey" string could.
+pub const Identity = struct {
+    table: []const u8,
+    column: []const u8,
+
+    pub fn eql(self: Identity, other: Identity) bool {
+        return std.mem.eql(u8, self.table, other.table) and
+            std.mem.eql(u8, self.column, other.column);
+    }
+};
+
 /// One table or view.
 pub const Table = struct {
     name: []const u8,
@@ -86,14 +100,12 @@ pub const Table = struct {
     /// CHECK constraint source texts, for ALTER DROP
     /// COLUMN dependency checks.
     checks: []const []const u8 = &.{},
-    /// Column references of a view body as
-    /// "tablekey.colkey", for ALTER DROP COLUMN
-    /// dependency checks.
-    view_refs: []const []const u8 = &.{},
-    /// Foreign-key target references as
-    /// "tablekey.colkey", for ALTER DROP COLUMN
-    /// dependency checks.
-    fk_refs: []const []const u8 = &.{},
+    /// Column references of a view body, for ALTER
+    /// DROP COLUMN dependency checks.
+    view_refs: []const Identity = &.{},
+    /// Foreign-key target references, for ALTER DROP
+    /// COLUMN dependency checks.
+    fk_refs: []const Identity = &.{},
     /// The relation rejects modification (dbstat).
     read_only: bool = false,
 
@@ -337,6 +349,94 @@ pub const Options = struct {
     unknown_functions: enum { unchecked, @"error" } = .@"error",
 };
 
+/// Deep-copy a model value: every string and slice is
+/// duplicated with `alloc`, structs and optionals are
+/// copied field by field, and scalars (enums, booleans,
+/// numbers, function pointers, spans) copy by value. One
+/// `@typeInfo`-driven implementation serves derivation,
+/// the schema builder, and any future model copy, so a
+/// new model field is copied everywhere by construction
+/// instead of depending on three hand-written copies
+/// staying in sync.
+pub fn deepCopy(alloc: std.mem.Allocator, comptime T: type, value: T) std.mem.Allocator.Error!T {
+    switch (@typeInfo(T)) {
+        .pointer => |ptr| {
+            if (ptr.size != .slice) return value;
+            if (ptr.child == u8) return try alloc.dupe(u8, value);
+            if (@inComptime()) {
+                // Typed storage carves from a pool at
+                // comptime, as in `mem.finishSlice`:
+                // allocator byte memory cannot be
+                // dereferenced as an arbitrary struct.
+                comptime var storage: [mem.max_comptime_elements]ptr.child = undefined;
+                if (value.len > storage.len) return error.OutOfMemory;
+                for (value, 0..) |item, i| storage[i] = try deepCopy(alloc, ptr.child, item);
+                return storage[0..value.len];
+            }
+            const out = try alloc.alloc(ptr.child, value.len);
+            for (value, 0..) |item, i| out[i] = try deepCopy(alloc, ptr.child, item);
+            return out;
+        },
+        .optional => |opt| {
+            if (value) |v| return try deepCopy(alloc, opt.child, v);
+            return null;
+        },
+        .@"struct" => |info| {
+            var out: T = undefined;
+            inline for (info.field_names, info.field_types) |name, F| {
+                @field(out, name) = try deepCopy(alloc, F, @field(value, name));
+            }
+            return out;
+        },
+        .array => |arr| {
+            var out: T = undefined;
+            for (value, 0..) |item, i| out[i] = try deepCopy(alloc, arr.child, item);
+            return out;
+        },
+        else => return value,
+    }
+}
+
+/// The comptime counterpart of `deepCopy`: copy a model
+/// value into const storage so it can be captured by type
+/// declarations and runtime constants. Slices into
+/// comptime vars (allocator buffers, typed pools) cannot
+/// escape comptime evaluation directly, so every string
+/// and slice is rebuilt in const arrays. Field-driven
+/// like `deepCopy`, so no field is dropped.
+pub fn constCopy(comptime T: type, comptime value: T) T {
+    switch (@typeInfo(T)) {
+        .pointer => |ptr| {
+            if (ptr.size != .slice) return value;
+            if (ptr.child == u8) {
+                const arr: [value.len]u8 = value[0..value.len].*;
+                return &arr;
+            }
+            comptime var out: [value.len]ptr.child = undefined;
+            inline for (value, 0..) |item, i| out[i] = constCopy(ptr.child, item);
+            const const_out: [value.len]ptr.child = out;
+            return &const_out;
+        },
+        .optional => |opt| {
+            if (value) |v| return constCopy(opt.child, v);
+            return null;
+        },
+        .@"struct" => |info| {
+            comptime var out: T = undefined;
+            inline for (info.field_names, info.field_types) |name, F| {
+                @field(out, name) = constCopy(F, @field(value, name));
+            }
+            return out;
+        },
+        .array => |arr| {
+            comptime var out: T = undefined;
+            inline for (value, 0..) |item, i| out[i] = constCopy(arr.child, item);
+            return out;
+        },
+        else => return value,
+    }
+}
+
 /// Programmatic schema construction.
 pub const Builder = struct {
     alloc: std.mem.Allocator,
@@ -492,8 +592,9 @@ pub const Builder = struct {
     }
 
     /// Finish the schema. The returned schema owns an arena
-    /// holding its tables and keys; column name and declared
-    /// slices borrow from the specs passed to `addTable`.
+    /// holding deep copies of its tables, indexes, and
+    /// triggers, so it does not borrow from the specs
+    /// passed to `addTable`.
     pub fn build(self: *Builder) Error!Schema {
         const arena = try self.alloc.create(std.heap.ArenaAllocator);
         errdefer self.alloc.destroy(arena);
@@ -503,56 +604,33 @@ pub const Builder = struct {
         var tables: SmallVector(Table, 4) = .{};
         for (self.tables.items()) |*tb| {
             const key = try self.ownedKey(alloc, tb.name);
-            const cols = try alloc.dupe(Column, tb.columns.constItems());
-            for (cols) |*c| c.key = try alloc.dupe(u8, c.key);
             var uniques: SmallVector([]const []const u8, 2) = .{};
-            for (tb.uniques) |set| {
-                var copied: SmallVector([]const u8, 4) = .{};
-                for (set) |k| try copied.append(alloc, try alloc.dupe(u8, k));
-                try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
-            }
+            for (tb.uniques) |set| try uniques.append(alloc, set);
             for (self.indexes.constItems()) |idx| {
                 if (!idx.unique or !std.mem.eql(u8, idx.table_key, key)) continue;
-                var copied: SmallVector([]const u8, 4) = .{};
-                for (idx.columns) |k| try copied.append(alloc, try alloc.dupe(u8, k));
-                try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
+                try uniques.append(alloc, idx.columns);
             }
-            try tables.append(alloc, .{
+            const borrowed: Table = .{
                 .name = tb.name,
                 .key = key,
-                .columns = cols,
+                .columns = tb.columns.constItems(),
                 .without_rowid = tb.without_rowid,
                 .strict = tb.strict,
                 .is_view = tb.is_view,
                 .virtual = tb.virtual,
                 .module = tb.module,
-                .uniques = try mem.finishSlice(alloc, []const []const u8, uniques.constItems()),
+                .uniques = uniques.constItems(),
                 .temp = tb.temp,
-            });
+            };
+            try tables.append(alloc, try deepCopy(alloc, Table, borrowed));
         }
         var indexes: SmallVector(Index, 2) = .{};
         for (self.indexes.constItems()) |idx| {
-            var cols: SmallVector([]const u8, 4) = .{};
-            for (idx.columns) |k| try cols.append(alloc, try alloc.dupe(u8, k));
-            try indexes.append(alloc, .{
-                .name = idx.name,
-                .key = try alloc.dupe(u8, idx.key),
-                .table_key = try alloc.dupe(u8, idx.table_key),
-                .unique = idx.unique,
-                .columns = try mem.finishSlice(alloc, []const u8, cols.constItems()),
-            });
+            try indexes.append(alloc, try deepCopy(alloc, Index, idx));
         }
         var triggers: SmallVector(Trigger, 2) = .{};
         for (self.triggers.constItems()) |t| {
-            try triggers.append(alloc, .{
-                .name = t.name,
-                .key = try alloc.dupe(u8, t.key),
-                .table_key = try alloc.dupe(u8, t.table_key),
-                .instead_of = t.instead_of,
-                .on_insert = t.on_insert,
-                .on_update = t.on_update,
-                .on_delete = t.on_delete,
-            });
+            try triggers.append(alloc, try deepCopy(alloc, Trigger, t));
         }
         return .{
             .tables = try mem.finishSlice(alloc, Table, tables.constItems()),
@@ -579,4 +657,12 @@ test "builder produces a lookupable schema" {
     try std.testing.expectEqual(TypeClass.integer, t.column("id").?.class);
     try std.testing.expect(t.hasIntegerPrimaryKey());
     try std.testing.expectError(error.DuplicateTable, builder.addTable("PEOPLE", &.{}));
+}
+
+test "identity keys containing dots do not collide" {
+    const a: Identity = .{ .table = "a.b", .column = "c" };
+    const b: Identity = .{ .table = "a", .column = "b.c" };
+    try std.testing.expect(!a.eql(b));
+    try std.testing.expect(a.eql(.{ .table = "a.b", .column = "c" }));
+    try std.testing.expect(!a.eql(.{ .table = "a.b", .column = "c.d" }));
 }

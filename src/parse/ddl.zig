@@ -36,13 +36,13 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
     ct.name = try self.parseQualifiedNameOrString();
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
-        const save = self.pos;
+        const save = self.saveState();
         // A column-name list before AS SELECT is a
         // PostgreSQL form; SQLite rejects it.
         if (@TypeOf(self.*).dialect_desc.pg_fragments and try self.tryParseAsColumns(&ct)) {
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
-        self.pos = save;
+        self.restoreState(save);
         _ = self.advance(); // (
         var columns: SmallVector(ast.ColumnDef, 8) = .{};
         var constraints: SmallVector(ast.TableConstraint, 2) = .{};
@@ -75,8 +75,7 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
 
 pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     // Speculative: '(' name [, name...] ')' AS query.
-    const save = self.pos;
-    const save_diag = self.diag;
+    const save = self.saveState();
     _ = self.advance(); // (
     var names: SmallVector(Name, 4) = .{};
     var ok = true;
@@ -96,8 +95,7 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
         ct.as_query = try self.parseQuery();
         return true;
     }
-    self.pos = save;
-    self.diag = save_diag;
+    self.restoreState(save);
     return false;
 }
 

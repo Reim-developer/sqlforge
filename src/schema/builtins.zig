@@ -13,15 +13,15 @@
 //! index expressions and generated columns).
 const std = @import("std");
 const model = @import("model.zig");
-const check = @import("check.zig");
+const context_mod = @import("context.zig");
 
 const TypeClass = model.TypeClass;
 const Dialect = model.Dialect;
 
-const ExprInfo = check.ExprInfo;
-const numericJoin = check.numericJoin;
-const joinClasses = check.joinClasses;
-const isNullLiteral = check.isNullLiteral;
+const ExprInfo = context_mod.ExprInfo;
+const numericJoin = context_mod.numericJoin;
+const joinClasses = context_mod.joinClasses;
+const isNullLiteral = context_mod.isNullLiteral;
 
 pub const FnRet = enum {
     fixed_integer,

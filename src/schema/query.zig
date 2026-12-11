@@ -6,11 +6,11 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
-const className = check.className;
-const findBinding = check.findBinding;
-const findCte = check.findCte;
-const bindingCol = check.bindingCol;
+const context_mod = @import("context.zig");
+const className = context_mod.className;
+const findBinding = context_mod.findBinding;
+const findCte = context_mod.findCte;
+const bindingCol = context_mod.bindingCol;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -20,19 +20,19 @@ const Expr = ast.Expr;
 const Query = ast.Query;
 const Name = ast.Name;
 
-const joinClasses = check.joinClasses;
-const parseOrdinal = check.parseOrdinal;
-const ColInfo = check.ColInfo;
-const Binding = check.Binding;
-const Scope = check.Scope;
-const Resolved = check.Resolved;
-const ExprInfo = check.ExprInfo;
-const AliasMode = check.AliasMode;
-const ExprCtx = check.ExprCtx;
-const AliasEntry = check.AliasEntry;
-const GroupCtx = check.GroupCtx;
-const QueryOutcome = check.QueryOutcome;
-const CheckError = check.CheckError;
+const joinClasses = context_mod.joinClasses;
+const parseOrdinal = context_mod.parseOrdinal;
+const ColInfo = context_mod.ColInfo;
+const Binding = context_mod.Binding;
+const Scope = context_mod.Scope;
+const Resolved = context_mod.Resolved;
+const ExprInfo = context_mod.ExprInfo;
+const AliasMode = context_mod.AliasMode;
+const ExprCtx = context_mod.ExprCtx;
+const AliasEntry = context_mod.AliasEntry;
+const GroupCtx = context_mod.GroupCtx;
+const QueryOutcome = context_mod.QueryOutcome;
+const CheckError = context_mod.CheckError;
 
 /// Register a CTE binding from checked result columns,
 /// applying the explicit column-name list when present.
@@ -52,49 +52,13 @@ pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const 
             });
         }
     } else {
-        for (cols) |rc| {
-            try col_infos.append(self.alloc, .{
-                .name = rc.name,
-                .key = try self.rawKey(rc.name),
-                .class = rc.class,
-                .nullable = rc.nullable,
-            });
-        }
+        for (try self.colInfosFrom(cols)) |ci| try col_infos.append(self.alloc, ci);
     }
     try scope.ctes.append(self.alloc, .{
         .key = key,
         .display = self.nameText(cte.name),
         .cols = try self.finish(ColInfo, 8, &col_infos),
     });
-}
-
-pub fn checkValues(self: anytype, rows: []const SmallVector(*Expr, 4), scope: *Scope) CheckError![]const ResultColumn {
-    const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
-    var result: SmallVector(ResultColumn, 8) = .{};
-    var width: ?usize = null;
-    for (rows) |row| {
-        if (width) |w| {
-            if (row.len != w) {
-                const span = if (row.len > 0) row.constItems()[0].span else Span{ .start = 0, .len = 0 };
-                try self.fail(span, .arity_mismatch, "", "VALUES row has {d} expressions, expected {d}", .{ row.len, w });
-            }
-        } else {
-            width = row.len;
-            for (0..row.len) |i| {
-                const name = try std.fmt.allocPrint(self.alloc, "column{d}", .{i + 1});
-                try result.append(self.alloc, .{ .name = name, .class = .any, .nullable = true });
-            }
-        }
-        for (row.constItems(), 0..) |expr, i| {
-            const info = try self.checkExpr(expr, scope, ectx);
-            if (i < result.len) {
-                var slot = &result.items()[i];
-                slot.class = joinClasses(self.dialect, slot.class, info.class) orelse .any;
-                slot.nullable = slot.nullable or info.nullable;
-            }
-        }
-    }
-    return self.finish(ResultColumn, 8, &result);
 }
 
 pub fn resultAliases(self: anytype, cols: []const ResultColumn) CheckError![]const AliasEntry {
@@ -201,78 +165,19 @@ pub fn checkSelectItems(
     items: []const ast.SelectItem,
     scope: *Scope,
     ectx: ExprCtx,
-) CheckError!struct {
-    cols: []const ResultColumn,
-    infos: []const ExprInfo,
-    item_exprs: []const *const Expr,
-    aliases: []const AliasEntry,
-    /// Per result column: the info index of the item
-    /// that produced it (null for star columns), and
-    /// the plain column reference it denotes, when
-    /// any. GROUP BY ordinals resolve through these.
-    col_info: []const ?usize,
-    col_refs: []const ?Resolved,
-    has_agg: bool,
-} {
-    var result: SmallVector(ResultColumn, 8) = .{};
-    var infos: SmallVector(ExprInfo, 8) = .{};
-    var item_exprs: SmallVector(*const Expr, 8) = .{};
-    var aliases: SmallVector(AliasEntry, 8) = .{};
-    var col_info: SmallVector(?usize, 8) = .{};
-    var col_refs: SmallVector(?Resolved, 8) = .{};
-    var has_agg = false;
+) CheckError!context_mod.ItemsResult {
+    var state: context_mod.ItemsState = .{};
     for (items) |item| {
         switch (item.kind) {
-            .star => {
-                try self.expandStar(&result, &col_refs, &col_info, scope, null, item.span);
-            },
-            .qualified_star => |qn| {
-                const parts = qn.parts.constItems();
-                const binding = findBinding(scope, try self.nameKey(parts[parts.len - 1])) orelse {
-                    const display = try self.qualifiedText(qn);
-                    try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
-                    try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
-                    continue;
-                };
-                try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
-                try self.expandStar(&result, &col_refs, &col_info, scope, binding, item.span);
-            },
+            .star => try state.addStar(self, scope, item.span),
+            .qualified_star => |qn| try state.addQualifiedStar(self, qn, scope, item.span),
             .expr => |aliased| {
                 const info = try self.checkExpr(aliased.expr, scope, ectx);
-                if (info.has_agg) has_agg = true;
-                const index = result.len;
-                try result.append(self.alloc, .{
-                    .name = self.resultColumnName(aliased, info),
-                    .class = info.class,
-                    .nullable = info.nullable,
-                    .collation = info.collation,
-                    .collation_span = info.collation_span,
-                });
-                try col_info.append(self.alloc, infos.len);
-                try col_refs.append(self.alloc, info.col_ref);
-                try infos.append(self.alloc, info);
-                try item_exprs.append(self.alloc, aliased.expr);
-                if (aliased.alias) |alias| {
-                    try aliases.append(self.alloc, .{
-                        .key = try self.nameKey(alias),
-                        .index = index,
-                        .class = info.class,
-                        .nullable = info.nullable,
-                        .info = info,
-                    });
-                }
+                try state.recordExpr(self, aliased, info);
             },
         }
     }
-    return .{
-        .cols = try self.finish(ResultColumn, 8, &result),
-        .infos = try self.finish(ExprInfo, 8, &infos),
-        .item_exprs = try self.finish(*const Expr, 8, &item_exprs),
-        .aliases = try self.finish(AliasEntry, 8, &aliases),
-        .col_info = try self.finish(?usize, 8, &col_info),
-        .col_refs = try self.finish(?Resolved, 8, &col_refs),
-        .has_agg = has_agg,
-    };
+    return state.finish(self);
 }
 
 pub fn computePkGrouped(self: anytype, group: *GroupCtx, scope: *Scope) CheckError!void {

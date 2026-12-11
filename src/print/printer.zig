@@ -315,6 +315,12 @@ pub fn printParenQuery(w: *Writer, ctx: Ctx, q: *const ast.Query) Writer.Error!v
 
 /// Print the sort-order and nulls-order suffixes shared
 /// by ORDER BY items and indexed columns.
+pub fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error!void {
+    try w.writeAll(" AS ");
+    try printName(w, ctx, alias.name);
+    try printOptParenList(w, ctx, " (", alias.columns, printName);
+}
+
 pub fn printOrderNulls(w: *Writer, order: anytype, nulls: anytype) Writer.Error!void {
     if (order) |o| try w.writeAll(enumText(@TypeOf(o), o, .{ .asc = " ASC", .desc = " DESC" }));
     if (nulls) |n| try w.writeAll(enumText(@TypeOf(n), n, .{ .first = " NULLS FIRST", .last = " NULLS LAST" }));

@@ -590,55 +590,6 @@ pub fn parseWindow(self: anytype) Error!ast.Window {
     return try self.runEntry(.{ .window = .{} }, "res_window");
 }
 
-pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
-    const unit_tok = self.advance();
-    const unit: @FieldType(ast.Window.Frame, "unit") = switch (lexer.classifyKeyword(unit_tok.text).?) {
-        .range => .range,
-        .rows => .rows,
-        else => .groups,
-    };
-    var frame: ast.Window.Frame = .{ .unit = unit, .start = undefined, .end = null, .exclude = null };
-    if (self.eatKw(.between)) {
-        frame.start = try self.parseFrameBound(true);
-        _ = try self.expectKw(.and_, "AND");
-        frame.end = try self.parseFrameBound(false);
-    } else {
-        frame.start = try self.parseFrameBound(true);
-    }
-    // The start bound must not follow the end bound in
-    // frame order; a single-bound frame ends at CURRENT
-    // ROW. SQLite rejects out-of-order bounds.
-    const start_rank = frameBoundRank(frame.start);
-    const end_rank = if (frame.end) |end| frameBoundRank(end) else frameBoundRank(.current_row);
-    if (start_rank > end_rank) {
-        return self.fail(.unexpected_token, if (frame.end != null) "frame end bound" else "frame start bound");
-    }
-    if (self.eatKw(.exclude)) {
-        switch (self.curKw() orelse return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS")) {
-            .current => {
-                _ = self.advance();
-                _ = try self.expectKw(.row, "ROW");
-                frame.exclude = .current_row;
-            },
-            .group => {
-                _ = self.advance();
-                frame.exclude = .group;
-            },
-            .ties => {
-                _ = self.advance();
-                frame.exclude = .ties;
-            },
-            .no => {
-                _ = self.advance();
-                _ = try self.expectKw(.others, "OTHERS");
-                frame.exclude = .no_others;
-            },
-            else => return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS"),
-        }
-    }
-    return frame;
-}
-
 /// Position of a frame bound in frame order, from
 /// earliest to latest.
 pub fn frameBoundRank(bound: ast.Window.Bound) u8 {
@@ -649,43 +600,4 @@ pub fn frameBoundRank(bound: ast.Window.Bound) u8 {
         .following => 3,
         .unbounded_following => 4,
     };
-}
-
-pub fn parseFrameBound(self: anytype, is_start: bool) Error!ast.Window.Bound {
-    if (self.curKw()) |bound_kw| switch (bound_kw) {
-        .unbounded => {
-            _ = self.advance();
-            switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
-                .preceding => {
-                    _ = self.advance();
-                    if (!is_start) return self.fail(.unexpected_token, "frame end bound");
-                    return .unbounded_preceding;
-                },
-                .following => {
-                    _ = self.advance();
-                    if (is_start) return self.fail(.unexpected_token, "frame start bound");
-                    return .unbounded_following;
-                },
-                else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
-            }
-        },
-        .current => {
-            _ = self.advance();
-            _ = try self.expectKw(.row, "ROW");
-            return .current_row;
-        },
-        else => {},
-    };
-    const e = try self.parseExpr();
-    switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
-        .preceding => {
-            _ = self.advance();
-            return .{ .preceding = e };
-        },
-        .following => {
-            _ = self.advance();
-            return .{ .following = e };
-        },
-        else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
-    }
 }

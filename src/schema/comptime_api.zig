@@ -16,8 +16,6 @@ const std = @import("std");
 const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const printer = @import("printer");
 const interner_mod = @import("interner");
@@ -25,6 +23,8 @@ const model = @import("model.zig");
 const dialect_mod = @import("dialect.zig");
 const check_mod = @import("check.zig");
 const derive_mod = @import("derive.zig");
+const parse_with = @import("parse_with.zig");
+const errors = @import("diag");
 
 const Schema = model.Schema;
 const Dialect = model.Dialect;
@@ -116,21 +116,11 @@ fn CheckedQuery(
         /// query (it succeeded at comptime); only allocation
         /// can fail.
         pub fn parse(allocator: std.mem.Allocator) error{ OutOfMemory, ParseError }!ParsedQuery {
-            var arena = std.heap.ArenaAllocator.init(allocator);
-            errdefer arena.deinit();
-            const a = arena.allocator();
-            var interner_state = interner_mod.Interner.init(allocator);
-            errdefer interner_state.deinit();
             if (copts.dialect.mode == .postgres)
                 @compileError("the PostgreSQL schema dialect is not implemented yet");
-            const desc = parse_dialect.descForMode(copts.dialect.mode);
-            const lexed = try lexer.lexWithOptions(a, sql_text, .{
-                .dollar_quoting = desc.dollar_quoting,
-                .e_strings = desc.e_strings,
-            });
-            var p = parser_mod.ParserFor(copts.dialect.mode).init(a, &interner_state, sql_text, lexed);
-            const statements = try p.parseStatements();
-            return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = copts.dialect.mode };
+            var diag: errors.Diagnostic = undefined;
+            const parsed = try parse_with.parseOwned(allocator, sql_text, copts.dialect.mode, &diag);
+            return .{ .arena = parsed.arena, .interner = parsed.interner, .statements = parsed.statements, .dialect = copts.dialect.mode };
         }
     };
 }
@@ -180,16 +170,11 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     if (dialect.mode == .postgres)
         @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(dialect.mode);
-    const lexed = lexer.lexWithOptions(alloc, ddl, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    }) catch
-        @compileError("sqlforge: comptime schema derivation exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, ddl, lexed);
-    const statements = p.parseStatements() catch |err| switch (err) {
+    var diag: ?errors.Diagnostic = null;
+    const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, ddl, desc, &diag) catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime schema derivation exceeded its memory limit"),
         error.ParseError => {
-            const d = p.diag orelse @compileError("sqlforge: DDL parse failed");
+            const d = diag orelse @compileError("sqlforge: DDL parse failed");
             const lc = span_mod.lineCol(ddl, d.span.start);
             @compileError(std.fmt.comptimePrint(
                 "sqlforge: DDL parse error at {d}:{d} (byte {d})",
@@ -211,135 +196,18 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     return materializeSchema(outcome.tables, outcome.indexes, outcome.triggers, dialect);
 }
 
-/// Copy a comptime string into const storage so it can be
-/// captured by type declarations and runtime constants.
-/// Slices into comptime vars (allocator buffers, typed
-/// pools) cannot escape comptime evaluation directly.
-fn constStr(comptime s: []const u8) []const u8 {
-    const arr: [s.len]u8 = s[0..s.len].*;
-    return &arr;
-}
-
-fn constTexts(comptime texts: []const []const u8) []const []const u8 {
-    comptime var out: [texts.len][]const u8 = undefined;
-    inline for (texts, 0..) |t, i| out[i] = constStr(t);
-    const const_out: [texts.len][]const u8 = out;
-    return &const_out;
-}
-
 fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []const model.Index, comptime triggers: []const model.Trigger, comptime dialect: Dialect) Schema {
-    comptime var out: [tables.len]model.Table = undefined;
-    inline for (tables, 0..) |t, i| {
-        comptime var cols: [t.columns.len]model.Column = undefined;
-        inline for (t.columns, 0..) |c, j| {
-            cols[j] = .{
-                .name = constStr(c.name),
-                .key = constStr(c.key),
-                .declared = constStr(c.declared),
-                .class = c.class,
-                .nullable = c.nullable,
-                .primary_key = c.primary_key,
-                .generated = c.generated,
-                .has_default = c.has_default,
-                .hidden = c.hidden,
-                .generated_expr = constStr(c.generated_expr),
-                .generated_stored = c.generated_stored,
-                .collation = constStr(c.collation),
-            };
-        }
-        const const_cols: [t.columns.len]model.Column = cols;
-        comptime var uniques: [t.uniques.len][]const []const u8 = undefined;
-        inline for (t.uniques, 0..) |set, ui| {
-            comptime var keys: [set.len][]const u8 = undefined;
-            inline for (set, 0..) |k, ki| keys[ki] = constStr(k);
-            const const_keys: [set.len][]const u8 = keys;
-            uniques[ui] = &const_keys;
-        }
-        const const_uniques: [t.uniques.len][]const []const u8 = uniques;
-        out[i] = .{
-            .name = constStr(t.name),
-            .key = constStr(t.key),
-            .columns = &const_cols,
-            .without_rowid = t.without_rowid,
-            .strict = t.strict,
-            .is_view = t.is_view,
-            .virtual = t.virtual,
-            .module = if (t.module) |m| constStr(m) else null,
-            .uniques = &const_uniques,
-            .unknown_columns = t.unknown_columns,
-            .view_error = t.view_error,
-            .view_error_diag = t.view_error_diag,
-            .temp = t.temp,
-            .checks = constTexts(t.checks),
-            .view_refs = constTexts(t.view_refs),
-            .fk_refs = constTexts(t.fk_refs),
-            .read_only = t.read_only,
-        };
-    }
-    const const_tables: [tables.len]model.Table = out;
-    comptime var idx_out: [indexes.len]model.Index = undefined;
-    inline for (indexes, 0..) |idx, i| {
-        comptime var keys: [idx.columns.len][]const u8 = undefined;
-        inline for (idx.columns, 0..) |k, ki| keys[ki] = constStr(k);
-        const const_keys: [idx.columns.len][]const u8 = keys;
-        idx_out[i] = .{
-            .name = constStr(idx.name),
-            .key = constStr(idx.key),
-            .table_key = constStr(idx.table_key),
-            .unique = idx.unique,
-            .columns = &const_keys,
-            .where_text = constStr(idx.where_text),
-            .where_key = constStr(idx.where_key),
-            .where_unknown = idx.where_unknown,
-            .expr_texts = constTexts(idx.expr_texts),
-            .expr_keys = constTexts(idx.expr_keys),
-            .collates = constTexts(idx.collates),
-        };
-    }
-    const const_indexes: [indexes.len]model.Index = idx_out;
-    comptime var trg_out: [triggers.len]model.Trigger = undefined;
-    inline for (triggers, 0..) |trg, i| {
-        trg_out[i] = .{
-            .name = constStr(trg.name),
-            .key = constStr(trg.key),
-            .table_key = constStr(trg.table_key),
-            .instead_of = trg.instead_of,
-            .on_insert = trg.on_insert,
-            .on_update = trg.on_update,
-            .on_delete = trg.on_delete,
-        };
-    }
-    const const_triggers: [triggers.len]model.Trigger = trg_out;
-    return .{ .tables = &const_tables, .dialect = dialect, .indexes = &const_indexes, .triggers = &const_triggers, .arena = null };
+    return .{
+        .tables = model.constCopy([]const model.Table, tables),
+        .dialect = dialect,
+        .indexes = model.constCopy([]const model.Index, indexes),
+        .triggers = model.constCopy([]const model.Trigger, triggers),
+        .arena = null,
+    };
 }
 
 fn materializeOutcome(comptime outcome: Outcome) Outcome {
-    comptime var diags: [outcome.diagnostics.len]Diagnostic = undefined;
-    inline for (outcome.diagnostics, 0..) |d, i| {
-        diags[i] = .{
-            .span = d.span,
-            .kind = d.kind,
-            .name = constStr(d.name),
-            .message = constStr(d.message),
-        };
-    }
-    const const_diags: [outcome.diagnostics.len]Diagnostic = diags;
-    comptime var unchecked: [outcome.unchecked.len]Unchecked = undefined;
-    inline for (outcome.unchecked, 0..) |u, i| {
-        unchecked[i] = .{ .span = u.span, .construct = constStr(u.construct) };
-    }
-    const const_unchecked: [outcome.unchecked.len]Unchecked = unchecked;
-    comptime var cols: [outcome.result_columns.len]ResultColumn = undefined;
-    inline for (outcome.result_columns, 0..) |c, i| {
-        cols[i] = .{ .name = constStr(c.name), .class = c.class, .nullable = c.nullable };
-    }
-    const const_cols: [outcome.result_columns.len]ResultColumn = cols;
-    return .{
-        .diagnostics = &const_diags,
-        .unchecked = &const_unchecked,
-        .result_columns = &const_cols,
-        .statement_kind = outcome.statement_kind,
-    };
+    return model.constCopy(Outcome, outcome);
 }
 
 fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime copts: ComptimeOptions) Outcome {
@@ -351,16 +219,11 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     if (copts.dialect.mode == .postgres)
         @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(copts.dialect.mode);
-    const lexed = lexer.lexWithOptions(alloc, sql, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    }) catch
-        @compileError("sqlforge: comptime query checking exceeded its memory limit");
-    var p = parser_mod.ParserType(interner_mod.ComptimeInterner, desc).init(alloc, &interner_state, sql, lexed);
-    const statements = p.parseStatements() catch |err| switch (err) {
+    var diag: ?errors.Diagnostic = null;
+    const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, sql, desc, &diag) catch |err| switch (err) {
         error.OutOfMemory => @compileError("sqlforge: comptime query checking exceeded its memory limit"),
         error.ParseError => {
-            const d = p.diag orelse @compileError("sqlforge: query parse failed");
+            const d = diag orelse @compileError("sqlforge: query parse failed");
             const lc = span_mod.lineCol(sql, d.span.start);
             const message = std.fmt.comptimePrint("parse error at {d}:{d}: {s}", .{ lc.line, lc.col, check_mod.parseDiagText(d) });
             return .{
@@ -413,4 +276,16 @@ fn formatUnchecked(comptime source: []const u8, comptime unchecked: []const Unch
         msg = msg ++ std.fmt.comptimePrint("\n  {d}:{d}: unchecked: {s}", .{ lc.line, lc.col, u.construct });
     }
     return msg;
+}
+
+test "comptime outcome preserves result collation" {
+    const S = comptimeSchema("CREATE TABLE t (a TEXT COLLATE NOCASE)");
+    const outcome = S.tryCheck("SELECT a COLLATE NOCASE FROM t");
+    try std.testing.expectEqual(@as(usize, 0), outcome.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), outcome.result_columns.len);
+    const collation = outcome.result_columns[0].collation orelse return error.MissingCollation;
+    try std.testing.expectEqualStrings("NOCASE", collation);
+    try std.testing.expect(outcome.result_columns[0].collation_span.len > 0);
+    const Q = S.check("SELECT a COLLATE NOCASE FROM t");
+    try std.testing.expectEqualStrings("NOCASE", Q.result_columns[0].collation.?);
 }

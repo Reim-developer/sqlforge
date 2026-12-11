@@ -6,8 +6,8 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
-const tableSpan = check.tableSpan;
+const context_mod = @import("context.zig");
+const tableSpan = context_mod.tableSpan;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -16,10 +16,10 @@ const ResultColumn = model.ResultColumn;
 const Expr = ast.Expr;
 const QualifiedName = ast.QualifiedName;
 
-const ColInfo = check.ColInfo;
-const Scope = check.Scope;
-const ExprCtx = check.ExprCtx;
-const CheckError = check.CheckError;
+const ColInfo = context_mod.ColInfo;
+const Scope = context_mod.Scope;
+const ExprCtx = context_mod.ExprCtx;
+const CheckError = context_mod.CheckError;
 
 pub fn cteScope(self: anytype, with: ?ast.With) CheckError!*Scope {
     const scope = try self.newScope(null);
@@ -109,6 +109,66 @@ pub fn findDmlTarget(cols: []const ColInfo, table: *const Table, key: []const u8
     return null;
 }
 
+/// Resolve a DML target column list (INSERT columns or
+/// assignment columns) to column indexes, recording
+/// each resolution and rejecting unknown and generated
+/// columns. `duplicate_message`, when set, rejects a
+/// column named more than once (strict INSERT lists).
+pub fn resolveTargets(
+    self: anytype,
+    names: []const ast.Name,
+    table: *const Table,
+    cols: []const ColInfo,
+    duplicate_message: ?[]const u8,
+) CheckError![]const usize {
+    var targets: SmallVector(usize, 8) = .{};
+    for (names) |col_name| {
+        const key = try self.nameKey(col_name);
+        const found = findDmlTarget(cols, table, key);
+        if (found == null) {
+            try self.failRes(col_name.span, col_name.span, .unknown_column, self.nameText(col_name), .column, .unresolved, table.name, "", "no such column: {s}", .{self.nameText(col_name)});
+            continue;
+        }
+        try self.recordResolution(col_name.span, .column, .resolved, table.name, cols[found.?].name, 0);
+        if (duplicate_message) |msg| {
+            for (targets.constItems()) |t| {
+                if (t == found.?) {
+                    try self.fail(col_name.span, .duplicate_column, self.nameText(col_name), "{s}: {s}", .{ msg, self.nameText(col_name) });
+                }
+            }
+        }
+        if (cols[found.?].generated) {
+            try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot write generated column: {s}", .{cols[found.?].name});
+        }
+        try targets.append(self.alloc, found.?);
+    }
+    return self.finish(usize, 8, &targets);
+}
+
+/// The shared UPDATE/DELETE tail: WHERE boolean check,
+/// ORDER BY expressions, LIMIT/OFFSET, and RETURNING.
+pub fn checkDmlTail(
+    self: anytype,
+    scope: *Scope,
+    where: ?*const Expr,
+    order_by: []const ast.OrderItem,
+    limit: ?ast.Limit,
+    returning: []const ast.SelectItem,
+) CheckError![]const ResultColumn {
+    if (where) |w| {
+        const info = try self.checkExpr(w, scope, .{ .allow_agg = false, .allow_window = false });
+        try self.checkBooleanOperand(w.span, info, "WHERE");
+    }
+    for (order_by) |term| {
+        _ = try self.checkExpr(term.expr, scope, .{ .allow_agg = false, .allow_window = false });
+    }
+    if (limit) |lim| {
+        if (lim.count) |count| try self.checkLimitExpr(count, scope, "LIMIT");
+        if (lim.offset) |offset| try self.checkLimitExpr(offset, scope, "OFFSET");
+    }
+    return self.checkReturning(returning, scope);
+}
+
 pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const ResultColumn {
     const ctes = try self.cteScope(ins.with);
     const table = try self.dmlTarget(ins.table, ins.span, .insert) orelse return &.{};
@@ -151,29 +211,12 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
     // Target columns.
     var targets: SmallVector(usize, 8) = .{};
     if (ins.columns.len > 0) {
-        for (ins.columns.constItems()) |col_name| {
-            const key = try self.nameKey(col_name);
-            const found = findDmlTarget(cols, table, key);
-            if (found == null) {
-                try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
-                try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
-                continue;
-            }
-            try self.recordResolution(col_name.span, .column, .resolved, table.name, cols[found.?].name, 0);
-            // PostgreSQL rejects a column specified
-            // more than once; SQLite accepts it (the
-            // later value wins).
-            if (self.dialect.strict_types) {
-                for (targets.constItems()) |t| {
-                    if (t == found.?) {
-                        try self.fail(col_name.span, .duplicate_column, self.nameText(col_name), "duplicate column in INSERT list: {s}", .{self.nameText(col_name)});
-                    }
-                }
-            }
-            if (cols[found.?].generated) {
-                try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot write generated column: {s}", .{cols[found.?].name});
-            }
-            try targets.append(self.alloc, found.?);
+        // PostgreSQL rejects a column specified
+        // more than once; SQLite accepts it (the
+        // later value wins).
+        const dup_msg: ?[]const u8 = if (self.dialect.strict_types) "duplicate column in INSERT list" else null;
+        for (try self.resolveTargets(ins.columns.constItems(), table, cols, dup_msg)) |t| {
+            try targets.append(self.alloc, t);
         }
     } else {
         for (cols, 0..) |c, ci| {
@@ -534,19 +577,8 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
         return;
     }
     var targets: SmallVector(usize, 4) = .{};
-    for (assignment.columns.constItems()) |col_name| {
-        const key = try self.nameKey(col_name);
-        const found = findDmlTarget(cols, table, key);
-        if (found == null) {
-            try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
-            try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
-            continue;
-        }
-        try self.recordResolution(col_name.span, .column, .resolved, table.name, cols[found.?].name, 0);
-        if (cols[found.?].generated) {
-            try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot write generated column: {s}", .{cols[found.?].name});
-        }
-        try targets.append(self.alloc, found.?);
+    for (try self.resolveTargets(assignment.columns.constItems(), table, cols, null)) |t| {
+        try targets.append(self.alloc, t);
     }
     switch (assignment.value) {
         .default => {
@@ -632,18 +664,7 @@ pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const Res
         }
         try self.checkAssignment(assignment, scope, table, cols, table.strict);
     }
-    if (upd.where) |where| {
-        const info = try self.checkExpr(where, scope, .{ .allow_agg = false, .allow_window = false });
-        try self.checkBooleanOperand(where.span, info, "WHERE");
-    }
-    for (upd.order_by.constItems()) |term| {
-        _ = try self.checkExpr(term.expr, scope, .{ .allow_agg = false, .allow_window = false });
-    }
-    if (upd.limit) |limit| {
-        if (limit.count) |count| try self.checkLimitExpr(count, scope, "LIMIT");
-        if (limit.offset) |offset| try self.checkLimitExpr(offset, scope, "OFFSET");
-    }
-    return self.checkReturning(upd.returning.constItems(), scope);
+    return self.checkDmlTail(scope, upd.where, upd.order_by.constItems(), upd.limit, upd.returning.constItems());
 }
 
 pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const ResultColumn {
@@ -655,16 +676,5 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
     for (del.using.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, ctes);
     }
-    if (del.where) |where| {
-        const info = try self.checkExpr(where, scope, .{ .allow_agg = false, .allow_window = false });
-        try self.checkBooleanOperand(where.span, info, "WHERE");
-    }
-    for (del.order_by.constItems()) |term| {
-        _ = try self.checkExpr(term.expr, scope, .{ .allow_agg = false, .allow_window = false });
-    }
-    if (del.limit) |limit| {
-        if (limit.count) |count| try self.checkLimitExpr(count, scope, "LIMIT");
-        if (limit.offset) |offset| try self.checkLimitExpr(offset, scope, "OFFSET");
-    }
-    return self.checkReturning(del.returning.constItems(), scope);
+    return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning.constItems());
 }

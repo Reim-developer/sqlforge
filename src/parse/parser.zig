@@ -57,6 +57,46 @@ const QualifiedName = ast.QualifiedName;
 /// base dialect: core grammar code is SQLite-shaped,
 /// and other dialects plug in through the descriptor's
 /// hooks.
+/// Speculative-parse save state: the token position,
+/// the pending diagnostic, and every parser side-flag
+/// a speculative parse can disturb. One struct serves
+/// every speculation site, so a new side-flag joins
+/// the save/restore contract by being added here.
+pub const SaveState = struct {
+    pos: usize,
+    diag: ?Diagnostic,
+    allow_default: bool,
+    paren_query_ok: bool,
+    primary_was_paren: bool,
+    in_trigger_body: bool,
+    last_generated_explicit: bool,
+    prev_generated_implicit: bool,
+};
+
+fn saveStateFn(self: anytype) SaveState {
+    return .{
+        .pos = self.pos,
+        .diag = self.diag,
+        .allow_default = self.allow_default,
+        .paren_query_ok = self.paren_query_ok,
+        .primary_was_paren = self.primary_was_paren,
+        .in_trigger_body = self.in_trigger_body,
+        .last_generated_explicit = self.last_generated_explicit,
+        .prev_generated_implicit = self.prev_generated_implicit,
+    };
+}
+
+fn restoreStateFn(self: anytype, state: SaveState) void {
+    self.pos = state.pos;
+    self.diag = state.diag;
+    self.allow_default = state.allow_default;
+    self.paren_query_ok = state.paren_query_ok;
+    self.primary_was_paren = state.primary_was_paren;
+    self.in_trigger_body = state.in_trigger_body;
+    self.last_generated_explicit = state.last_generated_explicit;
+    self.prev_generated_implicit = state.prev_generated_implicit;
+}
+
 pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) type {
     return struct {
         /// The dialect descriptor this parser runs.
@@ -124,6 +164,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// form without an explicit STORED or VIRTUAL.
         prev_generated_implicit: bool = false,
 
+        pub const saveState = saveStateFn;
+        pub const restoreState = restoreStateFn;
+
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
         pub const callArgW = expr_mod.callArgW;
@@ -155,8 +198,6 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCallSuffixes = expr_mod.parseCallSuffixes;
         pub const parseWindow = query_mod.parseWindow;
         pub const frameBoundRank = query_mod.frameBoundRank;
-        pub const parseFrame = query_mod.parseFrame;
-        pub const parseFrameBound = query_mod.parseFrameBound;
         pub const atQueryStart = query_mod.atQueryStart;
         pub const atSubqueryStart = query_mod.atSubqueryStart;
         pub const parseOrderBy = query_mod.parseOrderBy;

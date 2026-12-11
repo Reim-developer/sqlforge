@@ -80,54 +80,7 @@ pub const Frame = union(enum) {
 /// inline buffer is sized to cover ordinary
 /// nesting (a few query levels at four frames
 /// each) without crowding a 1 MiB thread stack.
-pub const FrameStack = struct {
-    pub const inline_capacity = 16;
-    pub const chunk_len = 128;
-
-    inline_buf: [inline_capacity]Frame = undefined,
-    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
-    len: usize = 0,
-
-    fn slot(self: *FrameStack, index: usize) *Frame {
-        if (index < inline_capacity) return &self.inline_buf[index];
-        const rel = index - inline_capacity;
-        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
-    }
-
-    pub fn top(self: *FrameStack) *Frame {
-        return self.slot(self.len - 1);
-    }
-
-    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) CheckError!void {
-        if (self.len >= inline_capacity) {
-            const rel = self.len - inline_capacity;
-            if (rel / chunk_len == self.chunks.len) {
-                const chunk = try allocChunk(alloc);
-                try self.chunks.append(alloc, chunk);
-            }
-        }
-        self.slot(self.len).* = frame;
-        self.len += 1;
-    }
-
-    fn allocChunk(alloc: std.mem.Allocator) CheckError!*[chunk_len]Frame {
-        if (@inComptime()) {
-            // Comptime chunks carve from a typed pool,
-            // as in SmallVector growth.
-            comptime var pool: [8192]Frame = undefined;
-            comptime var used: usize = 0;
-            if (used + chunk_len > pool.len) return error.OutOfMemory;
-            const chunk: *[chunk_len]Frame = @ptrCast(&pool[used]);
-            used += chunk_len;
-            return chunk;
-        }
-        return try alloc.create([chunk_len]Frame);
-    }
-
-    pub fn spilled(self: *const FrameStack) bool {
-        return self.chunks.len > 0;
-    }
-};
+pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{});
 
 fn pushFrame(self: anytype, frame: Frame) CheckError!void {
     try self.frames.push(self.alloc, frame);
@@ -163,12 +116,23 @@ fn stepFrame(self: anytype) CheckError!void {
     }
 }
 
+/// Run `frame` on the machine, returning when the
+/// stack is back to its entry length.
+fn enter(self: anytype, frame: Frame) CheckError!void {
+    // Registers are assert-and-clear: a completed
+    // frame's result is taken before any new entry,
+    // so both registers are empty here.
+    std.debug.assert(self.res_info == null);
+    std.debug.assert(self.res_outcome == null);
+    const target = self.frames.len;
+    try pushFrame(self, frame);
+    try runMachine(self, target);
+}
+
 // -- entry points -------------------------------------
 
 pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .query = .{ .query = query, .outer = outer } });
-    try runMachine(self, target);
+    try enter(self, .{ .query = .{ .query = query, .outer = outer } });
     const outcome = self.takeOutcome();
     // SQLITE_MAX_COLUMN (2000) caps every result set:
     // a query producing more columns is rejected at
@@ -180,49 +144,35 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
 }
 
 pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .body = .{ .body = body, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .body = .{ .body = body, .scope = scope } });
     return self.takeOutcome();
 }
 
 pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .core = .{ .core = core, .query_scope = query_scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .core = .{ .core = core, .query_scope = query_scope } });
     return self.takeOutcome();
 }
 
 pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableExpr, query_scope: *Scope) CheckError!void {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .table = .{ .scope = scope, .te = table_expr, .query_scope = query_scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .table = .{ .scope = scope, .te = table_expr, .query_scope = query_scope } });
 }
 
 pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) CheckError!void {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .cte = .{ .scope = scope, .cte = cte, .recursive = recursive } });
-    try runMachine(self, target);
+    try enter(self, .{ .cte = .{ .scope = scope, .cte = cte, .recursive = recursive } });
 }
 
 pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .first_branch = .{ .body = body, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .first_branch = .{ .body = body, .scope = scope } });
     return self.takeOutcome();
 }
 
 pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .expr = .{ .expr = expr, .scope = scope, .ectx = ectx } });
-    try runMachine(self, target);
+    try enter(self, .{ .expr = .{ .expr = expr, .scope = scope, .ectx = ectx } });
     return self.takeInfo();
 }
 
 pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .window = .{ .window = window, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .window = .{ .window = window, .scope = scope } });
     return self.takeInfo();
 }
 
@@ -380,6 +330,7 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
         .order_item => {
             const terms = f.query.order_by.constItems();
             if (f.index >= terms.len) {
+                std.debug.assert(self.aliases.len == f.outcome.cols.len);
                 self.aliases = f.saved_aliases;
                 f.stage = .limit_count;
                 return;
@@ -721,15 +672,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
 
 const WindowInfo = struct { span: Span, info: ExprInfo };
 
-const ItemsResult = struct {
-    cols: []const ResultColumn,
-    infos: []const ExprInfo,
-    item_exprs: []const *const Expr,
-    aliases: []const AliasEntry,
-    col_info: []const ?usize,
-    col_refs: []const ?context_mod.Resolved,
-    has_agg: bool,
-};
+const ItemsResult = context_mod.ItemsResult;
 
 pub const CoreFrame = struct {
     stage: enum { start, from_item, from_done, windows_init, window_item, window_done, items_item, item_expr_done, where_start, where_done, distinct, distinct_on_item, distinct_on_done, group_start, group_done, having_start, having_done, validate } = .start,
@@ -741,13 +684,7 @@ pub const CoreFrame = struct {
     defs: SmallVector(WindowDefEntry, 2) = .{},
     window_infos: SmallVector(WindowInfo, 2) = .{},
     windows_have_agg: bool = false,
-    result: SmallVector(ResultColumn, 8) = .{},
-    infos: SmallVector(ExprInfo, 8) = .{},
-    item_exprs: SmallVector(*const Expr, 8) = .{},
-    aliases: SmallVector(AliasEntry, 8) = .{},
-    col_info: SmallVector(?usize, 8) = .{},
-    col_refs: SmallVector(?context_mod.Resolved, 8) = .{},
-    has_agg: bool = false,
+    items_state: context_mod.ItemsState = .{},
     items: ItemsResult = undefined,
     group: GroupCtx = .{},
     having_info: ?ExprInfo = null,
@@ -759,6 +696,17 @@ pub const CoreFrame = struct {
 };
 
 fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
+        .start, .from_item, .from_done => try stepCoreFrom(self, f),
+        .windows_init, .window_item, .window_done => try stepCoreWindows(self, f),
+        .items_item, .item_expr_done => try stepCoreItems(self, f),
+        .where_start, .where_done, .distinct, .distinct_on_item, .distinct_on_done => try stepCoreWhere(self, f),
+        .group_start, .group_done, .having_start, .having_done, .validate => try stepCoreValidate(self, f),
+    }
+}
+
+/// Core entry: bind the FROM clause into the scope.
+fn stepCoreFrom(self: anytype, f: *CoreFrame) CheckError!void {
     switch (f.stage) {
         .start => {
             // SELECT INTO creates a table; the
@@ -783,6 +731,13 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             f.stage = .from_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core windows: check the named window definitions.
+fn stepCoreWindows(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .windows_init => {
             // Named window definitions register
             // before the select items so OVER
@@ -824,18 +779,17 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             f.stage = .window_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core items: check the select items.
+fn stepCoreItems(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .items_item => {
             const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
             if (f.index >= f.core.items.len) {
-                f.items = .{
-                    .cols = try self.finish(ResultColumn, 8, &f.result),
-                    .infos = try self.finish(ExprInfo, 8, &f.infos),
-                    .item_exprs = try self.finish(*const Expr, 8, &f.item_exprs),
-                    .aliases = try self.finish(AliasEntry, 8, &f.aliases),
-                    .col_info = try self.finish(?usize, 8, &f.col_info),
-                    .col_refs = try self.finish(?context_mod.Resolved, 8, &f.col_refs),
-                    .has_agg = f.has_agg,
-                };
+                f.items = try f.items_state.finish(self);
                 f.stage = .where_start;
                 return;
             }
@@ -843,18 +797,10 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             switch (item.kind) {
                 .star => {
-                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, null, item.span);
+                    try f.items_state.addStar(self, f.scope, item.span);
                 },
                 .qualified_star => |qn| {
-                    const parts = qn.parts.constItems();
-                    const binding = findBinding(f.scope, try self.nameKey(parts[parts.len - 1])) orelse {
-                        const display = try self.qualifiedText(qn);
-                        try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
-                        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
-                        return;
-                    };
-                    try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
-                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, binding, item.span);
+                    try f.items_state.addQualifiedStar(self, qn, f.scope, item.span);
                 },
                 .expr => |aliased| {
                     f.cur_aliased = aliased;
@@ -864,32 +810,16 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             }
         },
         .item_expr_done => {
-            const aliased = f.cur_aliased;
-            const info = self.takeInfo();
-            if (info.has_agg) f.has_agg = true;
-            const index = f.result.len;
-            try f.result.append(self.alloc, .{
-                .name = self.resultColumnName(aliased, info),
-                .class = info.class,
-                .nullable = info.nullable,
-                .collation = info.collation,
-                .collation_span = info.collation_span,
-            });
-            try f.col_info.append(self.alloc, f.infos.len);
-            try f.col_refs.append(self.alloc, info.col_ref);
-            try f.infos.append(self.alloc, info);
-            try f.item_exprs.append(self.alloc, aliased.expr);
-            if (aliased.alias) |alias| {
-                try f.aliases.append(self.alloc, .{
-                    .key = try self.nameKey(alias),
-                    .index = index,
-                    .class = info.class,
-                    .nullable = info.nullable,
-                    .info = info,
-                });
-            }
+            try f.items_state.recordExpr(self, f.cur_aliased, self.takeInfo());
             f.stage = .items_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core filtering: WHERE and DISTINCT stages.
+fn stepCoreWhere(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .where_start => {
             if (f.core.where) |where| {
                 // SQLite resolves output aliases in
@@ -926,6 +856,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
                 }
             }
             try self.checkBooleanOperand(where.span, info, "WHERE");
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .distinct;
         },
@@ -963,6 +894,14 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             try self.validateCollationUse(self.takeInfo());
             f.stage = .distinct_on_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core grouping: GROUP BY, HAVING, and final
+/// grouping validation before the core completes.
+fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .group_start => {
             if (f.core.group_by.len > 0) {
                 f.saved_aliases = self.aliases;
@@ -975,6 +914,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
         },
         .group_done => {
             try self.computePkGrouped(&f.group, f.scope);
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .having_start;
         },
@@ -998,6 +938,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             const info = self.takeInfo();
             try self.checkBooleanOperand(having.span, info, "HAVING");
             f.having_info = info;
+            std.debug.assert(self.aliases.ptr == f.items.aliases.ptr);
             self.aliases = f.saved_aliases;
             f.stage = .validate;
         },
@@ -1048,6 +989,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
                 try self.create(GroupCtx, f.group)
             else
                 null;
+            std.debug.assert(self.window_defs.len == f.defs.len);
             self.window_defs = f.saved_window_defs;
             self.res_outcome = .{
                 .cols = f.items.cols,
@@ -1057,6 +999,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             };
             popFrame(self);
         },
+        else => unreachable,
     }
 }
 
@@ -1181,7 +1124,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
             if (s.alias == null and self.dialect.strict_types) {
                 try self.fail(f.te.span, .missing_alias, "", "subquery in FROM must have an alias", .{});
             }
-            const cols = try self.colsFromResult(outcome.cols);
+            const cols = try self.colInfosFrom(outcome.cols);
             try f.scope.bindings.append(self.alloc, try self.bindingFromCols(cols, s.alias, "", "", null));
             popFrame(self);
         },
@@ -1243,7 +1186,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
         },
         .values_done => {
             const v = f.te.kind.values;
-            const col_infos = try self.colsFromResult(self.takeOutcome().cols);
+            const col_infos = try self.colInfosFrom(self.takeOutcome().cols);
             try f.scope.bindings.append(self.alloc, try self.bindingFromCols(col_infos, v.alias, "", "", null));
             popFrame(self);
         },
@@ -1349,6 +1292,16 @@ fn pushChild(self: anytype, f: *ExprFrame, child: *const Expr, stage: @TypeOf(f.
 
 fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
+        .start => try stepExprStart(self, f),
+        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done => try stepExprDone(self, f),
+        .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done => try stepExprSpine(self, f),
+    }
+}
+
+/// Expression entry: descend the spine, or dispatch
+/// a leaf form to its child frame or finish.
+fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .start => {
             if (spineChild(f.expr) != null) {
                 var cur: *const Expr = f.expr;
@@ -1433,6 +1386,14 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
                 .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified => unreachable,
             }
         },
+        else => unreachable,
+    }
+}
+
+/// Expression completions: fold a finished child's
+/// information into this frame's result.
+fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .passthrough_done => popFrame(self),
         .unary_done => {
             var info = self.takeInfo();
@@ -1527,6 +1488,14 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
             try self.noteUnchecked(f.expr.span, "array value type");
             finishExpr(self, .{ .class = .any, .nullable = false, .has_subquery = true });
         },
+        else => unreachable,
+    }
+}
+
+/// Spine walk: combine the left operand's
+/// information with each spine node's right side.
+fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
         .spine_left_done => {
             f.a = self.takeInfo();
             f.spine_i = f.spine.len;
@@ -1733,6 +1702,7 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
             f.a = f.info;
             f.stage = .spine_next;
         },
+        else => unreachable,
     }
 }
 

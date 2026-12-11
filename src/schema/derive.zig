@@ -12,12 +12,11 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const errors = @import("diag");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
 const check_mod = @import("check.zig");
+const parse_with = @import("parse_with.zig");
 
 const Schema = model.Schema;
 const Table = model.Table;
@@ -78,7 +77,7 @@ pub fn fromDdlWithDiagnostic(
         error.ParseError => {
             const lc = span_mod.lineCol(ddl, parse_diag.span.start);
             const message = std.fmt.allocPrint(a, "parse error at {d}:{d}: {s}", .{
-                lc.line, lc.col, diagText(parse_diag.kind),
+                lc.line, lc.col, check_mod.parseDiagText(parse_diag),
             }) catch {
                 arena.deinit();
                 alloc.destroy(arena);
@@ -203,24 +202,20 @@ pub const DeriveOutcome = struct {
 
 /// The shared derivation core, generic over the interner
 /// implementation for the comptime layer.
-fn remapIdentity(alloc: std.mem.Allocator, refs: []const []const u8, from: []const u8, to: []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
+fn remapIdentity(alloc: std.mem.Allocator, refs: []const model.Identity, from: model.Identity, to: model.Identity) DeriveError![]const model.Identity {
+    var out: mem.SmallVector(model.Identity, 4) = .{};
     for (refs) |ref| {
-        try out.append(alloc, if (std.mem.eql(u8, ref, from)) to else ref);
+        try out.append(alloc, if (ref.eql(from)) to else ref);
     }
-    return mem.finishSlice(alloc, []const u8, out.constItems());
+    return mem.finishSlice(alloc, model.Identity, out.constItems());
 }
 
-fn remapIdentityPrefix(alloc: std.mem.Allocator, refs: []const []const u8, from: []const u8, to: []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
+fn remapIdentityTable(alloc: std.mem.Allocator, refs: []const model.Identity, from: []const u8, to: []const u8) DeriveError![]const model.Identity {
+    var out: mem.SmallVector(model.Identity, 4) = .{};
     for (refs) |ref| {
-        if (std.mem.startsWith(u8, ref, from)) {
-            try out.append(alloc, try std.fmt.allocPrint(alloc, "{s}{s}", .{ to, ref[from.len..] }));
-        } else {
-            try out.append(alloc, ref);
-        }
+        try out.append(alloc, if (std.mem.eql(u8, ref.table, from)) .{ .table = to, .column = ref.column } else ref);
     }
-    return mem.finishSlice(alloc, []const u8, out.constItems());
+    return mem.finishSlice(alloc, model.Identity, out.constItems());
 }
 
 /// Replace every occurrence of `from` in `text`
@@ -240,12 +235,6 @@ fn replaceAll(alloc: std.mem.Allocator, text: []const u8, from: []const u8, to: 
     return mem.finishSlice(alloc, u8, out.constItems());
 }
 
-fn dupeTexts(alloc: std.mem.Allocator, texts: []const []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
-    for (texts) |t| try out.append(alloc, try alloc.dupe(u8, t));
-    return mem.finishSlice(alloc, []const u8, out.constItems());
-}
-
 pub fn deriveCore(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
@@ -255,190 +244,19 @@ pub fn deriveCore(
     dialect: Dialect,
 ) DeriveError!DeriveOutcome {
     var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, &.{}, interner, source, .{});
-    var tables: mem.SmallVector(Table, 4) = .{};
-    var indexes: mem.SmallVector(model.Index, 2) = .{};
-    var triggers: mem.SmallVector(model.Trigger, 2) = .{};
+    var state: DeriveState = .{};
     for (statements) |*stmt| {
-        ctx.tables = tables.constItems();
-        ctx.indexes = indexes.constItems();
-        ctx.triggers = triggers.constItems();
+        ctx.tables = state.tables.constItems();
+        ctx.indexes = state.indexes.constItems();
+        ctx.triggers = state.triggers.constItems();
         switch (stmt.kind) {
-            .create_table => |*ct| {
-                if (try ctx.deriveCreateTable(ct)) |table| {
-                    try tables.append(alloc, table);
-                }
-            },
-            .create_view => |*cv| {
-                if (try ctx.deriveCreateView(cv)) |table| {
-                    try tables.append(alloc, table);
-                }
-            },
-            .create_virtual_table => |*vt| {
-                if (try ctx.deriveCreateVirtualTable(vt)) |table| {
-                    try tables.append(alloc, table);
-                }
-            },
-            .create_index => |*ci| {
-                const diags_before = ctx.diags.len;
-                if (try ctx.checkCreateIndex(ci)) |idx| {
-                    if (ctx.diags.len == diags_before) {
-                        try indexes.append(alloc, idx);
-                    }
-                }
-            },
-            .create_trigger => |*ct| {
-                const diags_before = ctx.diags.len;
-                try ctx.checkCreateTrigger(ct);
-                if (ctx.diags.len == diags_before) {
-                    const name_parts = ct.name.parts.constItems();
-                    const table_parts = ct.table.parts.constItems();
-                    var trg: model.Trigger = .{
-                        .name = ctx.nameText(name_parts[name_parts.len - 1]),
-                        .key = try ctx.nameKey(name_parts[name_parts.len - 1]),
-                        .table_key = try ctx.nameKey(table_parts[table_parts.len - 1]),
-                        .instead_of = ct.timing == .instead_of,
-                    };
-                    for (ct.events.constItems()) |event| {
-                        switch (event) {
-                            .insert => trg.on_insert = true,
-                            .update => trg.on_update = true,
-                            .delete => trg.on_delete = true,
-                        }
-                    }
-                    try triggers.append(alloc, trg);
-                }
-            },
-            .drop => |*drop| {
-                const diags_before = ctx.diags.len;
-                try ctx.checkDrop(drop);
-                if (ctx.diags.len == diags_before) {
-                    switch (drop.kind) {
-                        .index => {
-                            for (drop.names.constItems()) |qn| {
-                                const parts = qn.parts.constItems();
-                                const key = try ctx.nameKey(parts[parts.len - 1]);
-                                var kept: mem.SmallVector(model.Index, 2) = .{};
-                                for (indexes.constItems()) |idx| {
-                                    if (!std.mem.eql(u8, idx.key, key)) try kept.append(alloc, idx);
-                                }
-                                indexes = kept;
-                            }
-                        },
-                        .trigger => {
-                            for (drop.names.constItems()) |qn| {
-                                const parts = qn.parts.constItems();
-                                const key = try ctx.nameKey(parts[parts.len - 1]);
-                                var kept: mem.SmallVector(model.Trigger, 2) = .{};
-                                for (triggers.constItems()) |trg| {
-                                    if (!std.mem.eql(u8, trg.key, key)) try kept.append(alloc, trg);
-                                }
-                                triggers = kept;
-                            }
-                        },
-                        else => {},
-                    }
-                }
-                if (drop.kind == .table or drop.kind == .view) {
-                    for (drop.names.constItems()) |qn| {
-                        const parts = qn.parts.constItems();
-                        const key = try ctx.nameKey(parts[parts.len - 1]);
-                        const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), "temp");
-                        var kept: mem.SmallVector(Table, 4) = .{};
-                        for (tables.constItems()) |t| {
-                            const matches = std.mem.eql(u8, t.key, key) and (parts.len != 2 or t.temp == drop_temp);
-                            const kind_matches = (drop.kind == .table and !t.is_view) or
-                                (drop.kind == .view and t.is_view);
-                            if (!(matches and kind_matches)) {
-                                try kept.append(alloc, t);
-                            }
-                        }
-                        tables = kept;
-                        var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
-                        for (indexes.constItems()) |idx| {
-                            if (!std.mem.eql(u8, idx.table_key, key)) try kept_indexes.append(alloc, idx);
-                        }
-                        indexes = kept_indexes;
-                        var kept_triggers: mem.SmallVector(model.Trigger, 2) = .{};
-                        for (triggers.constItems()) |trg| {
-                            if (!std.mem.eql(u8, trg.table_key, key)) try kept_triggers.append(alloc, trg);
-                        }
-                        triggers = kept_triggers;
-                    }
-                }
-            },
-            .alter_table => |*alter| {
-                const parts = alter.name.parts.constItems();
-                const key = try ctx.nameKey(parts[parts.len - 1]);
-                if (try ctx.applyAlter(alter)) |mutated| {
-                    for (tables.items()) |*t| {
-                        if (!std.mem.eql(u8, t.key, key)) continue;
-                        // Remap renamed columns and the
-                        // table key in modeled indexes and
-                        // triggers.
-                        const old_cols = t.columns;
-                        t.* = mutated;
-                        if (!std.mem.eql(u8, mutated.key, key)) {
-                            const old_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ key.len, key });
-                            const new_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ mutated.key.len, mutated.key });
-                            for (indexes.items()) |*idx| {
-                                if (std.mem.eql(u8, idx.table_key, key)) {
-                                    idx.table_key = mutated.key;
-                                    idx.where_key = try replaceAll(alloc, idx.where_key, old_prefix, new_prefix);
-                                    var keys: mem.SmallVector([]const u8, 4) = .{};
-                                    for (idx.expr_keys) |ek| {
-                                        try keys.append(alloc, try replaceAll(alloc, ek, old_prefix, new_prefix));
-                                    }
-                                    idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
-                                }
-                            }
-                            for (triggers.items()) |*trg| {
-                                if (std.mem.eql(u8, trg.table_key, key)) trg.table_key = mutated.key;
-                            }
-                        }
-                        if (old_cols.len == mutated.columns.len) {
-                            for (old_cols, mutated.columns) |old_c, new_c| {
-                                if (std.mem.eql(u8, old_c.key, new_c.key)) continue;
-                                for (indexes.items()) |*idx| {
-                                    if (!std.mem.eql(u8, idx.table_key, mutated.key)) continue;
-                                    var cols: mem.SmallVector([]const u8, 4) = .{};
-                                    for (idx.columns) |ck| {
-                                        try cols.append(alloc, if (std.mem.eql(u8, ck, old_c.key)) new_c.key else ck);
-                                    }
-                                    idx.columns = try mem.finishSlice(alloc, []const u8, cols.constItems());
-                                    // Structural keys embed the
-                                    // column segment; follow the
-                                    // rename inside them.
-                                    const predkey = @import("predkey.zig");
-                                    const old_seg = try predkey.columnSegment(alloc, key, old_c.key);
-                                    const new_seg = try predkey.columnSegment(alloc, mutated.key, new_c.key);
-                                    idx.where_key = try replaceAll(alloc, idx.where_key, old_seg, new_seg);
-                                    var keys: mem.SmallVector([]const u8, 4) = .{};
-                                    for (idx.expr_keys) |ek| {
-                                        try keys.append(alloc, try replaceAll(alloc, ek, old_seg, new_seg));
-                                    }
-                                    idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
-                                }
-                                // Dependent view/FK identities
-                                // follow the rename.
-                                const old_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ key, old_c.key });
-                                const new_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ mutated.key, new_c.key });
-                                for (tables.items()) |*other| {
-                                    other.view_refs = try remapIdentity(alloc, other.view_refs, old_identity, new_identity);
-                                    other.fk_refs = try remapIdentity(alloc, other.fk_refs, old_identity, new_identity);
-                                }
-                            }
-                        }
-                        if (!std.mem.eql(u8, mutated.key, key)) {
-                            const prefix_old = try std.fmt.allocPrint(alloc, "{s}.", .{key});
-                            const prefix_new = try std.fmt.allocPrint(alloc, "{s}.", .{mutated.key});
-                            for (tables.items()) |*other| {
-                                other.view_refs = try remapIdentityPrefix(alloc, other.view_refs, prefix_old, prefix_new);
-                                other.fk_refs = try remapIdentityPrefix(alloc, other.fk_refs, prefix_old, prefix_new);
-                            }
-                        }
-                    }
-                }
-            },
+            .create_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
+            .create_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
+            .create_virtual_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
+            .create_index => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
+            .create_trigger => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
+            .drop => try deriveDrop(alloc, &ctx, &state, stmt),
+            .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
                 try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
@@ -447,146 +265,231 @@ pub fn deriveCore(
     }
     // Deep-copy strings so the schema does not borrow from
     // the parse's interner.
-    var owned: mem.SmallVector(Table, 4) = .{};
-    for (tables.constItems()) |t| {
-        var cols: mem.SmallVector(Column, 8) = .{};
-        for (t.columns) |c| {
-            try cols.append(alloc, .{
-                .name = try alloc.dupe(u8, c.name),
-                .key = try alloc.dupe(u8, c.key),
-                .declared = try alloc.dupe(u8, c.declared),
-                .class = c.class,
-                .nullable = c.nullable,
-                .primary_key = c.primary_key,
-                .generated = c.generated,
-                .has_default = c.has_default,
-                .hidden = c.hidden,
-                .generated_expr = try alloc.dupe(u8, c.generated_expr),
-                .generated_stored = c.generated_stored,
-                .collation = try alloc.dupe(u8, c.collation),
-            });
-        }
-        var uniques: mem.SmallVector([]const []const u8, 2) = .{};
-        for (t.uniques) |set| {
-            var copied: mem.SmallVector([]const u8, 4) = .{};
-            for (set) |k| try copied.append(alloc, try alloc.dupe(u8, k));
-            try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
-        }
-        try owned.append(alloc, .{
-            .name = try alloc.dupe(u8, t.name),
-            .key = try alloc.dupe(u8, t.key),
-            .columns = try mem.finishSlice(alloc, Column, cols.constItems()),
-            .without_rowid = t.without_rowid,
-            .strict = t.strict,
-            .is_view = t.is_view,
-            .virtual = t.virtual,
-            .module = if (t.module) |m| try alloc.dupe(u8, m) else null,
-            .uniques = try mem.finishSlice(alloc, []const []const u8, uniques.constItems()),
-            .unknown_columns = t.unknown_columns,
-            .view_error = t.view_error,
-            .view_error_diag = t.view_error_diag,
-            .temp = t.temp,
-            .checks = try dupeTexts(alloc, t.checks),
-            .view_refs = try dupeTexts(alloc, t.view_refs),
-            .fk_refs = try dupeTexts(alloc, t.fk_refs),
-            .read_only = t.read_only,
-        });
-    }
-    var owned_indexes: mem.SmallVector(model.Index, 2) = .{};
-    for (indexes.constItems()) |idx| {
-        var cols: mem.SmallVector([]const u8, 4) = .{};
-        for (idx.columns) |k| try cols.append(alloc, try alloc.dupe(u8, k));
-        try owned_indexes.append(alloc, .{
-            .name = try alloc.dupe(u8, idx.name),
-            .key = try alloc.dupe(u8, idx.key),
-            .table_key = try alloc.dupe(u8, idx.table_key),
-            .unique = idx.unique,
-            .columns = try mem.finishSlice(alloc, []const u8, cols.constItems()),
-            .where_text = try alloc.dupe(u8, idx.where_text),
-            .where_key = try alloc.dupe(u8, idx.where_key),
-            .where_unknown = idx.where_unknown,
-            .expr_texts = try dupeTexts(alloc, idx.expr_texts),
-            .expr_keys = try dupeTexts(alloc, idx.expr_keys),
-            .collates = try dupeTexts(alloc, idx.collates),
-        });
-    }
-    var owned_triggers: mem.SmallVector(model.Trigger, 2) = .{};
-    for (triggers.constItems()) |trg| {
-        try owned_triggers.append(alloc, .{
-            .name = try alloc.dupe(u8, trg.name),
-            .key = try alloc.dupe(u8, trg.key),
-            .table_key = try alloc.dupe(u8, trg.table_key),
-            .instead_of = trg.instead_of,
-            .on_insert = trg.on_insert,
-            .on_update = trg.on_update,
-            .on_delete = trg.on_delete,
-        });
-    }
     return .{
-        .tables = try mem.finishSlice(alloc, Table, owned.constItems()),
-        .indexes = try mem.finishSlice(alloc, model.Index, owned_indexes.constItems()),
-        .triggers = try mem.finishSlice(alloc, model.Trigger, owned_triggers.constItems()),
+        .tables = try model.deepCopy(alloc, []const Table, state.tables.constItems()),
+        .indexes = try model.deepCopy(alloc, []const model.Index, state.indexes.constItems()),
+        .triggers = try model.deepCopy(alloc, []const model.Trigger, state.triggers.constItems()),
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
     };
 }
 
-const ParsedAll = struct {
-    arena: std.heap.ArenaAllocator,
-    interner: interner_mod.Interner,
-    statements: []ast.Statement,
-
-    fn deinit(self: *ParsedAll) void {
-        self.interner.deinit();
-        self.arena.deinit();
-    }
+/// The schema state one derivation threads through
+/// its statements.
+const DeriveState = struct {
+    tables: mem.SmallVector(Table, 4) = .{},
+    indexes: mem.SmallVector(model.Index, 2) = .{},
+    triggers: mem.SmallVector(model.Trigger, 2) = .{},
 };
 
+/// Derive one CREATE TABLE, VIEW, or VIRTUAL
+/// TABLE statement into the state.
+fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .create_table => |*ct| {
+            if (try ctx.deriveCreateTable(ct)) |table| {
+                try state.tables.append(alloc, table);
+            }
+        },
+        .create_view => |*cv| {
+            if (try ctx.deriveCreateView(cv)) |table| {
+                try state.tables.append(alloc, table);
+            }
+        },
+        .create_virtual_table => |*vt| {
+            if (try ctx.deriveCreateVirtualTable(vt)) |table| {
+                try state.tables.append(alloc, table);
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one CREATE INDEX or CREATE TRIGGER
+/// statement into the state when it checks clean.
+fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .create_index => |*ci| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.checkCreateIndex(ci)) |idx| {
+                if (ctx.diags.len == diags_before) {
+                    try state.indexes.append(alloc, idx);
+                }
+            }
+        },
+        .create_trigger => |*ct| {
+            const diags_before = ctx.diags.len;
+            try ctx.checkCreateTrigger(ct);
+            if (ctx.diags.len == diags_before) {
+                const name_parts = ct.name.parts.constItems();
+                const table_parts = ct.table.parts.constItems();
+                var trg: model.Trigger = .{
+                    .name = ctx.nameText(name_parts[name_parts.len - 1]),
+                    .key = try ctx.nameKey(name_parts[name_parts.len - 1]),
+                    .table_key = try ctx.nameKey(table_parts[table_parts.len - 1]),
+                    .instead_of = ct.timing == .instead_of,
+                };
+                for (ct.events.constItems()) |event| {
+                    switch (event) {
+                        .insert => trg.on_insert = true,
+                        .update => trg.on_update = true,
+                        .delete => trg.on_delete = true,
+                    }
+                }
+                try state.triggers.append(alloc, trg);
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one DROP statement: remove the named
+/// objects and their dependents from the state.
+fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .drop => |*drop| {
+            const diags_before = ctx.diags.len;
+            try ctx.checkDrop(drop);
+            if (ctx.diags.len == diags_before) {
+                switch (drop.kind) {
+                    .index => {
+                        for (drop.names.constItems()) |qn| {
+                            const parts = qn.parts.constItems();
+                            const key = try ctx.nameKey(parts[parts.len - 1]);
+                            var kept: mem.SmallVector(model.Index, 2) = .{};
+                            for (state.indexes.constItems()) |idx| {
+                                if (!std.mem.eql(u8, idx.key, key)) try kept.append(alloc, idx);
+                            }
+                            state.indexes = kept;
+                        }
+                    },
+                    .trigger => {
+                        for (drop.names.constItems()) |qn| {
+                            const parts = qn.parts.constItems();
+                            const key = try ctx.nameKey(parts[parts.len - 1]);
+                            var kept: mem.SmallVector(model.Trigger, 2) = .{};
+                            for (state.triggers.constItems()) |trg| {
+                                if (!std.mem.eql(u8, trg.key, key)) try kept.append(alloc, trg);
+                            }
+                            state.triggers = kept;
+                        }
+                    },
+                    else => {},
+                }
+            }
+            if (drop.kind == .table or drop.kind == .view) {
+                for (drop.names.constItems()) |qn| {
+                    const parts = qn.parts.constItems();
+                    const key = try ctx.nameKey(parts[parts.len - 1]);
+                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), "temp");
+                    var kept: mem.SmallVector(Table, 4) = .{};
+                    for (state.tables.constItems()) |t| {
+                        const matches = std.mem.eql(u8, t.key, key) and (parts.len != 2 or t.temp == drop_temp);
+                        const kind_matches = (drop.kind == .table and !t.is_view) or
+                            (drop.kind == .view and t.is_view);
+                        if (!(matches and kind_matches)) {
+                            try kept.append(alloc, t);
+                        }
+                    }
+                    state.tables = kept;
+                    var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
+                    for (state.indexes.constItems()) |idx| {
+                        if (!std.mem.eql(u8, idx.table_key, key)) try kept_indexes.append(alloc, idx);
+                    }
+                    state.indexes = kept_indexes;
+                    var kept_triggers: mem.SmallVector(model.Trigger, 2) = .{};
+                    for (state.triggers.constItems()) |trg| {
+                        if (!std.mem.eql(u8, trg.table_key, key)) try kept_triggers.append(alloc, trg);
+                    }
+                    state.triggers = kept_triggers;
+                }
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one ALTER TABLE statement: apply it and
+/// remap dependent indexes, triggers, and refs.
+fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .alter_table => |*alter| {
+            const parts = alter.name.parts.constItems();
+            const key = try ctx.nameKey(parts[parts.len - 1]);
+            if (try ctx.applyAlter(alter)) |mutated| {
+                for (state.tables.items()) |*t| {
+                    if (!std.mem.eql(u8, t.key, key)) continue;
+                    // Remap renamed columns and the
+                    // table key in modeled indexes and
+                    // state.triggers.
+                    const old_cols = t.columns;
+                    t.* = mutated;
+                    if (!std.mem.eql(u8, mutated.key, key)) {
+                        const old_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ key.len, key });
+                        const new_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ mutated.key.len, mutated.key });
+                        for (state.indexes.items()) |*idx| {
+                            if (std.mem.eql(u8, idx.table_key, key)) {
+                                idx.table_key = mutated.key;
+                                idx.where_key = try replaceAll(alloc, idx.where_key, old_prefix, new_prefix);
+                                var keys: mem.SmallVector([]const u8, 4) = .{};
+                                for (idx.expr_keys) |ek| {
+                                    try keys.append(alloc, try replaceAll(alloc, ek, old_prefix, new_prefix));
+                                }
+                                idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
+                            }
+                        }
+                        for (state.triggers.items()) |*trg| {
+                            if (std.mem.eql(u8, trg.table_key, key)) trg.table_key = mutated.key;
+                        }
+                    }
+                    if (old_cols.len == mutated.columns.len) {
+                        for (old_cols, mutated.columns) |old_c, new_c| {
+                            if (std.mem.eql(u8, old_c.key, new_c.key)) continue;
+                            for (state.indexes.items()) |*idx| {
+                                if (!std.mem.eql(u8, idx.table_key, mutated.key)) continue;
+                                var cols: mem.SmallVector([]const u8, 4) = .{};
+                                for (idx.columns) |ck| {
+                                    try cols.append(alloc, if (std.mem.eql(u8, ck, old_c.key)) new_c.key else ck);
+                                }
+                                idx.columns = try mem.finishSlice(alloc, []const u8, cols.constItems());
+                                // Structural keys embed the
+                                // column segment; follow the
+                                // rename inside them.
+                                const predkey = @import("predkey.zig");
+                                const old_seg = try predkey.columnSegment(alloc, key, old_c.key);
+                                const new_seg = try predkey.columnSegment(alloc, mutated.key, new_c.key);
+                                idx.where_key = try replaceAll(alloc, idx.where_key, old_seg, new_seg);
+                                var keys: mem.SmallVector([]const u8, 4) = .{};
+                                for (idx.expr_keys) |ek| {
+                                    try keys.append(alloc, try replaceAll(alloc, ek, old_seg, new_seg));
+                                }
+                                idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
+                            }
+                            // Dependent view/FK identities
+                            // follow the rename.
+                            const old_identity: model.Identity = .{ .table = key, .column = old_c.key };
+                            const new_identity: model.Identity = .{ .table = mutated.key, .column = new_c.key };
+                            for (state.tables.items()) |*other| {
+                                other.view_refs = try remapIdentity(alloc, other.view_refs, old_identity, new_identity);
+                                other.fk_refs = try remapIdentity(alloc, other.fk_refs, old_identity, new_identity);
+                            }
+                        }
+                    }
+                    if (!std.mem.eql(u8, mutated.key, key)) {
+                        for (state.tables.items()) |*other| {
+                            other.view_refs = try remapIdentityTable(alloc, other.view_refs, key, mutated.key);
+                            other.fk_refs = try remapIdentityTable(alloc, other.fk_refs, key, mutated.key);
+                        }
+                    }
+                }
+            }
+        },
+        else => unreachable,
+    }
+}
+
+const ParsedAll = parse_with.ParsedOwned;
+
 fn parseAll(alloc: std.mem.Allocator, source: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedAll {
-    return switch (mode) {
-        inline else => |m| try parseAllMode(m, alloc, source, out_diag),
-    };
-}
-
-fn parseAllMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, source: []const u8, out_diag: *errors.Diagnostic) !ParsedAll {
-    const desc = parse_dialect.descForMode(mode);
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    var interner_state = interner_mod.Interner.init(alloc);
-    errdefer interner_state.deinit();
-    const lexed = try lexer.lexWithOptions(a, source, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    });
-    var p = parser_mod.ParserFor(mode).init(a, &interner_state, source, lexed);
-    const statements = p.parseStatements() catch |err| {
-        if (p.diag) |pd| out_diag.* = pd;
-        return err;
-    };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
-}
-
-fn diagText(kind: errors.Kind) []const u8 {
-    return switch (kind) {
-        .not_implemented => "dialect not implemented",
-        .unexpected_token => "unexpected token",
-        .unexpected_eof => "unexpected end of input",
-        .unterminated_string => "unterminated string literal",
-        .unterminated_quoted_ident => "unterminated quoted identifier",
-        .unterminated_comment => "unterminated comment",
-        .unterminated_dollar_string => "unterminated dollar-quoted string",
-        .invalid_number => "invalid numeric literal",
-        .invalid_character => "invalid character",
-        .invalid_escape => "invalid escape sequence",
-        .invalid_blob => "invalid blob literal",
-        .expected_expression => "expected expression",
-        .expected_identifier => "expected identifier",
-        .expected_statement => "expected statement",
-        .empty_input => "empty input",
-        .trailing_input => "unexpected trailing input",
-        .too_deep => "nesting too deep",
-        .invalid_parameter => "invalid parameter",
-        .unsupported => "unsupported construct",
-    };
+    return parse_with.parseOwned(alloc, source, mode, out_diag);
 }

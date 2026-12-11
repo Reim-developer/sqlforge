@@ -20,8 +20,6 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const errors = @import("diag");
 const mem = @import("mem");
-const lexer = @import("lex");
-const parser_mod = @import("parser");
 const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
@@ -31,6 +29,7 @@ const query_mod = @import("query.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const builtins_mod = @import("builtins.zig");
+const parse_with = @import("parse_with.zig");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -133,6 +132,130 @@ pub fn check(
     };
 }
 
+/// Statement dispatch: route one parsed statement to
+/// its checker and return its result columns.
+fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const ResultColumn {
+    switch (stmt.kind) {
+        .query => |q| {
+            self.statement_kind = .query;
+            const outcome = try self.checkQuery(q, null);
+            return outcome.cols;
+        },
+        .insert => |*ins| {
+            self.statement_kind = .insert;
+            return self.checkInsert(ins);
+        },
+        .update => |*upd| {
+            self.statement_kind = .update;
+            return self.checkUpdate(upd);
+        },
+        .delete => |*del| {
+            self.statement_kind = .delete;
+            return self.checkDelete(del);
+        },
+        .create_table => |*ct| {
+            self.statement_kind = .ddl;
+            if (try self.deriveCreateTable(ct)) |table| {
+                return self.tableResultColumns(table);
+            }
+            return &.{};
+        },
+        .create_view => |*cv| {
+            self.statement_kind = .ddl;
+            if (try self.deriveCreateView(cv)) |table| {
+                return self.tableResultColumns(table);
+            }
+            return &.{};
+        },
+        .create_virtual_table => |*vt| {
+            self.statement_kind = .ddl;
+            _ = try self.deriveCreateVirtualTable(vt);
+            return &.{};
+        },
+        .create_index => |*ci| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateIndex(ci);
+            return &.{};
+        },
+        .create_trigger => |*ct| {
+            self.statement_kind = .ddl;
+            try self.checkCreateTrigger(ct);
+            return &.{};
+        },
+        .drop => |*drop| {
+            self.statement_kind = .ddl;
+            try self.checkDrop(drop);
+            return &.{};
+        },
+        .alter_table => |*alter| {
+            self.statement_kind = .ddl;
+            _ = try self.applyAlter(alter);
+            return &.{};
+        },
+        .explain => |*explain| {
+            return checkStatementKind(self, explain.statement);
+        },
+        .pragma => {
+            self.statement_kind = .other;
+            try self.noteUnchecked(stmt.span, "PRAGMA");
+            return &.{};
+        },
+        .analyze => |a| {
+            self.statement_kind = .other;
+            if (a.name) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                if (self.findTable(key) == null and self.findIndex(key) != null) {
+                    try self.recordResolution(qn.span, .index, .resolved, self.nameText(parts[parts.len - 1]), "", 0);
+                } else {
+                    _ = try self.resolveTable(qn);
+                }
+            }
+            return &.{};
+        },
+        .reindex => |r| {
+            self.statement_kind = .other;
+            if (r.name) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = try self.qualifiedText(qn);
+                if (self.findIndex(key)) |idx| {
+                    try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
+                } else if (self.findTable(key)) |table| {
+                    try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
+                } else if (std.mem.eql(u8, key, "binary") or std.mem.eql(u8, key, "nocase") or std.mem.eql(u8, key, "rtrim")) {
+                    try self.recordResolution(qn.span, .collation, .resolved, display, "", 0);
+                } else {
+                    try self.fail(qn.span, .unknown_index, display, "no such index: {s}", .{display});
+                    try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
+                }
+            }
+            return &.{};
+        },
+        .attach => |a| {
+            self.statement_kind = .other;
+            const scope = try self.newScope(null);
+            _ = try self.checkExpr(a.expr, scope, .{ .allow_agg = false, .allow_window = false });
+            if (a.key) |key_expr| {
+                _ = try self.checkExpr(key_expr, scope, .{ .allow_agg = false, .allow_window = false });
+            }
+            return &.{};
+        },
+        .vacuum => |v| {
+            self.statement_kind = .other;
+            if (v.into) |into| {
+                const scope = try self.newScope(null);
+                _ = try self.checkExpr(into, scope, .{ .allow_agg = false, .allow_window = false });
+            }
+            return &.{};
+        },
+        .begin, .commit, .rollback, .savepoint, .release, .detach => {
+            self.statement_kind = .other;
+            return &.{};
+        },
+    }
+}
+
 /// Check an already-parsed statement against `schema`. The
 /// statement's names resolve through `interner`, and spans
 /// index into `source`. The report owns an arena; call
@@ -231,7 +354,7 @@ fn runCheckInner(
     ctx.triggers = triggers;
     ctx.resolution_log = log;
     ctx.resolution_log_alloc = log_alloc;
-    const result_columns = try ctx.checkStatementKind(stmt);
+    const result_columns = try checkStatementKind(&ctx, stmt);
     return .{
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -283,48 +406,20 @@ pub fn checkStatementWithResolutions(
     };
 }
 
-const ParsedOne = struct {
-    arena: std.heap.ArenaAllocator,
-    interner: interner_mod.Interner,
-    statements: []Statement,
-
-    pub fn deinit(self: *ParsedOne) void {
-        self.interner.deinit();
-        self.arena.deinit();
-    }
-};
+const ParsedOne = parse_with.ParsedOwned;
 
 fn parseOne(alloc: std.mem.Allocator, sql: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedOne {
-    return switch (mode) {
-        inline else => |m| try parseOneMode(m, alloc, sql, out_diag),
-    };
-}
-
-fn parseOneMode(comptime mode: parse_dialect.Mode, alloc: std.mem.Allocator, sql: []const u8, out_diag: *errors.Diagnostic) !ParsedOne {
-    const desc = parse_dialect.descForMode(mode);
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    var interner_state = interner_mod.Interner.init(alloc);
-    errdefer interner_state.deinit();
-    const lexed = try lexer.lexWithOptions(a, sql, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    });
-    var p = parser_mod.ParserFor(mode).init(a, &interner_state, sql, lexed);
-    const statements = p.parseStatements() catch |err| {
-        if (p.diag) |pd| out_diag.* = pd;
-        return err;
-    };
-    if (statements.len == 0) {
+    var parsed = try parse_with.parseOwned(alloc, sql, mode, out_diag);
+    errdefer parsed.deinit();
+    if (parsed.statements.len == 0) {
         out_diag.* = .{ .span = .{ .start = 0, .len = 0 }, .kind = .empty_input };
         return error.ParseError;
     }
-    if (statements.len > 1) {
-        out_diag.* = .{ .span = statements[1].span, .kind = .trailing_input, .expected = "end of input" };
+    if (parsed.statements.len > 1) {
+        out_diag.* = .{ .span = parsed.statements[1].span, .kind = .trailing_input, .expected = "end of input" };
         return error.ParseError;
     }
-    return .{ .arena = arena, .interner = interner_state, .statements = statements };
+    return parsed;
 }
 
 pub fn parseDiagText(diag: errors.Diagnostic) []const u8 {
@@ -356,40 +451,6 @@ pub fn parseDiagText(diag: errors.Diagnostic) []const u8 {
 // ---------------------------------------------------------------------
 
 const context_mod = @import("context.zig");
-pub const LiteralInfo = context_mod.LiteralInfo;
-pub const parsesAsNumber = context_mod.parsesAsNumber;
-pub const parsesAsBool = context_mod.parsesAsBool;
-pub const validDateLiteral = context_mod.validDateLiteral;
-pub const joinClasses = context_mod.joinClasses;
-pub const numericJoin = context_mod.numericJoin;
-pub const parseOrdinal = context_mod.parseOrdinal;
-pub const FnRet = context_mod.FnRet;
-pub const FnNullable = context_mod.FnNullable;
-pub const FnAvail = context_mod.FnAvail;
-pub const BuiltinFn = context_mod.BuiltinFn;
-pub const builtin_fns = context_mod.builtin_fns;
-pub const lookupBuiltin = context_mod.lookupBuiltin;
-pub const ColInfo = context_mod.ColInfo;
-pub const Binding = context_mod.Binding;
-pub const CteBinding = context_mod.CteBinding;
-pub const Scope = context_mod.Scope;
-pub const WindowDefEntry = context_mod.WindowDefEntry;
-pub const Resolved = context_mod.Resolved;
 pub const Resolution = context_mod.Resolution;
-pub const RefUse = context_mod.RefUse;
-pub const ExprInfo = context_mod.ExprInfo;
-pub const AliasMode = context_mod.AliasMode;
-pub const ExprCtx = context_mod.ExprCtx;
-pub const AliasEntry = context_mod.AliasEntry;
-pub const GroupCtx = context_mod.GroupCtx;
-pub const QueryOutcome = context_mod.QueryOutcome;
-pub const DdlExprRules = context_mod.DdlExprRules;
-pub const tableSpan = context_mod.tableSpan;
-pub const className = context_mod.className;
-pub const findBinding = context_mod.findBinding;
-pub const findCte = context_mod.findCte;
-pub const bindingCol = context_mod.bindingCol;
-pub const aliasInfo = context_mod.aliasInfo;
-pub const isNullLiteral = context_mod.isNullLiteral;
 pub const Ctx = context_mod.Ctx;
 pub const CheckError = context_mod.CheckError;

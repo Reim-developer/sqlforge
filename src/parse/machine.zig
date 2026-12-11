@@ -84,7 +84,7 @@ pub const BodySetFrame = struct {
     stage: enum { start, primary_done, arm_order, arm_order_done, arm_limit_done, loop, right_done } = .start,
     min_prec: u8,
     left: ?*QueryBody = null,
-    save_pos: usize = 0,
+    save_state: parser_mod.SaveState = undefined,
     arm: Query = undefined,
     pending_op: @FieldType(QueryBody.SetOp, "op") = .union_,
     pending_all: bool = false,
@@ -148,61 +148,7 @@ pub const CteFrame = struct {
 /// nesting performs no allocation; chunks are
 /// pooled in the parser and reclaimed wholesale
 /// with the parse arena.
-pub const FrameStack = struct {
-    pub const inline_capacity = 64;
-    pub const chunk_len = 256;
-
-    inline_buf: [inline_capacity]Frame = undefined,
-    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
-    len: usize = 0,
-
-    fn slot(self: *FrameStack, index: usize) *Frame {
-        if (index < inline_capacity) return &self.inline_buf[index];
-        const rel = index - inline_capacity;
-        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
-    }
-
-    pub fn top(self: *FrameStack) *Frame {
-        return self.slot(self.len - 1);
-    }
-
-    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) std.mem.Allocator.Error!void {
-        if (self.len >= inline_capacity) {
-            const rel = self.len - inline_capacity;
-            if (rel / chunk_len == self.chunks.len) {
-                const chunk = try allocChunk(alloc);
-                try self.chunks.append(alloc, chunk);
-            }
-        }
-        self.slot(self.len).* = frame;
-        self.len += 1;
-    }
-
-    fn allocChunk(alloc: std.mem.Allocator) std.mem.Allocator.Error!*[chunk_len]Frame {
-        if (@inComptime()) {
-            // Comptime chunks carve from a typed pool,
-            // as in SmallVector growth.
-            comptime var pool: [8192]Frame = undefined;
-            comptime var used: usize = 0;
-            if (used + chunk_len > pool.len) return error.OutOfMemory;
-            const chunk: *[chunk_len]Frame = @ptrCast(&pool[used]);
-            used += chunk_len;
-            return chunk;
-        }
-        return try alloc.create([chunk_len]Frame);
-    }
-
-    /// True when the stack has spilled past its
-    /// inline buffer into arena chunks.
-    pub fn spilled(self: *const FrameStack) bool {
-        return self.chunks.len > 0;
-    }
-
-    /// Frames that fit without another chunk.
-    pub fn capacity(self: *const FrameStack) usize {
-        return inline_capacity + self.chunks.len * chunk_len;
-    }
-};
+pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{});
 
 pub fn pushFrame(self: anytype, frame: Frame) Error!void {
     try self.frames.push(self.arena, frame);
@@ -227,9 +173,7 @@ pub fn runEntry(self: anytype, frame: Frame, comptime register: []const u8) Erro
     } else {
         @field(self, register) = .{};
     }
-    const target = self.frames.len;
-    try pushFrame(self, frame);
-    try runMachine(self, target);
+    try enter(self, frame);
     if (@typeInfo(Field) == .optional) {
         const value = @field(self, register) orelse return self.fail(.unexpected_token, "a completed parse value");
         @field(self, register) = null;
@@ -251,9 +195,7 @@ pub fn runEntry(self: anytype, frame: Frame, comptime register: []const u8) Erro
 /// it, so a stale value cannot leak across entries.
 pub fn runEntryOptional(self: anytype, frame: Frame, comptime register: []const u8) Error!@FieldType(@TypeOf(self.*), register) {
     @field(self, register) = null;
-    const target = self.frames.len;
-    try pushFrame(self, frame);
-    try runMachine(self, target);
+    try enter(self, frame);
     const value = @field(self, register);
     @field(self, register) = null;
     return value;
@@ -262,6 +204,14 @@ pub fn runEntryOptional(self: anytype, frame: Frame, comptime register: []const 
 fn RegisterPayload(comptime Parser: type, comptime register: []const u8) type {
     const Field = @FieldType(Parser, register);
     return if (@typeInfo(Field) == .optional) @typeInfo(Field).optional.child else Field;
+}
+
+/// Run `frame` on the machine, returning when the
+/// stack is back to its entry length.
+pub fn enter(self: anytype, frame: Frame) Error!void {
+    const target = self.frames.len;
+    try pushFrame(self, frame);
+    try runMachine(self, target);
 }
 
 /// Run the machine until the frame stack returns to
@@ -402,7 +352,7 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
                 if (f.left.?.kind != .paren and
                     (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
                 {
-                    f.save_pos = self.pos;
+                    f.save_state = self.saveState();
                     f.arm = .{ .span = f.left.?.span, .with = null, .body = f.left.? };
                     f.stage = .arm_order;
                     return;
@@ -435,7 +385,7 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
                 });
                 try self.finishBodyHeights(f.left.?);
             } else {
-                self.pos = f.save_pos;
+                self.restoreState(f.save_state);
             }
             f.stage = .loop;
         },

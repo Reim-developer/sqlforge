@@ -379,6 +379,86 @@ pub const QueryOutcome = struct {
     has_agg: bool = false,
 };
 
+/// The finished select-items result: result columns,
+/// per-item infos for non-star items, aliases, and the
+/// per-column provenance GROUP BY resolution reads.
+pub const ItemsResult = struct {
+    cols: []const ResultColumn,
+    infos: []const ExprInfo,
+    item_exprs: []const *const Expr,
+    aliases: []const AliasEntry,
+    col_info: []const ?usize,
+    col_refs: []const ?Resolved,
+    has_agg: bool,
+};
+
+/// Select-items accumulation shared by the frame
+/// machine's core frame and the recursive select-list
+/// checker: star expansion, qualified-star binding,
+/// per-expression recording, and finishing into an
+/// `ItemsResult` live here once.
+pub const ItemsState = struct {
+    result: SmallVector(ResultColumn, 8) = .{},
+    infos: SmallVector(ExprInfo, 8) = .{},
+    item_exprs: SmallVector(*const Expr, 8) = .{},
+    aliases: SmallVector(AliasEntry, 8) = .{},
+    col_info: SmallVector(?usize, 8) = .{},
+    col_refs: SmallVector(?Resolved, 8) = .{},
+    has_agg: bool = false,
+
+    pub fn addStar(self: *ItemsState, ctx: anytype, scope: *Scope, span: Span) CheckError!void {
+        try ctx.expandStar(&self.result, &self.col_refs, &self.col_info, scope, null, span);
+    }
+
+    pub fn addQualifiedStar(self: *ItemsState, ctx: anytype, qn: QualifiedName, scope: *Scope, span: Span) CheckError!void {
+        const parts = qn.parts.constItems();
+        const binding = findBinding(scope, try ctx.nameKey(parts[parts.len - 1])) orelse {
+            const display = try ctx.qualifiedText(qn);
+            try ctx.failRes(span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
+            return;
+        };
+        try ctx.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
+        try ctx.expandStar(&self.result, &self.col_refs, &self.col_info, scope, binding, span);
+    }
+
+    pub fn recordExpr(self: *ItemsState, ctx: anytype, aliased: ast.SelectItem.AliasedExpr, info: ExprInfo) CheckError!void {
+        if (info.has_agg) self.has_agg = true;
+        const index = self.result.len;
+        try self.result.append(ctx.alloc, .{
+            .name = ctx.resultColumnName(aliased, info),
+            .class = info.class,
+            .nullable = info.nullable,
+            .collation = info.collation,
+            .collation_span = info.collation_span,
+        });
+        try self.col_info.append(ctx.alloc, self.infos.len);
+        try self.col_refs.append(ctx.alloc, info.col_ref);
+        try self.infos.append(ctx.alloc, info);
+        try self.item_exprs.append(ctx.alloc, aliased.expr);
+        if (aliased.alias) |alias| {
+            try self.aliases.append(ctx.alloc, .{
+                .key = try ctx.nameKey(alias),
+                .index = index,
+                .class = info.class,
+                .nullable = info.nullable,
+                .info = info,
+            });
+        }
+    }
+
+    pub fn finish(self: *ItemsState, ctx: anytype) CheckError!ItemsResult {
+        return .{
+            .cols = try ctx.finish(ResultColumn, 8, &self.result),
+            .infos = try ctx.finish(ExprInfo, 8, &self.infos),
+            .item_exprs = try ctx.finish(*const Expr, 8, &self.item_exprs),
+            .aliases = try ctx.finish(AliasEntry, 8, &self.aliases),
+            .col_info = try ctx.finish(?usize, 8, &self.col_info),
+            .col_refs = try ctx.finish(?Resolved, 8, &self.col_refs),
+            .has_agg = self.has_agg,
+        };
+    }
+};
+
 pub const DdlExprRules = struct {
     allow_column_refs: bool,
     what: []const u8,
@@ -391,6 +471,31 @@ pub fn tableSpan(table: *const Table) Span {
 
 pub fn className(class: TypeClass) []const u8 {
     return @tagName(class);
+}
+
+/// Find the first item whose `key` field equals `key`.
+/// One generic serves the key-equality scans over
+/// columns, indexes, triggers, bindings, and window
+/// definitions.
+pub fn findByKey(comptime T: type, items: []const T, key: []const u8) ?*const T {
+    for (items) |*item| {
+        if (std.mem.eql(u8, item.key, key)) return item;
+    }
+    return null;
+}
+
+/// The index of the first item whose `key` field
+/// equals `key`, if any.
+pub fn findIndexByKey(comptime T: type, items: []const T, key: []const u8) ?usize {
+    for (items, 0..) |item, i| {
+        if (std.mem.eql(u8, item.key, key)) return i;
+    }
+    return null;
+}
+
+/// True when some item's `key` field equals `key`.
+pub fn hasKey(comptime T: type, items: []const T, key: []const u8) bool {
+    return findByKey(T, items, key) != null;
 }
 
 pub fn findBinding(scope: *Scope, key: []const u8) ?*Binding {
@@ -406,9 +511,7 @@ pub fn findBinding(scope: *Scope, key: []const u8) ?*Binding {
 pub fn findCte(scope: *Scope, key: []const u8) ?*const CteBinding {
     var cur: ?*Scope = scope;
     while (cur) |s| : (cur = s.parent) {
-        for (s.ctes.constItems()) |*c| {
-            if (std.mem.eql(u8, c.key, key)) return c;
-        }
+        if (findByKey(CteBinding, s.ctes.constItems(), key)) |c| return c;
     }
     return null;
 }
@@ -451,9 +554,9 @@ pub fn Ctx(comptime InternerT: type) type {
         /// currently being checked.
         window_defs: []const WindowDefEntry = &.{},
         /// When set, resolved column references append
-        /// "tablekey.colkey" identities (view-body
+        /// Column identities (view-body
         /// dependency collection).
-        ref_collector: ?*SmallVector([]const u8, 8) = null,
+        ref_collector: ?*SmallVector(model.Identity, 8) = null,
         interner: *const InternerT,
         source: []const u8,
         options: Options,
@@ -649,6 +752,26 @@ pub fn Ctx(comptime InternerT: type) type {
             }
         }
 
+        /// Report a diagnostic and record its resolution
+        /// in one call: the fail-then-record pair the
+        /// resolution sites repeat.
+        pub fn failRes(
+            self: *Self,
+            span: Span,
+            res_span: Span,
+            kind: DiagnosticKind,
+            name: []const u8,
+            res_kind: @FieldType(Resolution, "kind"),
+            res_state: @FieldType(Resolution, "state"),
+            binding_display: []const u8,
+            column_display: []const u8,
+            comptime fmt: []const u8,
+            args: anytype,
+        ) CheckError!void {
+            try self.fail(span, kind, name, fmt, args);
+            try self.recordResolution(res_span, res_kind, res_state, binding_display, column_display, 0);
+        }
+
         /// Drop resolution-log entries at `dropped`
         /// spans, keeping the log in agreement with
         /// diagnostics a caller suppressed. Compaction
@@ -725,8 +848,6 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const checkQueryBody = machine_mod.checkQueryBody;
 
-        pub const checkValues = query_mod.checkValues;
-
         pub const resultAliases = query_mod.resultAliases;
 
         pub const checkLimitExpr = query_mod.checkLimitExpr;
@@ -737,7 +858,7 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const bindingFromCols = tables_mod.bindingFromCols;
 
-        pub const colsFromResult = tables_mod.colsFromResult;
+        pub const colInfosFrom = resolve_mod.colInfosFrom;
 
         pub const addTableExpr = machine_mod.addTableExpr;
         pub const bindTableFunction = tables_mod.bindTableFunction;
@@ -771,6 +892,8 @@ pub fn Ctx(comptime InternerT: type) type {
         /// Resolve a DML target table, rejecting views.
         pub const dmlTarget = dml_mod.dmlTarget;
 
+        pub const resolveTargets = dml_mod.resolveTargets;
+        pub const checkDmlTail = dml_mod.checkDmlTail;
         pub const checkInsert = dml_mod.checkInsert;
         pub const dmlCols = dml_mod.dmlCols;
 
@@ -847,7 +970,5 @@ pub fn Ctx(comptime InternerT: type) type {
         // -- statement dispatch -------------------------------------------
 
         pub const tableResultColumns = ddl_mod.tableResultColumns;
-
-        pub const checkStatementKind = ddl_mod.checkStatementKind;
     };
 }

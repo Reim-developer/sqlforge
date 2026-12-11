@@ -6,7 +6,7 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
+const context_mod = @import("context.zig");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -17,19 +17,19 @@ const Column = model.Column;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-const ColInfo = check.ColInfo;
-const Binding = check.Binding;
-const CteBinding = check.CteBinding;
-const Scope = check.Scope;
-const Resolved = check.Resolved;
-const ExprInfo = check.ExprInfo;
-const AliasMode = check.AliasMode;
-const AliasEntry = check.AliasEntry;
-const CheckError = check.CheckError;
-const findBinding = check.findBinding;
-const findCte = check.findCte;
-const bindingCol = check.bindingCol;
-const aliasInfo = check.aliasInfo;
+const ColInfo = context_mod.ColInfo;
+const Binding = context_mod.Binding;
+const CteBinding = context_mod.CteBinding;
+const Scope = context_mod.Scope;
+const Resolved = context_mod.Resolved;
+const ExprInfo = context_mod.ExprInfo;
+const AliasMode = context_mod.AliasMode;
+const AliasEntry = context_mod.AliasEntry;
+const CheckError = context_mod.CheckError;
+const findBinding = context_mod.findBinding;
+const findCte = context_mod.findCte;
+const bindingCol = context_mod.bindingCol;
+const aliasInfo = context_mod.aliasInfo;
 
 // -- tables ----------------------------------------------------
 
@@ -56,18 +56,12 @@ pub fn findTableIn(self: anytype, key: []const u8, temp: bool) ?*const Table {
 
 /// Find a modeled index by match key.
 pub fn findIndex(self: anytype, key: []const u8) ?*const model.Index {
-    for (self.indexes) |*idx| {
-        if (std.mem.eql(u8, idx.key, key)) return idx;
-    }
-    return null;
+    return context_mod.findByKey(model.Index, self.indexes, key);
 }
 
 /// Find a modeled trigger by match key.
 pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
-    for (self.triggers) |*trg| {
-        if (std.mem.eql(u8, trg.key, key)) return trg;
-    }
-    return null;
+    return context_mod.findByKey(model.Trigger, self.triggers, key);
 }
 
 /// Resolve a table reference to a schema table,
@@ -80,8 +74,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
-            try self.fail(qn.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
-            try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+            try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
         qualifier_temp = std.mem.eql(u8, schema_key, "temp");
@@ -91,8 +84,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     const key = try self.nameKey(parts[parts.len - 1]);
     const found = if (qualifier_temp) |temp| self.findTableIn(key, temp) else self.findTable(key);
     const table = found orelse {
-        try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
-        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+        try self.failRes(qn.span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
         return null;
     };
     try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
@@ -123,6 +115,22 @@ fn isInsertExcludedModule(module: ?[]const u8) bool {
     const m = module orelse return false;
     return std.ascii.eqlIgnoreCase(m, "fts3") or std.ascii.eqlIgnoreCase(m, "fts4") or
         std.ascii.eqlIgnoreCase(m, "fts5") or std.ascii.eqlIgnoreCase(m, "dbstat");
+}
+
+/// Column infos for checked result columns: names
+/// keyed by raw match key, classes and nullability
+/// carried over.
+pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError![]const ColInfo {
+    var col_infos: SmallVector(ColInfo, 8) = .{};
+    for (cols) |rc| {
+        try col_infos.append(self.alloc, .{
+            .name = rc.name,
+            .key = try self.rawKey(rc.name),
+            .class = rc.class,
+            .nullable = rc.nullable,
+        });
+    }
+    return self.finish(ColInfo, 8, &col_infos);
 }
 
 pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo {
@@ -175,7 +183,7 @@ pub const Lookup = union(enum) {
     not_found,
 };
 
-/// Append a "tablekey.colkey" identity for a resolved
+/// Append a column identity for a resolved
 /// reference when a collector is active (view-body
 /// dependency collection for ALTER DROP COLUMN).
 pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
@@ -186,8 +194,7 @@ pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
             if (b.id != r.binding_id) continue;
             const table = b.table orelse return;
             if (r.col_index >= b.cols.len) return;
-            const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ table.key, b.cols[r.col_index].key });
-            try collector.append(self.alloc, identity);
+            try collector.append(self.alloc, .{ .table = table.key, .column = b.cols[r.col_index].key });
             return;
         }
     }

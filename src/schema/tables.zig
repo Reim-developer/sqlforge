@@ -7,11 +7,11 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
-const className = check.className;
-const findBinding = check.findBinding;
-const findCte = check.findCte;
-const bindingCol = check.bindingCol;
+const context_mod = @import("context.zig");
+const className = context_mod.className;
+const findBinding = context_mod.findBinding;
+const findCte = context_mod.findCte;
+const bindingCol = context_mod.bindingCol;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -21,19 +21,19 @@ const Expr = ast.Expr;
 const Query = ast.Query;
 const Name = ast.Name;
 
-const joinClasses = check.joinClasses;
-const parseOrdinal = check.parseOrdinal;
-const ColInfo = check.ColInfo;
-const Binding = check.Binding;
-const Scope = check.Scope;
-const Resolved = check.Resolved;
-const ExprInfo = check.ExprInfo;
-const AliasMode = check.AliasMode;
-const ExprCtx = check.ExprCtx;
-const AliasEntry = check.AliasEntry;
-const GroupCtx = check.GroupCtx;
-const QueryOutcome = check.QueryOutcome;
-const CheckError = check.CheckError;
+const joinClasses = context_mod.joinClasses;
+const parseOrdinal = context_mod.parseOrdinal;
+const ColInfo = context_mod.ColInfo;
+const Binding = context_mod.Binding;
+const Scope = context_mod.Scope;
+const Resolved = context_mod.Resolved;
+const ExprInfo = context_mod.ExprInfo;
+const AliasMode = context_mod.AliasMode;
+const ExprCtx = context_mod.ExprCtx;
+const AliasEntry = context_mod.AliasEntry;
+const GroupCtx = context_mod.GroupCtx;
+const QueryOutcome = context_mod.QueryOutcome;
+const CheckError = context_mod.CheckError;
 
 pub fn applyAliasCols(self: anytype, cols: []const ColInfo, alias: ast.TableAlias) CheckError![]const ColInfo {
     if (alias.columns.len == 0) return cols;
@@ -81,19 +81,6 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
     var binding = self.makeBinding(key, display, finished, table);
     if (alias) |a| binding.name_span = a.name.span;
     return binding;
-}
-
-pub fn colsFromResult(self: anytype, cols: []const ResultColumn) CheckError![]const ColInfo {
-    var col_infos: SmallVector(ColInfo, 8) = .{};
-    for (cols) |rc| {
-        try col_infos.append(self.alloc, .{
-            .name = rc.name,
-            .key = try self.rawKey(rc.name),
-            .class = rc.class,
-            .nullable = rc.nullable,
-        });
-    }
-    return self.finish(ColInfo, 8, &col_infos);
 }
 
 /// Bind a table-valued function call. SQLite prepares
@@ -179,102 +166,105 @@ pub fn bindEponymousTvf(self: anytype, name_key: []const u8, qn: ast.QualifiedNa
 
 const TvCol = struct { name: []const u8, class: model.TypeClass };
 
-fn pragmaTvCols(pragma_name: []const u8) ?[]const TvCol {
-    const table = [_]struct { name: []const u8, cols: []const TvCol }{
-        .{ .name = "table_info", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer } } },
-        .{ .name = "table_xinfo", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer }, .{ .name = "hidden", .class = .integer } } },
-        .{ .name = "table_list", .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } } },
-        .{ .name = "index_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "unique", .class = .integer }, .{ .name = "origin", .class = .text }, .{ .name = "partial", .class = .integer } } },
-        .{ .name = "index_info", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text } } },
-        .{ .name = "index_xinfo", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "desc", .class = .integer }, .{ .name = "coll", .class = .text }, .{ .name = "key", .class = .integer } } },
-        .{ .name = "foreign_key_list", .cols = &.{ .{ .name = "id", .class = .integer }, .{ .name = "seq", .class = .integer }, .{ .name = "table", .class = .text }, .{ .name = "from", .class = .text }, .{ .name = "to", .class = .text }, .{ .name = "on_update", .class = .text }, .{ .name = "on_delete", .class = .text }, .{ .name = "match", .class = .text } } },
-        .{ .name = "foreign_key_check", .cols = &.{ .{ .name = "table", .class = .text }, .{ .name = "rowid", .class = .integer }, .{ .name = "parent", .class = .text }, .{ .name = "fkid", .class = .integer } } },
-        .{ .name = "database_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "file", .class = .text } } },
-        .{ .name = "function_list", .cols = &.{ .{ .name = "name", .class = .text }, .{ .name = "builtin", .class = .integer }, .{ .name = "type", .class = .text }, .{ .name = "enc", .class = .text }, .{ .name = "narg", .class = .integer }, .{ .name = "flags", .class = .integer } } },
-        .{ .name = "module_list", .cols = &.{.{ .name = "name", .class = .text }} },
-        .{ .name = "collation_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text } } },
-        .{ .name = "pragma_list", .cols = &.{.{ .name = "name", .class = .text }} },
-        .{ .name = "compile_options", .cols = &.{.{ .name = "compile_options", .class = .text }} },
-        .{ .name = "integrity_check", .cols = &.{.{ .name = "integrity_check", .class = .text }} },
-        .{ .name = "quick_check", .cols = &.{.{ .name = "quick_check", .class = .text }} },
-        .{ .name = "user_version", .cols = &.{.{ .name = "user_version", .class = .integer }} },
-        .{ .name = "application_id", .cols = &.{.{ .name = "application_id", .class = .integer }} },
-        .{ .name = "schema_version", .cols = &.{.{ .name = "schema_version", .class = .integer }} },
-        .{ .name = "data_version", .cols = &.{.{ .name = "data_version", .class = .integer }} },
-        .{ .name = "freelist_count", .cols = &.{.{ .name = "freelist_count", .class = .integer }} },
-        .{ .name = "page_count", .cols = &.{.{ .name = "page_count", .class = .integer }} },
-        .{ .name = "max_page_count", .cols = &.{.{ .name = "max_page_count", .class = .integer }} },
-        .{ .name = "page_size", .cols = &.{.{ .name = "page_size", .class = .integer }} },
-        .{ .name = "cache_size", .cols = &.{.{ .name = "cache_size", .class = .integer }} },
-        .{ .name = "mmap_size", .cols = &.{.{ .name = "mmap_size", .class = .integer }} },
-        .{ .name = "journal_size_limit", .cols = &.{.{ .name = "journal_size_limit", .class = .integer }} },
-        .{ .name = "wal_autocheckpoint", .cols = &.{.{ .name = "wal_autocheckpoint", .class = .integer }} },
-        .{ .name = "synchronous", .cols = &.{.{ .name = "synchronous", .class = .integer }} },
-        .{ .name = "temp_store", .cols = &.{.{ .name = "temp_store", .class = .integer }} },
-        .{ .name = "auto_vacuum", .cols = &.{.{ .name = "auto_vacuum", .class = .integer }} },
-        .{ .name = "foreign_keys", .cols = &.{.{ .name = "foreign_keys", .class = .integer }} },
-        .{ .name = "recursive_triggers", .cols = &.{.{ .name = "recursive_triggers", .class = .integer }} },
-        .{ .name = "trusted_schema", .cols = &.{.{ .name = "trusted_schema", .class = .integer }} },
-        .{ .name = "secure_delete", .cols = &.{.{ .name = "secure_delete", .class = .integer }} },
-        .{ .name = "query_only", .cols = &.{.{ .name = "query_only", .class = .integer }} },
-        .{ .name = "defer_foreign_keys", .cols = &.{.{ .name = "defer_foreign_keys", .class = .integer }} },
-        .{ .name = "ignore_check_constraints", .cols = &.{.{ .name = "ignore_check_constraints", .class = .integer }} },
-        .{ .name = "reverse_unordered_selects", .cols = &.{.{ .name = "reverse_unordered_selects", .class = .integer }} },
-        .{ .name = "automatic_index", .cols = &.{.{ .name = "automatic_index", .class = .integer }} },
-        .{ .name = "case_sensitive_like", .cols = &.{.{ .name = "case_sensitive_like", .class = .integer }} },
-        .{ .name = "count_changes", .cols = &.{.{ .name = "count_changes", .class = .integer }} },
-        .{ .name = "full_column_names", .cols = &.{.{ .name = "full_column_names", .class = .integer }} },
-        .{ .name = "short_column_names", .cols = &.{.{ .name = "short_column_names", .class = .integer }} },
-        .{ .name = "legacy_alter_table", .cols = &.{.{ .name = "legacy_alter_table", .class = .integer }} },
-        .{ .name = "legacy_file_format", .cols = &.{.{ .name = "legacy_file_format", .class = .integer }} },
-        .{ .name = "read_uncommitted", .cols = &.{.{ .name = "read_uncommitted", .class = .integer }} },
-        .{ .name = "writable_schema", .cols = &.{.{ .name = "writable_schema", .class = .integer }} },
-        .{ .name = "cell_size_check", .cols = &.{.{ .name = "cell_size_check", .class = .integer }} },
-        .{ .name = "checkpoint_fullsync", .cols = &.{.{ .name = "checkpoint_fullsync", .class = .integer }} },
-        .{ .name = "fullfsync", .cols = &.{.{ .name = "fullfsync", .class = .integer }} },
-        .{ .name = "cache_spill", .cols = &.{.{ .name = "cache_spill", .class = .integer }} },
-        .{ .name = "busy_timeout", .cols = &.{.{ .name = "busy_timeout", .class = .integer }} },
-        .{ .name = "threads", .cols = &.{.{ .name = "threads", .class = .integer }} },
-        .{ .name = "hard_heap_limit", .cols = &.{.{ .name = "hard_heap_limit", .class = .integer }} },
-        .{ .name = "soft_heap_limit", .cols = &.{.{ .name = "soft_heap_limit", .class = .integer }} },
-        .{ .name = "analysis_limit", .cols = &.{.{ .name = "analysis_limit", .class = .integer }} },
-        .{ .name = "max_recursive", .cols = &.{.{ .name = "max_recursive", .class = .integer }} },
-        .{ .name = "incremental_vacuum", .cols = &.{.{ .name = "incremental_vacuum", .class = .integer }} },
-        .{ .name = "optimize", .cols = &.{.{ .name = "optimize", .class = .integer }} },
-        .{ .name = "shrink_memory", .cols = &.{.{ .name = "shrink_memory", .class = .integer }} },
-        .{ .name = "wal_checkpoint", .cols = &.{.{ .name = "wal_checkpoint", .class = .integer }} },
-        .{ .name = "encoding", .cols = &.{.{ .name = "encoding", .class = .text }} },
-        .{ .name = "journal_mode", .cols = &.{.{ .name = "journal_mode", .class = .text }} },
-        .{ .name = "locking_mode", .cols = &.{.{ .name = "locking_mode", .class = .text }} },
-    };
-    for (table) |entry| {
-        if (std.mem.eql(u8, pragma_name, entry.name)) return entry.cols;
+const PragmaInfo = struct {
+    name: []const u8,
+    cols: []const TvCol,
+    max_args: usize,
+    modeled: bool,
+};
+
+/// The single pragma table: result columns, argument
+/// bound, and whether the checker models the pragma's
+/// rows. The PRAGMA statement path and the pragma
+/// table-valued-function path both read it.
+const pragma_table = [_]PragmaInfo{
+    .{ .name = "table_info", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer } }, .max_args = 2, .modeled = true },
+    .{ .name = "table_xinfo", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer }, .{ .name = "hidden", .class = .integer } }, .max_args = 2, .modeled = true },
+    .{ .name = "index_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "unique", .class = .integer }, .{ .name = "origin", .class = .text }, .{ .name = "partial", .class = .integer } }, .max_args = 2, .modeled = true },
+    .{ .name = "index_info", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text } }, .max_args = 2, .modeled = true },
+    .{ .name = "index_xinfo", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "desc", .class = .integer }, .{ .name = "coll", .class = .text }, .{ .name = "key", .class = .integer } }, .max_args = 2, .modeled = true },
+    .{ .name = "foreign_key_list", .cols = &.{ .{ .name = "id", .class = .integer }, .{ .name = "seq", .class = .integer }, .{ .name = "table", .class = .text }, .{ .name = "from", .class = .text }, .{ .name = "to", .class = .text }, .{ .name = "on_update", .class = .text }, .{ .name = "on_delete", .class = .text }, .{ .name = "match", .class = .text } }, .max_args = 2, .modeled = true },
+    .{ .name = "foreign_key_check", .cols = &.{ .{ .name = "table", .class = .text }, .{ .name = "rowid", .class = .integer }, .{ .name = "parent", .class = .text }, .{ .name = "fkid", .class = .integer } }, .max_args = 2, .modeled = true },
+    .{ .name = "database_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "file", .class = .text } }, .max_args = 0, .modeled = true },
+    .{ .name = "function_list", .cols = &.{ .{ .name = "name", .class = .text }, .{ .name = "builtin", .class = .integer }, .{ .name = "type", .class = .text }, .{ .name = "enc", .class = .text }, .{ .name = "narg", .class = .integer }, .{ .name = "flags", .class = .integer } }, .max_args = 0, .modeled = true },
+    .{ .name = "module_list", .cols = &.{.{ .name = "name", .class = .text }}, .max_args = 0, .modeled = true },
+    .{ .name = "collation_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text } }, .max_args = 0, .modeled = true },
+    .{ .name = "pragma_list", .cols = &.{.{ .name = "name", .class = .text }}, .max_args = 0, .modeled = true },
+    .{ .name = "compile_options", .cols = &.{.{ .name = "compile_options", .class = .text }}, .max_args = 0, .modeled = true },
+    .{ .name = "integrity_check", .cols = &.{.{ .name = "integrity_check", .class = .text }}, .max_args = 1, .modeled = true },
+    .{ .name = "quick_check", .cols = &.{.{ .name = "quick_check", .class = .text }}, .max_args = 1, .modeled = true },
+    .{ .name = "table_list", .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } }, .max_args = 1, .modeled = true },
+    .{ .name = "user_version", .cols = &.{.{ .name = "user_version", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "application_id", .cols = &.{.{ .name = "application_id", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "schema_version", .cols = &.{.{ .name = "schema_version", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "data_version", .cols = &.{.{ .name = "data_version", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "freelist_count", .cols = &.{.{ .name = "freelist_count", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "page_count", .cols = &.{.{ .name = "page_count", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "max_page_count", .cols = &.{.{ .name = "max_page_count", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "page_size", .cols = &.{.{ .name = "page_size", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "cache_size", .cols = &.{.{ .name = "cache_size", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "mmap_size", .cols = &.{.{ .name = "mmap_size", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "journal_size_limit", .cols = &.{.{ .name = "journal_size_limit", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "wal_autocheckpoint", .cols = &.{.{ .name = "wal_autocheckpoint", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "synchronous", .cols = &.{.{ .name = "synchronous", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "temp_store", .cols = &.{.{ .name = "temp_store", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "auto_vacuum", .cols = &.{.{ .name = "auto_vacuum", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "foreign_keys", .cols = &.{.{ .name = "foreign_keys", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "recursive_triggers", .cols = &.{.{ .name = "recursive_triggers", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "trusted_schema", .cols = &.{.{ .name = "trusted_schema", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "secure_delete", .cols = &.{.{ .name = "secure_delete", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "query_only", .cols = &.{.{ .name = "query_only", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "defer_foreign_keys", .cols = &.{.{ .name = "defer_foreign_keys", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "ignore_check_constraints", .cols = &.{.{ .name = "ignore_check_constraints", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "reverse_unordered_selects", .cols = &.{.{ .name = "reverse_unordered_selects", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "automatic_index", .cols = &.{.{ .name = "automatic_index", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "case_sensitive_like", .cols = &.{.{ .name = "case_sensitive_like", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "count_changes", .cols = &.{.{ .name = "count_changes", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "full_column_names", .cols = &.{.{ .name = "full_column_names", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "short_column_names", .cols = &.{.{ .name = "short_column_names", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "legacy_alter_table", .cols = &.{.{ .name = "legacy_alter_table", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "legacy_file_format", .cols = &.{.{ .name = "legacy_file_format", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "read_uncommitted", .cols = &.{.{ .name = "read_uncommitted", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "writable_schema", .cols = &.{.{ .name = "writable_schema", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "cell_size_check", .cols = &.{.{ .name = "cell_size_check", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "checkpoint_fullsync", .cols = &.{.{ .name = "checkpoint_fullsync", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "fullfsync", .cols = &.{.{ .name = "fullfsync", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "cache_spill", .cols = &.{.{ .name = "cache_spill", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "busy_timeout", .cols = &.{.{ .name = "busy_timeout", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "threads", .cols = &.{.{ .name = "threads", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "hard_heap_limit", .cols = &.{.{ .name = "hard_heap_limit", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "soft_heap_limit", .cols = &.{.{ .name = "soft_heap_limit", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "analysis_limit", .cols = &.{.{ .name = "analysis_limit", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "max_recursive", .cols = &.{.{ .name = "max_recursive", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "incremental_vacuum", .cols = &.{.{ .name = "incremental_vacuum", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "optimize", .cols = &.{.{ .name = "optimize", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "shrink_memory", .cols = &.{.{ .name = "shrink_memory", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "wal_checkpoint", .cols = &.{.{ .name = "wal_checkpoint", .class = .integer }}, .max_args = 1, .modeled = true },
+    .{ .name = "encoding", .cols = &.{.{ .name = "encoding", .class = .text }}, .max_args = 1, .modeled = true },
+    .{ .name = "journal_mode", .cols = &.{.{ .name = "journal_mode", .class = .text }}, .max_args = 1, .modeled = true },
+    .{ .name = "locking_mode", .cols = &.{.{ .name = "locking_mode", .class = .text }}, .max_args = 1, .modeled = true },
+    .{ .name = "data_store_directory", .cols = &.{}, .max_args = 2, .modeled = false },
+    .{ .name = "parser_trace", .cols = &.{}, .max_args = 2, .modeled = false },
+    .{ .name = "stats", .cols = &.{}, .max_args = 2, .modeled = false },
+    .{ .name = "temp_store_directory", .cols = &.{}, .max_args = 2, .modeled = false },
+    .{ .name = "vdbe_trace", .cols = &.{}, .max_args = 2, .modeled = false },
+    .{ .name = "wal_index", .cols = &.{}, .max_args = 2, .modeled = false },
+};
+
+fn lookupPragma(pragma_name: []const u8) ?PragmaInfo {
+    for (pragma_table) |entry| {
+        if (std.mem.eql(u8, pragma_name, entry.name)) return entry;
     }
     return null;
 }
 
+fn pragmaTvCols(pragma_name: []const u8) ?[]const TvCol {
+    const entry = lookupPragma(pragma_name) orelse return null;
+    return if (entry.modeled) entry.cols else null;
+}
+
 fn isKnownPragma(pragma_name: []const u8) bool {
-    if (pragmaTvCols(pragma_name) != null) return true;
-    const known_pragmas = [_][]const u8{
-        "analysis_limit",           "application_id",            "auto_vacuum",          "automatic_index",
-        "busy_timeout",             "cache_size",                "cache_spill",          "case_sensitive_like",
-        "cell_size_check",          "checkpoint_fullsync",       "count_changes",        "data_store_directory",
-        "data_version",             "defer_foreign_keys",        "encoding",             "foreign_keys",
-        "freelist_count",           "full_column_names",         "fullfsync",            "hard_heap_limit",
-        "ignore_check_constraints", "incremental_vacuum",        "journal_mode",         "journal_size_limit",
-        "legacy_alter_table",       "legacy_file_format",        "locking_mode",         "max_page_count",
-        "max_recursive",            "mmap_size",                 "optimize",             "page_count",
-        "page_size",                "parser_trace",              "query_only",           "read_uncommitted",
-        "recursive_triggers",       "reverse_unordered_selects", "schema_version",       "secure_delete",
-        "short_column_names",       "shrink_memory",             "soft_heap_limit",      "stats",
-        "synchronous",              "temp_store",                "temp_store_directory", "threads",
-        "trusted_schema",           "user_version",              "vdbe_trace",           "wal_autocheckpoint",
-        "wal_checkpoint",           "wal_index",                 "writable_schema",
-    };
-    for (known_pragmas) |kp| {
-        if (std.mem.eql(u8, pragma_name, kp)) return true;
-    }
-    return false;
+    return lookupPragma(pragma_name) != null;
 }
 
 pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: *const ast.FunctionCall, alias: ?ast.TableAlias, scope: *Scope) CheckError!void {
@@ -324,8 +314,7 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
         return;
     }
 
-    const TvCols = struct { name: []const u8, class: model.TypeClass };
-    const json_cols = [_]TvCols{
+    const json_cols = [_]TvCol{
         .{ .name = "key", .class = .any },
         .{ .name = "value", .class = .any },
         .{ .name = "type", .class = .text },
@@ -335,76 +324,8 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
         .{ .name = "fullkey", .class = .text },
         .{ .name = "path", .class = .text },
     };
-    const PragmaTv = struct { name: []const u8, cols: []const TvCols, max_args: usize = 2 };
-    const pragma_tvs = [_]PragmaTv{
-        .{ .name = "table_info", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer } } },
-        .{ .name = "table_xinfo", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer }, .{ .name = "hidden", .class = .integer } } },
-        .{ .name = "index_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "unique", .class = .integer }, .{ .name = "origin", .class = .text }, .{ .name = "partial", .class = .integer } } },
-        .{ .name = "index_info", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text } } },
-        .{ .name = "index_xinfo", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "desc", .class = .integer }, .{ .name = "coll", .class = .text }, .{ .name = "key", .class = .integer } } },
-        .{ .name = "foreign_key_list", .cols = &.{ .{ .name = "id", .class = .integer }, .{ .name = "seq", .class = .integer }, .{ .name = "table", .class = .text }, .{ .name = "from", .class = .text }, .{ .name = "to", .class = .text }, .{ .name = "on_update", .class = .text }, .{ .name = "on_delete", .class = .text }, .{ .name = "match", .class = .text } } },
-        .{ .name = "foreign_key_check", .cols = &.{ .{ .name = "table", .class = .text }, .{ .name = "rowid", .class = .integer }, .{ .name = "parent", .class = .text }, .{ .name = "fkid", .class = .integer } } },
-        .{ .name = "database_list", .max_args = 0, .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "file", .class = .text } } },
-        .{ .name = "function_list", .max_args = 0, .cols = &.{ .{ .name = "name", .class = .text }, .{ .name = "builtin", .class = .integer }, .{ .name = "type", .class = .text }, .{ .name = "enc", .class = .text }, .{ .name = "narg", .class = .integer }, .{ .name = "flags", .class = .integer } } },
-        .{ .name = "module_list", .max_args = 0, .cols = &.{.{ .name = "name", .class = .text }} },
-        .{ .name = "collation_list", .max_args = 0, .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text } } },
-        .{ .name = "pragma_list", .max_args = 0, .cols = &.{.{ .name = "name", .class = .text }} },
-        .{ .name = "compile_options", .max_args = 0, .cols = &.{.{ .name = "compile_options", .class = .text }} },
-        .{ .name = "integrity_check", .max_args = 1, .cols = &.{.{ .name = "integrity_check", .class = .text }} },
-        .{ .name = "quick_check", .max_args = 1, .cols = &.{.{ .name = "quick_check", .class = .text }} },
-        .{ .name = "table_list", .max_args = 1, .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } } },
-        .{ .name = "user_version", .max_args = 1, .cols = &.{.{ .name = "user_version", .class = .integer }} },
-        .{ .name = "application_id", .max_args = 1, .cols = &.{.{ .name = "application_id", .class = .integer }} },
-        .{ .name = "schema_version", .max_args = 1, .cols = &.{.{ .name = "schema_version", .class = .integer }} },
-        .{ .name = "data_version", .max_args = 1, .cols = &.{.{ .name = "data_version", .class = .integer }} },
-        .{ .name = "freelist_count", .max_args = 1, .cols = &.{.{ .name = "freelist_count", .class = .integer }} },
-        .{ .name = "page_count", .max_args = 1, .cols = &.{.{ .name = "page_count", .class = .integer }} },
-        .{ .name = "max_page_count", .max_args = 1, .cols = &.{.{ .name = "max_page_count", .class = .integer }} },
-        .{ .name = "page_size", .max_args = 1, .cols = &.{.{ .name = "page_size", .class = .integer }} },
-        .{ .name = "cache_size", .max_args = 1, .cols = &.{.{ .name = "cache_size", .class = .integer }} },
-        .{ .name = "mmap_size", .max_args = 1, .cols = &.{.{ .name = "mmap_size", .class = .integer }} },
-        .{ .name = "journal_size_limit", .max_args = 1, .cols = &.{.{ .name = "journal_size_limit", .class = .integer }} },
-        .{ .name = "wal_autocheckpoint", .max_args = 1, .cols = &.{.{ .name = "wal_autocheckpoint", .class = .integer }} },
-        .{ .name = "synchronous", .max_args = 1, .cols = &.{.{ .name = "synchronous", .class = .integer }} },
-        .{ .name = "temp_store", .max_args = 1, .cols = &.{.{ .name = "temp_store", .class = .integer }} },
-        .{ .name = "auto_vacuum", .max_args = 1, .cols = &.{.{ .name = "auto_vacuum", .class = .integer }} },
-        .{ .name = "foreign_keys", .max_args = 1, .cols = &.{.{ .name = "foreign_keys", .class = .integer }} },
-        .{ .name = "recursive_triggers", .max_args = 1, .cols = &.{.{ .name = "recursive_triggers", .class = .integer }} },
-        .{ .name = "trusted_schema", .max_args = 1, .cols = &.{.{ .name = "trusted_schema", .class = .integer }} },
-        .{ .name = "secure_delete", .max_args = 1, .cols = &.{.{ .name = "secure_delete", .class = .integer }} },
-        .{ .name = "query_only", .max_args = 1, .cols = &.{.{ .name = "query_only", .class = .integer }} },
-        .{ .name = "defer_foreign_keys", .max_args = 1, .cols = &.{.{ .name = "defer_foreign_keys", .class = .integer }} },
-        .{ .name = "ignore_check_constraints", .max_args = 1, .cols = &.{.{ .name = "ignore_check_constraints", .class = .integer }} },
-        .{ .name = "reverse_unordered_selects", .max_args = 1, .cols = &.{.{ .name = "reverse_unordered_selects", .class = .integer }} },
-        .{ .name = "automatic_index", .max_args = 1, .cols = &.{.{ .name = "automatic_index", .class = .integer }} },
-        .{ .name = "case_sensitive_like", .max_args = 1, .cols = &.{.{ .name = "case_sensitive_like", .class = .integer }} },
-        .{ .name = "count_changes", .max_args = 1, .cols = &.{.{ .name = "count_changes", .class = .integer }} },
-        .{ .name = "full_column_names", .max_args = 1, .cols = &.{.{ .name = "full_column_names", .class = .integer }} },
-        .{ .name = "short_column_names", .max_args = 1, .cols = &.{.{ .name = "short_column_names", .class = .integer }} },
-        .{ .name = "legacy_alter_table", .max_args = 1, .cols = &.{.{ .name = "legacy_alter_table", .class = .integer }} },
-        .{ .name = "legacy_file_format", .max_args = 1, .cols = &.{.{ .name = "legacy_file_format", .class = .integer }} },
-        .{ .name = "read_uncommitted", .max_args = 1, .cols = &.{.{ .name = "read_uncommitted", .class = .integer }} },
-        .{ .name = "writable_schema", .max_args = 1, .cols = &.{.{ .name = "writable_schema", .class = .integer }} },
-        .{ .name = "cell_size_check", .max_args = 1, .cols = &.{.{ .name = "cell_size_check", .class = .integer }} },
-        .{ .name = "checkpoint_fullsync", .max_args = 1, .cols = &.{.{ .name = "checkpoint_fullsync", .class = .integer }} },
-        .{ .name = "fullfsync", .max_args = 1, .cols = &.{.{ .name = "fullfsync", .class = .integer }} },
-        .{ .name = "cache_spill", .max_args = 1, .cols = &.{.{ .name = "cache_spill", .class = .integer }} },
-        .{ .name = "busy_timeout", .max_args = 1, .cols = &.{.{ .name = "busy_timeout", .class = .integer }} },
-        .{ .name = "threads", .max_args = 1, .cols = &.{.{ .name = "threads", .class = .integer }} },
-        .{ .name = "hard_heap_limit", .max_args = 1, .cols = &.{.{ .name = "hard_heap_limit", .class = .integer }} },
-        .{ .name = "soft_heap_limit", .max_args = 1, .cols = &.{.{ .name = "soft_heap_limit", .class = .integer }} },
-        .{ .name = "analysis_limit", .max_args = 1, .cols = &.{.{ .name = "analysis_limit", .class = .integer }} },
-        .{ .name = "max_recursive", .max_args = 1, .cols = &.{.{ .name = "max_recursive", .class = .integer }} },
-        .{ .name = "incremental_vacuum", .max_args = 1, .cols = &.{.{ .name = "incremental_vacuum", .class = .integer }} },
-        .{ .name = "optimize", .max_args = 1, .cols = &.{.{ .name = "optimize", .class = .integer }} },
-        .{ .name = "shrink_memory", .max_args = 1, .cols = &.{.{ .name = "shrink_memory", .class = .integer }} },
-        .{ .name = "wal_checkpoint", .max_args = 1, .cols = &.{.{ .name = "wal_checkpoint", .class = .integer }} },
-        .{ .name = "encoding", .max_args = 1, .cols = &.{.{ .name = "encoding", .class = .text }} },
-        .{ .name = "journal_mode", .max_args = 1, .cols = &.{.{ .name = "journal_mode", .class = .text }} },
-        .{ .name = "locking_mode", .max_args = 1, .cols = &.{.{ .name = "locking_mode", .class = .text }} },
-    };
 
-    var modeled: ?[]const TvCols = null;
+    var modeled: ?[]const TvCol = null;
     var known_unmodeled = false;
     var max_args: usize = 2;
     if (std.mem.eql(u8, name_key, "json_each") or std.mem.eql(u8, name_key, "json_tree")) {
@@ -414,45 +335,16 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
         modeled = &json_cols;
     } else if (std.mem.startsWith(u8, name_key, "pragma_")) {
         const pragma_name = name_key["pragma_".len..];
-        for (pragma_tvs) |ptv| {
-            if (std.mem.eql(u8, pragma_name, ptv.name)) {
-                modeled = ptv.cols;
-                max_args = ptv.max_args;
-                break;
-            }
-        }
-        if (modeled == null) {
-            // Other pragma table-valued functions exist
-            // for pragmas returning rows; the modeled
-            // set above covers the documented ones.
-            // An unrecognized pragma name is still a
-            // prepare error in SQLite, so probe the
-            // known pragma list.
-            const known_pragmas = [_][]const u8{
-                "analysis_limit",     "application_id",       "auto_vacuum",               "automatic_index",
-                "busy_timeout",       "cache_size",           "cache_spill",               "case_sensitive_like",
-                "cell_size_check",    "checkpoint_fullsync",  "collation_list",            "compile_options",
-                "count_changes",      "data_store_directory", "data_version",              "database_list",
-                "defer_foreign_keys", "encoding",             "foreign_key_check",         "foreign_key_list",
-                "foreign_keys",       "freelist_count",       "full_column_names",         "fullfsync",
-                "function_list",      "hard_heap_limit",      "ignore_check_constraints",  "incremental_vacuum",
-                "index_info",         "index_list",           "index_xinfo",               "integrity_check",
-                "journal_mode",       "journal_size_limit",   "legacy_alter_table",        "legacy_file_format",
-                "locking_mode",       "max_page_count",       "max_recursive",             "mmap_size",
-                "module_list",        "optimize",             "page_count",                "page_size",
-                "parser_trace",       "pragma_list",          "query_only",                "quick_check",
-                "read_uncommitted",   "recursive_triggers",   "reverse_unordered_selects", "schema_version",
-                "secure_delete",      "short_column_names",   "shrink_memory",             "soft_heap_limit",
-                "stats",              "synchronous",          "table_info",                "table_list",
-                "table_xinfo",        "temp_store",           "temp_store_directory",      "threads",
-                "trusted_schema",     "user_version",         "vdbe_trace",                "wal_autocheckpoint",
-                "wal_checkpoint",     "wal_index",            "writable_schema",
-            };
-            for (known_pragmas) |kp| {
-                if (std.mem.eql(u8, pragma_name, kp)) {
-                    known_unmodeled = true;
-                    break;
-                }
+        if (lookupPragma(pragma_name)) |entry| {
+            if (entry.modeled) {
+                modeled = entry.cols;
+                max_args = entry.max_args;
+            } else {
+                // Other pragma table-valued functions
+                // exist for pragmas returning rows; the
+                // modeled set covers the documented
+                // ones.
+                known_unmodeled = true;
             }
         }
     }

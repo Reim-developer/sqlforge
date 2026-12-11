@@ -10,9 +10,12 @@
 const std = @import("std");
 const small_vector = @import("small_vector.zig");
 const sso_string = @import("sso_string.zig");
+const frame_stack = @import("frame_stack.zig");
 
 pub const SmallVector = small_vector.SmallVector;
 pub const SsoString = sso_string.SsoString;
+pub const FrameStack = frame_stack.FrameStack;
+pub const FrameStackOptions = frame_stack.FrameStackOptions;
 pub const max_comptime_elements = small_vector.max_comptime_elements;
 
 /// Copy `items` into an owned slice. At runtime the slice is
@@ -88,6 +91,7 @@ pub const ComptimeBump = struct {
 test {
     _ = small_vector;
     _ = sso_string;
+    _ = frame_stack;
 }
 
 test "finishSlice copies at runtime and comptime" {

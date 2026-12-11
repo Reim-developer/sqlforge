@@ -7,21 +7,21 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
+const context_mod = @import("context.zig");
 const expr_mod = @import("expr.zig");
 
 const Span = span_mod.Span;
 const TypeClass = model.TypeClass;
 const Expr = ast.Expr;
 
-const ColInfo = check.ColInfo;
-const ExprInfo = check.ExprInfo;
-const GroupCtx = check.GroupCtx;
-const CheckError = check.CheckError;
-const className = check.className;
-const isNullLiteral = check.isNullLiteral;
-const parsesAsNumber = check.parsesAsNumber;
-const parsesAsBool = check.parsesAsBool;
+const ColInfo = context_mod.ColInfo;
+const ExprInfo = context_mod.ExprInfo;
+const GroupCtx = context_mod.GroupCtx;
+const CheckError = context_mod.CheckError;
+const className = context_mod.className;
+const isNullLiteral = context_mod.isNullLiteral;
+const parsesAsNumber = context_mod.parsesAsNumber;
+const parsesAsBool = context_mod.parsesAsBool;
 const SmallVector = mem.SmallVector;
 
 pub const checkDateLiteral = expr_mod.checkDateLiteral;

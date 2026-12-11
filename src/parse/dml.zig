@@ -69,12 +69,12 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             // query (VALUES ... UNION ...); reparse as a
             // query when a set operation or a query clause
             // follows the rows.
-            const save = self.pos;
+            const save = self.saveState();
             const rows = try self.parseValuesRows();
             if (self.atKw(.union_) or self.atKw(.intersect) or
                 self.atKw(.except) or self.atKw(.order) or self.atKw(.limit))
             {
-                self.pos = save;
+                self.restoreState(save);
                 source = .{ .query = try self.parseQuery() };
             } else {
                 source = .{ .values = rows };
