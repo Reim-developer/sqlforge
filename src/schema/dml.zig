@@ -48,6 +48,9 @@ pub fn dmlTarget(self: anytype, qn: QualifiedName, span: Span, event: DmlEvent) 
         try self.fail(span, .constraint_violation, table.name, "table {s} may not be modified", .{table.name});
         return null;
     }
+    if (event == .insert or event == .update) {
+        try self.checkGeneratedWriteLoops(table, span);
+    }
     if (table.is_view) {
         // A view is writable for an event covered by
         // an INSTEAD OF trigger.

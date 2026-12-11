@@ -440,6 +440,9 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             },
         }
     }
+    // Generated columns must not form a reference
+    // loop (SQLite rejects the CREATE).
+    try self.checkGeneratedLoops(columns.constItems());
     return .{
         .name = display,
         .key = key,
@@ -523,7 +526,10 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                 col.generated = true;
                 switch (g) {
                     .identity_always, .identity_by_default => col.has_default = true,
-                    .stored => |e| col.generated_expr = e.span.slice(self.source),
+                    .stored => |e| {
+                        col.generated_expr = e.span.slice(self.source);
+                        col.generated_stored = true;
+                    },
                     .virtual => |e| col.generated_expr = e.span.slice(self.source),
                 }
             },
@@ -591,6 +597,110 @@ pub fn collectFkRefs(self: anytype, out: *SmallVector([]const u8, 2), fk: ast.Fo
                 try out.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ tkey, c.key }));
             }
         }
+    }
+}
+
+/// Fail when generated columns reference each other
+/// in a cycle. Edges come from identifier tokens in
+/// the generated expressions (function names and
+/// string literals excluded).
+pub fn checkGeneratedLoops(self: anytype, columns: []const Column) CheckError!void {
+    // CREATE rejects loops made only of VIRTUAL
+    // generated columns; loops through a STORED
+    // column defer to INSERT/UPDATE prepare.
+    if (try generatedLoopName(self.alloc, columns, true)) |name| {
+        try self.fail(.{ .start = 0, .len = 0 }, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
+    }
+}
+
+/// INSERT/UPDATE prepare rejects any generated
+/// column loop in the target table.
+pub fn checkGeneratedWriteLoops(self: anytype, table: *const Table, span: Span) CheckError!void {
+    if (try generatedLoopName(self.alloc, table.columns, false)) |name| {
+        try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
+    }
+}
+
+fn generatedLoopName(alloc: std.mem.Allocator, columns: []const Column, virtual_only: bool) CheckError!?[]const u8 {
+    // state: 0 unvisited, 1 in stack, 2 done.
+    var state: SmallVector(u8, 8) = .{};
+    for (columns) |_| try state.append(alloc, 0);
+    for (columns, 0..) |c, i| {
+        if (!c.generated or state.constItems()[i] != 0) continue;
+        if (virtual_only and c.generated_stored) continue;
+        if (try generatedCycle(alloc, columns, state.items(), i, virtual_only)) {
+            return c.name;
+        }
+    }
+    return null;
+}
+
+fn generatedCycle(alloc: std.mem.Allocator, columns: []const Column, state: []u8, index: usize, virtual_only: bool) CheckError!bool {
+    state[index] = 1;
+    const expr_text = columns[index].generated_expr;
+    var edges: SmallVector([]const u8, 4) = .{};
+    try collectIdentifierKeys(alloc, expr_text, &edges);
+    for (edges.constItems()) |key| {
+        for (columns, 0..) |other, j| {
+            if (!other.generated or !std.mem.eql(u8, other.key, key)) continue;
+            if (virtual_only and other.generated_stored) continue;
+            if (state[j] == 1) return true;
+            if (state[j] == 0 and try generatedCycle(alloc, columns, state, j, virtual_only)) return true;
+        }
+    }
+    state[index] = 2;
+    return false;
+}
+
+/// Collect lowercased identifier keys from SQL text,
+/// skipping string literals and function names
+/// (identifiers followed by an open parenthesis).
+fn collectIdentifierKeys(alloc: std.mem.Allocator, text: []const u8, out: *SmallVector([]const u8, 4)) CheckError!void {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '\'') {
+            i += 1;
+            while (i < text.len) {
+                if (text[i] == '\'') {
+                    if (i + 1 < text.len and text[i + 1] == '\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (c == '"' or c == '`' or c == '[') {
+            const close: u8 = if (c == '[') ']' else c;
+            const start = i + 1;
+            i += 1;
+            while (i < text.len and text[i] != close) i += 1;
+            const token = text[start..i];
+            if (i < text.len) i += 1;
+            var buf: [256]u8 = undefined;
+            if (token.len <= buf.len) {
+                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
+            }
+            continue;
+        }
+        if (std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80) {
+            const start = i;
+            while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
+            var j = i;
+            while (j < text.len and (text[j] == ' ' or text[j] == '\t')) j += 1;
+            if (j < text.len and text[j] == '(') continue;
+            var buf: [256]u8 = undefined;
+            const token = text[start..i];
+            if (token.len <= buf.len) {
+                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
+            }
+            continue;
+        }
+        i += 1;
     }
 }
 

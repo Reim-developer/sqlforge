@@ -423,6 +423,7 @@ pub fn deriveCore(
                 .has_default = c.has_default,
                 .hidden = c.hidden,
                 .generated_expr = try alloc.dupe(u8, c.generated_expr),
+                .generated_stored = c.generated_stored,
             });
         }
         var uniques: mem.SmallVector([]const []const u8, 2) = .{};

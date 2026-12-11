@@ -778,6 +778,8 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const deriveCreateVirtualTable = ddl_mod.deriveCreateVirtualTable;
         pub const virtualTableColumns = ddl_mod.virtualTableColumns;
         pub const collectFkRefs = ddl_mod.collectFkRefs;
+        pub const checkGeneratedLoops = ddl_mod.checkGeneratedLoops;
+        pub const checkGeneratedWriteLoops = ddl_mod.checkGeneratedWriteLoops;
 
         pub const checkCreateIndex = ddl_mod.checkCreateIndex;
         pub const normalizePredicateText = ddl_mod.normalizePredicateText;

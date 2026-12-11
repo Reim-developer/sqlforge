@@ -243,6 +243,7 @@ fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []c
                 .has_default = c.has_default,
                 .hidden = c.hidden,
                 .generated_expr = constStr(c.generated_expr),
+                .generated_stored = c.generated_stored,
             };
         }
         const const_cols: [t.columns.len]model.Column = cols;

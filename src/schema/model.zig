@@ -37,6 +37,10 @@ pub const Column = struct {
     /// Source text of the generated-column expression,
     /// for ALTER DROP COLUMN dependency checks.
     generated_expr: []const u8 = "",
+    /// Generated with STORED storage. Loops through
+    /// stored columns are rejected at INSERT/UPDATE
+    /// prepare, not at CREATE.
+    generated_stored: bool = false,
 };
 
 /// One table or view.

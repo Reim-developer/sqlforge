@@ -1,61 +1,13 @@
-# Classified divergences between the sqlforge schema checker
-# and SQLite prepare verdicts.
-# Format: regex :: reason. The regex matches the flattened
-# (single-line) statement text. Every divergence the harness
-# reports must match an entry here or be fixed.
-
-# The checker rejects type mismatches at check time; SQLite
-# affinity accepts them at prepare and coerces at execution.
-WHERE age = 'abc' :: checker rejects an integer/text comparison SQLite affinity accepts
-WHERE age BETWEEN 'a' AND 'z' :: checker rejects an integer/text comparison SQLite affinity accepts
-WHERE name = 42 :: checker rejects a text/integer comparison SQLite affinity accepts
-WHERE data = 1 :: checker rejects a blob/integer comparison SQLite affinity accepts
-VALUES \('Ada', 'abc'\) :: checker rejects a text value for an integer column; SQLite affinity stores it
-SET age = 'abc' :: checker rejects a text value for an integer column; SQLite affinity stores it
-SET salary = data :: checker rejects a blob value for a real column; SQLite affinity stores it
-
-# The checker enforces NOT NULL at check time; SQLite
-# defers NOT NULL failures to execution.
-INSERT INTO people \(age\) VALUES :: checker reports an omitted NOT NULL column; SQLite fails at execution
-INSERT INTO people \(name\) VALUES \(NULL\) :: checker reports NULL into a NOT NULL column; SQLite fails at execution
-UPDATE people SET name = NULL :: checker reports NULL into a NOT NULL column; SQLite fails at execution
-
-# The checker requires an integer LIMIT; SQLite coerces.
-LIMIT 'x' :: checker requires an integer LIMIT; SQLite coerces text to 0
-LIMIT 1\.5 :: checker requires an integer LIMIT; SQLite truncates
-
-# Unknown functions are reported unchecked by design
-# (user-defined functions exist); SQLite prepare rejects
-# functions it does not know.
-nosuchfn :: unknown functions are unchecked by design; SQLite prepare rejects them
-
-# PostgreSQL syntax (DELETE USING, ALTER TABLE IF
-# EXISTS, alias column lists) no longer appears here:
-# the checker parses in SQLite mode and rejects it,
-# agreeing with SQLite.
-
-# The checker validates eagerly what SQLite defers to
-# execution or use time.
-CREATE VIEW v AS SELECT missing :: checker validates view bodies eagerly; SQLite defers view validation to use
-CREATE VIEW v \(x\) AS SELECT :: checker validates view column arity eagerly; SQLite defers view validation to use
-CREATE VIEW v AS SELECT missing FROM t :: checker validates view bodies eagerly; SQLite defers view validation to use
-REFERENCES people \(missing\) :: checker validates foreign-key target columns eagerly; SQLite defers to DML execution
-UPDATE OF missing ON people :: checker validates trigger UPDATE OF columns eagerly; SQLite defers to trigger execution
-GENERATED ALWAYS AS \(b \+ 1\) :: checker rejects a self-referencing generated column; SQLite defers loop detection to execution
-RENAME COLUMN age TO name :: checker rejects a rename to an existing column; SQLite prepare defers the check
-
-# DEFAULT expressions are type-checked by the checker;
-# SQLite applies affinity at execution and treats a bare
-# word as a string literal.
-DEFAULT b\) :: checker validates DEFAULT expressions; SQLite treats a bare word as a string literal
-DEFAULT 'abc' :: checker type-checks DEFAULT expressions; SQLite applies affinity at execution
-
-# Virtual table columns are defined by the module and
-# are not modeled; the checker reports the table as
-# present with unchecked columns instead of resolving
-# them against the module schema.
-SELECT \* FROM docs :: virtual table columns are module-defined and unmodeled; star yields no modeled columns
-nosuch FROM docs :: virtual table columns are module-defined and unmodeled; the reference resolves unchecked
-INSERT INTO docs VALUES \('a', 'b', 'c'\) :: virtual table arity is module-defined and unmodeled; the insert resolves unchecked
-INSERT INTO docs \(nosuch\) :: virtual table columns are module-defined and unmodeled; the target list resolves unchecked
-SET nosuch = 'x' :: virtual table columns are module-defined and unmodeled; the assignment resolves unchecked
+# Classified divergences for the schema differential.
+#
+# A sqlforge rejection where SQLite accepts is a defect,
+# never a classified divergence. Entries below are
+# permitted only for:
+# - documented SQLite limits that sqlforge resource
+#   budgets mirror (state the SQLite source), or
+# - oracle-version skew between the SQLite version in
+#   CI and the version a case was verified against
+#   (state both versions).
+#
+# Format: regex :: reason. The regex is matched against
+# the flattened DDL + statement text.

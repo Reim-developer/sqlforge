@@ -5,12 +5,24 @@ verdicts against real SQLite prepare verdicts.
 Each corpus case (tests/corpus/schema_corpus.json) pairs DDL that
 builds a schema with one statement to check. The SQLite
 side creates an in-memory database from the DDL and
-prepares the statement with EXPLAIN (a full parse plus
-name resolution and prepare-time semantic checks, without
-execution side effects). Result column names come from
-executing the statement under a savepoint and reading the
-cursor description. The sqlforge side runs
-`sqlforge-check --schema` with the same DDL and statement.
+asks for the verdict SQLite itself gives: queries and
+DML are prepared with EXPLAIN (parse, name resolution,
+and prepare-time semantic checks, without execution),
+while DDL statements execute under a savepoint and
+roll back, because EXPLAIN is not a faithful proxy for
+DDL (it defers view-body resolution and accepts a
+duplicate RENAME COLUMN that execution rejects).
+Result column names come from executing the statement
+under a savepoint and reading the cursor description.
+The sqlforge side runs `sqlforge-check --schema` with
+the same DDL and statement.
+
+Fidelity rule: a sqlforge rejection where SQLite
+accepts is a defect, never a classified divergence.
+The only permitted classified divergences are
+documented SQLite limits that sqlforge resource
+budgets mirror and oracle-version skew; each entry in
+tools/schema_divergences.txt states its source.
 
 Verdicts compared:
 - DDL acceptance (derivation vs SQLite executescript).
@@ -63,8 +75,27 @@ def sqlite_side(ddl: str, sql: str) -> dict:
                 return {"ddl_ok": False, "detail": str(e)}
         body = sql.strip().rstrip(";").strip()
         bindings = [1] * body.count("?")
+        verdict_body = body
+        upper_probe = flatten(body).upper()
+        if upper_probe.startswith("EXPLAIN QUERY PLAN "):
+            verdict_body = body[len("EXPLAIN QUERY PLAN "):]
+        elif upper_probe.startswith("EXPLAIN "):
+            verdict_body = body[len("EXPLAIN "):]
+        first = flatten(verdict_body).upper().split(" ", 1)[0] if verdict_body.strip() else ""
+        ddl_like = first in {"CREATE", "ALTER", "DROP", "REINDEX", "ANALYZE", "PRAGMA"}
+        tx_like = first in {"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE", "ATTACH", "DETACH"}
         try:
-            con.execute("EXPLAIN " + body, bindings).fetchall()
+            if ddl_like:
+                con.execute("SAVEPOINT probe")
+                try:
+                    con.execute(verdict_body, bindings).fetchall()
+                finally:
+                    con.execute("ROLLBACK TO probe")
+                    con.execute("RELEASE probe")
+            elif tx_like:
+                pass
+            else:
+                con.execute("EXPLAIN " + verdict_body, bindings).fetchall()
         except sqlite3.Error as e:
             return {"ddl_ok": True, "ok": False, "detail": str(e)}
         columns = None
