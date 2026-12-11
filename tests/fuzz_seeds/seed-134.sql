@@ -1,0 +1,1 @@
+INSERT OR IGNORE INTO t0(c2) VALUES (x''), ('GGH');

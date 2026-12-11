@@ -168,6 +168,12 @@ pub const UnaryOp = enum {
 pub const Expr = struct {
     span: Span,
     kind: Kind,
+    /// Expression-tree depth of this node (a leaf is
+    /// 1), computed by the parser at construction.
+    /// The parser rejects trees deeper than the
+    /// dialect limit, so consumers may recurse over
+    /// expression trees within that bound.
+    depth: u32,
 
     pub const Kind = union(enum) {
         literal: Literal,

@@ -1,0 +1,1 @@
+INSERT OR REPLACE INTO t0(c2) VALUES ('?'), (''), (x'1aaf'), (0.4444535513889537);

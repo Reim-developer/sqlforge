@@ -1,39 +1,54 @@
 const std = @import("std");
 
-pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+const Modules = struct {
+    span: *std.Build.Module,
+    mem: *std.Build.Module,
+    interner: *std.Build.Module,
+    diag: *std.Build.Module,
+    lex: *std.Build.Module,
+    ast: *std.Build.Module,
+    dialect: *std.Build.Module,
+    parser: *std.Build.Module,
+    printer: *std.Build.Module,
+    schema: *std.Build.Module,
+    sqlforge: *std.Build.Module,
+};
 
-    // Subsystem modules. Source is grouped by subsystem under
-    // src/ (ast, diag, lex, parse, print); cross-subsystem
-    // imports go through these named modules, files inside a
-    // subsystem import each other by relative path.
+/// Create the subsystem module graph. `fuzz` enables
+/// coverage instrumentation on every module for the
+/// libFuzzer harness build.
+fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, fuzz: bool) Modules {
     const span_mod = b.createModule(.{
         .root_source_file = b.path("src/ast/span.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
     });
     const mem_mod = b.createModule(.{
         .root_source_file = b.path("src/mem/mem.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
     });
     const interner_mod = b.createModule(.{
         .root_source_file = b.path("src/lex/interner.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{.{ .name = "mem", .module = mem_mod }},
     });
     const diag_mod = b.createModule(.{
         .root_source_file = b.path("src/diag/errors.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{.{ .name = "span", .module = span_mod }},
     });
     const lex_mod = b.createModule(.{
         .root_source_file = b.path("src/lex/lexer.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -44,6 +59,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ast/ast.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -58,6 +74,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/dialect/dialect.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
@@ -69,6 +86,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/parse/parser.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
@@ -82,6 +100,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/print/printer.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "ast", .module = ast_mod },
@@ -96,6 +115,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/schema/schema.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -109,10 +129,11 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const mod = b.addModule("sqlforge", .{
+    const sqlforge_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -126,6 +147,43 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dialect", .module = dialect_mod },
         },
     });
+
+    return .{
+        .span = span_mod,
+        .mem = mem_mod,
+        .interner = interner_mod,
+        .diag = diag_mod,
+        .lex = lex_mod,
+        .ast = ast_mod,
+        .dialect = dialect_mod,
+        .parser = parser_mod,
+        .printer = printer_mod,
+        .schema = schema_mod,
+        .sqlforge = sqlforge_mod,
+    };
+}
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // Subsystem modules. Source is grouped by subsystem under
+    // src/ (ast, diag, lex, parse, print); cross-subsystem
+    // imports go through these named modules, files inside a
+    // subsystem import each other by relative path.
+    const mods = makeModules(b, target, optimize, false);
+    const span_mod = mods.span;
+    const mem_mod = mods.mem;
+    const interner_mod = mods.interner;
+    const diag_mod = mods.diag;
+    const lex_mod = mods.lex;
+    const ast_mod = mods.ast;
+    const dialect_mod = mods.dialect;
+    const parser_mod = mods.parser;
+    const printer_mod = mods.printer;
+    const schema_mod = mods.schema;
+    const mod = mods.sqlforge;
+    _ = b.modules.getOrPutValue(b.graph.arena, b.graph.dupeString("sqlforge"), mod) catch @panic("OOM");
 
     const test_step = b.step("test", "Run all tests");
 
@@ -157,6 +215,124 @@ pub fn build(b: *std.Build) void {
         });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
+
+    // Attack-surface suites. Each has its own step so CI
+    // can name it as a separate matrix check; all of
+    // them also run under the plain test step.
+    const attack_suites = [_]struct { step: []const u8, path: []const u8, desc: []const u8 }{
+        .{ .step = "test-hostile", .path = "tests/hostile_structure_test.zig", .desc = "Run the hostile-structure suite" },
+        .{ .step = "test-bounds", .path = "tests/resource_bounds_test.zig", .desc = "Run the resource-bounds suite" },
+    };
+    for (attack_suites) |suite| {
+        const t = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(suite.path),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sqlforge", .module = mod }},
+            }),
+        });
+        const run = b.addRunArtifact(t);
+        b.step(suite.step, suite.desc).dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+
+    // Compile-fail tests: snippets under
+    // tests/compile_fail/ must fail compilation with
+    // the expected diagnostic substring. Each snippet
+    // compiles against the same module graph as the
+    // test suite, driven through the compiler binary
+    // with an expected exit code and stderr match.
+    const compile_fail_step = b.step("test-compile-fail", "Run the compile-fail suite");
+    const compile_fail_cases = [_]struct { file: []const u8, expect: []const u8 }{
+        .{ .file = "tests/compile_fail/invalid_ddl.zig", .expect = "DDL parse error" },
+        .{ .file = "tests/compile_fail/unknown_column.zig", .expect = "no such column" },
+        .{ .file = "tests/compile_fail/type_mismatch.zig", .expect = "cannot compare" },
+        .{ .file = "tests/compile_fail/capacity_overflow.zig", .expect = "exceeded" },
+    };
+    for (compile_fail_cases) |case| {
+        const run = b.addSystemCommand(&.{ b.graph.zig_exe, "build-obj", "-fno-emit-bin" });
+        run.addArgs(&.{
+            "--dep",                             "sqlforge",
+            b.fmt("-Mroot={s}", .{case.file}),   "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "--dep",                             "lex",
+            "--dep",                             "ast",
+            "--dep",                             "parser",
+            "--dep",                             "printer",
+            "--dep",                             "interner",
+            "--dep",                             "schema",
+            "--dep",                             "dialect",
+            "-Msqlforge=src/root.zig",           "-Odebug",
+            "-Mspan=src/ast/span.zig",           "-Odebug",
+            "-Mmem=src/mem/mem.zig",             "-Odebug",
+            "--dep",                             "span",
+            "-Mdiag=src/diag/errors.zig",        "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "-Mlex=src/lex/lexer.zig",           "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "interner",
+            "-Mast=src/ast/ast.zig",             "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "diag",
+            "--dep",                             "interner",
+            "--dep",                             "mem",
+            "--dep",                             "dialect",
+            "-Mparser=src/parse/parser.zig",     "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "interner",
+            "--dep",                             "mem",
+            "--dep",                             "dialect",
+            "-Mprinter=src/print/printer.zig",   "-Odebug",
+            "--dep",                             "mem",
+            "-Minterner=src/lex/interner.zig",   "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "--dep",                             "lex",
+            "--dep",                             "ast",
+            "--dep",                             "parser",
+            "--dep",                             "printer",
+            "--dep",                             "interner",
+            "--dep",                             "dialect",
+            "-Mschema=src/schema/schema.zig",    "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "diag",
+            "--dep",                             "mem",
+            "-Mdialect=src/dialect/dialect.zig",
+        });
+        run.expectExitCode(1);
+        run.expectStdErrMatch(case.expect);
+        compile_fail_step.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+
+    // libFuzzer harness: a static library exporting
+    // LLVMFuzzerTestOneInput, linked by clang with
+    // -fsanitize=fuzzer,address (see docs/testing.md).
+    const fuzz_mods = makeModules(b, target, .ReleaseFast, true);
+    const fuzz_harness = b.addLibrary(.{
+        .name = "sqlforge-fuzz",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/fuzz_harness.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+            .fuzz = true,
+            .imports = &.{.{ .name = "sqlforge", .module = fuzz_mods.sqlforge }},
+        }),
+    });
+    const fuzz_harness_step = b.step("fuzz-harness", "Build the libFuzzer harness library");
+    fuzz_harness_step.dependOn(&b.addInstallArtifact(fuzz_harness, .{}).step);
 
     const examples_step = b.step("examples", "Build and run examples");
     const example_names = [_][]const u8{

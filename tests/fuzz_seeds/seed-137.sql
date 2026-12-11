@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX i12 ON t0(TIME(c2 COLLATE NOCASE, ((((((x'4073')OR(c3)))OR(c0)))AND('ggh')), 'J', CASE c1  WHEN c0 THEN c0 WHEN c0 THEN c1 END, x'0a1c', ((((c2)AND(c2)))AND(c3))),c0 COLLATE NOCASE,((((c3)GLOB(c1)))||((c0 IN (c0)))) DESC,((((NOT (c1)), c1))<=((((c0) BETWEEN (c0) AND (c3)), UPPER(c0)))) ASC);

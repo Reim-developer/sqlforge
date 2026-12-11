@@ -173,14 +173,88 @@ The test suite runs a bounded seeded subset of the
 same property (`tests/fuzz_test.zig`), so ordinary test
 runs stay fast.
 
+## Attack surfaces
+
+Four suites attack the surfaces hostile input can
+reach. Each runs under its own build step and as one
+named entry of the `attack` CI matrix.
+
+### Hostile structure
+
+```sh
+zig build test-hostile
+```
+
+Deterministic structural attacks: nesting beyond the
+parser budgets, giant literals and identifiers,
+unterminated strings, comments, and brackets, NUL
+bytes and invalid UTF-8, 10,000-element IN lists,
+absurd parameter counts, and operator soup. Every
+case must end in a positioned diagnostic or a
+round-tripping parse.
+
+### Resource bounds
+
+```sh
+zig build test-bounds
+```
+
+Hostile-scale inputs complete within deterministic
+work budgets measured through a counting allocator:
+allocation scaling ratios for a 10 MB statement,
+max-depth printing, schema derivation and checking
+over 2,000 tables, and 10,000-element IN-list
+checking. Bounds compare two input sizes, so linear
+work passes and quadratic work fails; no assertion
+uses wall-clock time.
+
+### Comptime hostile input
+
+```sh
+zig build test-compile-fail
+```
+
+Snippets under `tests/compile_fail/` must fail
+compilation with the expected diagnostic: malformed
+DDL in `comptimeSchema`, an unknown column and a
+type mismatch in a checked query, and a
+20,000-table DDL volume that must hit the comptime
+limit with a clean error.
+
+### Coverage-guided fuzzing
+
+```sh
+zig build fuzz-harness
+clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz zig-out/lib/libsqlforge-fuzz.a
+mkdir -p fuzz-corpus
+cp tests/fuzz_seeds/*.sql fuzz-corpus/
+./sqlforge-fuzz fuzz-corpus -max_total_time=300
+```
+
+The harness (`tests/fuzz_harness.zig`) parses,
+prints, reparses, and requires structural equality,
+including the comment-preserving print. The module
+graph builds with coverage instrumentation
+(`-ffuzz`) for this target only. Seeds derive from
+the committed corpora. A crash input becomes a
+regression test and joins the seed corpus as a text
+file; fuzz binaries and crash artifacts are never
+committed.
+
 ## Continuous integration
 
 The `fuzz` CI job runs the mutation runner at
 5,000,000 mutations and the corpus differentials
 (SQLLogicTest shards, TCL, SQLsmith, SQLancer) at
-committed scale. Full-scale local runs (the complete
-SQLLogicTest set, multi-seed SQLsmith) remain
-regeneration commands, documented above.
+committed scale. The `attack` job runs the four
+attack surfaces as a matrix, one named check per
+surface; its coverage-fuzz entry runs a bounded
+five-minute libFuzzer session. A nightly workflow
+runs a thirty-minute coverage-fuzz session and
+uploads crash artifacts on failure. Full-scale
+local runs (the complete SQLLogicTest set,
+multi-seed SQLsmith) remain regeneration commands,
+documented above.
 
 ## Regressions
 

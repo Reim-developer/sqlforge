@@ -98,7 +98,191 @@ fn mergedInfo(self: anytype, class: TypeClass, nullable: bool, operands: anytype
     return info;
 }
 
+/// The child a left-spine form evaluates first, or
+/// null for forms whose children are all bounded by
+/// the parser's nesting budget. Spine forms build
+/// left-deep trees through the parser's infix and
+/// postfix loops, so checking them by recursion
+/// would recurse once per link.
+fn spineChild(expr: *const Expr) ?*const Expr {
+    return switch (expr.kind) {
+        .binary => |b| b.left,
+        .is_null => |n| n.expr,
+        .is_truth => |n| n.expr,
+        .is_distinct_from => |n| n.left,
+        .between => |b| b.expr,
+        .in_ => |n| n.expr,
+        .like => |l| l.expr,
+        .cast => |c| c.expr,
+        .collate => |c| c.expr,
+        .subscript => |s| s.base,
+        .field => |f| f.base,
+        .quantified => |q| q.left,
+        else => null,
+    };
+}
+
+/// Check a left-spine expression iteratively: collect
+/// the spine frames, check the leftmost operand, then
+/// unwind combining each frame with its remaining
+/// operands. Evaluation order matches the recursive
+/// form (leftmost first, then frame operands in
+/// unwind order), so diagnostics keep their order.
+/// Remaining operands recurse through checkExpr, but
+/// their depth is bounded by the parser's nesting
+/// budget: a deep right subtree needs parentheses.
+fn checkSpine(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    var frames: SmallVector(*const Expr, 16) = .{};
+    defer frames.deinit(self.alloc);
+    var cur: *const Expr = expr;
+    while (spineChild(cur)) |child| {
+        try frames.append(self.alloc, cur);
+        cur = child;
+    }
+    var a = try self.checkExpr(cur, scope, ectx);
+    var i = frames.len;
+    while (i > 0) {
+        i -= 1;
+        const frame = frames.constItems()[i];
+        a = try combineSpineFrame(self, frame, a, scope, ectx);
+    }
+    return a;
+}
+
+fn combineSpineFrame(self: anytype, frame: *const Expr, a_in: ExprInfo, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    var a = a_in;
+    switch (frame.kind) {
+        .binary => |b| {
+            switch (b.op) {
+                .eq, .ne, .lt, .le, .gt, .ge => return combineComparison(self, frame, b, a, scope, ectx),
+                else => {},
+            }
+            const r = try self.checkExpr(b.right, scope, ectx);
+            return combineBinary(self, frame, b, a, r);
+        },
+        .is_null => {
+            a.reclassify(.boolean);
+            a.nullable = false;
+            return a;
+        },
+        .is_truth => {
+            try self.checkBooleanOperand(frame.span, a, "IS TRUE/FALSE");
+            a.reclassify(.boolean);
+            a.nullable = false;
+            return a;
+        },
+        .is_distinct_from => |d| {
+            const b = try self.checkExpr(d.right, scope, ectx);
+            try self.checkComparison(frame.span, a, b);
+            return try mergedInfo(self, .boolean, false, .{ a, b });
+        },
+        .between => |b| {
+            const lo = try self.checkExpr(b.low, scope, ectx);
+            const hi = try self.checkExpr(b.high, scope, ectx);
+            try self.checkComparison(frame.span, a, lo);
+            try self.checkComparison(frame.span, a, hi);
+            return try mergedInfo(self, .boolean, a.nullable or lo.nullable or hi.nullable, .{ a, lo, hi });
+        },
+        .in_ => |in| {
+            // A row left operand keeps the row path;
+            // its elements are bounded by the parser's
+            // nesting budget.
+            if (in.expr.kind == .row) return self.checkIn(frame, in, scope, ectx);
+            return checkInCore(self, frame, in, scope, ectx, a);
+        },
+        .like => |like| {
+            const pat = try self.checkExpr(like.pattern, scope, ectx);
+            var info = try mergedInfo(self, .boolean, a.nullable or pat.nullable, .{ a, pat });
+            if (try checkOptMerged(self, &info, like.escape, scope, ectx)) |e| {
+                info.nullable = info.nullable or e.nullable;
+            }
+            if (self.dialect.strict_types) {
+                if (pat.class != .text and pat.class != .any and !pat.is_param and !isNullLiteral(pat)) {
+                    try self.fail(frame.span, .type_mismatch, "", "LIKE pattern must be text, found {s}", .{className(pat.class)});
+                }
+                if (a.class != .text and a.class != .any and !a.is_param and !isNullLiteral(a)) {
+                    try self.fail(frame.span, .type_mismatch, "", "LIKE operand must be text, found {s}", .{className(a.class)});
+                }
+            }
+            return info;
+        },
+        .cast => |c| {
+            a.reclassify(try self.typeNameClass(c.type_name));
+            return a;
+        },
+        .collate => |c| {
+            const cname = self.nameText(c.name);
+            if (!self.dialect.strict_types) {
+                const known = std.ascii.eqlIgnoreCase(cname, "binary") or
+                    std.ascii.eqlIgnoreCase(cname, "nocase") or
+                    std.ascii.eqlIgnoreCase(cname, "rtrim");
+                if (!known) {
+                    try self.fail(frame.span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+                }
+            } else {
+                try self.noteUnchecked(frame.span, "collation name");
+            }
+            a.clearValue();
+            return a;
+        },
+        .subscript => |s| {
+            _ = try checkOptMerged(self, &a, s.index, scope, ectx);
+            if (s.slice) |sl| {
+                _ = try checkOptMerged(self, &a, sl.lower, scope, ectx);
+                _ = try checkOptMerged(self, &a, sl.upper, scope, ectx);
+            }
+            a.reclassify(.any);
+            return a;
+        },
+        .field => {
+            try self.noteUnchecked(frame.span, "composite field access");
+            a.reclassify(.any);
+            return a;
+        },
+        .quantified => |q| {
+            var info = try mergedInfo(self, .boolean, a.nullable, .{a});
+            if (q.right.kind == .subquery) {
+                const outcome = try self.checkQuery(q.right.kind.subquery, scope);
+                info.has_subquery = true;
+                if (outcome.cols.len != 1) {
+                    try self.fail(frame.span, .subquery_arity, "", "quantified subquery returns {d} columns, expected 1", .{outcome.cols.len});
+                } else {
+                    try self.checkComparison(frame.span, a, .{ .class = outcome.cols[0].class, .nullable = outcome.cols[0].nullable });
+                }
+            } else {
+                const b = try checkMerged(self, &info, q.right, scope, ectx);
+                info.nullable = info.nullable or b.nullable;
+                try self.checkComparison(frame.span, a, b);
+            }
+            return info;
+        },
+        else => unreachable,
+    }
+}
+
+/// Combine a comparison frame with its evaluated
+/// left operand. A row on the left keeps the
+/// row-comparison path; a row on the right is the
+/// row-versus-scalar arity error.
+fn combineComparison(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprInfo, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    if (b.left.kind == .row) {
+        return self.checkComparisonExpr(expr, b, scope, ectx);
+    }
+    var info: ExprInfo = .{ .class = .boolean, .nullable = false };
+    try info.mergeRefs(self.alloc, a);
+    if (b.right.kind == .row) {
+        _ = try checkMerged(self, &info, b.right, scope, ectx);
+        try self.fail(expr.span, .arity_mismatch, "", "row value compared with scalar value", .{});
+        return info;
+    }
+    const r = try checkMerged(self, &info, b.right, scope, ectx);
+    info.nullable = a.nullable or r.nullable;
+    try self.checkComparison(expr.span, a, r);
+    return info;
+}
+
 pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    if (spineChild(expr) != null) return checkSpine(self, expr, scope, ectx);
     switch (expr.kind) {
         .literal => |lit| return self.literalInfo(lit),
         .parameter => return .{ .class = .any, .nullable = true, .is_param = true },
@@ -364,6 +548,12 @@ pub fn checkBinary(self: anytype, expr: *const Expr, b: Expr.Binary, scope: *Sco
     }
     const a = try self.checkExpr(b.left, scope, ectx);
     const r = try self.checkExpr(b.right, scope, ectx);
+    return combineBinary(self, expr, b, a, r);
+}
+
+/// Combine a non-comparison binary frame with its
+/// evaluated operands.
+fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprInfo, r: ExprInfo) CheckError!ExprInfo {
     var info = try mergedInfo(self, .any, a.nullable or r.nullable, .{ a, r });
     switch (b.op) {
         .and_, .or_ => {
@@ -477,11 +667,24 @@ pub fn checkComparisonExpr(self: anytype, expr: *const Expr, b: Expr.Binary, sco
 }
 
 pub fn checkIn(self: anytype, expr: *const Expr, in: Expr.In, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    return checkInCore(self, expr, in, scope, ectx, null);
+}
+
+/// IN checking with the left operand optionally
+/// pre-evaluated by the spine walker. A pre-evaluated
+/// left operand is a scalar result (a row left
+/// operand stops the spine), so the row path only
+/// runs when no override is given.
+fn checkInCore(self: anytype, expr: *const Expr, in: Expr.In, scope: *Scope, ectx: ExprCtx, lhs_override: ?ExprInfo) CheckError!ExprInfo {
     var info: ExprInfo = .{ .class = .boolean, .nullable = false };
-    const lhs_is_row = in.expr.kind == .row;
+    const lhs_is_row = lhs_override == null and in.expr.kind == .row;
     const lhs_arity: usize = if (lhs_is_row) in.expr.kind.row.len else 1;
     var lhs_infos: SmallVector(ExprInfo, 4) = .{};
-    if (lhs_is_row) {
+    if (lhs_override) |li| {
+        try info.mergeRefs(self.alloc, li);
+        info.nullable = li.nullable;
+        try lhs_infos.append(self.alloc, li);
+    } else if (lhs_is_row) {
         for (in.expr.kind.row.constItems()) |e| {
             const ei = try checkMerged(self, &info, e, scope, ectx);
             info.nullable = info.nullable or ei.nullable;
