@@ -1,0 +1,1 @@
+CREATE VIEW  IF NOT EXISTS v0(c0, c1, c2) AS SELECT DISTINCT COUNT(((t0.c0)&(t0.c2))), ((t0.c3 COLLATE BINARY)>>((~ (t0.c3)))), (((((t0.c2, x'')) NOT BETWEEN ((t0.c3, t0.c2)) AND (('-1577421470', t0.c3)))) BETWEEN (((t0.c2)&(t0.c1))) AND (0.4513697602843201)) FROM t0;

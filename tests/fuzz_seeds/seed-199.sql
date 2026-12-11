@@ -1,0 +1,1 @@
+INSERT INTO kv (k, v) VALUES ('c', '4') ON CONFLICT (k) DO NOTHING;

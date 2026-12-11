@@ -89,4 +89,5 @@ comptime {
     _ = @import("regressions/084_CommentTriviaRoundTrip.zig");
     _ = @import("regressions/085_ExpressionTreeDepth.zig");
     _ = @import("regressions/086_CheckerSpineStack.zig");
+    _ = @import("regressions/087_UnaryChainRoundTrip.zig");
 }

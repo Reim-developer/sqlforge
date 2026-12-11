@@ -1,0 +1,1 @@
+INSERT OR ABORT INTO t0(c3, c1) VALUES ('''I3}', 'hX');

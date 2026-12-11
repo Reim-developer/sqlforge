@@ -1,0 +1,1 @@
+CREATE TABLE db2.t2(y);

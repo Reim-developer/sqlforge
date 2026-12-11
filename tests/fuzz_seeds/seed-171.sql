@@ -1,0 +1,1 @@
+CREATE TABLE strict_t (a INT, b TEXT NOT NULL) STRICT;

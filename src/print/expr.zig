@@ -285,10 +285,24 @@ fn printUnaryExpr(w: *Writer, ctx: Ctx, u: Expr.Unary) Writer.Error!void {
         try writeExpr(w, ctx, u.expr, 0);
         try w.writeByte(')');
     } else {
+        // Unary operators are right-associative: a
+        // unary operand prints without parentheses
+        // (its binding power equals the operand
+        // context), while binary operands (all below
+        // the unary binding power) parenthesize.
+        // Adding one here parenthesized every unary
+        // link, so long unary chains printed deeper
+        // than the parser accepts and broke the
+        // round-trip invariant.
         const operand_bp: u8 = if (u.op == .not_)
             25
         else
-            dialect_mod.unaryMinusBpForMode(ctx.mode) + 1;
+            dialect_mod.unaryMinusBpForMode(ctx.mode);
+        // "--" would lex as a line comment: separate
+        // a minus from a following minus operand.
+        if (u.op == .neg and u.expr.kind == .unary and u.expr.kind.unary.op == .neg) {
+            try w.writeByte(' ');
+        }
         try writeExpr(w, ctx, u.expr, operand_bp);
     }
 }

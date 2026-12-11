@@ -1,0 +1,1 @@
+CREATE VIEW v2 (a, b) AS SELECT 1, 2;

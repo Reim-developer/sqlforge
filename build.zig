@@ -1,39 +1,54 @@
 const std = @import("std");
 
-pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+const Modules = struct {
+    span: *std.Build.Module,
+    mem: *std.Build.Module,
+    interner: *std.Build.Module,
+    diag: *std.Build.Module,
+    lex: *std.Build.Module,
+    ast: *std.Build.Module,
+    dialect: *std.Build.Module,
+    parser: *std.Build.Module,
+    printer: *std.Build.Module,
+    schema: *std.Build.Module,
+    sqlforge: *std.Build.Module,
+};
 
-    // Subsystem modules. Source is grouped by subsystem under
-    // src/ (ast, diag, lex, parse, print); cross-subsystem
-    // imports go through these named modules, files inside a
-    // subsystem import each other by relative path.
+/// Create the subsystem module graph. `fuzz` enables
+/// coverage instrumentation on every module for the
+/// libFuzzer harness build.
+fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, fuzz: bool) Modules {
     const span_mod = b.createModule(.{
         .root_source_file = b.path("src/ast/span.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
     });
     const mem_mod = b.createModule(.{
         .root_source_file = b.path("src/mem/mem.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
     });
     const interner_mod = b.createModule(.{
         .root_source_file = b.path("src/lex/interner.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{.{ .name = "mem", .module = mem_mod }},
     });
     const diag_mod = b.createModule(.{
         .root_source_file = b.path("src/diag/errors.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{.{ .name = "span", .module = span_mod }},
     });
     const lex_mod = b.createModule(.{
         .root_source_file = b.path("src/lex/lexer.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -44,6 +59,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ast/ast.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -58,6 +74,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/dialect/dialect.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
@@ -69,6 +86,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/parse/parser.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
@@ -82,6 +100,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/print/printer.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "ast", .module = ast_mod },
@@ -96,6 +115,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/schema/schema.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -109,10 +129,11 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const mod = b.addModule("sqlforge", .{
+    const sqlforge_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .fuzz = fuzz,
         .imports = &.{
             .{ .name = "span", .module = span_mod },
             .{ .name = "mem", .module = mem_mod },
@@ -126,6 +147,43 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dialect", .module = dialect_mod },
         },
     });
+
+    return .{
+        .span = span_mod,
+        .mem = mem_mod,
+        .interner = interner_mod,
+        .diag = diag_mod,
+        .lex = lex_mod,
+        .ast = ast_mod,
+        .dialect = dialect_mod,
+        .parser = parser_mod,
+        .printer = printer_mod,
+        .schema = schema_mod,
+        .sqlforge = sqlforge_mod,
+    };
+}
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // Subsystem modules. Source is grouped by subsystem under
+    // src/ (ast, diag, lex, parse, print); cross-subsystem
+    // imports go through these named modules, files inside a
+    // subsystem import each other by relative path.
+    const mods = makeModules(b, target, optimize, false);
+    const span_mod = mods.span;
+    const mem_mod = mods.mem;
+    const interner_mod = mods.interner;
+    const diag_mod = mods.diag;
+    const lex_mod = mods.lex;
+    const ast_mod = mods.ast;
+    const dialect_mod = mods.dialect;
+    const parser_mod = mods.parser;
+    const printer_mod = mods.printer;
+    const schema_mod = mods.schema;
+    const mod = mods.sqlforge;
+    _ = b.modules.getOrPutValue(b.graph.arena, b.graph.dupeString("sqlforge"), mod) catch @panic("OOM");
 
     const test_step = b.step("test", "Run all tests");
 
@@ -256,6 +314,25 @@ pub fn build(b: *std.Build) void {
         compile_fail_step.dependOn(&run.step);
         test_step.dependOn(&run.step);
     }
+
+    // libFuzzer harness: a static library exporting
+    // LLVMFuzzerTestOneInput, linked by clang with
+    // -fsanitize=fuzzer,address (see docs/testing.md).
+    const fuzz_mods = makeModules(b, target, .ReleaseFast, true);
+    const fuzz_harness = b.addLibrary(.{
+        .name = "sqlforge-fuzz",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/fuzz_harness.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+            .fuzz = true,
+            .imports = &.{.{ .name = "sqlforge", .module = fuzz_mods.sqlforge }},
+        }),
+    });
+    const fuzz_harness_step = b.step("fuzz-harness", "Build the libFuzzer harness library");
+    fuzz_harness_step.dependOn(&b.addInstallArtifact(fuzz_harness, .{}).step);
 
     const examples_step = b.step("examples", "Build and run examples");
     const example_names = [_][]const u8{

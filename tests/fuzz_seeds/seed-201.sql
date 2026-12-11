@@ -1,0 +1,1 @@
+INSERT INTO ctas SELECT 2, 'y';

@@ -1,0 +1,1 @@
+DELETE FROM people WHERE age < 18 RETURNING id;
