@@ -216,9 +216,7 @@ The SQLite answers the seam carries:
 Diagnostic kinds that only a prepare-time-typing dialect
 produces (`type_mismatch`, `ungrouped_column`,
 `invalid_literal`, `unknown_type`, `missing_alias`) are
-never emitted under SQLite. `duplicate_alias` and
-`unsupported_ddl` are reserved kinds with no emitter in
-the current checker.
+never emitted under SQLite.
 
 ## Compile-time API
 
@@ -305,7 +303,6 @@ offending `name` where applicable, and a rendered
 | `unknown_schema` | A schema qualifier is not one the dialect resolves. |
 | `duplicate_table` | A table or view name is defined twice. |
 | `duplicate_column` | A column name is defined twice. |
-| `duplicate_alias` | A table alias or output alias is defined twice. |
 | `arity_mismatch` | A value list, row, or subquery has the wrong number of columns. |
 | `type_mismatch` | Operand or assigned types are incompatible. Never emitted under SQLite. |
 | `unknown_index` | A referenced index does not exist, or does not belong to the named table. |
@@ -321,7 +318,10 @@ offending `name` where applicable, and a rendered
 | `subquery_arity` | A scalar subquery returns more than one column. |
 | `missing_alias` | A subquery in `FROM` or a table function has no alias. Never emitted under SQLite. |
 | `constraint_violation` | A DDL or DML statement violates a structural constraint (for example two primary keys, writing a view, dropping the only column). |
-| `unsupported_ddl` | Reserved; no emitter in the current checker. |
+| `unknown_collation` | A collation name is not a collation the dialect knows. |
+| `generated_column_loop` | Generated columns depend on each other in a cycle. |
+| `duplicate_object` | An index or trigger name is already taken by an index or trigger. |
+| `too_many_columns` | A table definition exceeds the column-count bound. |
 | `misplaced_clause` | A clause appears where the dialect forbids it (for example `ORDER BY` on a compound arm). |
 | `too_many_from_terms` | The `FROM` clause exceeds the dialect bound (200 terms; 64 tables per join). |
 | `too_many_compound_terms` | The compound query exceeds the dialect arm bound (500 under SQLite counting). |

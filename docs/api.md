@@ -217,7 +217,6 @@ produce the stated kind.
 | `unknown_schema` | `CREATE TABLE x.y (a INTEGER)` | Qualify with `main` or `temp`, or drop the qualifier. |
 | `duplicate_table` | `CREATE TABLE t (x INTEGER)` | The name exists; use `IF NOT EXISTS` or a new name. |
 | `duplicate_column` | `CREATE TABLE v (x INTEGER, x TEXT)` | Rename one of the columns. |
-| `duplicate_alias` | Reserved kind; no emitter in the current checker. | Rename one of the aliases. |
 | `arity_mismatch` | `INSERT INTO t VALUES (1)` | Supply one value per target column. |
 | `type_mismatch` | Never emitted under SQLite; typing is settled at execution. | - |
 | `generated_column_write` | `INSERT INTO g (b) VALUES (1)` where `b` is generated. | Write the base columns; the generated value follows. |
@@ -230,10 +229,13 @@ produce the stated kind.
 | `ordinal_out_of_range` | `SELECT a FROM t ORDER BY 5` | Use an ordinal within the result-column count. |
 | `subquery_arity` | `SELECT (SELECT a, b FROM t) FROM t` | A scalar subquery returns exactly one column. |
 | `missing_alias` | Never emitted under SQLite; FROM subqueries need no alias. | - |
-| `constraint_violation` | `SELECT a FROM t ORDER BY a COLLATE nosuch` | The message names the violated constraint; here, use a known collation (`BINARY`, `NOCASE`, `RTRIM`). |
-| `unsupported_ddl` | Reserved kind; no emitter in the current checker. | - |
+| `constraint_violation` | `CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER PRIMARY KEY)` | The message names the violated structural constraint; here, keep one primary key. |
+| `unknown_collation` | `SELECT a FROM t ORDER BY a COLLATE nosuch` | Use a known collation (`BINARY`, `NOCASE`, `RTRIM`). |
+| `generated_column_loop` | `CREATE TABLE t (a GENERATED ALWAYS AS (b + 1), b GENERATED ALWAYS AS (a + 1))` | Break the cycle: generated columns may not depend on each other in a loop. |
+| `duplicate_object` | `CREATE INDEX i ON t (a)` where index `i` exists | Rename the index or trigger, or use `IF NOT EXISTS`. |
+| `too_many_columns` | A table definition with more than 2000 columns. | Stay within the column-count bound; split the table. |
 | `misplaced_clause` | `SELECT a FROM t LIMIT 1 UNION SELECT a, b FROM t` | Move `LIMIT`/`ORDER BY` after the set operation. |
-| `too_many_from_terms` | A `FROM` clause with 201 table terms. | Stay within 200 FROM terms and 64 tables per join; split the query. |
+| `too_many_from_terms` | A `FROM` clause with 201 table terms. | Stay within 200 FROM terms and 64 tables per join; split the query. One diagnostic per FROM clause. |
 | `too_many_compound_terms` | A compound of 501 `SELECT` arms. | Stay within 500 arms under SQLite counting; split the query. |
 
 ## AST structure

@@ -7,6 +7,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const context_mod = @import("context.zig");
+const machine_mod = @import("machine.zig");
 const textscan = @import("textscan.zig");
 const tableSpan = context_mod.tableSpan;
 const DdlExprRules = context_mod.DdlExprRules;
@@ -160,8 +161,8 @@ fn alterAddColumn(self: anytype, table: *const Table, alter: *const ast.AlterTab
         return;
     }
     // SQLITE_MAX_COLUMN (2000) caps ADD COLUMN.
-    if (!self.dialect.strict_types and state.columns.len >= 2000) {
-        try self.fail(add.column.name.span, .constraint_violation, table.name, "too many columns on {s}", .{table.name});
+    if (!self.dialect.strict_types and state.columns.len >= machine_mod.max_columns) {
+        try self.fail(add.column.name.span, .too_many_columns, table.name, "too many columns on {s}", .{table.name});
         return;
     }
     const col = try self.columnFromDefPass1(add.column, table.strict, &state.columns);

@@ -95,7 +95,7 @@ pub fn validateCollationUse(self: anytype, info: ExprInfo) CheckError!void {
         std.ascii.eqlIgnoreCase(cname, "nocase") or
         std.ascii.eqlIgnoreCase(cname, "rtrim");
     if (!known) {
-        try self.fail(info.collation_span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+        try self.fail(info.collation_span, .unknown_collation, cname, "no such collation sequence: {s}", .{cname});
         try self.recordResolution(info.collation_span, .collation, .unresolved, "", "", 0);
     } else {
         try self.recordResolution(info.collation_span, .collation, .resolved, cname, "", 0);

@@ -137,7 +137,7 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
     // SQLITE_MAX_COLUMN (2000) caps every result set:
     // a query producing more columns is rejected at
     // prepare time ("too many columns in result set").
-    if (!self.dialect.strict_types and outcome.cols.len > 2000) {
+    if (!self.dialect.strict_types and outcome.cols.len > max_columns) {
         try self.fail(query.span, .constraint_violation, "", "too many columns in result set", .{});
     }
     return outcome;
@@ -186,6 +186,9 @@ pub const max_from_terms: u32 = 200;
 /// SQLite's join bound (the width of its table
 /// bitmask).
 pub const max_join_tables: u32 = 64;
+/// SQLite's SQLITE_MAX_COLUMN bound: the most
+/// columns in one table.
+pub const max_columns: u32 = 2000;
 
 /// A compound query holds at most `max_compound_arms`
 /// counted arms.

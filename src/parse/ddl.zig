@@ -192,7 +192,7 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         ci.name = try self.parseQualifiedNameOrString();
     } else if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
         // SQLite requires an index name.
-        return self.fail(.unexpected_token, "index name");
+        return self.fail(.expected_identifier, "index name");
     }
     _ = try self.expectKw(.on, "ON");
     ci.table = try self.parseQualifiedNameOrString();
@@ -416,7 +416,7 @@ pub fn parseVirtualTableArgs(self: anytype) Error!SmallVector(ast.CreateVirtualT
     while (true) {
         const t = self.cur();
         switch (t.kind) {
-            .eof => return self.fail(.unexpected_token, "')'"),
+            .eof => return self.fail(.unexpected_eof, "')'"),
             .rparen => {
                 if (depth == 0) {
                     _ = self.advance();

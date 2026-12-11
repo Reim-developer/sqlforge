@@ -134,7 +134,7 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             var end = open.span.end();
             while (depth > 0) {
                 const tok = self.cur();
-                if (tok.kind == .eof) return self.fail(.unexpected_token, "']'");
+                if (tok.kind == .eof) return self.fail(.unexpected_eof, "']'");
                 if (tok.kind == .lbracket) depth += 1;
                 if (tok.kind == .rbracket) depth -= 1;
                 end = tok.span.end();
