@@ -3,3 +3,5 @@ packages/site/src/content/docs/guide/
 packages/site/src/content/docs/reference/api.md
 packages/site/src/content/docs/reference/examples.md
 packages/site/public/api/
+packages/site/test-results/
+packages/site/playwright-report/

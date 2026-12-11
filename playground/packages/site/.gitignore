@@ -1,3 +1,7 @@
+# Playwright output.
+test-results/
+playwright-report/
+
 # Generated at build time from the repository sources.
 src/content/docs/guide/
 src/content/docs/reference/api.md

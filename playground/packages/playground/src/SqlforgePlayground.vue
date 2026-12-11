@@ -1,18 +1,55 @@
 <script setup lang="ts">
-import { SQLite, sql } from "@codemirror/lang-sql";
-import { syntaxHighlighting } from "@codemirror/language";
-import { StateEffect, StateField, type Extension } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+} from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { SQLite, keywordCompletionSource, sql } from "@codemirror/lang-sql";
+import {
+  bracketMatching,
+  indentOnInput,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import {
+  EditorState,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+} from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+  type DecorationSet,
+} from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 import {
   DIALECTS,
   SqlforgeWasm,
   type AstNode,
+  type Diagnostic,
   type DialectId,
   type RunResult,
 } from "@sqlforge/wasm-bridge";
-import { basicSetup } from "codemirror";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import AstTree from "@/AstTree.vue";
 import { PRESETS } from "@/presets";
 
@@ -24,11 +61,13 @@ const sqlText = ref<string>(PRESETS[0]?.sql ?? "");
 const dialectId = ref<DialectId>(0);
 const presetIndex = ref<number>(0);
 const running = ref<boolean>(false);
-const status = ref<string>("");
 const result = ref<RunResult | null>(null);
+const failure = ref<string | null>(null);
+const stale = ref<boolean>(false);
 
 const editorHost = ref<HTMLElement | null>(null);
 const printHost = ref<HTMLElement | null>(null);
+const astHost = ref<HTMLElement | null>(null);
 
 let wasm: SqlforgeWasm | null = null;
 let editor: EditorView | null = null;
@@ -66,62 +105,163 @@ const diagnosticField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-const editorTheme: Extension = EditorView.theme({
-  "&": {
-    fontSize: "0.95rem",
-    border: "1px solid var(--sl-color-gray-5, #d8d8d8)",
-    borderRadius: "0.5rem",
-  },
-  ".cm-content": {
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-    padding: "0.75rem 0",
-  },
-  ".cm-gutters": {
-    backgroundColor: "transparent",
-    borderRight: "1px solid var(--sl-color-gray-6, #e8e8e8)",
-    color: "var(--sl-color-gray-3, #8a8a8a)",
-  },
-  "&.cm-focused": { outline: "2px solid var(--sl-color-accent, #0b5cad)" },
-});
+const MONO_FONT =
+  "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
-function sharedExtensions(): Extension[] {
+// Editor chrome follows the Starlight theme variables so
+// the editor, its autocomplete popup, and the surrounding
+// page share one palette in both color schemes.
+function makeTheme(contentMinHeight: string): Extension {
+  return EditorView.theme({
+    "&": {
+      fontSize: "0.95rem",
+      backgroundColor: "var(--sl-color-bg, #ffffff)",
+      color: "var(--sl-color-text, #1a1a1a)",
+    },
+    ".cm-content": {
+      fontFamily: MONO_FONT,
+      padding: "0.75rem 0",
+      minHeight: contentMinHeight,
+    },
+    ".cm-scroller": {
+      maxHeight: "26rem",
+      overflow: "auto",
+      lineHeight: "1.5",
+    },
+    ".cm-gutters": {
+      backgroundColor: "transparent",
+      borderRight: "1px solid var(--sl-color-gray-6, #e8e8e8)",
+      color: "var(--sl-color-gray-3, #8a8a8a)",
+    },
+    ".cm-activeLine": {
+      backgroundColor:
+        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor:
+        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
+    },
+    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+      backgroundColor: "var(--sl-color-accent-low, rgba(11, 92, 173, 0.3))",
+    },
+    "&.cm-focused": {
+      outline: "2px solid var(--sl-color-accent, #0b5cad)",
+      outlineOffset: "-2px",
+    },
+    ".cm-tooltip": {
+      backgroundColor: "var(--sl-color-bg-nav, var(--sl-color-bg, #ffffff))",
+      color: "var(--sl-color-text, #1a1a1a)",
+      border: "1px solid var(--sl-color-gray-5, #d8d8d8)",
+      borderRadius: "0.375rem",
+      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.25)",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+      fontFamily: MONO_FONT,
+      fontSize: "0.875rem",
+      maxHeight: "16rem",
+      minWidth: "15rem",
+    },
+    ".cm-tooltip-autocomplete ul li": {
+      padding: "0.3rem 0.55rem",
+    },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": {
+      backgroundColor: "var(--sl-color-accent, #0b5cad)",
+      color: "var(--sl-color-text-invert, #ffffff)",
+    },
+    ".cm-completionDetail": {
+      color: "var(--sl-color-gray-3, #8a8a8a)",
+      fontStyle: "normal",
+    },
+    ".cm-completionMatchedText": {
+      textDecoration: "underline",
+      fontWeight: "600",
+    },
+  });
+}
+
+function inputExtensions(): Extension[] {
   return [
-    sql({ dialect: SQLite }),
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    history(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
     syntaxHighlighting(classHighlighter),
-    editorTheme,
+    bracketMatching(),
+    closeBrackets(),
+    // Completion comes from the SQL language support:
+    // SQLite keywords, uppercased. No generic word source.
+    autocompletion({
+      override: [keywordCompletionSource(SQLite, true)],
+    }),
+    rectangularSelection(),
+    crosshairCursor(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    keymap.of([
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...completionKeymap,
+    ]),
+    Prec.high(
+      keymap.of([
+        {
+          key: "Mod-Enter",
+          run: () => {
+            void run();
+            return true;
+          },
+        },
+      ]),
+    ),
+    sql({ dialect: SQLite }),
+    makeTheme("10rem"),
     EditorView.lineWrapping,
+    diagnosticField,
+    EditorView.updateListener.of((update) => {
+      if (!update.docChanged) return;
+      sqlText.value = update.state.doc.toString();
+      if (result.value !== null) {
+        result.value = null;
+        stale.value = true;
+      }
+      failure.value = null;
+      void Promise.resolve().then(() => {
+        showDiagnostic();
+      });
+    }),
+  ];
+}
+
+function printExtensions(): Extension[] {
+  return [
+    lineNumbers(),
+    syntaxHighlighting(classHighlighter),
+    sql({ dialect: SQLite }),
+    makeTheme("4rem"),
+    EditorView.lineWrapping,
+    EditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+    EditorView.contentAttributes.of({
+      "aria-label": "Canonical printed SQL",
+    }),
   ];
 }
 
 onMounted(() => {
-  if (editorHost.value === null || printHost.value === null) return;
+  if (editorHost.value === null) return;
   editor = new EditorView({
     parent: editorHost.value,
     doc: sqlText.value,
-    extensions: [
-      basicSetup,
-      ...sharedExtensions(),
-      diagnosticField,
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          sqlText.value = update.state.doc.toString();
-          result.value = null;
-          status.value = "";
-        }
-      }),
-    ],
+    extensions: inputExtensions(),
   });
-  printView = new EditorView({
-    parent: printHost.value,
-    doc: "",
-    extensions: [
-      ...sharedExtensions(),
-      EditorView.editable.of(false),
-      EditorView.contentAttributes.of({
-        "aria-label": "Canonical printed SQL",
-      }),
-    ],
-  });
+  // Warm the module so the first run is immediate; a
+  // load failure surfaces on the run that needs it.
+  void ensureWasm().catch(() => null);
 });
 
 onBeforeUnmount(() => {
@@ -152,14 +292,14 @@ function showDiagnostic(): void {
 
 async function run(): Promise<void> {
   running.value = true;
+  failure.value = null;
   try {
     const client = await ensureWasm();
     result.value = client.run(sqlText.value, dialectId.value);
-    status.value = result.value.ok
-      ? `Parsed ${String(result.value.statements.length)} statement(s).`
-      : `${String(result.value.diagnostic.line)}:${String(result.value.diagnostic.col)}: ${result.value.diagnostic.message} (${result.value.diagnostic.kind})`;
+    stale.value = false;
   } catch (err) {
-    status.value = err instanceof Error ? err.message : "run failed";
+    failure.value =
+      err instanceof Error ? err.message : "The parser module failed to run.";
     result.value = null;
   } finally {
     running.value = false;
@@ -172,37 +312,94 @@ function applyPreset(): void {
   if (preset === undefined) return;
   dialectId.value = preset.dialectId;
   result.value = null;
-  status.value = "";
+  failure.value = null;
+  stale.value = false;
   editor?.dispatch({
     changes: { from: 0, to: editor.state.doc.length, insert: preset.sql },
     effects: setDiagnostic.of(null),
   });
 }
 
+// v-model on a native select updates on the same change
+// event a @change handler would read, so the handler can
+// observe the previous index. Watching the bound value
+// applies the preset the user actually selected.
+watch(presetIndex, () => {
+  applyPreset();
+});
+
+watch(dialectId, () => {
+  if (result.value !== null) {
+    result.value = null;
+    stale.value = true;
+  }
+});
+
+const phase = computed<"empty" | "failure" | "diagnostic" | "success">(() => {
+  if (failure.value !== null) return "failure";
+  if (result.value === null) return "empty";
+  return result.value.ok ? "success" : "diagnostic";
+});
+
 const statements = computed<readonly AstNode[]>(() =>
   result.value?.ok === true ? result.value.statements : [],
-);
-const printed = computed<string>(() =>
-  result.value?.ok === true ? result.value.printed : "",
 );
 const roundTrip = computed<boolean | null>(() =>
   result.value?.ok === true ? result.value.roundTrip : null,
 );
+const diagnostic = computed<Diagnostic | null>(() =>
+  result.value?.ok === false ? result.value.diagnostic : null,
+);
+const diagnosticExcerpt = computed<string>(() => {
+  const current = diagnostic.value;
+  if (current === null) return "";
+  return sqlText.value.slice(
+    current.span.start,
+    current.span.start + current.span.len,
+  );
+});
 
-watch(printed, (text) => {
-  if (printView === null) return;
+// The canonical-print editor exists only in the success
+// state; create it when that state renders and keep its
+// document in step with the printed form.
+watch(result, async (value) => {
+  if (value?.ok !== true) {
+    printView?.destroy();
+    printView = null;
+    return;
+  }
+  await nextTick();
+  if (printHost.value === null) return;
+  printView ??= new EditorView({
+    parent: printHost.value,
+    doc: "",
+    extensions: printExtensions(),
+  });
   printView.dispatch({
-    changes: { from: 0, to: printView.state.doc.length, insert: text },
+    changes: {
+      from: 0,
+      to: printView.state.doc.length,
+      // Display form: the canonical text without its
+      // trailing newline, which would render as a stray
+      // empty second line.
+      insert: value.printed.trimEnd(),
+    },
   });
 });
+
+function setAllDetails(open: boolean): void {
+  astHost.value?.querySelectorAll("details").forEach((node) => {
+    node.open = open;
+  });
+}
 </script>
 
 <template>
   <div class="playground">
     <div class="controls">
-      <label>
-        Dialect
-        <select v-model="dialectId">
+      <div class="control">
+        <label for="playground-dialect">Dialect</label>
+        <select id="playground-dialect" v-model="dialectId">
           <option
             v-for="dialect in DIALECTS"
             :key="dialect.id"
@@ -211,10 +408,14 @@ watch(printed, (text) => {
             {{ dialect.label }}
           </option>
         </select>
-      </label>
-      <label>
-        Preset
-        <select v-model="presetIndex" @change="applyPreset">
+      </div>
+      <div class="control">
+        <label for="playground-preset">Preset</label>
+        <select
+          id="playground-preset"
+          v-model="presetIndex"
+          data-testid="preset-select"
+        >
           <option
             v-for="(preset, index) in PRESETS"
             :key="preset.name"
@@ -223,52 +424,207 @@ watch(printed, (text) => {
             {{ preset.name }}
           </option>
         </select>
-      </label>
-      <button type="button" :disabled="running" @click="run">Run</button>
+      </div>
+      <button
+        type="button"
+        class="run-button"
+        data-testid="run-button"
+        :disabled="running"
+        @click="run"
+      >
+        {{ running ? "Running…" : "Run" }}
+      </button>
+      <span class="run-hint">Ctrl / Cmd + Enter</span>
     </div>
 
-    <div ref="editorHost" class="editor-host"></div>
+    <section class="pane" aria-label="SQL input">
+      <div class="pane-head">
+        <h3>SQL</h3>
+      </div>
+      <div ref="editorHost" class="editor-host" data-testid="sql-editor" />
+    </section>
 
-    <p role="status">{{ status }}</p>
+    <section class="pane" aria-label="Result" aria-live="polite">
+      <div class="pane-head">
+        <h3>Result</h3>
+        <span v-if="phase === 'success'" class="result-summary">
+          {{ statements.length }} statement(s) parsed
+        </span>
+        <span v-else-if="phase === 'diagnostic'" class="result-summary">
+          syntax error
+        </span>
+      </div>
 
-    <h2>
-      Canonical print
-      <span v-if="roundTrip !== null" :data-state="roundTrip ? 'ok' : 'failed'">
-        round-trip: {{ roundTrip ? "ok" : "failed" }}
-      </span>
-    </h2>
-    <div ref="printHost" class="editor-host"></div>
+      <div
+        v-if="phase === 'empty'"
+        class="empty-state"
+        data-testid="result-empty"
+      >
+        <p v-if="stale">
+          The input changed since the last run. Run again to refresh the result.
+        </p>
+        <p v-else>
+          No result yet. Write SQL and press Run: a successful parse shows the
+          AST here, and a syntax error shows the positioned diagnostic.
+        </p>
+      </div>
 
-    <h2>AST</h2>
-    <div>
-      <AstTree
-        v-for="(stmt, index) in statements"
-        :key="index"
-        :label="`statement ${String(index)}`"
-        :value="stmt"
-      />
-    </div>
+      <div
+        v-else-if="phase === 'failure'"
+        class="failure-state"
+        data-testid="result-failure"
+      >
+        <p>The parser module could not run: {{ failure }}</p>
+      </div>
+
+      <div
+        v-else-if="phase === 'diagnostic' && diagnostic !== null"
+        class="diagnostic-state"
+        data-testid="result-diagnostic"
+      >
+        <p class="diagnostic-head">
+          <span class="diagnostic-kind">{{ diagnostic.kind }}</span>
+          <span class="diagnostic-pos">
+            line {{ diagnostic.line }}, column {{ diagnostic.col }}
+          </span>
+        </p>
+        <p class="diagnostic-message">
+          {{ diagnostic.message }}
+        </p>
+        <p v-if="diagnosticExcerpt !== ''" class="diagnostic-excerpt">
+          At <code>{{ diagnosticExcerpt }}</code>, highlighted in the editor.
+        </p>
+      </div>
+
+      <template v-else>
+        <div class="ast-block">
+          <div class="block-head">
+            <h4>AST</h4>
+            <div class="tree-actions">
+              <button type="button" @click="setAllDetails(true)">
+                Expand all
+              </button>
+              <button type="button" @click="setAllDetails(false)">
+                Collapse all
+              </button>
+            </div>
+          </div>
+          <div ref="astHost" class="ast-host" data-testid="ast-pane">
+            <AstTree
+              v-for="(stmt, index) in statements"
+              :key="index"
+              :label="`statement ${String(index)}`"
+              :value="stmt"
+            />
+          </div>
+        </div>
+
+        <div class="print-block">
+          <div class="block-head">
+            <h4>Canonical print</h4>
+            <span
+              class="roundtrip-badge"
+              :data-state="roundTrip ? 'ok' : 'failed'"
+              data-testid="roundtrip-badge"
+            >
+              round-trip: {{ roundTrip ? "ok" : "failed" }}
+            </span>
+          </div>
+          <div
+            ref="printHost"
+            class="editor-host print-host"
+            data-testid="print-pane"
+          />
+        </div>
+      </template>
+    </section>
   </div>
 </template>
 
 <style scoped>
+.playground {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
 .controls {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
   align-items: end;
-  margin-bottom: 0.75rem;
-  font-family: Helvetica, Arial, sans-serif;
 }
-.editor-host {
-  margin-bottom: 0.75rem;
+.control label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--sl-color-gray-2, #5a5a5a);
 }
+.control select {
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--sl-color-text, #1a1a1a);
+  background: var(--sl-color-bg, #ffffff);
+  border: 1px solid var(--sl-color-gray-5, #d8d8d8);
+  border-radius: 0.375rem;
+  padding: 0.45rem 0.6rem;
+}
+.run-button {
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--sl-color-text-invert, #ffffff);
+  background: var(--sl-color-accent, #0b5cad);
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  padding: 0.45rem 1.4rem;
+  cursor: pointer;
+}
+.run-button:hover:not(:disabled) {
+  background: var(--sl-color-accent-high, var(--sl-color-accent, #0b5cad));
+}
+.run-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.run-hint {
+  font-size: 0.8rem;
+  color: var(--sl-color-gray-3, #8a8a8a);
+  padding-bottom: 0.55rem;
+}
+
+.pane {
+  border: 1px solid var(--sl-color-gray-5, #d8d8d8);
+  border-radius: 0.5rem;
+  background: var(--sl-color-bg, #ffffff);
+  overflow: hidden;
+}
+.pane-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--sl-color-gray-6, #e8e8e8);
+}
+.pane-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.result-summary {
+  font-size: 0.85rem;
+  color: var(--sl-color-gray-3, #8a8a8a);
+}
+
 .editor-host :deep(.cm-editor) {
   background: var(--sl-color-bg, #ffffff);
   color: var(--sl-color-text, #1a1a1a);
 }
 .editor-host :deep(.cm-diagnostic-span) {
-  background: rgba(220, 60, 60, 0.3);
-  border-bottom: 2px solid #b3261e;
+  background: var(--sl-color-red-low, rgba(220, 60, 60, 0.3));
+  border-bottom: 2px solid var(--sl-color-red, #b3261e);
 }
 .editor-host :deep(.tok-keyword) {
   color: var(--sl-color-purple, #8250df);
@@ -292,10 +648,128 @@ watch(printed, (text) => {
 .editor-host :deep(.tok-propertyName) {
   color: var(--sl-color-blue, #0b5cad);
 }
-span[data-state="ok"] {
-  color: #1a7f37;
+
+.empty-state {
+  margin: 0.9rem;
+  padding: 1.25rem;
+  border: 1px dashed var(--sl-color-gray-5, #d8d8d8);
+  border-radius: 0.375rem;
+  color: var(--sl-color-gray-3, #8a8a8a);
 }
-span[data-state="failed"] {
-  color: #b3261e;
+.empty-state p {
+  margin: 0;
+}
+
+.failure-state {
+  margin: 0.9rem;
+  padding: 1rem 1.25rem;
+  border-left: 3px solid var(--sl-color-red, #b3261e);
+  background: var(--sl-color-red-low, rgba(179, 38, 30, 0.1));
+  border-radius: 0.375rem;
+}
+.failure-state p {
+  margin: 0;
+}
+
+.diagnostic-state {
+  margin: 0.9rem;
+  padding: 1rem 1.25rem;
+  border-left: 3px solid var(--sl-color-red, #b3261e);
+  background: var(--sl-color-red-low, rgba(179, 38, 30, 0.1));
+  border-radius: 0.375rem;
+}
+.diagnostic-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin: 0 0 0.4rem;
+}
+.diagnostic-kind {
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--sl-color-red-high, var(--sl-color-red, #b3261e));
+  background: var(--sl-color-bg, #ffffff);
+  border: 1px solid var(--sl-color-red, #b3261e);
+  border-radius: 0.375rem;
+  padding: 0.1rem 0.5rem;
+}
+.diagnostic-pos {
+  font-size: 0.85rem;
+  color: var(--sl-color-gray-2, #5a5a5a);
+}
+.diagnostic-message {
+  margin: 0;
+  font-weight: 600;
+}
+.diagnostic-excerpt {
+  margin: 0.4rem 0 0;
+  font-size: 0.9rem;
+  color: var(--sl-color-gray-2, #5a5a5a);
+}
+.diagnostic-excerpt code {
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+.block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem 0.2rem;
+}
+.block-head h4 {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.tree-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+.tree-actions button {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--sl-color-text, #1a1a1a);
+  background: var(--sl-color-bg, #ffffff);
+  border: 1px solid var(--sl-color-gray-5, #d8d8d8);
+  border-radius: 0.375rem;
+  padding: 0.2rem 0.6rem;
+  cursor: pointer;
+}
+.tree-actions button:hover {
+  border-color: var(--sl-color-accent, #0b5cad);
+  color: var(--sl-color-accent-high, var(--sl-color-accent, #0b5cad));
+}
+
+.ast-host {
+  padding: 0.4rem 0.9rem 1rem;
+  max-height: 32rem;
+  overflow: auto;
+}
+
+.print-block {
+  border-top: 1px solid var(--sl-color-gray-6, #e8e8e8);
+}
+.roundtrip-badge {
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 0.5rem;
+  padding: 0.15rem 0.55rem;
+}
+.roundtrip-badge[data-state="ok"] {
+  color: var(--sl-color-green-high, var(--sl-color-green, #1a7f37));
+  background: var(--sl-color-green-low, rgba(26, 127, 55, 0.12));
+}
+.roundtrip-badge[data-state="failed"] {
+  color: var(--sl-color-red-high, var(--sl-color-red, #b3261e));
+  background: var(--sl-color-red-low, rgba(179, 38, 30, 0.12));
+}
+.print-host {
+  border-top: 1px solid var(--sl-color-gray-6, #e8e8e8);
+  margin-top: 0.4rem;
 }
 </style>
