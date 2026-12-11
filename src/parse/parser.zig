@@ -97,6 +97,13 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         res_call: ?ast.FunctionCall = null,
         res_arg: ?ast.FunctionCall.Arg = null,
         res_in_source: ?Expr.InSource = null,
+        res_select_item: ?ast.SelectItem = null,
+        res_group_item: ?ast.GroupItem = null,
+        res_window_def: ?ast.WindowDef = null,
+        res_window: ?ast.Window = null,
+        res_order_list: SmallVector(ast.OrderItem, 2) = .{},
+        res_limit: ?ast.Limit = null,
+        res_values_rows: []SmallVector(*Expr, 4) = &.{},
         diag: ?Diagnostic = null,
         allow_default: bool = false,
         /// A parenthesized query body is permitted in
@@ -147,6 +154,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseExprAsArg = expr_mod.parseExprAsArg;
         pub const parseCallSuffixes = expr_mod.parseCallSuffixes;
         pub const parseWindow = query_mod.parseWindow;
+        pub const frameBoundRank = query_mod.frameBoundRank;
         pub const parseFrame = query_mod.parseFrame;
         pub const parseFrameBound = query_mod.parseFrameBound;
         pub const atQueryStart = query_mod.atQueryStart;

@@ -66,9 +66,10 @@ pub fn atQueryStart(self: anytype) bool {
 }
 
 pub fn parseOrderBy(self: anytype) Error!SmallVector(ast.OrderItem, 2) {
-    _ = try self.expectKw(.order, "ORDER");
-    _ = try self.expectKw(.by, "BY");
-    return try self.parseCommaList(ast.OrderItem, 2, @TypeOf(self.*).parseOrderItem);
+    const target = self.frames.len;
+    try self.pushFrame(.{ .order = .{} });
+    try self.runMachine(target);
+    return self.res_order_list;
 }
 
 pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
@@ -77,8 +78,6 @@ pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
     try self.parseOrderNulls(&item.order, &item.nulls);
     return item;
 }
-
-// -- type names -------------------------------------------------------
 
 pub fn parseWith(self: anytype) Error!ast.With {
     const target = self.frames.len;
@@ -454,51 +453,10 @@ pub fn bodyEndsInValues(self: anytype, body: *const QueryBody) bool {
 }
 
 pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
-    var limit: ast.Limit = .{ .span = self.cur().span, .count = null, .offset = null };
-    var seen = false;
-    // LIMIT and OFFSET in either order, plus FETCH FIRST.
-    while (true) {
-        if (self.atKw(.limit)) {
-            const start = self.advance();
-            seen = true;
-            // LIMIT ALL is a PostgreSQL form.
-            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.all)) {
-                limit.count = null;
-            } else {
-                const first = try self.parseExpr();
-                if (self.eat(.comma)) {
-                    limit.offset = first;
-                    limit.count = try self.parseExpr();
-                } else {
-                    limit.count = first;
-                }
-            }
-            limit.span = start.span.join(self.peek(0).span);
-            continue;
-        }
-        if (self.atKw(.offset)) {
-            // A bare OFFSET with no LIMIT is a
-            // PostgreSQL form; SQLite requires LIMIT.
-            if (!seen and !@TypeOf(self.*).dialect_desc.pg_fragments) break;
-            const start = self.advance();
-            seen = true;
-            limit.offset = try self.parseExpr();
-            _ = self.eatKw(.row) or self.eatKw(.rows);
-            limit.span = start.span.join(limit.offset.?.span);
-            continue;
-        }
-        // FETCH FIRST is a dialect hook (PostgreSQL).
-        {
-            var ctx = self.hookCtx();
-            if (try @TypeOf(self.*).Hooks.tryParseFetch(&ctx, &limit)) {
-                seen = true;
-                continue;
-            }
-        }
-        break;
-    }
-    if (!seen) return null;
-    return limit;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .limit = .{} });
+    try self.runMachine(target);
+    return self.res_limit;
 }
 
 pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"), prec: u8 } {
@@ -526,8 +484,10 @@ pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
 }
 
 pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {
-    _ = try self.expectKw(.values, "VALUES");
-    return try self.parseCommaListAlloc(SmallVector(*Expr, 4), @TypeOf(self.*).parseValuesRow);
+    const target = self.frames.len;
+    try self.pushFrame(.{ .values_rows = .{} });
+    try self.runMachine(target);
+    return self.res_values_rows;
 }
 
 pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
@@ -550,107 +510,35 @@ pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
 }
 
 pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
-    const name = try self.parseNameOrString();
-    _ = try self.expectKw(.as, "AS");
-    // A WINDOW definition is always parenthesized; the
-    // bare-name form is an OVER reference.
-    if (!self.at(.lparen)) return self.fail(.unexpected_token, "'('");
-    const window = try self.parseWindow();
-    return .{
-        .span = name.span.join(window.span),
-        .name = name,
-        .window = window,
-    };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .window_def = .{} });
+    try self.runMachine(target);
+    return self.res_window_def.?;
 }
 
 pub fn parseGroupItem(self: anytype) Error!ast.GroupItem {
-    // ROLLUP, CUBE, GROUPING SETS, and the empty
-    // grouping set are a dialect hook (PostgreSQL).
-    var ctx = self.hookCtx();
-    if (try @TypeOf(self.*).Hooks.tryParseGroupItem(&ctx)) |item| return item;
-    return .{ .expr = try self.parseExpr() };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .group_item = .{} });
+    try self.runMachine(target);
+    return self.res_group_item.?;
 }
 
 pub fn parseSelectList(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
-    return try self.parseCommaList(ast.SelectItem, 4, @TypeOf(self.*).parseSelectItem);
+    var items: SmallVector(ast.SelectItem, 4) = .{};
+    while (true) {
+        try items.append(self.arena, try self.parseSelectItem());
+        if (!self.eat(.comma)) break;
+    }
+    return items;
 }
 
 pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
-    if (self.at(.star)) {
-        const t = self.advance();
-        return .{ .span = t.span, .kind = .star };
-    }
-    // Parenthesized qualified star: (name).* is a
-    // PostgreSQL form; SQLite rejects it.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.at(.lparen) and self.peek(1).kind == .word) {
-        var i: usize = 1;
-        var ok = true;
-        while (true) {
-            const t = self.peek(i);
-            switch (t.kind) {
-                .word, .quoted_ident, .backtick_ident => {},
-                else => {
-                    ok = false;
-                    break;
-                },
-            }
-            i += 1;
-            if (self.peek(i).kind == .dot) {
-                i += 1;
-                continue;
-            }
-            break;
-        }
-        if (ok and self.peek(i).kind == .rparen and
-            self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star)
-        {
-            _ = self.advance(); // (
-            const qn = try self.parseQualifiedName();
-            _ = try self.expect(.rparen, "')'");
-            _ = try self.expect(.dot, "'.'");
-            const star = try self.expect(.star, "'*'");
-            return .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
-        }
-    }
-    // Qualified star: name (. name)* . *
-    if (self.atLooseNameStart() or self.at(.string)) {
-        var i: usize = 0;
-        var is_star = false;
-        scan: while (true) {
-            const t = self.peek(i);
-            switch (t.kind) {
-                .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
-                else => break :scan,
-            }
-            i += 1;
-            if (self.peek(i).kind == .dot) {
-                if (self.peek(i + 1).kind == .star) {
-                    is_star = true;
-                    break :scan;
-                }
-                i += 1;
-                continue :scan;
-            }
-            break :scan;
-        }
-        if (is_star) {
-            const qn = if (self.at(.string))
-                try self.parseQualifiedNameOrString()
-            else
-                try self.parseQualifiedName();
-            _ = try self.expect(.dot, "'.'");
-            const star = try self.expect(.star, "'*'");
-            return .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
-        }
-    }
-    const e = try self.parseExpr();
-    const alias = try self.parseOptionalAlias();
-    const span = if (alias) |a| e.span.join(a.span) else e.span;
-    return .{ .span = span, .kind = .{ .expr = .{ .expr = e, .alias = alias } } };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .select_item = .{} });
+    try self.runMachine(target);
+    return self.res_select_item.?;
 }
 
-/// Parse an optional [AS] alias for a select item. A string
-/// literal is accepted as an alias (SQLite).
 pub fn parseOptionalAlias(self: anytype) Error!?Name {
     if (self.eatKw(.as)) {
         // String-literal aliases are a SQLite form.
@@ -736,30 +624,10 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
 }
 
 pub fn parseWindow(self: anytype) Error!ast.Window {
-    if (!self.at(.lparen)) {
-        const name = try self.parseNameOrString();
-        return .{ .span = name.span, .name = name };
-    }
-    const open = self.advance();
-    var window: ast.Window = .{ .span = open.span, .name = null };
-    if ((self.atLooseNameStart() or self.at(.string)) and !self.atKw(.partition) and !self.atKw(.order) and
-        !self.atKw(.range) and !self.atKw(.rows) and !self.atKw(.groups))
-    {
-        window.name = try self.parseNameOrString();
-    }
-    if (self.eatKw(.partition)) {
-        _ = try self.expectKw(.by, "BY");
-        window.partition_by = try self.parseCommaList(*Expr, 2, @TypeOf(self.*).parseExpr);
-    }
-    if (self.atKw(.order)) {
-        window.order_by = try self.parseOrderBy();
-    }
-    if (self.atKw(.range) or self.atKw(.rows) or self.atKw(.groups)) {
-        window.frame = try self.parseFrame();
-    }
-    const close = try self.expect(.rparen, "')'");
-    window.span = open.span.join(close.span);
-    return window;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .window = .{} });
+    try self.runMachine(target);
+    return self.res_window.?;
 }
 
 pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
@@ -813,7 +681,7 @@ pub fn parseFrame(self: anytype) Error!ast.Window.Frame {
 
 /// Position of a frame bound in frame order, from
 /// earliest to latest.
-fn frameBoundRank(bound: ast.Window.Bound) u8 {
+pub fn frameBoundRank(bound: ast.Window.Bound) u8 {
     return switch (bound) {
         .unbounded_preceding => 0,
         .preceding => 1,
