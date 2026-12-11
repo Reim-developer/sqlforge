@@ -85,15 +85,15 @@ pub const FrameStack = struct {
         if (self.len >= inline_capacity) {
             const rel = self.len - inline_capacity;
             if (rel / chunk_len == self.chunks.len) {
+                // Chunks allocate from `alloc` only:
+                // deinit destroys them through the
+                // same allocator, so a fallback
+                // allocator would pair creation and
+                // destruction unsoundly.
                 const chunk = alloc.create([chunk_len]Frame) catch
-                    std.heap.page_allocator.create([chunk_len]Frame) catch
                     return error.WriteFailed;
                 self.chunks.append(alloc, chunk) catch {
-                    // The chunk-pointer list itself
-                    // failed to grow; retry it on the
-                    // page allocator is not sound (the
-                    // list may already hold chunks from
-                    // `alloc`), so fail the print.
+                    alloc.destroy(chunk);
                     return error.WriteFailed;
                 };
             }

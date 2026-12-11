@@ -3096,3 +3096,38 @@ fn stepValuesRows(self: anytype, f: *ValuesRowsFrame) Error!void {
         },
     }
 }
+
+test "frame stack: inline buffer covers ordinary depth, spill is chunked" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var stack: FrameStack = .{};
+    // Ordinary nesting stays in the inline buffer:
+    // no chunk is carved from the arena.
+    for (0..FrameStack.inline_capacity) |_| {
+        try stack.push(alloc, .{ .with = .{} });
+    }
+    try testing.expect(!stack.spilled());
+    try testing.expectEqual(@as(usize, 0), stack.chunks.len);
+
+    // The first frame past the inline buffer carves
+    // exactly one fixed-size chunk; the next
+    // chunk_len - 1 frames reuse it.
+    try stack.push(alloc, .{ .with = .{} });
+    try testing.expect(stack.spilled());
+    try testing.expectEqual(@as(usize, 1), stack.chunks.len);
+    for (0..FrameStack.chunk_len - 1) |_| {
+        try stack.push(alloc, .{ .with = .{} });
+    }
+    try testing.expectEqual(@as(usize, 1), stack.chunks.len);
+
+    // Frame addresses never move across pushes.
+    const first = stack.slot(0);
+    const last = stack.top();
+    try stack.push(alloc, .{ .with = .{} });
+    try testing.expectEqual(@as(usize, 2), stack.chunks.len);
+    try testing.expect(stack.slot(0) == first);
+    try testing.expect(stack.slot(stack.len - 2) == last);
+}

@@ -254,7 +254,7 @@ fn coreHeights(self: anytype, core: *const ast.SelectCore) Error!QHeights {
     for (core.from.constItems()) |*te| joins += joinCount(te);
     if (joins >= 2) h.q = maxU(h.q, 2);
     for (core.from.constItems()) |*te| {
-        const t = try tableHeights(self, te, h.q);
+        const t = try tableHeights(self, te, h.q, joins);
         h.e = maxU(h.e, t.e);
         h.s = maxU(h.s, t.s);
     }
@@ -307,12 +307,14 @@ fn groupHeights(self: anytype, item: ast.GroupItem) Error!QHeights {
 /// spine depth `k` (1 at the outermost join) of a
 /// `j`-join tree contributes its effective height
 /// plus `k - 1`, plus one more except at the
-/// innermost join, where the outermost join of a
-/// single-join tree instead contributes one only
-/// when the query height is 1. Table-function
-/// arguments are checked at base zero with two
-/// extra units, recorded on the side height.
-fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32) Error!QHeights {
+/// innermost join. The outermost join instead
+/// contributes one when the FROM list holds two
+/// or more joins in total (across all its trees)
+/// and one when the query height is 1.
+/// Table-function arguments are checked at base
+/// zero with two extra units, recorded on the
+/// side height.
+fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u32) Error!QHeights {
     var h = QHeights{};
     const j = joinCount(te);
     var cur = te;
@@ -325,7 +327,7 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32) Error!QHeights 
                         const on = constraint.on;
                         var extra = k - 1;
                         if (k == 1) {
-                            if (j >= 2) extra += 1;
+                            if (total_joins >= 2) extra += 1;
                             if (q == 1) extra += 1;
                         } else if (k < j) {
                             extra += 1;
@@ -334,7 +336,7 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32) Error!QHeights 
                         h.s = maxU(h.s, try spineSide(self, on, 2, 1));
                     }
                 }
-                const right = try tableHeights(self, join.right, q);
+                const right = try tableHeights(self, join.right, q, total_joins);
                 h.e = maxU(h.e, right.e);
                 h.s = maxU(h.s, right.s);
                 cur = join.left;
@@ -359,7 +361,7 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32) Error!QHeights 
                 break;
             },
             .paren => |p| {
-                const inner = try tableHeights(self, p.inner, q);
+                const inner = try tableHeights(self, p.inner, q, total_joins);
                 h.e = maxU(h.e, inner.e);
                 h.s = maxU(h.s, inner.s);
                 break;
