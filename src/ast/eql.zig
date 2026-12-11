@@ -8,6 +8,8 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const interner_mod = @import("interner");
+const mem = @import("mem");
+const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Name = ast.Name;
 const Parameter = ast.Parameter;
@@ -35,7 +37,11 @@ pub fn eql(
     b_interner: *const interner_mod.Interner,
     b: T,
 ) bool {
-    var stack: std.ArrayList(Task) = .empty;
+    // The task stack lives inline for ordinary
+    // comparisons and spills to the page allocator
+    // only for wide trees, so the common path
+    // performs no allocation.
+    var stack: SmallVector(Task, 64) = .{};
     defer stack.deinit(std.heap.page_allocator);
     var ctx: CompareCtx = .{
         .a_interner = a_interner,
@@ -59,7 +65,7 @@ const Task = struct {
 const CompareCtx = struct {
     a_interner: *const interner_mod.Interner,
     b_interner: *const interner_mod.Interner,
-    stack: *std.ArrayList(Task),
+    stack: *SmallVector(Task, 64),
     alloc_failed: bool = false,
 };
 
@@ -271,7 +277,7 @@ fn eqlExprIterative(
     b_interner: *const interner_mod.Interner,
     b: *const Expr,
 ) bool {
-    var stack: std.ArrayList(ExprPair) = .empty;
+    var stack: SmallVector(ExprPair, 64) = .{};
     defer stack.deinit(std.heap.page_allocator);
     stack.append(std.heap.page_allocator, .{ .a = a, .b = b }) catch
         return eqlReflectiveExpr(a_interner, a, b_interner, b);
@@ -382,7 +388,7 @@ fn eqlShallow(
     a: T,
     b_interner: *const interner_mod.Interner,
     b: T,
-    stack: *std.ArrayList(ExprPair),
+    stack: *SmallVector(ExprPair, 64),
 ) bool {
     if (T == *Expr or T == *const Expr) {
         stack.append(std.heap.page_allocator, .{ .a = a, .b = b }) catch

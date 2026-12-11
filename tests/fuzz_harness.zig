@@ -8,9 +8,24 @@
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 
+/// One arena reused across iterations, reset with
+/// retained capacity after each input. Creating and
+/// destroying an arena over the page allocator per
+/// iteration churns mmap/munmap pairs; under ASan
+/// the shadow and quarantine bookkeeping for that
+/// churn grows RSS without bound even though every
+/// allocation is freed. Reuse keeps the working set
+/// at the high-water mark of a single iteration.
+var arena_state: ?std.heap.ArenaAllocator = null;
+
 export fn LLVMFuzzerTestOneInput(data: [*]const u8, size: usize) c_int {
     const input = data[0..size];
-    const allocator = std.heap.page_allocator;
+    if (arena_state == null) {
+        arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    }
+    var arena = &arena_state.?;
+    defer _ = arena.reset(.retain_capacity);
+    const allocator = arena.allocator();
     var parsed = sqlforge.parse(allocator, input, .sqlite) catch return 0;
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch return 0;
