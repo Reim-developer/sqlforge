@@ -119,4 +119,5 @@ comptime {
     _ = @import("regressions/114_WalkSpineReflectiveOrder.zig");
     _ = @import("regressions/115_WalkDeepJoinHeapStack.zig");
     _ = @import("regressions/116_ReservedNameQuoting.zig");
+    _ = @import("regressions/117_LongNamesAndLogAllocator.zig");
 }

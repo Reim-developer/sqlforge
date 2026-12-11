@@ -7,6 +7,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const check = @import("check.zig");
+const builtins_mod = @import("builtins.zig");
 const tableSpan = check.tableSpan;
 const DdlExprRules = check.DdlExprRules;
 
@@ -54,18 +55,7 @@ pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlE
             // Resolution records for dropped diagnostics
             // drop with them, so the log stays in
             // agreement with the reported diagnostics.
-            if (self.resolution_log) |log| {
-                var kept_res: SmallVector(@TypeOf(log.constItems()[0]), 8) = .{};
-                for (log.constItems()) |r| {
-                    var is_dropped = false;
-                    for (dropped.constItems()) |ds| {
-                        if (r.span.start == ds.start and r.span.len == ds.len) is_dropped = true;
-                    }
-                    if (!is_dropped) try kept_res.append(self.alloc, r);
-                }
-                log.len = 0;
-                for (kept_res.constItems()) |r| try log.append(self.alloc, r);
-            }
+            self.rewriteResolutionLog(dropped.constItems());
             try self.fail(expr.span, .constraint_violation, "", "column reference not allowed in {s}", .{rules.what});
         }
     }
@@ -83,16 +73,29 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
     const Visitor = struct {
         ctx: *CtxT,
         what: []const u8,
-        failed: bool = false,
 
-        fn visit(v: *@This(), node: *const Expr) void {
-            if (v.failed) return;
+        pub const Error = CheckError;
+
+        pub fn visit(
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            v: *@This(),
+            node: *const T,
+            parent: ?*const P,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+        ) Error!ast.walk.WalkAction {
+            _ = U;
+            _ = parent;
+            _ = field;
+            _ = variant;
+            if (T != Expr) return .descend;
             switch (node.kind) {
                 .literal => |lit| {
                     switch (lit) {
                         .current_date, .current_time, .current_timestamp => {
-                            v.ctx.fail(node.span, .constraint_violation, "", "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
-                            v.failed = true;
+                            try v.ctx.fail(node.span, .constraint_violation, "", "non-deterministic functions prohibited in {s}", .{v.what});
                         },
                         else => {},
                     }
@@ -100,30 +103,29 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
                 .function_call => |*call| {
                     const parts = call.name.parts.constItems();
                     const name = v.ctx.nameText(parts[parts.len - 1]);
-                    var buf: [64]u8 = undefined;
-                    const lower = std.ascii.lowerString(&buf, name);
-                    const nondet = std.mem.eql(u8, lower, "random") or
-                        std.mem.eql(u8, lower, "randomblob") or
-                        std.mem.eql(u8, lower, "changes") or
-                        std.mem.eql(u8, lower, "last_insert_rowid") or
-                        std.mem.eql(u8, lower, "total_changes") or
-                        std.mem.eql(u8, lower, "load_extension");
+                    // Determinism comes from the builtin
+                    // table (builtins.zig): one source,
+                    // consulted for every call. Unknown
+                    // functions are rejected elsewhere
+                    // as unknown, never guessed here.
+                    const nondet = if (builtins_mod.lookupBuiltinFolded(name, v.ctx.dialect)) |b| !b.deterministic else false;
                     // Date/time functions are deterministic
                     // for this rule in SQLite (date('now')
                     // is accepted in generated columns);
-                    // only the CURRENT_* literals and the
-                    // functions above are prohibited.
+                    // only the CURRENT_* literals and
+                    // nondeterministic builtins are
+                    // prohibited.
                     if (nondet) {
-                        v.ctx.fail(node.span, .constraint_violation, name, "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
-                        v.failed = true;
+                        try v.ctx.fail(node.span, .constraint_violation, name, "non-deterministic functions prohibited in {s}", .{v.what});
                     }
                 },
                 else => {},
             }
+            return .descend;
         }
     };
     var visitor = Visitor{ .ctx = self, .what = what };
-    ast.walk.walkNodes(Expr, Expr, expr, &visitor, Visitor.visit);
+    try ast.walk.walkCtx(expr, &visitor);
 }
 
 pub fn scopeFromColumns(self: anytype, table_name: []const u8, table_key: []const u8, columns: []const Column) CheckError!*Scope {
@@ -739,8 +741,12 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const outcome = try self.checkQuery(cv.query, null);
     self.ref_collector = saved_collector;
     var view_error = false;
+    var view_error_diag: ?Diagnostic = null;
     if (defer_body and self.diags.len > diags_before) {
         view_error = true;
+        // Keep the root diagnostic: a use of the view
+        // reports the actual body error.
+        view_error_diag = self.diags.constItems()[diags_before];
         self.diags.len = diags_before;
         if (self.resolution_log) |log| {
             for (log.items()[log_before..]) |*entry| {
@@ -808,6 +814,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .is_view = true,
         .unknown_columns = col_count == 0,
         .view_error = view_error,
+        .view_error_diag = view_error_diag,
         .temp = temp_ns,
         .view_refs = try self.finish([]const u8, 8, &refs),
     };

@@ -2186,9 +2186,7 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
         .start => {
             const name_parts = f.call.name.parts.constItems();
             f.name_text = self.nameText(name_parts[name_parts.len - 1]);
-            var lower_buf: [128]u8 = undefined;
-            const lower = std.ascii.lowerString(&lower_buf, f.name_text);
-            f.fn_name = try self.alloc.dupe(u8, lower);
+            f.fn_name = try std.ascii.allocLowerString(self.alloc, f.name_text);
 
             var qualified_known = true;
             if (name_parts.len > 1) {

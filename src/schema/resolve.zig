@@ -98,8 +98,17 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
     if (table.view_error) {
         // The CREATE VIEW was accepted; SQLite reports
-        // the body error when the view is used.
-        try self.fail(qn.span, .constraint_violation, table.name, "error in view {s}: view body does not resolve", .{table.name});
+        // the body error when the view is used. Report
+        // the root diagnostic the body failed with.
+        if (table.view_error_diag) |root| {
+            // The use-site diagnostic is a constraint
+            // violation carrying the root body error;
+            // the root kind stays on the table for
+            // callers that need it.
+            try self.fail(qn.span, .constraint_violation, root.name, "error in view {s}: {s}", .{ table.name, root.message });
+        } else {
+            try self.fail(qn.span, .constraint_violation, table.name, "error in view {s}: view body does not resolve", .{table.name});
+        }
     }
     return table;
 }

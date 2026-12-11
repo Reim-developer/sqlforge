@@ -90,15 +90,65 @@ pub const Dialect = struct {
     /// Type class of a numeric literal's raw text.
     class_of_number_literal: *const fn (text: []const u8) TypeClass,
 
+    /// True when names in this dialect fold case for
+    /// matching (all names except quoted names under a
+    /// case-sensitive-quoting dialect).
+    fn folds(self: Dialect, quoted: bool) bool {
+        return !(quoted and self.quoted_names_case_sensitive);
+    }
+
     /// The match key for a name written in SQL: the text used
     /// for all name comparisons under this dialect. Writes
     /// into `buf` when folding is needed; returns the key
     /// slice (either `text` itself or a slice of `buf`).
+    /// A name longer than `buf` is returned unfolded, so
+    /// production paths use `nameKeyAlloc`, which has no
+    /// length cap; this form remains for bounded tests.
     pub fn nameKey(self: Dialect, text: []const u8, quoted: bool, buf: []u8) []const u8 {
-        if (quoted and self.quoted_names_case_sensitive) return text;
+        if (!self.folds(quoted)) return text;
         if (text.len > buf.len) return text;
         for (text, 0..) |c, i| buf[i] = std.ascii.toLower(c);
         return buf[0..text.len];
+    }
+
+    /// The match key for a name, allocated when folding
+    /// changes the text. No length cap: names of any
+    /// length fold identically on every path, so the
+    /// schema builder and the checker cannot diverge
+    /// on long names. Returns `text` itself when no
+    /// folding applies or the text is already folded.
+    pub fn nameKeyAlloc(self: Dialect, alloc: std.mem.Allocator, text: []const u8, quoted: bool) std.mem.Allocator.Error![]const u8 {
+        if (!self.folds(quoted)) return text;
+        for (text) |c| {
+            if (std.ascii.isUpper(c)) return std.ascii.allocLowerString(alloc, text);
+        }
+        return text;
+    }
+
+    /// True when `text` (a written name) matches `key`
+    /// (already in match-key form), folding `text` per
+    /// this dialect without allocating.
+    pub fn nameKeyEql(self: Dialect, text: []const u8, quoted: bool, key: []const u8) bool {
+        if (text.len != key.len) return false;
+        if (!self.folds(quoted)) return std.mem.eql(u8, text, key);
+        for (text, key) |c, k| {
+            if (std.ascii.toLower(c) != k) return false;
+        }
+        return true;
+    }
+
+    /// True when two written names match under this
+    /// dialect, folding each side per its quoted flag.
+    pub fn foldedEql(self: Dialect, a: []const u8, a_quoted: bool, b: []const u8, b_quoted: bool) bool {
+        if (a.len != b.len) return false;
+        const fa = self.folds(a_quoted);
+        const fb = self.folds(b_quoted);
+        for (a, b) |ca, cb| {
+            const ka = if (fa) std.ascii.toLower(ca) else ca;
+            const kb = if (fb) std.ascii.toLower(cb) else cb;
+            if (ka != kb) return false;
+        }
+        return true;
     }
 
     /// True when `key` (already in match-key form) names the

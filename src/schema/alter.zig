@@ -462,6 +462,7 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         .uniques = try self.finish([]const []const u8, 2, &uniques),
         .unknown_columns = table.unknown_columns,
         .view_error = table.view_error,
+        .view_error_diag = table.view_error_diag,
         .temp = table.temp,
         .checks = try self.finish([]const u8, 2, &checks),
         .view_refs = table.view_refs,

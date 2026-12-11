@@ -1,5 +1,16 @@
 //! Built-in function table: arity, return class, nullability,
-///! and dialect availability for the documented function set.
+//! determinism, and dialect availability for the documented
+//! function set.
+//!
+//! Target function surface: SQLite 3.50.0 for `avail = .sqlite`
+//! entries (unistr/unistr_quote arrived in 3.50.0). Oracles
+//! older than 3.50 reject those two functions; the schema
+//! differential classifies that skew in
+//! tools/schema_divergences.txt. Determinism mirrors SQLite's
+//! SQLITE_DETERMINISTIC classification as observed through
+//! index-expression rejection: date/time functions are
+//! deterministic for this rule (date('now') is accepted in
+//! index expressions and generated columns).
 const std = @import("std");
 const model = @import("model.zig");
 const check = @import("check.zig");
@@ -55,6 +66,10 @@ pub const BuiltinFn = struct {
     minmax: bool = false,
     window_only: bool = false,
     avail: FnAvail = .both,
+    /// False for functions SQLite rejects in index
+    /// expressions, generated columns, and partial
+    /// index predicates (random, sqlite_version, ...).
+    deterministic: bool = true,
 };
 
 pub const builtin_fns = [_]BuiltinFn{
@@ -116,7 +131,7 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "degrees", .min_args = 1, .max_args = 1, .ret = .fixed_real },
     .{ .name = "radians", .min_args = 1, .max_args = 1, .ret = .fixed_real },
     .{ .name = "pi", .min_args = 0, .max_args = 0, .ret = .fixed_real, .nullable = .never },
-    .{ .name = "random", .min_args = 0, .max_args = 0, .ret = .dialect_random, .nullable = .never },
+    .{ .name = "random", .min_args = 0, .max_args = 0, .ret = .dialect_random, .nullable = .never, .deterministic = false },
     // Scalar: text
     .{ .name = "length", .min_args = 1, .max_args = 1, .ret = .fixed_integer },
     .{ .name = "char_length", .min_args = 1, .max_args = 1, .ret = .fixed_integer, .avail = .postgres },
@@ -148,9 +163,11 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "quote", .min_args = 1, .max_args = 1, .ret = .fixed_text, .nullable = .never, .avail = .sqlite },
     .{ .name = "char", .min_args = 0, .max_args = null, .ret = .fixed_text, .avail = .sqlite },
     .{ .name = "unicode", .min_args = 1, .max_args = 1, .ret = .fixed_integer, .avail = .sqlite },
-    .{ .name = "randomblob", .min_args = 1, .max_args = 1, .ret = .fixed_blob, .avail = .sqlite },
+    .{ .name = "unistr", .min_args = 1, .max_args = 1, .ret = .fixed_text, .avail = .sqlite },
+    .{ .name = "unistr_quote", .min_args = 1, .max_args = 1, .ret = .fixed_text, .nullable = .never, .avail = .sqlite },
+    .{ .name = "randomblob", .min_args = 1, .max_args = 1, .ret = .fixed_blob, .avail = .sqlite, .deterministic = false },
     .{ .name = "zeroblob", .min_args = 1, .max_args = 1, .ret = .fixed_blob, .avail = .sqlite },
-    .{ .name = "gen_random_uuid", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .postgres },
+    .{ .name = "gen_random_uuid", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .postgres, .deterministic = false },
     .{ .name = "pg_typeof", .min_args = 1, .max_args = 1, .ret = .fixed_text, .avail = .postgres },
     // Scalar: date/time
     .{ .name = "date", .min_args = 0, .max_args = null, .ret = .fixed_datetime, .nullable = .always, .avail = .sqlite },
@@ -160,7 +177,7 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "strftime", .min_args = 1, .max_args = null, .ret = .fixed_text, .nullable = .always, .avail = .sqlite },
     .{ .name = "unixepoch", .min_args = 0, .max_args = null, .ret = .fixed_integer, .nullable = .always, .avail = .sqlite },
     .{ .name = "now", .min_args = 0, .max_args = 0, .ret = .fixed_datetime, .nullable = .never, .avail = .postgres },
-    .{ .name = "clock_timestamp", .min_args = 0, .max_args = 0, .ret = .fixed_datetime, .nullable = .never, .avail = .postgres },
+    .{ .name = "clock_timestamp", .min_args = 0, .max_args = 0, .ret = .fixed_datetime, .nullable = .never, .avail = .postgres, .deterministic = false },
     .{ .name = "statement_timestamp", .min_args = 0, .max_args = 0, .ret = .fixed_datetime, .nullable = .never, .avail = .postgres },
     .{ .name = "transaction_timestamp", .min_args = 0, .max_args = 0, .ret = .fixed_datetime, .nullable = .never, .avail = .postgres },
     .{ .name = "to_char", .min_args = 2, .max_args = 2, .ret = .fixed_text, .avail = .postgres },
@@ -191,14 +208,14 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "soundex", .min_args = 1, .max_args = 1, .ret = .fixed_text, .avail = .sqlite },
     .{ .name = "unhex", .min_args = 1, .max_args = 2, .ret = .fixed_blob, .avail = .sqlite },
     .{ .name = "timediff", .min_args = 2, .max_args = 2, .ret = .fixed_text, .avail = .sqlite },
-    .{ .name = "changes", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite },
-    .{ .name = "total_changes", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite },
-    .{ .name = "last_insert_rowid", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite },
-    .{ .name = "sqlite_version", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .sqlite },
-    .{ .name = "sqlite_source_id", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .sqlite },
+    .{ .name = "changes", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite, .deterministic = false },
+    .{ .name = "total_changes", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite, .deterministic = false },
+    .{ .name = "last_insert_rowid", .min_args = 0, .max_args = 0, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite, .deterministic = false },
+    .{ .name = "sqlite_version", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .sqlite, .deterministic = false },
+    .{ .name = "sqlite_source_id", .min_args = 0, .max_args = 0, .ret = .fixed_text, .nullable = .never, .avail = .sqlite, .deterministic = false },
     .{ .name = "sqlite_compileoption_used", .min_args = 1, .max_args = 1, .ret = .fixed_integer, .nullable = .never, .avail = .sqlite },
     .{ .name = "sqlite_compileoption_get", .min_args = 1, .max_args = 1, .ret = .fixed_text, .nullable = .always, .avail = .sqlite },
-    .{ .name = "load_extension", .min_args = 1, .max_args = 2, .ret = .fixed_any, .nullable = .always, .avail = .sqlite },
+    .{ .name = "load_extension", .min_args = 1, .max_args = 2, .ret = .fixed_any, .nullable = .always, .avail = .sqlite, .deterministic = false },
     .{ .name = "bm25", .min_args = 0, .max_args = null, .ret = .fixed_real, .avail = .sqlite },
     .{ .name = "highlight", .min_args = 4, .max_args = 4, .ret = .fixed_text, .avail = .sqlite },
     .{ .name = "snippet", .min_args = 6, .max_args = 6, .ret = .fixed_text, .avail = .sqlite },
@@ -228,6 +245,21 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "jsonb_group_array", .min_args = 1, .max_args = 1, .ret = .fixed_any, .nullable = .always, .aggregate = true, .avail = .sqlite },
     .{ .name = "jsonb_group_object", .min_args = 2, .max_args = 2, .ret = .fixed_any, .nullable = .always, .aggregate = true, .avail = .sqlite },
 };
+
+/// Case-insensitive builtin lookup for callers holding
+/// a written (unfolded) function name.
+pub fn lookupBuiltinFolded(name: []const u8, dialect: Dialect) ?BuiltinFn {
+    for (builtin_fns) |f| {
+        if (!std.ascii.eqlIgnoreCase(f.name, name)) continue;
+        const avail_ok = switch (f.avail) {
+            .both => true,
+            .sqlite => std.mem.eql(u8, dialect.name, "sqlite"),
+            .postgres => std.mem.eql(u8, dialect.name, "postgres"),
+        };
+        if (avail_ok) return f;
+    }
+    return null;
+}
 
 pub fn lookupBuiltin(name: []const u8, dialect: Dialect) ?BuiltinFn {
     for (builtin_fns) |f| {
