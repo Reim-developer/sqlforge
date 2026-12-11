@@ -171,8 +171,11 @@ pub const Expr = struct {
     /// Expression-tree depth of this node (a leaf is
     /// 1), computed by the parser at construction.
     /// The parser rejects trees deeper than the
-    /// dialect limit, so consumers may recurse over
-    /// expression trees within that bound.
+    /// dialect limit (1000). That bound alone does not
+    /// make recursion safe: a 1000-deep spine still
+    /// overflows a 1 MiB stack under fat frames, so
+    /// consumers walk spine forms iteratively (see
+    /// walk.zig) rather than recursing per level.
     depth: u32,
 
     pub const Kind = union(enum) {

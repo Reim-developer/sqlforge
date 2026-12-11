@@ -1,0 +1,324 @@
+//! Syntactic identifier extraction: a role-mapping
+//! layer over the context-aware reflective walker
+//! (`ast.walk.walkCtx`).
+//!
+//! Traversal shape lives in exactly one place, the
+//! walker. This module only classifies: every
+//! identifier occurrence's role derives from the
+//! context it was reached through (enclosing struct,
+//! field, union variant) via the comptime mapping
+//! tables below. A `Name` or `QualifiedName` context
+//! with no mapping is a compile error, so a new AST
+//! field carrying a name cannot be silently missed:
+//! extraction fails to build until the role is
+//! stated.
+//!
+//! Two groupings need more than a role lookup and
+//! stay hand-written: a `QualifiedName` emits one
+//! occurrence (principal name, qualifier, whole-name
+//! span) and prunes its parts, and a qualified
+//! definition name additionally emits its schema
+//! part as a `schema_reference`, matching the
+//! checker's separate validation of that part. A
+//! `TypeName` likewise emits one occurrence.
+//!
+//! Occurrences are emitted in AST traversal order.
+//! The collect helpers in `utils.zig` sort by span,
+//! so collected occurrences are in source order.
+
+const std = @import("std");
+const ast = @import("ast");
+const utils = @import("utils.zig");
+
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+const TypeName = ast.TypeName;
+const Expr = ast.Expr;
+const Statement = ast.Statement;
+const WalkAction = ast.walk.WalkAction;
+
+const ColumnDef = ast.ColumnDef;
+const CreateTable = ast.CreateTable;
+const CreateView = ast.CreateView;
+const CreateIndex = ast.CreateIndex;
+const CreateTrigger = ast.CreateTrigger;
+const CreateVirtualTable = ast.CreateVirtualTable;
+const Cte = ast.Cte;
+const TableAlias = ast.TableAlias;
+const Insert = ast.Insert;
+const Assignment = ast.Assignment;
+const ForeignKey = ast.ForeignKey;
+const TableConstraint = ast.TableConstraint;
+const IndexedColumn = ast.IndexedColumn;
+const ColumnConstraint = ast.ColumnConstraint;
+const AlterTable = ast.AlterTable;
+const Drop = ast.Drop;
+const Begin = ast.Begin;
+const Commit = ast.Commit;
+const Rollback = ast.Rollback;
+const Explain = ast.Explain;
+const Pragma = ast.Pragma;
+const FunctionCall = ast.FunctionCall;
+const Window = ast.Window;
+const WindowDef = ast.WindowDef;
+const SelectItem = ast.SelectItem;
+const SelectCore = ast.SelectCore;
+const TableExpr = ast.TableExpr;
+
+const AliasedExpr = SelectItem.AliasedExpr;
+const TableRef = TableExpr.TableRef;
+const Join = TableExpr.Join;
+const JoinConstraint = TableExpr.Constraint;
+const IntoTarget = SelectCore.IntoTarget;
+const TriggerEvent = CreateTrigger.Event;
+const Execute = CreateTrigger.Execute;
+const Target = Insert.Target;
+const RenameColumn = AlterTable.RenameColumn;
+const DropColumn = AlterTable.DropColumn;
+const AlterColumn = AlterTable.AlterColumn;
+const DropConstraint = AlterTable.DropConstraint;
+const AlterAction = AlterTable.Action;
+const ForeignKeyConstraint = TableConstraint.ForeignKeyConstraint;
+const ExplainOption = Explain.Option;
+const Vacuum = Statement.Vacuum;
+const Analyze = Statement.Analyze;
+const Reindex = Statement.Reindex;
+const Attach = Statement.Attach;
+const Extract = Expr.Extract;
+const Field = Expr.Field;
+const Collate = Expr.Collate;
+const In = Expr.In;
+const InSource = Expr.InSource;
+const NamedArg = FunctionCall.Arg.Named;
+
+const Ref = utils.Ref;
+const Role = utils.Role;
+const Span = utils.Span;
+
+const Error = error{OutOfMemory};
+
+pub fn walkStatement(
+    stmt: *const Statement,
+    ctx: anytype,
+    comptime visit_fn: fn (@TypeOf(ctx), Ref) Error!void,
+) error{OutOfMemory}!void {
+    const Extractor = struct {
+        ctx: @TypeOf(ctx),
+
+        pub const Error = error{OutOfMemory};
+
+        pub fn visit(
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            self: *@This(),
+            node: *const T,
+            parent: ?*const P,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+        ) error{OutOfMemory}!WalkAction {
+            if (T == Name) {
+                switch (comptime nameRole(P, field, U, variant)) {
+                    // Names inside a QualifiedName or
+                    // TypeName are covered by that node's
+                    // grouped occurrence; the walker
+                    // prunes those subtrees, so this
+                    // branch is unreachable at runtime.
+                    .grouped => {},
+                    .role => |role| try self.emitName(role, node.*),
+                }
+                return .skip;
+            }
+            if (T == QualifiedName) {
+                switch (comptime qnRole(P, field, U, variant)) {
+                    .plain => |role| try self.emitQualified(role, node.*),
+                    .definition => |role| try self.emitQualifiedDefinition(role, node.*),
+                    .drop_name => try self.emitQualified(dropRole(parent.?), node.*),
+                }
+                return .skip;
+            }
+            if (T == TypeName) {
+                try self.emitTypeName(node);
+                return .skip;
+            }
+            if (T == Expr and node.kind == .parameter) {
+                switch (node.kind.parameter) {
+                    .named => |named| {
+                        // The name span excludes the one-byte
+                        // sigil at the expression span start.
+                        const name_span = Span{
+                            .start = node.span.start + 1,
+                            .len = node.span.len - 1,
+                        };
+                        try self.emit(.parameter, .{ .span = name_span, .id = named.name }, node.span, null);
+                    },
+                    .anonymous, .indexed, .dollar => {},
+                }
+            }
+            return .descend;
+        }
+
+        fn emit(self: *@This(), role: Role, name: Name, span: Span, qualifier: ?Name) error{OutOfMemory}!void {
+            try visit_fn(self.ctx, .{
+                .role = role,
+                .name = name,
+                .span = span,
+                .qualifier = qualifier,
+                .state = if (role.isDefinition()) .definition else .syntactic,
+            });
+        }
+
+        fn emitName(self: *@This(), role: Role, name: Name) error{OutOfMemory}!void {
+            try self.emit(role, name, name.span, null);
+        }
+
+        fn emitQualified(self: *@This(), role: Role, qn: QualifiedName) error{OutOfMemory}!void {
+            const parts = qn.parts.constItems();
+            const qualifier: ?Name = if (parts.len >= 2) parts[parts.len - 2] else null;
+            try self.emit(role, qn.last(), qn.span, qualifier);
+        }
+
+        /// A qualified definition name: the schema part
+        /// is its own reference occurrence (the checker
+        /// validates it separately), emitted before the
+        /// definition occurrence.
+        fn emitQualifiedDefinition(self: *@This(), role: Role, qn: QualifiedName) error{OutOfMemory}!void {
+            const parts = qn.parts.constItems();
+            if (parts.len >= 2) try self.emitName(.schema_reference, parts[0]);
+            try self.emitQualified(role, qn);
+        }
+
+        fn emitTypeName(self: *@This(), ty: *const TypeName) error{OutOfMemory}!void {
+            const names = ty.names.constItems();
+            if (names.len == 0) return;
+            const qualifier: ?Name = if (names.len >= 2) names[names.len - 2] else null;
+            try self.emit(.type_name, names[names.len - 1], ty.span, qualifier);
+        }
+    };
+    var extractor: Extractor = .{ .ctx = ctx };
+    try ast.walk.walkCtx(stmt, &extractor);
+}
+
+/// The role of a DROP name depends on the statement's
+/// kind field, read from the parent at runtime.
+fn dropRole(drop: *const Drop) Role {
+    return switch (drop.kind) {
+        .table, .view => .table_reference,
+        .index => .index_reference,
+        .trigger => .trigger_reference,
+    };
+}
+
+fn isField(comptime field: ?[]const u8, comptime name: []const u8) bool {
+    return field != null and std.mem.eql(u8, field.?, name);
+}
+
+fn isVariant(comptime variant: ?[]const u8, comptime name: []const u8) bool {
+    return variant != null and std.mem.eql(u8, variant.?, name);
+}
+
+const NameMapping = union(enum) { role: Role, grouped };
+
+/// Role of a `Name` reached through (parent struct,
+/// field, union variant). Unmapped contexts are a
+/// compile error: a new name-bearing AST field must
+/// state its role here.
+fn nameRole(
+    comptime P: type,
+    comptime field: ?[]const u8,
+    comptime U: type,
+    comptime variant: ?[]const u8,
+) NameMapping {
+    if (P == QualifiedName or P == TypeName) return .grouped;
+
+    if (P == ColumnDef and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == CreateTable and isField(field, "as_columns")) return .{ .role = .column_definition };
+    if (P == CreateTable and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == Cte and isField(field, "name")) return .{ .role = .cte_definition };
+    if (P == Cte and isField(field, "columns")) return .{ .role = .column_definition };
+    if (P == CreateView and isField(field, "columns")) return .{ .role = .column_definition };
+    if (P == TableAlias and isField(field, "name")) return .{ .role = .alias_definition };
+    if (P == TableAlias and isField(field, "columns")) return .{ .role = .column_definition };
+    if (P == Insert and isField(field, "alias")) return .{ .role = .alias_definition };
+    if (P == Insert and isField(field, "columns")) return .{ .role = .column_target };
+    if (P == Assignment and isField(field, "columns")) return .{ .role = .column_target };
+    if (P == AliasedExpr and isField(field, "alias")) return .{ .role = .alias_definition };
+    if (P == ForeignKey and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == ForeignKeyConstraint and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == CreateIndex and isField(field, "include")) return .{ .role = .column_reference };
+    if (P == CreateIndex and isField(field, "method")) return .{ .role = .index_method };
+    if (P == CreateTrigger and isField(field, "events") and U == TriggerEvent and isVariant(variant, "update")) return .{ .role = .column_reference };
+    if (P == Join and isField(field, "constraint") and U == JoinConstraint and isVariant(variant, "using")) return .{ .role = .column_reference };
+    if (P == IndexedColumn and isField(field, "kind") and U == IndexedColumn.Kind and isVariant(variant, "column")) return .{ .role = .column_reference };
+    if (P == IndexedColumn and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == ColumnConstraint and isField(field, "name")) return .{ .role = .constraint_definition };
+    if (P == ColumnConstraint and isField(field, "kind") and U == ColumnConstraint.Kind and isVariant(variant, "collate")) return .{ .role = .collation_reference };
+    if (P == TableConstraint and isField(field, "name")) return .{ .role = .constraint_definition };
+    if (P == Target and isField(field, "constraint_name")) return .{ .role = .constraint_reference };
+    if (P == DropConstraint and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == WindowDef and isField(field, "name")) return .{ .role = .window_definition };
+    if (P == Window and isField(field, "name")) return .{ .role = .window_reference };
+    if (P == CreateVirtualTable and isField(field, "module")) return .{ .role = .module_name };
+    if (P == Pragma and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == Pragma and isField(field, "name")) return .{ .role = .pragma_name };
+    if (P == Vacuum and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == Attach and isField(field, "name")) return .{ .role = .schema_definition };
+    if (P == ExplainOption and isField(field, "name")) return .{ .role = .explain_option };
+    if (P == Begin and isField(field, "name")) return .{ .role = .transaction_name };
+    if (P == Commit and isField(field, "name")) return .{ .role = .transaction_name };
+    if (P == Rollback and isField(field, "name")) return .{ .role = .transaction_name };
+    if (P == Rollback and isField(field, "to_savepoint")) return .{ .role = .savepoint_reference };
+    if (P == Statement and isField(field, "kind") and U == Statement.Kind and isVariant(variant, "savepoint")) return .{ .role = .savepoint_definition };
+    if (P == Statement and isField(field, "kind") and U == Statement.Kind and isVariant(variant, "release")) return .{ .role = .savepoint_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "rename_to")) return .{ .role = .table_definition };
+    if (P == RenameColumn and isField(field, "from")) return .{ .role = .column_reference };
+    if (P == RenameColumn and isField(field, "to")) return .{ .role = .column_definition };
+    if (P == DropColumn and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == AlterColumn and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == TableRef and isField(field, "indexed_by")) return .{ .role = .index_reference };
+    if (P == Extract and isField(field, "field")) return .{ .role = .extract_field };
+    if (P == Field and isField(field, "name")) return .{ .role = .field_reference };
+    if (P == Collate and isField(field, "name")) return .{ .role = .collation_reference };
+    if (P == NamedArg and isField(field, "name")) return .{ .role = .named_argument };
+
+    @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
+}
+
+const QnMapping = union(enum) { plain: Role, definition: Role, drop_name };
+
+/// Role of a `QualifiedName` reached through (parent
+/// struct, field, union variant). `definition` marks
+/// qualified definition names, whose schema part is
+/// emitted separately. Unmapped contexts are a
+/// compile error.
+fn qnRole(
+    comptime P: type,
+    comptime field: ?[]const u8,
+    comptime U: type,
+    comptime variant: ?[]const u8,
+) QnMapping {
+    if (P == TableRef and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == Insert and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ForeignKey and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == CreateIndex and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == CreateIndex and isField(field, "name")) return .{ .definition = .index_definition };
+    if (P == CreateTable and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == CreateView and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == CreateVirtualTable and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == CreateTrigger and isField(field, "name")) return .{ .definition = .trigger_definition };
+    if (P == CreateTrigger and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == AlterTable and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == IntoTarget and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == Drop and isField(field, "names")) return .drop_name;
+    if (P == Drop and isField(field, "on_table")) return .{ .plain = .table_reference };
+    if (P == Analyze and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == Reindex and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == FunctionCall and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == Execute and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == SelectItem and isField(field, "kind") and U == SelectItem.Kind and isVariant(variant, "qualified_star")) return .{ .plain = .table_reference };
+    if (P == Expr and isField(field, "kind") and U == Expr.Kind and isVariant(variant, "column")) return .{ .plain = .column_reference };
+    if (P == In and isField(field, "source") and U == InSource and isVariant(variant, "table")) return .{ .plain = .table_reference };
+    if (P == IndexedColumn and isField(field, "opclass")) return .{ .plain = .opclass_reference };
+
+    @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
+}

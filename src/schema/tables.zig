@@ -106,6 +106,7 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             if (parts.len == 1) {
                 const key = try self.nameKey(parts[0]);
                 if (findCte(scope, key)) |cte| {
+                    try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
                     try scope.bindings.append(self.alloc, try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null));
                     return;
                 }
@@ -150,38 +151,60 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             }
             try scope.bindings.append(self.alloc, binding);
         },
-        .join => |j| {
+        .join => {
+            // Join chains build left-deep trees of
+            // unbounded length; walk the spine
+            // iteratively so a hostile chain cannot
+            // overflow the stack. The order of binding,
+            // nullable marking, and constraint checks
+            // matches the recursive formulation: the
+            // leftmost operand binds first, then each
+            // join from innermost to outermost binds its
+            // right operand and applies its marking and
+            // constraint over the bindings in scope.
             const left_start = scope.bindings.len;
-            try self.addTableExpr(scope, j.left, query_scope);
-            const right_start = scope.bindings.len;
-            try self.addTableExpr(scope, j.right, query_scope);
-            const right_end = scope.bindings.len;
-            switch (j.kind) {
-                .left => for (scope.bindings.items()[right_start..right_end]) |*b| {
-                    b.nullable_side = true;
-                },
-                .right => for (scope.bindings.items()[left_start..right_start]) |*b| {
-                    b.nullable_side = true;
-                },
-                .full => for (scope.bindings.items()[left_start..right_end]) |*b| {
-                    b.nullable_side = true;
-                },
-                .inner, .cross => {},
+            var spine: SmallVector(*const ast.TableExpr, 8) = .{};
+            defer spine.deinit(self.alloc);
+            var cur = table_expr;
+            while (cur.kind == .join) {
+                try spine.append(self.alloc, cur);
+                cur = cur.kind.join.left;
             }
-            if (j.natural) {
-                try self.mergeNaturalColumns(scope, left_start, right_start, right_end);
-            }
-            if (j.constraint) |constraint| {
-                switch (constraint) {
-                    .on => |on_expr| {
-                        const info = try self.checkExpr(on_expr, scope, .{ .allow_agg = false, .allow_window = false });
-                        try self.checkBooleanOperand(on_expr.span, info, "ON");
+            try self.addTableExpr(scope, cur, query_scope);
+            var i = spine.len;
+            while (i > 0) {
+                i -= 1;
+                const j = &spine.constItems()[i].kind.join;
+                const right_start = scope.bindings.len;
+                try self.addTableExpr(scope, j.right, query_scope);
+                const right_end = scope.bindings.len;
+                switch (j.kind) {
+                    .left => for (scope.bindings.items()[right_start..right_end]) |*b| {
+                        b.nullable_side = true;
                     },
-                    .using => |cols| {
-                        for (cols.constItems()) |col| {
-                            try self.mergeUsingColumn(scope, col, left_start, right_start, right_end);
-                        }
+                    .right => for (scope.bindings.items()[left_start..right_start]) |*b| {
+                        b.nullable_side = true;
                     },
+                    .full => for (scope.bindings.items()[left_start..right_end]) |*b| {
+                        b.nullable_side = true;
+                    },
+                    .inner, .cross => {},
+                }
+                if (j.natural) {
+                    try self.mergeNaturalColumns(scope, left_start, right_start, right_end);
+                }
+                if (j.constraint) |constraint| {
+                    switch (constraint) {
+                        .on => |on_expr| {
+                            const info = try self.checkExpr(on_expr, scope, .{ .allow_agg = false, .allow_window = false });
+                            try self.checkBooleanOperand(on_expr.span, info, "ON");
+                        },
+                        .using => |cols| {
+                            for (cols.constItems()) |col| {
+                                try self.mergeUsingColumn(scope, col, left_start, right_start, right_end);
+                            }
+                        },
+                    }
                 }
             }
         },
@@ -231,6 +254,9 @@ pub fn mergeUsingColumn(self: anytype, scope: *Scope, col: Name, left_start: usi
     }
     if (!found_left or !found_right) {
         try self.fail(col.span, .unknown_column, self.nameText(col), "USING column not present on both sides: {s}", .{self.nameText(col)});
+        try self.recordResolution(col.span, .column, .unresolved, "", "", 0);
+    } else {
+        try self.recordResolution(col.span, .column, .resolved, "", self.nameText(col), 0);
     }
 }
 

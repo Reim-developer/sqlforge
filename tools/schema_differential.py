@@ -2,7 +2,7 @@
 """Schema differential oracle: compare sqlforge schema-check
 verdicts against real SQLite prepare verdicts.
 
-Each corpus case (tools/schema_corpus.json) pairs DDL that
+Each corpus case (tests/corpus/schema_corpus.json) pairs DDL that
 builds a schema with one statement to check. The SQLite
 side creates an in-memory database from the DDL and
 prepares the statement with EXPLAIN (a full parse plus
@@ -109,7 +109,7 @@ def main() -> int:
     parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
     args = parser.parse_args()
 
-    cases = json.loads((ROOT / "tools" / "schema_corpus.json").read_text())
+    cases = json.loads((ROOT / "tests" / "corpus" / "schema_corpus.json").read_text())
     divergences = load_divergences()
 
     agree = 0

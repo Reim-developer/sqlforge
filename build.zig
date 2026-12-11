@@ -11,6 +11,7 @@ const Modules = struct {
     parser: *std.Build.Module,
     printer: *std.Build.Module,
     schema: *std.Build.Module,
+    utils: *std.Build.Module,
     sqlforge: *std.Build.Module,
 };
 
@@ -129,6 +130,20 @@ fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         },
     });
 
+    const utils_mod = b.createModule(.{
+        .root_source_file = b.path("src/utils/utils.zig"),
+        .target = target,
+        .optimize = optimize,
+        .fuzz = fuzz,
+        .imports = &.{
+            .{ .name = "span", .module = span_mod },
+            .{ .name = "mem", .module = mem_mod },
+            .{ .name = "ast", .module = ast_mod },
+            .{ .name = "interner", .module = interner_mod },
+            .{ .name = "schema", .module = schema_mod },
+        },
+    });
+
     const sqlforge_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -144,6 +159,7 @@ fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "printer", .module = printer_mod },
             .{ .name = "interner", .module = interner_mod },
             .{ .name = "schema", .module = schema_mod },
+            .{ .name = "utils", .module = utils_mod },
             .{ .name = "dialect", .module = dialect_mod },
         },
     });
@@ -159,6 +175,7 @@ fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .parser = parser_mod,
         .printer = printer_mod,
         .schema = schema_mod,
+        .utils = utils_mod,
         .sqlforge = sqlforge_mod,
     };
 }
@@ -182,6 +199,7 @@ pub fn build(b: *std.Build) void {
     const parser_mod = mods.parser;
     const printer_mod = mods.printer;
     const schema_mod = mods.schema;
+    const utils_mod = mods.utils;
     const mod = mods.sqlforge;
     _ = b.modules.getOrPutValue(b.graph.arena, b.graph.dupeString("sqlforge"), mod) catch @panic("OOM");
 
@@ -189,7 +207,7 @@ pub fn build(b: *std.Build) void {
 
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
-        span_mod, mem_mod, interner_mod, diag_mod, lex_mod, ast_mod, dialect_mod, parser_mod, printer_mod, schema_mod, mod,
+        span_mod, mem_mod, interner_mod, diag_mod, lex_mod, ast_mod, dialect_mod, parser_mod, printer_mod, schema_mod, utils_mod, mod,
     };
     for (unit_modules) |unit_mod| {
         const t = b.addTest(.{ .root_module = unit_mod });
@@ -202,6 +220,7 @@ pub fn build(b: *std.Build) void {
         "tests/roundtrip_test.zig",
         "tests/fuzz_test.zig",
         "tests/schema_test.zig",
+        "tests/utils_test.zig",
         "tests/regressions.zig",
     };
     for (integration_tests) |path| {
@@ -264,6 +283,7 @@ pub fn build(b: *std.Build) void {
             "--dep",                             "printer",
             "--dep",                             "interner",
             "--dep",                             "schema",
+            "--dep",                             "utils",
             "--dep",                             "dialect",
             "-Msqlforge=src/root.zig",           "-Odebug",
             "-Mspan=src/ast/span.zig",           "-Odebug",
@@ -303,6 +323,12 @@ pub fn build(b: *std.Build) void {
             "--dep",                             "interner",
             "--dep",                             "dialect",
             "-Mschema=src/schema/schema.zig",    "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "ast",
+            "--dep",                             "interner",
+            "--dep",                             "schema",
+            "-Mutils=src/utils/utils.zig",       "-Odebug",
             "--dep",                             "ast",
             "--dep",                             "lex",
             "--dep",                             "diag",
@@ -343,6 +369,8 @@ pub fn build(b: *std.Build) void {
         "schema_check",
         "schema_runtime",
         "comment_trivia",
+        "utils_names",
+        "utils_unresolved",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

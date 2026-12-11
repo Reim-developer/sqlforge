@@ -187,6 +187,7 @@ verifies the invariant on a sample query.
 | Function | Behavior |
 | --- | --- |
 | `walkNodes(Node, Root, root, ctx, visit)` | Visit every `Node` reachable from `root`, pre-order. Generic over node and root types; recurses by reflection through structs, unions, optionals, slices, pointers, and SmallVectors. |
+| `walkCtx(root, visitor)` | Visit every value reachable from `root`, pre-order, with the context it was reached through. `visitor` points to a struct type declaring `pub const Error` and a generic `visit(T, P, U, visitor, node, parent, field, variant) Error!WalkAction`: `P` is the nearest enclosing struct type, `U` the union type crossed since it, `parent` the enclosing struct pointer, `field` the field of `P` crossed, and `variant` the variant of `U` crossed. Returning `.skip` prunes the subtree; errors propagate. |
 | `walkExprs(stmt, ctx, visit)` | Visit every `Expr` in a statement. |
 | `walkQueryExprs(query, ctx, visit)` | Visit every `Expr` in a query. |
 | `countExprs(stmt)` | Number of expression nodes in a statement. |
@@ -253,6 +254,7 @@ runtime for dynamic SQL. Entry points:
 | `schema.fromParsed(allocator, parsed, dialect)` | Derive a runtime `Schema` from a `Parsed` handle. |
 | `schema.check(allocator, schema, sql, options)` | Validate one statement at runtime; returns a `Report` with diagnostics, unchecked constructs, and result columns. |
 | `schema.checkStatement(allocator, schema, interner, source, stmt, options)` | Validate an already-parsed statement. |
+| `schema.checkStatementWithResolutions(allocator, schema, interner, source, stmt, options, log)` | Validate an already-parsed statement and append every name resolution to `log` (a `SmallVector(schema.Resolution, 8)`; storage grows with `allocator`). |
 | `schema.Builder` | Programmatic schema construction. |
 
 The schema model, type classes, dialect rules, validation
@@ -260,6 +262,110 @@ coverage, and unchecked constructs are specified in
 [schema.md](schema.md). Examples:
 [examples/schema_check.zig](../examples/schema_check.zig) and
 [examples/schema_runtime.zig](../examples/schema_runtime.zig).
+
+## Identifier extraction
+
+The `sqlforge.utils` module extracts identifier occurrences
+from parsed statements, classified by syntactic role. Two
+layers are provided. The syntactic layer needs no schema and
+claims no resolution. The resolved layer runs the schema
+checker with its resolution log attached and merges the
+recorded verdicts into the occurrences, so each reference
+carries the checker's own resolution: there is one resolution
+implementation, the checker's. Roles derive from the
+context each name was reached through in the AST, via the
+context-aware walker (`walkCtx`): traversal shape has one
+implementation, and a name-bearing AST field without a
+stated role fails to compile. The collect helpers report
+occurrences in source order.
+
+| Function | Behavior |
+| --- | --- |
+| `utils.walkNames(stmt, ctx, visit)` | Visit every occurrence in AST traversal order. The visitor `fn (ctx, Ref) error{OutOfMemory}!void` may fail with `error.OutOfMemory`, which aborts the walk. No allocation is performed by the walk itself. |
+| `utils.allNames(allocator, stmt)` | Collect every occurrence into a caller-owned slice, in source order. |
+| `utils.columnRefs(allocator, stmt)` | Collect `column_reference` and `column_target` occurrences, in source order. |
+| `utils.tableRefs(allocator, stmt)` | Collect `table_reference` occurrences, in source order. |
+| `utils.analyze(allocator, schema, interner, source, stmt, options)` | Extract occurrences and resolve them against `schema`. Returns an `Analysis` holding the occurrences and the checker `Report` they were derived from; call `deinit`. |
+
+Each occurrence is a `utils.Ref`:
+
+| Field | Meaning |
+| --- | --- |
+| `role` | The syntactic role (table below). |
+| `name` | The principal name: the final component of a qualified name, as an `ast.Name` (resolve text through the parse interner). |
+| `span` | The full occurrence span. For qualified names this is the whole dotted name. The span slices the source to the exact written text, and `name.span` slices it to the exact written name token, quoting included. |
+| `qualifier` | The qualifier component of a qualified name (the binding or schema part), or null. |
+| `state` | The resolution state (table below). |
+| `target` | The resolution identity when `state` is `resolved`: `kind` (`column`, `table`, `cte`, `alias`, `function`, `collation`, `type_name`, `extract_field`, `schema`), `binding_display` (the binding's display: alias when aliased, otherwise table name), `column_display` for column targets, and `binding_id` (equal ids denote the same FROM binding). Displays borrow from the schema or the parse interner. |
+
+Resolution states:
+
+| State | Meaning |
+| --- | --- |
+| `syntactic` | Syntactic extraction only; no schema verdict. |
+| `definition` | The occurrence introduces a binding. |
+| `resolved` | The checker resolved the name; `target` holds the identity. |
+| `unresolved` | The checker found no such name. |
+| `ambiguous` | The checker found the name ambiguous. |
+| `unchecked` | The checker deliberately does not validate the construct, or never examined it (for example names inside trigger bodies). Reported, never silently passed. |
+
+Roles. Definition roles (`Role.isDefinition`) introduce a
+binding and carry state `definition` in both layers. The
+schema part of a qualified definition name (`CREATE TABLE
+s.t`) is a separate `schema_reference` occurrence, because
+the checker validates it separately; in reference names the
+schema or binding part rides on `qualifier` instead. Only
+named parameters produce occurrences; anonymous, indexed, and
+dollar parameters carry no identifier. Virtual-table module
+arguments are opaque token text and produce no occurrences.
+
+| Role | Occurrences |
+| --- | --- |
+| `table_definition` | Table, view, or virtual-table name being created; `SELECT INTO` target; `ALTER TABLE ... RENAME TO` target. |
+| `column_definition` | Column name being defined: `CREATE TABLE` column definitions, `ADD COLUMN`, CTE and view column-name lists, table-alias column lists, `RENAME COLUMN` target. |
+| `alias_definition` | Select-item or table alias introducing a binding name. |
+| `cte_definition` | Common table expression name. |
+| `window_definition` | `WINDOW` clause definition name. |
+| `index_definition` | Index name being created. |
+| `trigger_definition` | Trigger name being created. |
+| `constraint_definition` | Constraint name being defined. |
+| `schema_definition` | Schema name being defined (`ATTACH ... AS`). |
+| `savepoint_definition` | `SAVEPOINT` name. |
+| `table_reference` | Table, view, or CTE referenced by name: FROM items, DML targets, index and trigger targets, foreign-key targets, `DROP`/`ANALYZE`/`REINDEX` names, `IN (table)`, qualified stars. |
+| `column_reference` | Column referenced in an expression, or named in a list of existing columns: indexed columns, `INCLUDE` lists, foreign-key columns, `USING` columns, trigger `UPDATE OF` columns, `ALTER` column references, `ON CONFLICT` target columns. |
+| `column_target` | Column written by a statement: `INSERT` column lists, `SET` assignment targets. |
+| `function_reference` | Function or procedure name in a call. |
+| `named_argument` | Named function argument (`name => value`). |
+| `window_reference` | Window name in an `OVER` specification. |
+| `index_reference` | Index name referenced (`DROP INDEX`, `INDEXED BY`). |
+| `trigger_reference` | Trigger name referenced (`DROP TRIGGER`). |
+| `constraint_reference` | Constraint name referenced (`ON CONFLICT` targets, `DROP CONSTRAINT`). |
+| `type_name` | Type name in `CAST`, column definitions, and typed literals. One occurrence per type name; `span` covers the full written type, parameters included. |
+| `collation_reference` | Collation name (`COLLATE`, indexed columns, column constraints). |
+| `extract_field` | `EXTRACT` field name. |
+| `field_reference` | Composite field access name (`base.field`). |
+| `parameter` | Named parameter (`:name`, `@name`, `$name`); `span` includes the sigil, `name.span` excludes it. |
+| `schema_reference` | Schema name referenced: `PRAGMA` and `VACUUM` qualifiers, and the schema part of a qualified definition name. |
+| `pragma_name` | `PRAGMA` name. |
+| `module_name` | Virtual-table module name. |
+| `index_method` | Index access method name (`USING method`). |
+| `opclass_reference` | Operator class name on an indexed column. |
+| `tablespace_name` | Tablespace name. |
+| `explain_option` | `EXPLAIN` option name. |
+| `transaction_name` | Transaction name (`BEGIN`/`COMMIT`/`ROLLBACK`). |
+| `savepoint_reference` | Savepoint name referenced (`RELEASE`, `ROLLBACK TO`). |
+
+The resolved layer agrees with the checker by construction
+and by property test: every occurrence the checker resolves,
+fails to resolve, or leaves unchecked appears with the same
+state, and every name diagnostic in the report is explained
+by an `unresolved` or `ambiguous` occurrence. References the
+checker never examined carry `unchecked`; no verdict is
+guessed. Examples:
+[examples/utils_names.zig](../examples/utils_names.zig) lists
+occurrences with roles and spans, and
+[examples/utils_unresolved.zig](../examples/utils_unresolved.zig)
+reports resolved and unresolved names against a schema.
 
 ## Module layout
 
@@ -273,19 +379,21 @@ Source is grouped by subsystem under `src/`:
 | `src/parse/` | Recursive-descent statement parser with Pratt expression parsing: core (`parser.zig`) and sibling modules by node family (`expr.zig`, `query.zig`, `tables.zig`, `dml.zig`, `ddl.zig`, `constraints.zig`, `types.zig`, `special.zig`, `names.zig`, `literals.zig`, `lists.zig`, `stmt.zig`). |
 | `src/print/` | Canonical SQL printer: core (`printer.zig`) and sibling modules by node family (`expr.zig`, `stmt.zig`, `query.zig`). |
 | `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
+| `src/utils/` | Identifier extraction: occurrence types and API (`utils.zig`), syntactic extraction (`extract.zig`), checker-resolved extraction (`resolve.zig`). |
 | `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
 | `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives (`small_vector.zig`, `sso_string.zig`, barrel `mem.zig`). |
 | `src/root.zig` | Public barrel re-exporting the API. |
 
 Cross-subsystem imports go through named modules wired in
 `build.zig` (`span`, `mem`, `diag`, `lex`, `interner`, `ast`,
-`dialect`, `parser`, `printer`, `schema`); files inside one
-subsystem import each other by relative path. The dialect
-modules import only the seam surface (`ast`, `lex`, `diag`,
-`mem`) and the hook context; a test in `src/dialect/`
+`dialect`, `parser`, `printer`, `schema`, `utils`); files
+inside one subsystem import each other by relative path. The
+dialect modules import only the seam surface (`ast`, `lex`,
+`diag`, `mem`) and the hook context; a test in `src/dialect/`
 verifies the isolation mechanically. The root module
 re-exports each subsystem as `sqlforge.span`, `sqlforge.mem`,
 `sqlforge.diag`, `sqlforge.lex`, `sqlforge.interner`,
 `sqlforge.ast`, `sqlforge.dialect`, `sqlforge.parse_mod`,
-`sqlforge.print_mod`, `sqlforge.schema`, and `sqlforge.walk`,
+`sqlforge.print_mod`, `sqlforge.schema`, `sqlforge.utils`,
+and `sqlforge.walk`,
 with `errors`, `lexer`, `parser`, and `printer` as aliases.

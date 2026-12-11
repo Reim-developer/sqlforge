@@ -597,3 +597,57 @@ test "comptime and runtime diagnostics agree" {
         }
     }
 }
+
+test "resolution log records checker resolutions" {
+    var s = try derive(schema.sqlite);
+    defer s.deinit();
+    const Case = struct {
+        sql: []const u8,
+        kind: schema.Resolution.Kind,
+        state: schema.Resolution.State,
+        binding: []const u8 = "",
+        column: []const u8 = "",
+    };
+    const cases = [_]Case{
+        .{ .sql = "SELECT name FROM people", .kind = .column, .state = .resolved, .binding = "people", .column = "name" },
+        .{ .sql = "SELECT missing FROM people", .kind = .column, .state = .unresolved },
+        .{ .sql = "SELECT id FROM people, posts", .kind = .column, .state = .ambiguous },
+        .{ .sql = "SELECT * FROM missing_table", .kind = .table, .state = .unresolved },
+        .{ .sql = "SELECT * FROM people", .kind = .table, .state = .resolved, .binding = "people" },
+        .{ .sql = "SELECT upper(name) FROM people", .kind = .function, .state = .resolved, .binding = "upper" },
+        .{ .sql = "SELECT my_fn(name) FROM people", .kind = .function, .state = .unchecked },
+    };
+    for (cases) |case| {
+        var parsed = try sqlforge.parseOne(alloc, case.sql, .sqlite);
+        defer parsed.deinit();
+        var log: sqlforge.mem.SmallVector(schema.Resolution, 8) = .{};
+        defer log.deinit(alloc);
+        var report = try schema.checkStatementWithResolutions(
+            alloc,
+            &s,
+            &parsed.interner,
+            case.sql,
+            &parsed.statements[0],
+            .{},
+            &log,
+        );
+        defer report.deinit();
+        var found = false;
+        for (log.constItems()) |r| {
+            if (r.kind == case.kind and r.state == case.state and
+                std.mem.eql(u8, r.binding_display, case.binding) and
+                std.mem.eql(u8, r.column_display, case.column)) found = true;
+        }
+        try std.testing.expect(found);
+        // Every unresolved/ambiguous record corresponds
+        // to a name diagnostic at the same span.
+        for (log.constItems()) |r| {
+            if (r.state != .unresolved and r.state != .ambiguous) continue;
+            var matched = false;
+            for (report.diagnostics) |d| {
+                if (d.span.start == r.span.start and d.span.len == r.span.len) matched = true;
+            }
+            try std.testing.expect(matched);
+        }
+    }
+}

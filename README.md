@@ -29,6 +29,13 @@ passed. Checking follows SQLite type-affinity semantics;
 the dialect rules sit behind one seam so further dialects
 plug in without checker changes. See
 [docs/schema.md](docs/schema.md).
+
+The identifier layer (`sqlforge.utils`) extracts every
+identifier occurrence of a statement with its syntactic role
+and source span, and resolves occurrences against a schema
+through the checker's own resolution core, so static
+analysis tools built on sqlforge report the same verdicts
+the checker does. See [docs/api.md](docs/api.md).
 ## Scope
 
 Dialect status:

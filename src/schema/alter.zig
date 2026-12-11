@@ -32,9 +32,13 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         if (!alter.if_exists) {
             const display = try self.qualifiedText(alter.name);
             try self.fail(alter.name.span, .unknown_table, display, "no such table: {s}", .{display});
+            try self.recordResolution(alter.name.span, .table, .unresolved, "", "", 0);
+        } else {
+            try self.recordResolution(alter.name.span, .table, .unchecked, "", "", 0);
         }
         return null;
     };
+    try self.recordResolution(alter.name.span, .table, .resolved, table.name, "", 0);
     var columns: SmallVector(Column, 8) = .{};
     for (table.columns) |c| try columns.append(self.alloc, c);
     var name = table.name;
@@ -100,9 +104,13 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                 if (index == null) {
                     if (!drop_col.if_exists) {
                         try self.fail(drop_col.name.span, .unknown_column, self.nameText(drop_col.name), "no such column: {s}", .{self.nameText(drop_col.name)});
+                        try self.recordResolution(drop_col.name.span, .column, .unresolved, name, "", 0);
+                    } else {
+                        try self.recordResolution(drop_col.name.span, .column, .unchecked, name, "", 0);
                     }
                     continue;
                 }
+                try self.recordResolution(drop_col.name.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
                 if (columns.constItems()[index.?].primary_key) {
                     try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop a PRIMARY KEY column: {s}", .{self.nameText(drop_col.name)});
                     continue;
@@ -138,7 +146,9 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                 }
                 if (index == null) {
                     try self.fail(rename.from.span, .unknown_column, self.nameText(rename.from), "no such column: {s}", .{self.nameText(rename.from)});
+                    try self.recordResolution(rename.from.span, .column, .unresolved, name, "", 0);
                 } else {
+                    try self.recordResolution(rename.from.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
                     columns.items()[index.?].name = self.nameText(rename.to);
                     columns.items()[index.?].key = to_key;
                 }
@@ -151,8 +161,10 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                 }
                 if (index == null) {
                     try self.fail(alter_col.name.span, .unknown_column, self.nameText(alter_col.name), "no such column: {s}", .{self.nameText(alter_col.name)});
+                    try self.recordResolution(alter_col.name.span, .column, .unresolved, name, "", 0);
                     continue;
                 }
+                try self.recordResolution(alter_col.name.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
                 switch (alter_col.action) {
                     .set_type => |set_type| {
                         columns.items()[index.?].declared = try self.typeNameText(set_type.type_name);
@@ -197,6 +209,9 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                                     }
                                     if (!found) {
                                         try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                                        try self.recordResolution(col_name.span, .column, .unresolved, name, "", 0);
+                                    } else {
+                                        try self.recordResolution(col_name.span, .column, .resolved, name, self.nameText(col_name), 0);
                                     }
                                 },
                                 .expr => |e| {
@@ -222,6 +237,9 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                             }
                             if (!found) {
                                 try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                                try self.recordResolution(col_name.span, .column, .unresolved, name, "", 0);
+                            } else {
+                                try self.recordResolution(col_name.span, .column, .resolved, name, self.nameText(col_name), 0);
                             }
                         }
                         const provisional: Table = .{

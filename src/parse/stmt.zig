@@ -177,10 +177,15 @@ pub fn parseExplain(self: anytype) Error!Statement {
         ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");
     }
-    const inner = try self.parseStatement();
-    if (inner.kind == .explain) {
+    // Reject a nested EXPLAIN before recursing: the
+    // statement recursion carries no depth budget, so
+    // parsing the inner statement first would let a
+    // long EXPLAIN chain overflow small stacks before
+    // the rejection could unwind.
+    if (self.atKw(.explain)) {
         return self.fail(.unexpected_token, "statement after EXPLAIN");
     }
+    const inner = try self.parseStatement();
     ex.statement = try self.create(Statement, inner);
     return .{ .span = start.span, .kind = .{ .explain = ex } };
 }
