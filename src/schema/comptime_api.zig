@@ -208,7 +208,7 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     if (outcome.diagnostics.len > 0) {
         @compileError(formatDiagnostics(ddl, outcome.diagnostics));
     }
-    return materializeSchema(outcome.tables, dialect);
+    return materializeSchema(outcome.tables, outcome.indexes, outcome.triggers, dialect);
 }
 
 /// Copy a comptime string into const storage so it can be
@@ -220,7 +220,14 @@ fn constStr(comptime s: []const u8) []const u8 {
     return &arr;
 }
 
-fn materializeSchema(comptime tables: []const model.Table, comptime dialect: Dialect) Schema {
+fn constTexts(comptime texts: []const []const u8) []const []const u8 {
+    comptime var out: [texts.len][]const u8 = undefined;
+    inline for (texts, 0..) |t, i| out[i] = constStr(t);
+    const const_out: [texts.len][]const u8 = out;
+    return &const_out;
+}
+
+fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []const model.Index, comptime triggers: []const model.Trigger, comptime dialect: Dialect) Schema {
     comptime var out: [tables.len]model.Table = undefined;
     inline for (tables, 0..) |t, i| {
         comptime var cols: [t.columns.len]model.Column = undefined;
@@ -234,9 +241,19 @@ fn materializeSchema(comptime tables: []const model.Table, comptime dialect: Dia
                 .primary_key = c.primary_key,
                 .generated = c.generated,
                 .has_default = c.has_default,
+                .hidden = c.hidden,
+                .generated_expr = constStr(c.generated_expr),
             };
         }
         const const_cols: [t.columns.len]model.Column = cols;
+        comptime var uniques: [t.uniques.len][]const []const u8 = undefined;
+        inline for (t.uniques, 0..) |set, ui| {
+            comptime var keys: [set.len][]const u8 = undefined;
+            inline for (set, 0..) |k, ki| keys[ki] = constStr(k);
+            const const_keys: [set.len][]const u8 = keys;
+            uniques[ui] = &const_keys;
+        }
+        const const_uniques: [t.uniques.len][]const []const u8 = uniques;
         out[i] = .{
             .name = constStr(t.name),
             .key = constStr(t.key),
@@ -246,10 +263,47 @@ fn materializeSchema(comptime tables: []const model.Table, comptime dialect: Dia
             .is_view = t.is_view,
             .virtual = t.virtual,
             .module = if (t.module) |m| constStr(m) else null,
+            .uniques = &const_uniques,
+            .unknown_columns = t.unknown_columns,
+            .view_error = t.view_error,
+            .temp = t.temp,
+            .checks = constTexts(t.checks),
+            .view_refs = constTexts(t.view_refs),
+            .fk_refs = constTexts(t.fk_refs),
+            .read_only = t.read_only,
         };
     }
     const const_tables: [tables.len]model.Table = out;
-    return .{ .tables = &const_tables, .dialect = dialect, .arena = null };
+    comptime var idx_out: [indexes.len]model.Index = undefined;
+    inline for (indexes, 0..) |idx, i| {
+        comptime var keys: [idx.columns.len][]const u8 = undefined;
+        inline for (idx.columns, 0..) |k, ki| keys[ki] = constStr(k);
+        const const_keys: [idx.columns.len][]const u8 = keys;
+        idx_out[i] = .{
+            .name = constStr(idx.name),
+            .key = constStr(idx.key),
+            .table_key = constStr(idx.table_key),
+            .unique = idx.unique,
+            .columns = &const_keys,
+            .where_text = constStr(idx.where_text),
+            .expr_texts = constTexts(idx.expr_texts),
+        };
+    }
+    const const_indexes: [indexes.len]model.Index = idx_out;
+    comptime var trg_out: [triggers.len]model.Trigger = undefined;
+    inline for (triggers, 0..) |trg, i| {
+        trg_out[i] = .{
+            .name = constStr(trg.name),
+            .key = constStr(trg.key),
+            .table_key = constStr(trg.table_key),
+            .instead_of = trg.instead_of,
+            .on_insert = trg.on_insert,
+            .on_update = trg.on_update,
+            .on_delete = trg.on_delete,
+        };
+    }
+    const const_triggers: [triggers.len]model.Trigger = trg_out;
+    return .{ .tables = &const_tables, .dialect = dialect, .indexes = &const_indexes, .triggers = &const_triggers, .arena = null };
 }
 
 fn materializeOutcome(comptime outcome: Outcome) Outcome {
@@ -323,6 +377,8 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
         alloc,
         schema_val.dialect,
         schema_val.tables,
+        schema_val.indexes,
+        schema_val.triggers,
         &interner_state,
         sql,
         &statements[0],

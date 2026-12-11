@@ -223,16 +223,18 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         try self.noteUnchecked(ct.name.span, "three-part table name");
         try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
     }
-    if (self.findTable(key) != null) {
+    if (ct.temp and parts.len == 2) {
+        try self.fail(ct.name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
+        return null;
+    }
+    const temp_ns = ct.temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
+    if (self.findTableIn(key, temp_ns) != null) {
         if (ct.if_not_exists) {
             try self.noteUnchecked(ct.span, "CREATE TABLE IF NOT EXISTS on an existing table");
             return null;
         }
         try self.fail(ct.name.span, .duplicate_table, display, "table already exists: {s}", .{display});
         return null;
-    }
-    if (ct.temp) {
-        try self.noteUnchecked(ct.span, "temporary table");
     }
     if (ct.as_query) |query| {
         const outcome = try self.checkQuery(query, null);
@@ -246,6 +248,26 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             if (i < ct.as_columns.len) {
                 name = self.nameText(ct.as_columns.constItems()[i]);
                 ckey = try self.nameKey(ct.as_columns.constItems()[i]);
+                for (columns.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) {
+                        try self.fail(ct.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
+                    }
+                }
+            } else {
+                // SQLite renames duplicate result
+                // columns of a CTAS with :1, :2, ...
+                // suffixes.
+                var suffix: usize = 1;
+                while (true) {
+                    var dup = false;
+                    for (columns.constItems()) |c| {
+                        if (std.mem.eql(u8, c.key, ckey)) dup = true;
+                    }
+                    if (!dup) break;
+                    name = try std.fmt.allocPrint(self.alloc, "{s}:{d}", .{ rc.name, suffix });
+                    ckey = try self.rawKey(name);
+                    suffix += 1;
+                }
             }
             try columns.append(self.alloc, .{
                 .name = name,
@@ -260,6 +282,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             .columns = try self.finish(Column, 8, &columns),
             .without_rowid = ct.without_rowid,
             .strict = ct.strict,
+            .temp = temp_ns,
         };
     }
 
@@ -340,6 +363,37 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             try self.fail(ct.span, .constraint_violation, display, "table must have at least one non-generated column: {s}", .{display});
         }
     }
+    // Unique sets for UPSERT conflict-target
+    // validation: column UNIQUE constraints first.
+    var uniques: SmallVector([]const []const u8, 2) = .{};
+    for (ct.columns.constItems()) |def| {
+        for (def.constraints.constItems()) |constraint| {
+            if (constraint.kind == .unique) {
+                const set = try self.alloc.dupe([]const u8, &.{try self.nameKey(def.name)});
+                try uniques.append(self.alloc, set);
+            }
+        }
+    }
+    // Dependency records for ALTER DROP COLUMN:
+    // CHECK texts and foreign-key target references.
+    var checks: SmallVector([]const u8, 2) = .{};
+    var fk_refs: SmallVector([]const u8, 2) = .{};
+    for (ct.columns.constItems()) |def| {
+        for (def.constraints.constItems()) |constraint| {
+            switch (constraint.kind) {
+                .check => |e| try checks.append(self.alloc, e.span.slice(self.source)),
+                .references => |fk| try self.collectFkRefs(&fk_refs, fk, &provisional),
+                else => {},
+            }
+        }
+    }
+    for (ct.constraints.constItems()) |constraint| {
+        switch (constraint.kind) {
+            .check => |chk| try checks.append(self.alloc, chk.expr.span.slice(self.source)),
+            .foreign_key => |fkc| try self.collectFkRefs(&fk_refs, fkc.fk, &provisional),
+            else => {},
+        }
+    }
     // Pass 2: expression-bearing constraints.
     const scope = try self.scopeFromColumns(display, key, columns.constItems());
     for (ct.columns.constItems(), 0..) |def, ci| {
@@ -349,8 +403,20 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         switch (constraint.kind) {
             .primary_key, .empty => {},
             .unique => |k| {
+                var set: SmallVector([]const u8, 4) = .{};
+                var all_columns = true;
                 for (k.columns.constItems()) |indexed| {
+                    if (indexed.kind == .expr) {
+                        try self.fail(indexed.span, .constraint_violation, display, "expressions prohibited in PRIMARY KEY and UNIQUE constraints", .{});
+                    }
                     try self.checkIndexedColumn(indexed, scope);
+                    switch (indexed.kind) {
+                        .column => |name| try set.append(self.alloc, try self.nameKey(name)),
+                        .expr => all_columns = false,
+                    }
+                }
+                if (all_columns and set.len > 0) {
+                    try uniques.append(self.alloc, try self.finish([]const u8, 4, &set));
                 }
             },
             .check => |chk| {
@@ -380,6 +446,10 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .columns = try self.finish(Column, 8, &columns),
         .without_rowid = ct.without_rowid,
         .strict = ct.strict,
+        .uniques = try self.finish([]const []const u8, 2, &uniques),
+        .temp = temp_ns,
+        .checks = try self.finish([]const u8, 2, &checks),
+        .fk_refs = try self.finish([]const u8, 2, &fk_refs),
     };
 }
 
@@ -453,7 +523,8 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                 col.generated = true;
                 switch (g) {
                     .identity_always, .identity_by_default => col.has_default = true,
-                    .stored, .virtual => {},
+                    .stored => |e| col.generated_expr = e.span.slice(self.source),
+                    .virtual => |e| col.generated_expr = e.span.slice(self.source),
                 }
             },
             // Enforcement timing is not modeled.
@@ -502,11 +573,37 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index: usiz
     }
 }
 
+/// Record "tablekey.colkey" identities for a foreign
+/// key's target columns (explicit, or the target's
+/// primary key when omitted).
+pub fn collectFkRefs(self: anytype, out: *SmallVector([]const u8, 2), fk: ast.ForeignKey, self_table: *const Table) CheckError!void {
+    const parts = fk.table.parts.constItems();
+    const tkey = try self.nameKey(parts[parts.len - 1]);
+    const target = if (std.mem.eql(u8, tkey, self_table.key)) self_table else self.findTable(tkey);
+    if (fk.columns.len > 0) {
+        for (fk.columns.constItems()) |col_name| {
+            const ckey = try self.nameKey(col_name);
+            try out.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ tkey, ckey }));
+        }
+    } else if (target) |t| {
+        for (t.columns) |c| {
+            if (c.primary_key) {
+                try out.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ tkey, c.key }));
+            }
+        }
+    }
+}
+
 pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Table {
     const parts = cv.name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
-    if (self.findTable(key) != null) {
+    if (cv.temp and parts.len == 2) {
+        try self.fail(cv.name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
+        return null;
+    }
+    const temp_ns = cv.temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
+    if (self.findTableIn(key, temp_ns) != null) {
         if (cv.if_not_exists) {
             try self.noteUnchecked(cv.span, "CREATE VIEW IF NOT EXISTS on an existing relation");
             return null;
@@ -514,28 +611,83 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         try self.fail(cv.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
         return null;
     }
+    // SQLite defers view-body validation to use: the
+    // CREATE succeeds even when the body does not
+    // resolve, and the error surfaces when the view is
+    // queried. The body is still checked here to learn
+    // its columns, but its diagnostics are suppressed
+    // and remembered as `view_error`. Strict dialects
+    // validate view bodies at CREATE and keep the
+    // diagnostics.
+    const defer_body = !self.dialect.strict_types;
+    const diags_before = self.diags.len;
+    const log_before = if (self.resolution_log) |log| log.len else 0;
+    var refs: SmallVector([]const u8, 8) = .{};
+    const saved_collector = self.ref_collector;
+    self.ref_collector = &refs;
     const outcome = try self.checkQuery(cv.query, null);
-    if (cv.columns.len > 0 and cv.columns.len != outcome.cols.len) {
+    self.ref_collector = saved_collector;
+    var view_error = false;
+    if (defer_body and self.diags.len > diags_before) {
+        view_error = true;
+        self.diags.len = diags_before;
+        if (self.resolution_log) |log| {
+            for (log.items()[log_before..]) |*entry| {
+                if (entry.state == .unresolved or entry.state == .ambiguous) {
+                    entry.state = .unchecked;
+                }
+            }
+        }
+    }
+    if (self.dialect.strict_types and cv.columns.len > 0 and cv.columns.len != outcome.cols.len) {
         try self.fail(cv.span, .arity_mismatch, display, "view column list has {d} names for {d} columns", .{ cv.columns.len, outcome.cols.len });
     }
     var columns: SmallVector(Column, 8) = .{};
-    for (outcome.cols, 0..) |rc, i| {
-        var name = rc.name;
-        var ckey = try self.rawKey(rc.name);
+    const col_count = if (cv.columns.len > 0) cv.columns.len else outcome.cols.len;
+    var i: usize = 0;
+    while (i < col_count) : (i += 1) {
+        var name: []const u8 = undefined;
+        var ckey: []const u8 = undefined;
+        var class: TypeClass = .any;
+        var nullable = true;
+        if (i < outcome.cols.len) {
+            class = outcome.cols[i].class;
+            nullable = outcome.cols[i].nullable;
+        }
         if (i < cv.columns.len) {
             name = self.nameText(cv.columns.constItems()[i]);
             ckey = try self.nameKey(cv.columns.constItems()[i]);
+        } else {
+            name = outcome.cols[i].name;
+            ckey = try self.rawKey(name);
         }
-        for (columns.constItems()) |c| {
-            if (std.mem.eql(u8, c.key, ckey)) {
-                try self.fail(cv.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
+        if (self.dialect.strict_types) {
+            for (columns.constItems()) |c| {
+                if (std.mem.eql(u8, c.key, ckey)) {
+                    try self.fail(cv.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
+                }
+            }
+        } else {
+            // SQLite renames duplicate view columns
+            // with :1, :2, ... suffixes.
+            var suffix: usize = 1;
+            const base_name = name;
+            while (true) {
+                var dup = false;
+                for (columns.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) dup = true;
+                }
+                if (!dup) break;
+                name = try std.fmt.allocPrint(self.alloc, "{s}:{d}", .{ base_name, suffix });
+                ckey = try self.rawKey(name);
+                suffix += 1;
             }
         }
         try columns.append(self.alloc, .{
             .name = name,
             .key = ckey,
-            .class = rc.class,
-            .nullable = rc.nullable,
+            .class = class,
+            .nullable = nullable,
         });
     }
     return .{
@@ -543,6 +695,10 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .key = key,
         .columns = try self.finish(Column, 8, &columns),
         .is_view = true,
+        .unknown_columns = col_count == 0,
+        .view_error = view_error,
+        .temp = temp_ns,
+        .view_refs = try self.finish([]const u8, 8, &refs),
     };
 }
 
@@ -575,33 +731,230 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
         try self.fail(vt.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
         return null;
     }
-    try self.noteUnchecked(vt.span, "virtual table columns are defined by the module");
+    const module_name = self.nameText(vt.module);
+    const columns = try self.virtualTableColumns(vt, display);
+    if (columns.len == 0) {
+        try self.noteUnchecked(vt.span, "virtual table columns are defined by the module");
+    }
     return .{
         .name = display,
         .key = key,
-        .columns = &.{},
+        .columns = columns,
         .virtual = true,
-        .module = self.nameText(vt.module),
+        .module = module_name,
+        .temp = parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"),
+        .read_only = std.ascii.eqlIgnoreCase(module_name, "dbstat"),
     };
 }
 
-pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!void {
-    const table = try self.resolveTable(ci.table) orelse return;
+/// Derive the modeled columns of a virtual table from
+/// its module arguments. The FTS and RTREE families
+/// and dbstat have documented column shapes; other
+/// modules return no columns and stay unchecked.
+pub fn virtualTableColumns(self: anytype, vt: *const ast.CreateVirtualTable, table_display: []const u8) CheckError![]const Column {
+    const module_name = self.nameText(vt.module);
+    const is_fts5 = std.ascii.eqlIgnoreCase(module_name, "fts5");
+    const is_fts34 = std.ascii.eqlIgnoreCase(module_name, "fts3") or std.ascii.eqlIgnoreCase(module_name, "fts4");
+    const is_rtree = std.ascii.eqlIgnoreCase(module_name, "rtree");
+    const is_rtree_i32 = std.ascii.eqlIgnoreCase(module_name, "rtree_i32");
+    const is_dbstat = std.ascii.eqlIgnoreCase(module_name, "dbstat");
+    if (!is_fts5 and !is_fts34 and !is_rtree and !is_rtree_i32 and !is_dbstat) {
+        return &.{};
+    }
+    var columns: SmallVector(Column, 8) = .{};
+    if (is_dbstat) {
+        const dbstat_cols = [_]struct { name: []const u8, class: TypeClass, hidden: bool }{
+            .{ .name = "name", .class = .text, .hidden = false },
+            .{ .name = "path", .class = .text, .hidden = false },
+            .{ .name = "pageno", .class = .integer, .hidden = false },
+            .{ .name = "pagetype", .class = .text, .hidden = false },
+            .{ .name = "ncell", .class = .integer, .hidden = false },
+            .{ .name = "payload", .class = .integer, .hidden = false },
+            .{ .name = "unused", .class = .integer, .hidden = false },
+            .{ .name = "mx_payload", .class = .integer, .hidden = false },
+            .{ .name = "pgoffset", .class = .integer, .hidden = false },
+            .{ .name = "pgsize", .class = .integer, .hidden = false },
+            .{ .name = "schema", .class = .text, .hidden = true },
+        };
+        for (dbstat_cols) |c| {
+            try columns.append(self.alloc, .{
+                .name = c.name,
+                .key = try self.rawKey(c.name),
+                .class = c.class,
+                .hidden = c.hidden,
+            });
+        }
+        return self.finish(Column, 8, &columns);
+    }
+    for (vt.args.constItems()) |arg| {
+        const parsed = parseModuleArg(arg.text) orelse continue;
+        if (parsed.is_option) {
+            // fts3/fts4 notindexed=<column> declares a
+            // column that is not indexed.
+            if (is_fts34 and std.ascii.eqlIgnoreCase(parsed.name, "notindexed")) {
+                const col_name = std.mem.trim(u8, parsed.value, " \t\r\n'\"");
+                if (col_name.len == 0) continue;
+                try columns.append(self.alloc, .{
+                    .name = col_name,
+                    .key = try self.rawKey(col_name),
+                    .class = .text,
+                });
+            }
+            continue;
+        }
+        var col_name = parsed.name;
+        const hidden = false;
+        if ((is_rtree or is_rtree_i32) and col_name.len > 0 and col_name[0] == '+') {
+            // RTREE auxiliary columns are ordinary
+            // columns for resolution, star expansion,
+            // and INSERT arity.
+            col_name = col_name[1..];
+        }
+        if (col_name.len == 0) continue;
+        const class: TypeClass = if (is_rtree or is_rtree_i32)
+            (if (is_rtree_i32 or columns.len == 0) .integer else .real)
+        else
+            .text;
+        try columns.append(self.alloc, .{
+            .name = col_name,
+            .key = try self.rawKey(col_name),
+            .class = class,
+            .hidden = hidden,
+        });
+    }
+    if (is_fts5 or is_fts34) {
+        // The table-name column and the rank/docid
+        // columns are hidden: selectable by name,
+        // absent from star expansion.
+        try columns.append(self.alloc, .{
+            .name = table_display,
+            .key = try self.rawKey(table_display),
+            .class = .any,
+            .hidden = true,
+        });
+        if (is_fts5) {
+            try columns.append(self.alloc, .{
+                .name = "rank",
+                .key = try self.rawKey("rank"),
+                .class = .real,
+                .hidden = true,
+            });
+        } else {
+            try columns.append(self.alloc, .{
+                .name = "docid",
+                .key = try self.rawKey("docid"),
+                .class = .integer,
+                .hidden = true,
+            });
+        }
+    }
+    return self.finish(Column, 8, &columns);
+}
+
+const ModuleArg = struct {
+    name: []const u8,
+    is_option: bool,
+    value: []const u8 = "",
+};
+
+/// Split one raw module argument into its leading
+/// identifier and, for `name=value` options, the
+/// value. Returns null for arguments without a
+/// leading identifier.
+fn parseModuleArg(text: []const u8) ?ModuleArg {
+    var i: usize = 0;
+    while (i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '\r' or text[i] == '\n')) i += 1;
+    if (i >= text.len) return null;
+    var name: []const u8 = undefined;
+    if (text[i] == '"' or text[i] == '`') {
+        const quote = text[i];
+        const start = i + 1;
+        var j = start;
+        while (j < text.len and text[j] != quote) j += 1;
+        if (j >= text.len) return null;
+        name = text[start..j];
+        i = j + 1;
+    } else if (text[i] == '[') {
+        const start = i + 1;
+        var j = start;
+        while (j < text.len and text[j] != ']') j += 1;
+        if (j >= text.len) return null;
+        name = text[start..j];
+        i = j + 1;
+    } else {
+        const start = i;
+        if (text[i] == '+') i += 1;
+        while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
+        if (i == start) return null;
+        name = text[start..i];
+    }
+    var j = i;
+    while (j < text.len and (text[j] == ' ' or text[j] == '\t')) j += 1;
+    if (j < text.len and text[j] == '=') {
+        return .{ .name = name, .is_option = true, .value = text[j + 1 ..] };
+    }
+    return .{ .name = name, .is_option = false };
+}
+
+pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?model.Index {
+    // Index names share the schema namespace with
+    // tables, views, and triggers in SQLite.
+    var index_name: []const u8 = "";
+    var index_key: []const u8 = "";
+    if (ci.name) |qn| {
+        const parts = qn.parts.constItems();
+        index_name = self.nameText(parts[parts.len - 1]);
+        index_key = try self.nameKey(parts[parts.len - 1]);
+        const collides = self.findIndex(index_key) != null or
+            self.findTable(index_key) != null or
+            self.findTrigger(index_key) != null;
+        if (collides) {
+            if (ci.if_not_exists) {
+                try self.noteUnchecked(ci.span, "CREATE INDEX IF NOT EXISTS on an existing name");
+                try self.recordResolution(qn.span, .index, .resolved, index_name, "", 0);
+                return null;
+            }
+            if (self.findTable(index_key) != null) {
+                try self.fail(qn.span, .duplicate_table, index_name, "there is already a table named {s}", .{index_name});
+            } else if (self.findIndex(index_key) != null) {
+                try self.fail(qn.span, .constraint_violation, index_name, "index {s} already exists", .{index_name});
+            } else {
+                try self.fail(qn.span, .constraint_violation, index_name, "there is already a trigger named {s}", .{index_name});
+            }
+            try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
+            return null;
+        }
+        try self.recordResolution(qn.span, .index, .resolved, index_name, "", 0);
+    }
+    const table = try self.resolveTable(ci.table) orelse return null;
     if (table.is_view) {
         try self.fail(ci.span, .constraint_violation, table.name, "cannot create index on view: {s}", .{table.name});
-        return;
+        return null;
     }
     if (table.virtual) {
         try self.fail(ci.span, .constraint_violation, table.name, "virtual tables may not be indexed: {s}", .{table.name});
-        return;
+        return null;
     }
     if (ci.method != null) {
         try self.noteUnchecked(ci.span, "index method");
     }
-    try self.noteUnchecked(ci.span, "index name uniqueness");
     const scope = try self.tableScope(table, table.key, table.name);
+    var index_columns: SmallVector([]const u8, 4) = .{};
+    var expr_texts: SmallVector([]const u8, 4) = .{};
+    var all_columns = true;
     for (ci.columns.constItems()) |indexed| {
         try self.checkIndexedColumn(indexed, scope);
+        switch (indexed.kind) {
+            .column => |name| {
+                try index_columns.append(self.alloc, try self.nameKey(name));
+                try expr_texts.append(self.alloc, "");
+            },
+            .expr => |e| {
+                all_columns = false;
+                try index_columns.append(self.alloc, "");
+                try expr_texts.append(self.alloc, e.span.slice(self.source));
+            },
+        }
     }
     for (ci.include.constItems()) |col_name| {
         const key = try self.nameKey(col_name);
@@ -617,9 +970,80 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!vo
         try self.checkBooleanOperand(where.span, info, "index predicate");
         try self.checkDeterministic(where, "partial index WHERE clauses");
     }
+    return .{
+        .name = index_name,
+        .key = index_key,
+        .table_key = table.key,
+        .unique = ci.unique,
+        .columns = try self.finish([]const u8, 4, &index_columns),
+        .expr_texts = try self.finish([]const u8, 4, &expr_texts),
+        .where_text = if (ci.where) |where| try self.normalizePredicateText(where.span.slice(self.source)) else "",
+    };
+}
+
+/// Normalize a predicate's source text for UPSERT
+/// partial-index matching: whitespace is removed and
+/// ASCII case is folded outside string literals.
+pub fn normalizePredicateText(self: anytype, text: []const u8) CheckError![]const u8 {
+    const alloc = self.alloc;
+    var out: SmallVector(u8, 32) = .{};
+    var in_string = false;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (in_string) {
+            try out.append(alloc, c);
+            if (c == '\'') {
+                if (i + 1 < text.len and text[i + 1] == '\'') {
+                    try out.append(alloc, text[i + 1]);
+                    i += 1;
+                } else {
+                    in_string = false;
+                }
+            }
+            continue;
+        }
+        if (c == '\'') {
+            in_string = true;
+            try out.append(alloc, c);
+            continue;
+        }
+        if (c == ' ' or c == '\t' or c == '\r' or c == '\n') continue;
+        try out.append(alloc, std.ascii.toLower(c));
+    }
+    return mem.finishSlice(alloc, u8, out.constItems());
 }
 
 pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckError!void {
+    if (ct.temp and ct.name.parts.len == 2) {
+        try self.fail(ct.name.span, .constraint_violation, "", "temporary table name must be unqualified", .{});
+        return;
+    }
+    {
+        const parts = ct.name.parts.constItems();
+        const tname = self.nameText(parts[parts.len - 1]);
+        const tkey = try self.nameKey(parts[parts.len - 1]);
+        const collides = self.findTrigger(tkey) != null or
+            self.findTable(tkey) != null or
+            self.findIndex(tkey) != null;
+        if (collides) {
+            if (ct.if_not_exists) {
+                try self.noteUnchecked(ct.span, "CREATE TRIGGER IF NOT EXISTS on an existing name");
+                try self.recordResolution(ct.name.span, .trigger, .resolved, tname, "", 0);
+                return;
+            }
+            if (self.findTrigger(tkey) != null) {
+                try self.fail(ct.name.span, .constraint_violation, tname, "trigger {s} already exists", .{tname});
+            } else if (self.findTable(tkey) != null) {
+                try self.fail(ct.name.span, .duplicate_table, tname, "there is already a table named {s}", .{tname});
+            } else {
+                try self.fail(ct.name.span, .constraint_violation, tname, "there is already an index named {s}", .{tname});
+            }
+            try self.recordResolution(ct.name.span, .trigger, .unresolved, "", "", 0);
+            return;
+        }
+        try self.recordResolution(ct.name.span, .trigger, .resolved, tname, "", 0);
+    }
     const table = try self.resolveTable(ct.table) orelse return;
     if (table.virtual) {
         try self.fail(ct.span, .constraint_violation, table.name, "cannot create triggers on virtual tables: {s}", .{table.name});
@@ -666,7 +1090,6 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         .statements => try self.noteUnchecked(ct.span, "trigger body"),
         .execute => try self.noteUnchecked(ct.span, "trigger procedure"),
     }
-    try self.noteUnchecked(ct.span, "trigger name uniqueness");
 }
 
 pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
@@ -676,7 +1099,11 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
-                const table = self.findTable(key) orelse {
+                const found = if (parts.len == 2)
+                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), "temp"))
+                else
+                    self.findTable(key);
+                const table = found orelse {
                     if (!drop.if_exists) {
                         try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
                         try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
@@ -697,8 +1124,35 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 try self.noteUnchecked(drop.span, "CASCADE dependent objects");
             }
         },
-        .index, .trigger => {
-            try self.noteUnchecked(drop.span, "DROP INDEX/TRIGGER (indexes and triggers are not modeled)");
+        .index => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = try self.qualifiedText(qn);
+                if (self.findIndex(key)) |idx| {
+                    try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
+                } else if (!drop.if_exists) {
+                    try self.fail(qn.span, .unknown_index, display, "no such index: {s}", .{display});
+                    try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(qn.span, .index, .unchecked, "", "", 0);
+                }
+            }
+        },
+        .trigger => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = try self.qualifiedText(qn);
+                if (self.findTrigger(key)) |trg| {
+                    try self.recordResolution(qn.span, .trigger, .resolved, trg.name, "", 0);
+                } else if (!drop.if_exists) {
+                    try self.fail(qn.span, .unknown_trigger, display, "no such trigger: {s}", .{display});
+                    try self.recordResolution(qn.span, .trigger, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(qn.span, .trigger, .unchecked, "", "", 0);
+                }
+            }
         },
     }
 }
@@ -751,7 +1205,7 @@ pub fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]co
         },
         .create_index => |*ci| {
             self.statement_kind = .ddl;
-            try self.checkCreateIndex(ci);
+            _ = try self.checkCreateIndex(ci);
             return &.{};
         },
         .create_trigger => |*ct| {
@@ -780,7 +1234,13 @@ pub fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]co
         .analyze => |a| {
             self.statement_kind = .other;
             if (a.name) |qn| {
-                _ = try self.resolveTable(qn);
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                if (self.findTable(key) == null and self.findIndex(key) != null) {
+                    try self.recordResolution(qn.span, .index, .resolved, self.nameText(parts[parts.len - 1]), "", 0);
+                } else {
+                    _ = try self.resolveTable(qn);
+                }
             }
             return &.{};
         },
@@ -789,8 +1249,16 @@ pub fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]co
             if (r.name) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
-                if (self.findTable(key) == null) {
-                    try self.noteUnchecked(stmt.span, "REINDEX target (indexes are not modeled)");
+                const display = try self.qualifiedText(qn);
+                if (self.findIndex(key)) |idx| {
+                    try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
+                } else if (self.findTable(key)) |table| {
+                    try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
+                } else if (std.mem.eql(u8, key, "binary") or std.mem.eql(u8, key, "nocase") or std.mem.eql(u8, key, "rtrim")) {
+                    try self.recordResolution(qn.span, .collation, .resolved, display, "", 0);
+                } else {
+                    try self.fail(qn.span, .unknown_index, display, "no such index: {s}", .{display});
+                    try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
                 }
             }
             return &.{};
@@ -836,8 +1304,26 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
             }
         },
         .expr => |e| {
-            _ = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
+            const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
+            try self.validateCollationUse(info);
         },
+    }
+    if (indexed.collate) |cname| {
+        const text = self.nameText(cname);
+        if (!self.dialect.strict_types) {
+            const known = std.ascii.eqlIgnoreCase(text, "binary") or
+                std.ascii.eqlIgnoreCase(text, "nocase") or
+                std.ascii.eqlIgnoreCase(text, "rtrim");
+            if (!known) {
+                try self.fail(cname.span, .constraint_violation, text, "no such collation sequence: {s}", .{text});
+                try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+            } else {
+                try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+            }
+        } else {
+            try self.noteUnchecked(cname.span, "collation name");
+            try self.recordResolution(cname.span, .collation, .unchecked, "", "", 0);
+        }
     }
     if (indexed.opclass != null) {
         try self.noteUnchecked(indexed.span, "operator class");

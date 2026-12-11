@@ -62,12 +62,43 @@ pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
 }
 
 pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) CheckError!void {
+    try self.validateCollationUse(a);
+    try self.validateCollationUse(b);
     if (a.class == .datetime) try self.checkDateLiteral(span, b);
     if (b.class == .datetime) try self.checkDateLiteral(span, a);
     if (!self.compareCompat(a, b)) {
         try self.fail(span, .type_mismatch, "", "cannot compare {s} with {s}", .{
             className(a.class), className(b.class),
         });
+    }
+}
+
+/// Validate an explicit COLLATE at a point where the
+/// collation is used. SQLite resolves collation names
+/// only at use sites (comparisons, ORDER BY, GROUP BY,
+/// DISTINCT, indexed columns); a COLLATE expression
+/// whose collation is never used is accepted with any
+/// name. Records the collation resolution exactly
+/// once per use.
+pub fn validateCollationUse(self: anytype, info: ExprInfo) CheckError!void {
+    const cname = info.collation orelse return;
+    for (self.validated_collations.constItems()) |span| {
+        if (span.start == info.collation_span.start and span.len == info.collation_span.len) return;
+    }
+    try self.validated_collations.append(self.alloc, info.collation_span);
+    if (self.dialect.strict_types) {
+        try self.noteUnchecked(info.collation_span, "collation name");
+        try self.recordResolution(info.collation_span, .collation, .unchecked, "", "", 0);
+        return;
+    }
+    const known = std.ascii.eqlIgnoreCase(cname, "binary") or
+        std.ascii.eqlIgnoreCase(cname, "nocase") or
+        std.ascii.eqlIgnoreCase(cname, "rtrim");
+    if (!known) {
+        try self.fail(info.collation_span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+        try self.recordResolution(info.collation_span, .collation, .unresolved, "", "", 0);
+    } else {
+        try self.recordResolution(info.collation_span, .collation, .resolved, cname, "", 0);
     }
 }
 

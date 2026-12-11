@@ -60,7 +60,7 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
     if (alias) |a| {
         key = try self.nameKey(a.name);
         display = self.nameText(a.name);
-        if (table != null and table.?.virtual and a.columns.len > 0) {
+        if (table != null and table.?.virtual and cols.len == 0 and a.columns.len > 0) {
             // The module-defined columns are unmodeled, so
             // an alias column list names them directly
             // instead of renaming modeled columns.
@@ -94,11 +94,343 @@ pub fn colsFromResult(self: anytype, cols: []const ResultColumn) CheckError![]co
     return self.finish(ColInfo, 8, &col_infos);
 }
 
+/// Bind a table-valued function call. SQLite prepares
+/// only its registered table-valued functions: the
+/// JSON table functions and the pragma table-valued
+/// functions. Any other name in table position -
+/// including scalar built-ins - is "no such table".
+/// Bind an eponymous table-valued function named
+/// without parentheses (pragma table-valued
+/// functions and the JSON table functions accept
+/// this form in SQLite). Returns false when the name
+/// is not a table-valued function.
+pub fn bindEponymousTvf(self: anytype, name_key: []const u8, qn: ast.QualifiedName, alias: ?ast.TableAlias, span: Span, scope: *Scope) CheckError!bool {
+    if (self.dialect.strict_types) return false;
+    const is_json = std.mem.eql(u8, name_key, "json_each") or std.mem.eql(u8, name_key, "json_tree");
+    const is_pragma = std.mem.startsWith(u8, name_key, "pragma_");
+    if (!is_json and !is_pragma) return false;
+    // Reuse the call path with a synthetic zero-arg
+    // call shape via the modeled-column tables.
+    const display = try self.qualifiedText(qn);
+    const name_text = self.nameText(qn.parts.constItems()[qn.parts.len - 1]);
+    if (is_json) {
+        try self.recordResolution(qn.span, .function, .resolved, name_text, "", 0);
+        const json_cols = [_]struct { name: []const u8, class: model.TypeClass, aux: bool }{
+            .{ .name = "key", .class = .any, .aux = false },
+            .{ .name = "value", .class = .any, .aux = false },
+            .{ .name = "type", .class = .text, .aux = false },
+            .{ .name = "atom", .class = .any, .aux = false },
+            .{ .name = "id", .class = .integer, .aux = false },
+            .{ .name = "parent", .class = .integer, .aux = false },
+            .{ .name = "fullkey", .class = .text, .aux = false },
+            .{ .name = "path", .class = .text, .aux = false },
+            .{ .name = "json", .class = .any, .aux = true },
+            .{ .name = "root", .class = .text, .aux = true },
+        };
+        var cols: SmallVector(ColInfo, 8) = .{};
+        for (json_cols) |c| {
+            try cols.append(self.alloc, .{
+                .name = c.name,
+                .key = try self.rawKey(c.name),
+                .class = c.class,
+                .nullable = true,
+                .aux = c.aux,
+            });
+        }
+        const finished = try self.finish(ColInfo, 8, &cols);
+        try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, "", "", null));
+        return true;
+    }
+    // Pragma names: modeled and known-unmodeled sets
+    // live in bindTableFunction; a zero-argument call
+    // is always within arity, so delegate by checking
+    // the name against the known pragma list here.
+    const pragma_name = name_key["pragma_".len..];
+    const known = isKnownPragma(pragma_name);
+    if (!known) return false;
+    try self.recordResolution(qn.span, .function, .resolved, name_text, "", 0);
+    _ = display;
+    if (pragmaTvCols(pragma_name)) |modeled| {
+        var cols: SmallVector(ColInfo, 8) = .{};
+        for (modeled) |c| {
+            try cols.append(self.alloc, .{
+                .name = c.name,
+                .key = try self.rawKey(c.name),
+                .class = c.class,
+                .nullable = true,
+            });
+        }
+        const finished = try self.finish(ColInfo, 8, &cols);
+        try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, "", "", null));
+    } else {
+        var binding = self.makeBinding("", "", &.{}, null);
+        binding.unknown_columns = true;
+        if (alias) |a| {
+            binding.key = try self.nameKey(a.name);
+            binding.display = self.nameText(a.name);
+        }
+        try self.noteUnchecked(span, "table function columns");
+        try scope.bindings.append(self.alloc, binding);
+    }
+    return true;
+}
+
+const TvCol = struct { name: []const u8, class: model.TypeClass };
+
+fn pragmaTvCols(pragma_name: []const u8) ?[]const TvCol {
+    const table = [_]struct { name: []const u8, cols: []const TvCol }{
+        .{ .name = "table_info", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer } } },
+        .{ .name = "table_xinfo", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer }, .{ .name = "hidden", .class = .integer } } },
+        .{ .name = "table_list", .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } } },
+        .{ .name = "index_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "unique", .class = .integer }, .{ .name = "origin", .class = .text }, .{ .name = "partial", .class = .integer } } },
+        .{ .name = "index_info", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text } } },
+        .{ .name = "index_xinfo", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "desc", .class = .integer }, .{ .name = "coll", .class = .text }, .{ .name = "key", .class = .integer } } },
+        .{ .name = "foreign_key_list", .cols = &.{ .{ .name = "id", .class = .integer }, .{ .name = "seq", .class = .integer }, .{ .name = "table", .class = .text }, .{ .name = "from", .class = .text }, .{ .name = "to", .class = .text }, .{ .name = "on_update", .class = .text }, .{ .name = "on_delete", .class = .text }, .{ .name = "match", .class = .text } } },
+        .{ .name = "foreign_key_check", .cols = &.{ .{ .name = "table", .class = .text }, .{ .name = "rowid", .class = .integer }, .{ .name = "parent", .class = .text }, .{ .name = "fkid", .class = .integer } } },
+        .{ .name = "database_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "file", .class = .text } } },
+        .{ .name = "function_list", .cols = &.{ .{ .name = "name", .class = .text }, .{ .name = "builtin", .class = .integer }, .{ .name = "type", .class = .text }, .{ .name = "enc", .class = .text }, .{ .name = "narg", .class = .integer }, .{ .name = "flags", .class = .integer } } },
+        .{ .name = "module_list", .cols = &.{.{ .name = "name", .class = .text }} },
+        .{ .name = "collation_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text } } },
+        .{ .name = "pragma_list", .cols = &.{.{ .name = "name", .class = .text }} },
+        .{ .name = "compile_options", .cols = &.{.{ .name = "compile_options", .class = .text }} },
+        .{ .name = "integrity_check", .cols = &.{.{ .name = "integrity_check", .class = .text }} },
+        .{ .name = "quick_check", .cols = &.{.{ .name = "quick_check", .class = .text }} },
+    };
+    for (table) |entry| {
+        if (std.mem.eql(u8, pragma_name, entry.name)) return entry.cols;
+    }
+    return null;
+}
+
+fn isKnownPragma(pragma_name: []const u8) bool {
+    if (pragmaTvCols(pragma_name) != null) return true;
+    const known_pragmas = [_][]const u8{
+        "analysis_limit",           "application_id",            "auto_vacuum",          "automatic_index",
+        "busy_timeout",             "cache_size",                "cache_spill",          "case_sensitive_like",
+        "cell_size_check",          "checkpoint_fullsync",       "count_changes",        "data_store_directory",
+        "data_version",             "defer_foreign_keys",        "encoding",             "foreign_keys",
+        "freelist_count",           "full_column_names",         "fullfsync",            "hard_heap_limit",
+        "ignore_check_constraints", "incremental_vacuum",        "journal_mode",         "journal_size_limit",
+        "legacy_alter_table",       "legacy_file_format",        "locking_mode",         "max_page_count",
+        "max_recursive",            "mmap_size",                 "optimize",             "page_count",
+        "page_size",                "parser_trace",              "query_only",           "read_uncommitted",
+        "recursive_triggers",       "reverse_unordered_selects", "schema_version",       "secure_delete",
+        "short_column_names",       "shrink_memory",             "soft_heap_limit",      "stats",
+        "synchronous",              "temp_store",                "temp_store_directory", "threads",
+        "trusted_schema",           "user_version",              "vdbe_trace",           "wal_autocheckpoint",
+        "wal_checkpoint",           "wal_index",                 "writable_schema",
+    };
+    for (known_pragmas) |kp| {
+        if (std.mem.eql(u8, pragma_name, kp)) return true;
+    }
+    return false;
+}
+
+pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: *const ast.FunctionCall, alias: ?ast.TableAlias, scope: *Scope) CheckError!void {
+    const parts = call.name.parts.constItems();
+    const display = try self.qualifiedText(call.name);
+    const name_key = try self.nameKey(parts[parts.len - 1]);
+    const name_text = self.nameText(parts[parts.len - 1]);
+
+    // Arguments are ordinary expressions; lateral
+    // references to preceding bindings are permitted.
+    for (call.args.constItems()) |arg| {
+        const e = switch (arg) {
+            .expr => |x| x,
+            .named => |n| n.value,
+        };
+        _ = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
+    }
+
+    if (self.dialect.strict_types) {
+        // Strict dialects model table functions
+        // loosely: columns are unknown unless an alias
+        // column list names them.
+        try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+        var binding = self.makeBinding("", "", &.{}, null);
+        binding.unknown_columns = true;
+        if (alias) |a| {
+            binding.key = try self.nameKey(a.name);
+            binding.display = self.nameText(a.name);
+            if (a.columns.len > 0) {
+                var cols: SmallVector(ColInfo, 8) = .{};
+                for (a.columns.constItems()) |col| {
+                    try cols.append(self.alloc, .{
+                        .name = self.nameText(col),
+                        .key = try self.nameKey(col),
+                        .class = .any,
+                        .nullable = true,
+                    });
+                }
+                binding.cols = try self.finish(ColInfo, 8, &cols);
+                binding.unknown_columns = false;
+            }
+        }
+        if (binding.unknown_columns) {
+            try self.noteUnchecked(table_expr.span, "table function columns");
+        }
+        try scope.bindings.append(self.alloc, binding);
+        return;
+    }
+
+    const TvCols = struct { name: []const u8, class: model.TypeClass };
+    const json_cols = [_]TvCols{
+        .{ .name = "key", .class = .any },
+        .{ .name = "value", .class = .any },
+        .{ .name = "type", .class = .text },
+        .{ .name = "atom", .class = .any },
+        .{ .name = "id", .class = .integer },
+        .{ .name = "parent", .class = .integer },
+        .{ .name = "fullkey", .class = .text },
+        .{ .name = "path", .class = .text },
+    };
+    const PragmaTv = struct { name: []const u8, cols: []const TvCols, max_args: usize = 2 };
+    const pragma_tvs = [_]PragmaTv{
+        .{ .name = "table_info", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer } } },
+        .{ .name = "table_xinfo", .cols = &.{ .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "notnull", .class = .integer }, .{ .name = "dflt_value", .class = .any }, .{ .name = "pk", .class = .integer }, .{ .name = "hidden", .class = .integer } } },
+        .{ .name = "index_list", .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "unique", .class = .integer }, .{ .name = "origin", .class = .text }, .{ .name = "partial", .class = .integer } } },
+        .{ .name = "index_info", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text } } },
+        .{ .name = "index_xinfo", .cols = &.{ .{ .name = "seqno", .class = .integer }, .{ .name = "cid", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "desc", .class = .integer }, .{ .name = "coll", .class = .text }, .{ .name = "key", .class = .integer } } },
+        .{ .name = "foreign_key_list", .cols = &.{ .{ .name = "id", .class = .integer }, .{ .name = "seq", .class = .integer }, .{ .name = "table", .class = .text }, .{ .name = "from", .class = .text }, .{ .name = "to", .class = .text }, .{ .name = "on_update", .class = .text }, .{ .name = "on_delete", .class = .text }, .{ .name = "match", .class = .text } } },
+        .{ .name = "foreign_key_check", .cols = &.{ .{ .name = "table", .class = .text }, .{ .name = "rowid", .class = .integer }, .{ .name = "parent", .class = .text }, .{ .name = "fkid", .class = .integer } } },
+        .{ .name = "database_list", .max_args = 0, .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text }, .{ .name = "file", .class = .text } } },
+        .{ .name = "function_list", .max_args = 0, .cols = &.{ .{ .name = "name", .class = .text }, .{ .name = "builtin", .class = .integer }, .{ .name = "type", .class = .text }, .{ .name = "enc", .class = .text }, .{ .name = "narg", .class = .integer }, .{ .name = "flags", .class = .integer } } },
+        .{ .name = "module_list", .max_args = 0, .cols = &.{.{ .name = "name", .class = .text }} },
+        .{ .name = "collation_list", .max_args = 0, .cols = &.{ .{ .name = "seq", .class = .integer }, .{ .name = "name", .class = .text } } },
+        .{ .name = "pragma_list", .max_args = 0, .cols = &.{.{ .name = "name", .class = .text }} },
+        .{ .name = "compile_options", .max_args = 0, .cols = &.{.{ .name = "compile_options", .class = .text }} },
+        .{ .name = "integrity_check", .max_args = 1, .cols = &.{.{ .name = "integrity_check", .class = .text }} },
+        .{ .name = "quick_check", .max_args = 1, .cols = &.{.{ .name = "quick_check", .class = .text }} },
+        .{ .name = "table_list", .max_args = 1, .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } } },
+    };
+
+    var modeled: ?[]const TvCols = null;
+    var known_unmodeled = false;
+    var max_args: usize = 2;
+    if (std.mem.eql(u8, name_key, "json_each") or std.mem.eql(u8, name_key, "json_tree")) {
+        if (call.args.len > 2) {
+            try self.fail(table_expr.span, .arity_mismatch, name_text, "too many arguments on {s}() - max 2", .{name_text});
+        }
+        modeled = &json_cols;
+    } else if (std.mem.startsWith(u8, name_key, "pragma_")) {
+        const pragma_name = name_key["pragma_".len..];
+        for (pragma_tvs) |ptv| {
+            if (std.mem.eql(u8, pragma_name, ptv.name)) {
+                modeled = ptv.cols;
+                max_args = ptv.max_args;
+                break;
+            }
+        }
+        if (modeled == null) {
+            // Other pragma table-valued functions exist
+            // for pragmas returning rows; the modeled
+            // set above covers the documented ones.
+            // An unrecognized pragma name is still a
+            // prepare error in SQLite, so probe the
+            // known pragma list.
+            const known_pragmas = [_][]const u8{
+                "analysis_limit",     "application_id",       "auto_vacuum",               "automatic_index",
+                "busy_timeout",       "cache_size",           "cache_spill",               "case_sensitive_like",
+                "cell_size_check",    "checkpoint_fullsync",  "collation_list",            "compile_options",
+                "count_changes",      "data_store_directory", "data_version",              "database_list",
+                "defer_foreign_keys", "encoding",             "foreign_key_check",         "foreign_key_list",
+                "foreign_keys",       "freelist_count",       "full_column_names",         "fullfsync",
+                "function_list",      "hard_heap_limit",      "ignore_check_constraints",  "incremental_vacuum",
+                "index_info",         "index_list",           "index_xinfo",               "integrity_check",
+                "journal_mode",       "journal_size_limit",   "legacy_alter_table",        "legacy_file_format",
+                "locking_mode",       "max_page_count",       "max_recursive",             "mmap_size",
+                "module_list",        "optimize",             "page_count",                "page_size",
+                "parser_trace",       "pragma_list",          "query_only",                "quick_check",
+                "read_uncommitted",   "recursive_triggers",   "reverse_unordered_selects", "schema_version",
+                "secure_delete",      "short_column_names",   "shrink_memory",             "soft_heap_limit",
+                "stats",              "synchronous",          "table_info",                "table_list",
+                "table_xinfo",        "temp_store",           "temp_store_directory",      "threads",
+                "trusted_schema",     "user_version",         "vdbe_trace",                "wal_autocheckpoint",
+                "wal_checkpoint",     "wal_index",            "writable_schema",
+            };
+            for (known_pragmas) |kp| {
+                if (std.mem.eql(u8, pragma_name, kp)) {
+                    known_unmodeled = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (modeled != null or known_unmodeled) {
+        if (call.args.len > max_args) {
+            try self.fail(table_expr.span, .arity_mismatch, name_text, "too many arguments on {s}() - max {d}", .{ name_text, max_args });
+        }
+    }
+    if (modeled == null and !known_unmodeled) {
+        try self.fail(table_expr.span, .unknown_table, display, "no such table: {s}", .{display});
+        try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
+        return;
+    }
+    try self.recordResolution(call.name.span, .function, .resolved, name_text, "", 0);
+
+    if (known_unmodeled) {
+        var binding = self.makeBinding("", "", &.{}, null);
+        binding.unknown_columns = true;
+        if (alias) |a| {
+            binding.key = try self.nameKey(a.name);
+            binding.display = self.nameText(a.name);
+        }
+        try self.noteUnchecked(table_expr.span, "table function columns");
+        try scope.bindings.append(self.alloc, binding);
+        return;
+    }
+
+    var cols: SmallVector(ColInfo, 8) = .{};
+    for (modeled.?) |c| {
+        try cols.append(self.alloc, .{
+            .name = c.name,
+            .key = try self.rawKey(c.name),
+            .class = c.class,
+            .nullable = true,
+        });
+    }
+    if (std.mem.eql(u8, name_key, "json_each") or std.mem.eql(u8, name_key, "json_tree")) {
+        // Hidden constraint columns of the JSON table
+        // functions: selectable by name, absent from
+        // star expansion.
+        try cols.append(self.alloc, .{
+            .name = "json",
+            .key = try self.rawKey("json"),
+            .class = .any,
+            .nullable = true,
+            .aux = true,
+        });
+        try cols.append(self.alloc, .{
+            .name = "root",
+            .key = try self.rawKey("root"),
+            .class = .text,
+            .nullable = true,
+            .aux = true,
+        });
+    }
+    const finished = try self.finish(ColInfo, 8, &cols);
+    try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, "", "", null));
+}
+
 pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableExpr, query_scope: *Scope) CheckError!void {
     switch (table_expr.kind) {
         .table => |t| {
-            if (t.indexed_by != null or t.not_indexed) {
-                try self.noteUnchecked(table_expr.span, "INDEXED BY");
+            if (t.indexed_by) |idx_name| {
+                const idx_key = try self.nameKey(idx_name);
+                const name_parts = t.name.parts.constItems();
+                const table_key = try self.nameKey(name_parts[name_parts.len - 1]);
+                if (self.findIndex(idx_key)) |idx| {
+                    if (std.mem.eql(u8, idx.table_key, table_key)) {
+                        try self.recordResolution(idx_name.span, .index, .resolved, idx.name, "", 0);
+                    } else {
+                        try self.fail(idx_name.span, .unknown_index, self.nameText(idx_name), "no such index: {s}", .{self.nameText(idx_name)});
+                        try self.recordResolution(idx_name.span, .index, .unresolved, "", "", 0);
+                    }
+                } else {
+                    try self.fail(idx_name.span, .unknown_index, self.nameText(idx_name), "no such index: {s}", .{self.nameText(idx_name)});
+                    try self.recordResolution(idx_name.span, .index, .unresolved, "", "", 0);
+                }
             }
             const parts = t.name.parts.constItems();
             // A CTE with this name shadows the schema
@@ -108,6 +440,15 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
                 if (findCte(scope, key)) |cte| {
                     try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
                     try scope.bindings.append(self.alloc, try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null));
+                    return;
+                }
+            }
+            // Eponymous table-valued functions may be
+            // named without parentheses when no table
+            // or CTE shadows the name.
+            if (parts.len <= 2) {
+                const tkey = try self.nameKey(parts[parts.len - 1]);
+                if (self.findTable(tkey) == null and try self.bindEponymousTvf(tkey, t.name, t.alias, table_expr.span, scope)) {
                     return;
                 }
             }
@@ -126,30 +467,7 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, s.alias, "", "", null));
         },
         .function => |f| {
-            _ = try self.checkFunctionCall(table_expr.span, &f.call, scope, .{ .allow_agg = false, .allow_window = false });
-            var binding = self.makeBinding("", "", &.{}, null);
-            binding.unknown_columns = true;
-            if (f.alias) |a| {
-                binding.key = try self.nameKey(a.name);
-                binding.display = self.nameText(a.name);
-                if (a.columns.len > 0) {
-                    var cols: SmallVector(ColInfo, 8) = .{};
-                    for (a.columns.constItems()) |col| {
-                        try cols.append(self.alloc, .{
-                            .name = self.nameText(col),
-                            .key = try self.nameKey(col),
-                            .class = .any,
-                            .nullable = true,
-                        });
-                    }
-                    binding.cols = try self.finish(ColInfo, 8, &cols);
-                    binding.unknown_columns = false;
-                }
-            }
-            if (binding.unknown_columns) {
-                try self.noteUnchecked(table_expr.span, "table function columns");
-            }
-            try scope.bindings.append(self.alloc, binding);
+            try self.bindTableFunction(table_expr, &f.call, f.alias, scope);
         },
         .join => {
             // Join chains build left-deep trees of

@@ -21,6 +21,7 @@ const numericJoin = check.numericJoin;
 const BuiltinFn = check.BuiltinFn;
 const lookupBuiltin = check.lookupBuiltin;
 const Scope = check.Scope;
+const Binding = check.Binding;
 const ExprInfo = check.ExprInfo;
 const ExprCtx = check.ExprCtx;
 const CheckError = check.CheckError;
@@ -191,6 +192,7 @@ fn combineSpineFrame(self: anytype, frame: *const Expr, a_in: ExprInfo, scope: *
             return checkInCore(self, frame, in, scope, ectx, a);
         },
         .like => |like| {
+            try self.checkLikeOperator(frame.span, like.op, a, scope);
             const pat = try self.checkExpr(like.pattern, scope, ectx);
             var info = try mergedInfo(self, .boolean, a.nullable or pat.nullable, .{ a, pat });
             if (try checkOptMerged(self, &info, like.escape, scope, ectx)) |e| {
@@ -211,22 +213,13 @@ fn combineSpineFrame(self: anytype, frame: *const Expr, a_in: ExprInfo, scope: *
             return a;
         },
         .collate => |c| {
-            const cname = self.nameText(c.name);
-            if (!self.dialect.strict_types) {
-                const known = std.ascii.eqlIgnoreCase(cname, "binary") or
-                    std.ascii.eqlIgnoreCase(cname, "nocase") or
-                    std.ascii.eqlIgnoreCase(cname, "rtrim");
-                if (!known) {
-                    try self.fail(frame.span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
-                    try self.recordResolution(c.name.span, .collation, .unresolved, "", "", 0);
-                } else {
-                    try self.recordResolution(c.name.span, .collation, .resolved, cname, "", 0);
-                }
-            } else {
-                try self.noteUnchecked(frame.span, "collation name");
-                try self.recordResolution(c.name.span, .collation, .unchecked, "", "", 0);
-            }
+            // The collation name is validated only
+            // where the collation is used (see
+            // validateCollationUse); a bare COLLATE
+            // expression accepts any name.
             a.clearValue();
+            a.collation = self.nameText(c.name);
+            a.collation_span = c.name.span;
             return a;
         },
         .subscript => |s| {
@@ -331,6 +324,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         .in_ => |in| return self.checkIn(expr, in, scope, ectx),
         .like => |like| {
             const v = try self.checkExpr(like.expr, scope, ectx);
+            try self.checkLikeOperator(expr.span, like.op, v, scope);
             const pat = try self.checkExpr(like.pattern, scope, ectx);
             var info = try mergedInfo(self, .boolean, v.nullable or pat.nullable, .{ v, pat });
             if (try checkOptMerged(self, &info, like.escape, scope, ectx)) |e| {
@@ -462,21 +456,8 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         },
         .collate => |c| {
             var info = try self.checkExpr(c.expr, scope, ectx);
-            const cname = self.nameText(c.name);
-            if (!self.dialect.strict_types) {
-                const known = std.ascii.eqlIgnoreCase(cname, "binary") or
-                    std.ascii.eqlIgnoreCase(cname, "nocase") or
-                    std.ascii.eqlIgnoreCase(cname, "rtrim");
-                if (!known) {
-                    try self.fail(expr.span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
-                    try self.recordResolution(c.name.span, .collation, .unresolved, "", "", 0);
-                } else {
-                    try self.recordResolution(c.name.span, .collation, .resolved, cname, "", 0);
-                }
-            } else {
-                try self.noteUnchecked(expr.span, "collation name");
-                try self.recordResolution(c.name.span, .collation, .unchecked, "", "", 0);
-            }
+            info.collation = self.nameText(c.name);
+            info.collation_span = c.name.span;
             info.clearValue();
             return info;
         },
@@ -903,6 +884,14 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
         }
         info.class = self.fnReturnClass(f, arg_infos.constItems());
         info.nullable = self.fnNullable(f, arg_infos.constItems());
+        // min/max compare their arguments, and DISTINCT
+        // aggregates deduplicate them: argument
+        // collations are used at those points.
+        if (f.minmax or (call.distinct and is_aggregate)) {
+            for (arg_infos.constItems()) |ai| {
+                try self.validateCollationUse(ai);
+            }
+        }
     } else {
         switch (self.options.unknown_functions) {
             .unchecked => {
@@ -952,16 +941,56 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     return info;
 }
 
-pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
-    if (window.name) |wname| {
-        // Window names are not resolved against WINDOW
-        // clause definitions by the checker.
-        try self.recordResolution(wname.span, .window, .unchecked, "", "", 0);
+/// REGEXP and MATCH carry prepare-time rules in
+/// SQLite: REGEXP calls a user function a vanilla
+/// connection does not provide, and MATCH is valid
+/// only against a full-text table or one of its
+/// columns.
+pub fn checkLikeOperator(self: anytype, span: Span, op: @TypeOf(@as(ast.Expr.Like, undefined).op), left: ExprInfo, scope: *Scope) CheckError!void {
+    _ = left;
+    _ = scope;
+    switch (op) {
+        .regexp => {
+            if (!self.dialect.strict_types and self.options.unknown_functions == .@"error") {
+                try self.fail(span, .unknown_function, "REGEXP", "no such function: REGEXP", .{});
+            } else {
+                try self.noteUnchecked(span, "REGEXP operator");
+            }
+        },
+        .match => {
+            // MATCH calls the match() function, which a
+            // vanilla connection registers for FTS3/FTS4
+            // compatibility: prepare accepts it against
+            // any operand.
+        },
+        else => {},
     }
-    if (window.name != null and window.partition_by.len == 0 and
-        window.order_by.len == 0 and window.frame == null)
-    {
-        try self.noteUnchecked(window.span, "named window reference");
+}
+
+pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
+    var def_info: ?ExprInfo = null;
+    if (window.name) |wname| {
+        const wkey = try self.nameKey(wname);
+        var found: ?*const check.WindowDefEntry = null;
+        for (self.window_defs) |*entry| {
+            if (std.mem.eql(u8, entry.key, wkey)) found = entry;
+        }
+        if (found) |entry| {
+            try self.recordResolution(wname.span, .window, .resolved, entry.name, "", 0);
+            def_info = entry.info;
+            if (window.partition_by.len > 0 and entry.has_partition) {
+                try self.fail(window.span, .constraint_violation, entry.name, "cannot override PARTITION BY clause of window: {s}", .{entry.name});
+            }
+            if (window.order_by.len > 0 and entry.has_order) {
+                try self.fail(window.span, .constraint_violation, entry.name, "cannot override ORDER BY clause of window: {s}", .{entry.name});
+            }
+            if (window.frame != null and entry.has_frame) {
+                try self.fail(window.span, .constraint_violation, entry.name, "cannot override frame specification of window: {s}", .{entry.name});
+            }
+        } else {
+            try self.fail(wname.span, .constraint_violation, self.nameText(wname), "no such window: {s}", .{self.nameText(wname)});
+            try self.recordResolution(wname.span, .window, .unresolved, "", "", 0);
+        }
     }
     // Window specification expressions are evaluated after
     // grouping: aggregates are permitted, window functions
@@ -969,15 +998,34 @@ pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckEr
     // presence feed the enclosing query's grouping checks.
     const ectx: ExprCtx = .{ .allow_agg = true, .allow_window = false };
     var info: ExprInfo = .{ .class = .any, .nullable = true };
+    if (def_info) |di| {
+        try info.mergeRefs(self.alloc, di);
+    }
     for (window.partition_by.constItems()) |e| {
         const ei = try self.checkExpr(e, scope, ectx);
+        try self.validateCollationUse(ei);
         try info.mergeRefs(self.alloc, ei);
     }
     for (window.order_by.constItems()) |term| {
         const ei = try self.checkExpr(term.expr, scope, ectx);
+        try self.validateCollationUse(ei);
         try info.mergeRefs(self.alloc, ei);
     }
     if (window.frame) |frame| {
+        // RANGE with an offset bound requires exactly
+        // one ORDER BY expression in SQLite.
+        if (frame.unit == .range and window.order_by.len != 1) {
+            const has_offset = switch (frame.start) {
+                .preceding, .following => true,
+                else => if (frame.end) |end| switch (end) {
+                    .preceding, .following => true,
+                    else => false,
+                } else false,
+            };
+            if (has_offset) {
+                try self.fail(window.span, .constraint_violation, "", "RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression", .{});
+            }
+        }
         const si = try self.checkFrameBound(frame.start, scope, ectx);
         try info.mergeRefs(self.alloc, si);
         if (frame.end) |end| {
