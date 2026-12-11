@@ -2,21 +2,33 @@
 //!
 //! The host writes SQL text into memory obtained from
 //! `alloc`, calls `run`, and reads one JSON document from
-//! `resultPtr`/`resultLen`. The document is either a
-//! success object (serialized statements, canonical print,
-//! round-trip verdict) or a failure object carrying the
-//! positioned diagnostic. All allocation goes through
+//! `resultPtr`/`resultLen`. The document is a
+//! `model.RunResult`: a success object (serialized
+//! statements, canonical print, round-trip verdict) or a
+//! failure object carrying the positioned diagnostic,
+//! serialized by `std.json` from the typed model in
+//! model.zig. All allocation goes through
 //! `std.heap.wasm_allocator`; each run releases its parse
-//! before returning, and the result buffer is reused across
-//! runs.
+//! and its model arena before returning, and the result
+//! buffer is reused across runs.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
+const model = @import("model.zig");
 const serialize = @import("serialize.zig");
 
+const Allocator = std.mem.Allocator;
 const allocator = std.heap.wasm_allocator;
 
 var result: std.ArrayList(u8) = .empty;
+
+/// Static storage for the out-of-memory fallback document,
+/// serialized from `model.oom_result` without allocating.
+/// While `fallback_active` holds, `resultPtr`/`resultLen`
+/// serve this buffer instead of `result`.
+var fallback_buf: [256]u8 = undefined;
+var fallback_len: usize = 0;
+var fallback_active: bool = false;
 
 /// Dialect selector values accepted by `run`.
 pub const DialectId = enum(u32) {
@@ -37,10 +49,12 @@ export fn dealloc(ptr: [*]u8, len: usize) void {
 }
 
 export fn resultPtr() [*]const u8 {
+    if (fallback_active) return &fallback_buf;
     return result.items.ptr;
 }
 
 export fn resultLen() usize {
+    if (fallback_active) return fallback_len;
     return result.items.len;
 }
 
@@ -48,44 +62,59 @@ export fn resultLen() usize {
 /// `DialectId` value. The JSON result is available through
 /// `resultPtr`/`resultLen` until the next call.
 export fn run(sql_ptr: [*]const u8, sql_len: usize, dialect_id: u32) void {
+    fallback_active = false;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    runInner(arena_state.allocator(), sql_ptr[0..sql_len], dialect_id) catch {
+        emitOomFallback();
+    };
+}
+
+fn runInner(arena: Allocator, source: []const u8, dialect_id: u32) !void {
+    // The parse stays alive until serialization completes:
+    // model strings borrow from the interner and the AST.
+    var parsed: ?sqlforge.Parsed = null;
+    defer if (parsed) |*p| p.deinit();
+    const result_model = try buildResult(arena, source, dialect_id, &parsed);
     result.clearRetainingCapacity();
     var aw: std.Io.Writer.Allocating = .fromArrayList(allocator, &result);
-    const writer = &aw.writer;
-    runInner(writer, sql_ptr[0..sql_len], dialect_id) catch {
-        // The result buffer itself failed to grow; emit a
-        // fixed failure document from a stack buffer.
-        result.clearRetainingCapacity();
-        result.appendSlice(allocator, "{\"ok\":false,\"diagnostic\":{\"kind\":\"out_of_memory\",\"message\":\"out of memory\",\"span\":{\"start\":0,\"len\":0},\"line\":1,\"col\":1}}") catch {};
-        return;
+    model.writeResult(&aw.writer, result_model) catch |err| {
+        aw.deinit();
+        return err;
     };
     result = aw.toArrayList();
 }
 
-fn runInner(writer: *std.Io.Writer, source: []const u8, dialect_id: u32) !void {
+/// Build the result model for one request. The only
+/// error is allocation failure; parse failures are
+/// failure models. On success the returned model borrows
+/// from `parsed_out`, which the caller releases after
+/// serialization.
+fn buildResult(
+    arena: Allocator,
+    source: []const u8,
+    dialect_id: u32,
+    parsed_out: *?sqlforge.Parsed,
+) !model.RunResult {
     const dialect: sqlforge.Dialect = switch (dialect_id) {
         @backingInt(DialectId.sqlite) => .sqlite,
         @backingInt(DialectId.postgres) => .postgres,
-        else => {
-            try writeDiagnostic(writer, source, .{
-                .span = .{ .start = 0, .len = 0 },
-                .kind = .not_implemented,
-            });
-            return;
-        },
+        else => return .{ .failure = .{ .diagnostic = try diagnosticModel(arena, source, .{
+            .span = .{ .start = 0, .len = 0 },
+            .kind = .not_implemented,
+        }) } },
     };
 
     var diag: sqlforge.Diagnostic = undefined;
-    var parsed = sqlforge.parseWithDiagnostic(allocator, source, dialect, &diag) catch |err| switch (err) {
+    parsed_out.* = sqlforge.parseWithDiagnostic(allocator, source, dialect, &diag) catch |err| switch (err) {
         error.ParseError, error.NotImplemented => {
-            try writeDiagnostic(writer, source, diag);
-            return;
+            return .{ .failure = .{ .diagnostic = try diagnosticModel(arena, source, diag) } };
         },
         error.OutOfMemory => return err,
     };
-    defer parsed.deinit();
+    var parsed = &parsed_out.*.?;
 
-    const printed = try parsed.printStatementsAlloc(allocator);
-    defer allocator.free(printed);
+    const printed = try parsed.printStatementsAlloc(arena);
 
     // Round-trip verdict: reparse the canonical print and
     // require structural equality statement by statement.
@@ -104,17 +133,23 @@ fn runInner(writer: *std.Io.Writer, source: []const u8, dialect_id: u32) !void {
         }
     } else |_| {}
 
-    try writer.writeAll("{\"ok\":true,\"printed\":");
-    try serialize.writeJsonString(writer, printed);
-    try writer.print(",\"roundTrip\":{},\"statements\":[", .{round_trip});
-    for (parsed.statements, 0..) |*stmt, i| {
-        if (i > 0) try writer.writeAll(",");
-        try serialize.writeValue(writer, &parsed.interner, stmt.*);
+    const statements = try arena.alloc(model.Node, parsed.statements.len);
+    for (parsed.statements, statements) |stmt, *slot| {
+        slot.* = try serialize.buildStatement(arena, &parsed.interner, stmt);
     }
-    try writer.writeAll("]}");
+
+    return .{ .success = .{
+        .printed = try serialize.modelString(arena, printed),
+        .round_trip = round_trip,
+        .statements = statements,
+    } };
 }
 
-fn writeDiagnostic(writer: *std.Io.Writer, source: []const u8, diag: sqlforge.Diagnostic) !void {
+fn diagnosticModel(
+    arena: Allocator,
+    source: []const u8,
+    diag: sqlforge.Diagnostic,
+) !model.Diagnostic {
     var msg_buf: [512]u8 = undefined;
     var msg_writer: std.Io.Writer = .fixed(&msg_buf);
     diag.render(source, &msg_writer) catch {};
@@ -125,12 +160,28 @@ fn writeDiagnostic(writer: *std.Io.Writer, source: []const u8, diag: sqlforge.Di
     const prefix_len = std.fmt.count("{d}:{d}: ", .{ lc.line, lc.col });
     const message = if (rendered.len >= prefix_len) rendered[prefix_len..] else rendered;
 
-    try writer.writeAll("{\"ok\":false,\"diagnostic\":{\"kind\":");
-    try serialize.writeJsonString(writer, @tagName(diag.kind));
-    try writer.writeAll(",\"message\":");
-    try serialize.writeJsonString(writer, message);
-    try writer.print(
-        ",\"span\":{{\"start\":{d},\"len\":{d}}},\"line\":{d},\"col\":{d}}}}}",
-        .{ diag.span.start, diag.span.len, lc.line, lc.col },
-    );
+    return .{
+        .kind = model.DiagnosticKind.fromParseKind(diag.kind),
+        .message = try serialize.modelString(arena, try arena.dupe(u8, message)),
+        .span = model.Span.fromAst(diag.span),
+        .line = lc.line,
+        .col = lc.col,
+    };
+}
+
+/// Emit the fixed out-of-memory document. Serialization
+/// targets a static buffer through a fixed writer, so
+/// the fallback allocates nothing.
+fn emitOomFallback() void {
+    var writer: std.Io.Writer = .fixed(&fallback_buf);
+    model.writeResult(&writer, model.oom_result) catch {
+        // The fixed document fits the buffer by
+        // construction (pinned by the model tests); this
+        // path is unreachable.
+        fallback_len = 0;
+        fallback_active = true;
+        return;
+    };
+    fallback_len = writer.buffered().len;
+    fallback_active = true;
 }
