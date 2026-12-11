@@ -4,6 +4,21 @@
 
 ### Added
 
+- Identifier extraction (`sqlforge.utils`): every identifier
+  occurrence of a parsed statement classified by syntactic
+  role (35 roles: table and column references and targets,
+  definitions, aliases, CTEs, functions, parameters, and the
+  remaining name families) with source spans that slice the
+  source exactly. `walkNames` visits occurrences without
+  allocation; `allNames`, `columnRefs`, and `tableRefs`
+  collect them. `analyze` resolves occurrences against a
+  schema through the checker's own resolution core, so each
+  reference carries the checker's verdict (resolved with its
+  target identity, unresolved, ambiguous, or unchecked);
+  references the checker never examined report `unchecked`,
+  never a guessed verdict. The checker exposes the same
+  verdicts directly through
+  `schema.checkStatementWithResolutions`.
 - Expression trees are bounded at depth 1000, matching
   SQLite's `SQLITE_MAX_EXPR_DEPTH`: deeper trees reject
   with a `too_deep` diagnostic instead of overflowing
@@ -96,6 +111,11 @@
 
 ### Fixed
 
+- Long join and set-operation chains (for example 5,000
+  joins or 50,000 `UNION` arms) no longer overflow the
+  stack in schema checking, printing, structural
+  equality, or AST traversal; all four walk the
+  left-deep spines iteratively.
 - Long operator chains (for example 10,000 `+ 1` links)
   no longer overflow the stack in the printer, in
   structural equality, or in schema checking; printing

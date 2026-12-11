@@ -369,6 +369,8 @@ pub fn build(b: *std.Build) void {
         "schema_check",
         "schema_runtime",
         "comment_trivia",
+        "utils_names",
+        "utils_unresolved",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{
