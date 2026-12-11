@@ -416,7 +416,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     // Dependency records for ALTER DROP COLUMN:
     // CHECK texts and foreign-key target references.
     var checks: SmallVector([]const u8, 2) = .{};
-    var fk_refs: SmallVector([]const u8, 2) = .{};
+    var fk_refs: SmallVector(model.Identity, 2) = .{};
     for (ct.columns.constItems()) |def| {
         for (def.constraints.constItems()) |constraint| {
             switch (constraint.kind) {
@@ -491,7 +491,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .uniques = try self.finish([]const []const u8, 2, &uniques),
         .temp = temp_ns,
         .checks = try self.finish([]const u8, 2, &checks),
-        .fk_refs = try self.finish([]const u8, 2, &fk_refs),
+        .fk_refs = try self.finish(model.Identity, 2, &fk_refs),
     };
 }
 
@@ -619,22 +619,22 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index: usiz
     }
 }
 
-/// Record "tablekey.colkey" identities for a foreign
+/// Record column identities for a foreign
 /// key's target columns (explicit, or the target's
 /// primary key when omitted).
-pub fn collectFkRefs(self: anytype, out: *SmallVector([]const u8, 2), fk: ast.ForeignKey, self_table: *const Table) CheckError!void {
+pub fn collectFkRefs(self: anytype, out: *SmallVector(model.Identity, 2), fk: ast.ForeignKey, self_table: *const Table) CheckError!void {
     const parts = fk.table.parts.constItems();
     const tkey = try self.nameKey(parts[parts.len - 1]);
     const target = if (std.mem.eql(u8, tkey, self_table.key)) self_table else self.findTable(tkey);
     if (fk.columns.len > 0) {
         for (fk.columns.constItems()) |col_name| {
             const ckey = try self.nameKey(col_name);
-            try out.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ tkey, ckey }));
+            try out.append(self.alloc, .{ .table = tkey, .column = ckey });
         }
     } else if (target) |t| {
         for (t.columns) |c| {
             if (c.primary_key) {
-                try out.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ tkey, c.key }));
+                try out.append(self.alloc, .{ .table = tkey, .column = c.key });
             }
         }
     }
@@ -722,7 +722,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const defer_body = !self.dialect.strict_types;
     const diags_before = self.diags.len;
     const log_before = if (self.resolution_log) |log| log.len else 0;
-    var refs: SmallVector([]const u8, 8) = .{};
+    var refs: SmallVector(model.Identity, 8) = .{};
     const saved_collector = self.ref_collector;
     self.ref_collector = &refs;
     const outcome = try self.checkQuery(cv.query, null);
@@ -803,7 +803,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .view_error = view_error,
         .view_error_diag = view_error_diag,
         .temp = temp_ns,
-        .view_refs = try self.finish([]const u8, 8, &refs),
+        .view_refs = try self.finish(model.Identity, 8, &refs),
     };
 }
 

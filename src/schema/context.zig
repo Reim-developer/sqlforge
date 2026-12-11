@@ -554,9 +554,9 @@ pub fn Ctx(comptime InternerT: type) type {
         /// currently being checked.
         window_defs: []const WindowDefEntry = &.{},
         /// When set, resolved column references append
-        /// "tablekey.colkey" identities (view-body
+        /// Column identities (view-body
         /// dependency collection).
-        ref_collector: ?*SmallVector([]const u8, 8) = null,
+        ref_collector: ?*SmallVector(model.Identity, 8) = null,
         interner: *const InternerT,
         source: []const u8,
         options: Options,

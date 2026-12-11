@@ -47,6 +47,20 @@ pub const Column = struct {
     collation: []const u8 = "",
 };
 
+/// A column identity: a table match key and a column
+/// match key as separate fields, so keys containing
+/// '.' cannot collide the way a joined
+/// "tablekey.colkey" string could.
+pub const Identity = struct {
+    table: []const u8,
+    column: []const u8,
+
+    pub fn eql(self: Identity, other: Identity) bool {
+        return std.mem.eql(u8, self.table, other.table) and
+            std.mem.eql(u8, self.column, other.column);
+    }
+};
+
 /// One table or view.
 pub const Table = struct {
     name: []const u8,
@@ -86,14 +100,12 @@ pub const Table = struct {
     /// CHECK constraint source texts, for ALTER DROP
     /// COLUMN dependency checks.
     checks: []const []const u8 = &.{},
-    /// Column references of a view body as
-    /// "tablekey.colkey", for ALTER DROP COLUMN
-    /// dependency checks.
-    view_refs: []const []const u8 = &.{},
-    /// Foreign-key target references as
-    /// "tablekey.colkey", for ALTER DROP COLUMN
-    /// dependency checks.
-    fk_refs: []const []const u8 = &.{},
+    /// Column references of a view body, for ALTER
+    /// DROP COLUMN dependency checks.
+    view_refs: []const Identity = &.{},
+    /// Foreign-key target references, for ALTER DROP
+    /// COLUMN dependency checks.
+    fk_refs: []const Identity = &.{},
     /// The relation rejects modification (dbstat).
     read_only: bool = false,
 
@@ -645,4 +657,12 @@ test "builder produces a lookupable schema" {
     try std.testing.expectEqual(TypeClass.integer, t.column("id").?.class);
     try std.testing.expect(t.hasIntegerPrimaryKey());
     try std.testing.expectError(error.DuplicateTable, builder.addTable("PEOPLE", &.{}));
+}
+
+test "identity keys containing dots do not collide" {
+    const a: Identity = .{ .table = "a.b", .column = "c" };
+    const b: Identity = .{ .table = "a", .column = "b.c" };
+    try std.testing.expect(!a.eql(b));
+    try std.testing.expect(a.eql(.{ .table = "a.b", .column = "c" }));
+    try std.testing.expect(!a.eql(.{ .table = "a.b", .column = "c.d" }));
 }

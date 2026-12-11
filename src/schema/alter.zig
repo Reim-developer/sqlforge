@@ -68,16 +68,16 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
             return true;
         }
     }
-    const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ table.key, dropped.key });
+    const identity: model.Identity = .{ .table = table.key, .column = dropped.key };
     for (self.tables) |*t| {
         for (t.view_refs) |ref| {
-            if (std.mem.eql(u8, ref, identity)) {
+            if (ref.eql(identity)) {
                 try self.fail(span, .constraint_violation, dropped.name, "error in view {s} after drop column: no such column: {s}", .{ t.name, dropped.name });
                 return true;
             }
         }
         for (t.fk_refs) |ref| {
-            if (std.mem.eql(u8, ref, identity)) {
+            if (ref.eql(identity)) {
                 try self.fail(span, .constraint_violation, dropped.name, "error in table {s} after drop column: foreign key mismatch", .{t.name});
                 return true;
             }

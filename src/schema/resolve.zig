@@ -183,7 +183,7 @@ pub const Lookup = union(enum) {
     not_found,
 };
 
-/// Append a "tablekey.colkey" identity for a resolved
+/// Append a column identity for a resolved
 /// reference when a collector is active (view-body
 /// dependency collection for ALTER DROP COLUMN).
 pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
@@ -194,8 +194,7 @@ pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
             if (b.id != r.binding_id) continue;
             const table = b.table orelse return;
             if (r.col_index >= b.cols.len) return;
-            const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ table.key, b.cols[r.col_index].key });
-            try collector.append(self.alloc, identity);
+            try collector.append(self.alloc, .{ .table = table.key, .column = b.cols[r.col_index].key });
             return;
         }
     }

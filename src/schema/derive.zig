@@ -202,24 +202,20 @@ pub const DeriveOutcome = struct {
 
 /// The shared derivation core, generic over the interner
 /// implementation for the comptime layer.
-fn remapIdentity(alloc: std.mem.Allocator, refs: []const []const u8, from: []const u8, to: []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
+fn remapIdentity(alloc: std.mem.Allocator, refs: []const model.Identity, from: model.Identity, to: model.Identity) DeriveError![]const model.Identity {
+    var out: mem.SmallVector(model.Identity, 4) = .{};
     for (refs) |ref| {
-        try out.append(alloc, if (std.mem.eql(u8, ref, from)) to else ref);
+        try out.append(alloc, if (ref.eql(from)) to else ref);
     }
-    return mem.finishSlice(alloc, []const u8, out.constItems());
+    return mem.finishSlice(alloc, model.Identity, out.constItems());
 }
 
-fn remapIdentityPrefix(alloc: std.mem.Allocator, refs: []const []const u8, from: []const u8, to: []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
+fn remapIdentityTable(alloc: std.mem.Allocator, refs: []const model.Identity, from: []const u8, to: []const u8) DeriveError![]const model.Identity {
+    var out: mem.SmallVector(model.Identity, 4) = .{};
     for (refs) |ref| {
-        if (std.mem.startsWith(u8, ref, from)) {
-            try out.append(alloc, try std.fmt.allocPrint(alloc, "{s}{s}", .{ to, ref[from.len..] }));
-        } else {
-            try out.append(alloc, ref);
-        }
+        try out.append(alloc, if (std.mem.eql(u8, ref.table, from)) .{ .table = to, .column = ref.column } else ref);
     }
-    return mem.finishSlice(alloc, []const u8, out.constItems());
+    return mem.finishSlice(alloc, model.Identity, out.constItems());
 }
 
 /// Replace every occurrence of `from` in `text`
@@ -413,8 +409,8 @@ pub fn deriveCore(
                                 }
                                 // Dependent view/FK identities
                                 // follow the rename.
-                                const old_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ key, old_c.key });
-                                const new_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ mutated.key, new_c.key });
+                                const old_identity: model.Identity = .{ .table = key, .column = old_c.key };
+                                const new_identity: model.Identity = .{ .table = mutated.key, .column = new_c.key };
                                 for (tables.items()) |*other| {
                                     other.view_refs = try remapIdentity(alloc, other.view_refs, old_identity, new_identity);
                                     other.fk_refs = try remapIdentity(alloc, other.fk_refs, old_identity, new_identity);
@@ -422,11 +418,9 @@ pub fn deriveCore(
                             }
                         }
                         if (!std.mem.eql(u8, mutated.key, key)) {
-                            const prefix_old = try std.fmt.allocPrint(alloc, "{s}.", .{key});
-                            const prefix_new = try std.fmt.allocPrint(alloc, "{s}.", .{mutated.key});
                             for (tables.items()) |*other| {
-                                other.view_refs = try remapIdentityPrefix(alloc, other.view_refs, prefix_old, prefix_new);
-                                other.fk_refs = try remapIdentityPrefix(alloc, other.fk_refs, prefix_old, prefix_new);
+                                other.view_refs = try remapIdentityTable(alloc, other.view_refs, key, mutated.key);
+                                other.fk_refs = try remapIdentityTable(alloc, other.fk_refs, key, mutated.key);
                             }
                         }
                     }
