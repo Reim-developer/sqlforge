@@ -63,57 +63,7 @@ pub const Frame = union(enum) {
 /// Chunked frame stack: inline frames first, then
 /// fixed-size chunks from the print allocator.
 /// Frame addresses never move once pushed.
-pub const FrameStack = struct {
-    pub const inline_capacity = 64;
-    pub const chunk_len = 256;
-
-    inline_buf: [inline_capacity]Frame = undefined,
-    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
-    len: usize = 0,
-
-    fn slot(self: *FrameStack, index: usize) *Frame {
-        if (index < inline_capacity) return &self.inline_buf[index];
-        const rel = index - inline_capacity;
-        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
-    }
-
-    pub fn top(self: *FrameStack) *Frame {
-        return self.slot(self.len - 1);
-    }
-
-    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) Writer.Error!void {
-        if (self.len >= inline_capacity) {
-            const rel = self.len - inline_capacity;
-            if (rel / chunk_len == self.chunks.len) {
-                // Chunks allocate from `alloc` only:
-                // deinit destroys them through the
-                // same allocator, so a fallback
-                // allocator would pair creation and
-                // destruction unsoundly.
-                const chunk = alloc.create([chunk_len]Frame) catch
-                    return error.WriteFailed;
-                self.chunks.append(alloc, chunk) catch {
-                    alloc.destroy(chunk);
-                    return error.WriteFailed;
-                };
-            }
-        }
-        self.slot(self.len).* = frame;
-        self.len += 1;
-    }
-
-    pub fn deinit(self: *FrameStack, alloc: std.mem.Allocator) void {
-        for (self.chunks.constItems()) |chunk| {
-            alloc.destroy(chunk);
-        }
-        self.chunks.deinit(alloc);
-        self.len = 0;
-    }
-
-    pub fn spilled(self: *const FrameStack) bool {
-        return self.chunks.len > 0;
-    }
-};
+pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{ .comptime_pool = false, .write_failed_on_oom = true });
 
 fn pushFrame(ctx: Ctx, frame: Frame) Writer.Error!void {
     try ctx.frames.?.push(ctx.alloc, frame);

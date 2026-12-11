@@ -80,54 +80,7 @@ pub const Frame = union(enum) {
 /// inline buffer is sized to cover ordinary
 /// nesting (a few query levels at four frames
 /// each) without crowding a 1 MiB thread stack.
-pub const FrameStack = struct {
-    pub const inline_capacity = 16;
-    pub const chunk_len = 128;
-
-    inline_buf: [inline_capacity]Frame = undefined,
-    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
-    len: usize = 0,
-
-    fn slot(self: *FrameStack, index: usize) *Frame {
-        if (index < inline_capacity) return &self.inline_buf[index];
-        const rel = index - inline_capacity;
-        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
-    }
-
-    pub fn top(self: *FrameStack) *Frame {
-        return self.slot(self.len - 1);
-    }
-
-    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) CheckError!void {
-        if (self.len >= inline_capacity) {
-            const rel = self.len - inline_capacity;
-            if (rel / chunk_len == self.chunks.len) {
-                const chunk = try allocChunk(alloc);
-                try self.chunks.append(alloc, chunk);
-            }
-        }
-        self.slot(self.len).* = frame;
-        self.len += 1;
-    }
-
-    fn allocChunk(alloc: std.mem.Allocator) CheckError!*[chunk_len]Frame {
-        if (@inComptime()) {
-            // Comptime chunks carve from a typed pool,
-            // as in SmallVector growth.
-            comptime var pool: [8192]Frame = undefined;
-            comptime var used: usize = 0;
-            if (used + chunk_len > pool.len) return error.OutOfMemory;
-            const chunk: *[chunk_len]Frame = @ptrCast(&pool[used]);
-            used += chunk_len;
-            return chunk;
-        }
-        return try alloc.create([chunk_len]Frame);
-    }
-
-    pub fn spilled(self: *const FrameStack) bool {
-        return self.chunks.len > 0;
-    }
-};
+pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{});
 
 fn pushFrame(self: anytype, frame: Frame) CheckError!void {
     try self.frames.push(self.alloc, frame);
@@ -163,12 +116,18 @@ fn stepFrame(self: anytype) CheckError!void {
     }
 }
 
+/// Run `frame` on the machine, returning when the
+/// stack is back to its entry length.
+fn enter(self: anytype, frame: Frame) CheckError!void {
+    const target = self.frames.len;
+    try pushFrame(self, frame);
+    try runMachine(self, target);
+}
+
 // -- entry points -------------------------------------
 
 pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .query = .{ .query = query, .outer = outer } });
-    try runMachine(self, target);
+    try enter(self, .{ .query = .{ .query = query, .outer = outer } });
     const outcome = self.takeOutcome();
     // SQLITE_MAX_COLUMN (2000) caps every result set:
     // a query producing more columns is rejected at
@@ -180,49 +139,35 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
 }
 
 pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .body = .{ .body = body, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .body = .{ .body = body, .scope = scope } });
     return self.takeOutcome();
 }
 
 pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .core = .{ .core = core, .query_scope = query_scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .core = .{ .core = core, .query_scope = query_scope } });
     return self.takeOutcome();
 }
 
 pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableExpr, query_scope: *Scope) CheckError!void {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .table = .{ .scope = scope, .te = table_expr, .query_scope = query_scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .table = .{ .scope = scope, .te = table_expr, .query_scope = query_scope } });
 }
 
 pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) CheckError!void {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .cte = .{ .scope = scope, .cte = cte, .recursive = recursive } });
-    try runMachine(self, target);
+    try enter(self, .{ .cte = .{ .scope = scope, .cte = cte, .recursive = recursive } });
 }
 
 pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .first_branch = .{ .body = body, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .first_branch = .{ .body = body, .scope = scope } });
     return self.takeOutcome();
 }
 
 pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .expr = .{ .expr = expr, .scope = scope, .ectx = ectx } });
-    try runMachine(self, target);
+    try enter(self, .{ .expr = .{ .expr = expr, .scope = scope, .ectx = ectx } });
     return self.takeInfo();
 }
 
 pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
-    const target = self.frames.len;
-    try pushFrame(self, .{ .window = .{ .window = window, .scope = scope } });
-    try runMachine(self, target);
+    try enter(self, .{ .window = .{ .window = window, .scope = scope } });
     return self.takeInfo();
 }
 
