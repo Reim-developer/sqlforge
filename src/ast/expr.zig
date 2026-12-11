@@ -177,6 +177,17 @@ pub const Expr = struct {
     /// consumers walk spine forms iteratively (see
     /// walk.zig) rather than recursing per level.
     depth: u32,
+    /// Effective height of this node under SQLite's
+    /// expression-height accounting: the largest
+    /// accumulated height of any expression inside
+    /// this subtree, where a subquery node adds its
+    /// own height to the base its inner expressions
+    /// are checked against. The parser rejects nodes
+    /// whose effective height exceeds the dialect
+    /// limit (1000), mirroring SQLite's
+    /// SQLITE_MAX_EXPR_DEPTH check, which accumulates
+    /// through TK_SELECT nodes the same way.
+    wheight: u32 = 1,
 
     pub const Kind = union(enum) {
         literal: Literal,

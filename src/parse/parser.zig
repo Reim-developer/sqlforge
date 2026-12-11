@@ -109,6 +109,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
+        pub const callArgW = expr_mod.callArgW;
+        pub const max_expr_depth = expr_mod.max_expr_depth;
         pub const parseExpr = expr_mod.parseExpr;
         pub const startsQuantifiedComparison = expr_mod.startsQuantifiedComparison;
         pub const tokenBinaryOp = expr_mod.tokenBinaryOp;

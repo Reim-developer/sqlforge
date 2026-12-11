@@ -64,12 +64,38 @@ pub const Query = struct {
     body: *QueryBody,
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
+    /// Expression heights under SQLite's accounting,
+    /// computed by the parser at construction.
+    /// `qheight` is the height a subquery node over
+    /// this query reports to its parent expression
+    /// (the maximum expression depth among the
+    /// query's result, WHERE, GROUP BY, HAVING,
+    /// ORDER BY, LIMIT, and VALUES expressions).
+    /// `wheight` is the largest effective height of
+    /// any expression inside the query at base zero,
+    /// including FROM-subquery and CTE-body
+    /// expressions and join ON contributions.
+    /// `side_height` is the largest height SQLite
+    /// checks at base zero regardless of subquery
+    /// accumulation (row-comparison elements in
+    /// WHERE/HAVING/ON positions, table-function
+    /// arguments). The parser rejects a query whose
+    /// `wheight` or `side_height` exceeds the
+    /// dialect expression-depth limit.
+    qheight: u32 = 0,
+    wheight: u32 = 0,
+    side_height: u32 = 0,
 };
 
 /// The body of a query.
 pub const QueryBody = struct {
     span: Span,
     kind: Kind,
+    /// Expression heights of this body alone, under
+    /// the same accounting as Query's fields.
+    qheight: u32 = 0,
+    wheight: u32 = 0,
+    side_height: u32 = 0,
 
     pub const Kind = union(enum) {
         select: SelectCore,

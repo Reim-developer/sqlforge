@@ -158,6 +158,7 @@ pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
     // tail takes neither. A parenthesized body takes
     // neither either.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and bodyEndsInValues(body)) {
+        try finishQueryHeights(self, &q);
         return try self.create(Query, q);
     }
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and body.kind == .paren and
@@ -171,7 +172,330 @@ pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
     }
     q.limit = try self.parseLimitClause();
     if (q.limit) |l| q.span = q.span.join(l.span);
+    try finishQueryHeights(self, &q);
     return try self.create(Query, q);
+}
+
+fn maxU(a: u32, b: u32) u32 {
+    return if (a > b) a else b;
+}
+
+/// Expression heights of a query or body under
+/// SQLite's accounting (see Query's field docs).
+const QHeights = struct { q: u32 = 0, e: u32 = 0, s: u32 = 0 };
+
+/// Compute a query's heights from its body, ORDER
+/// BY, LIMIT, and CTE bodies, and enforce the
+/// expression-depth limit on the accumulated and
+/// side heights. LIMIT and OFFSET expressions
+/// carry one extra height unit (SQLite casts them
+/// to integers). CTE bodies do not raise the
+/// query's `q` (SQLite checks them at base zero
+/// relative to an enclosing subquery node only
+/// through the node's own height), but their
+/// effective heights join `e`.
+fn finishQueryHeights(self: anytype, q: *Query) Error!void {
+    var h = QHeights{
+        .q = q.body.qheight,
+        .e = q.body.wheight,
+        .s = q.body.side_height,
+    };
+    for (q.order_by.constItems()) |item| {
+        h.q = maxU(h.q, item.expr.depth);
+        h.e = maxU(h.e, item.expr.wheight);
+    }
+    if (q.limit) |limit| {
+        if (limit.count) |count| {
+            h.q = maxU(h.q, count.depth + 1);
+            h.e = maxU(h.e, maxU(count.depth + 1, count.wheight));
+        }
+        if (limit.offset) |offset| {
+            h.q = maxU(h.q, offset.depth + 1);
+            h.e = maxU(h.e, maxU(offset.depth + 1, offset.wheight));
+        }
+    }
+    if (q.with) |with| {
+        for (with.ctes.constItems()) |cte| {
+            switch (cte.body) {
+                .query => |inner| {
+                    h.e = maxU(h.e, inner.wheight);
+                    h.s = maxU(h.s, inner.side_height);
+                },
+                // Data-modifying CTE bodies are a
+                // PostgreSQL form; their expressions
+                // are bounded individually at
+                // construction.
+                else => {},
+            }
+        }
+    }
+    q.qheight = h.q;
+    q.wheight = h.e;
+    q.side_height = h.s;
+    if (h.e > @TypeOf(self.*).max_expr_depth or h.s > @TypeOf(self.*).max_expr_depth) {
+        return self.failAt(q.span, .too_deep, "");
+    }
+}
+
+/// Compute a body's heights from its kind. Child
+/// queries and arms already carry theirs.
+fn finishBodyHeights(self: anytype, body: *QueryBody) Error!void {
+    const h: QHeights = switch (body.kind) {
+        .select => |*core| try coreHeights(self, core),
+        .values => |rows| blk: {
+            var v = QHeights{};
+            for (rows) |row| {
+                for (row.constItems()) |e| {
+                    v.q = maxU(v.q, e.depth);
+                    v.e = maxU(v.e, e.wheight);
+                }
+            }
+            break :blk v;
+        },
+        .set_op => |so| .{
+            .q = maxU(so.left.qheight, so.right.qheight),
+            .e = maxU(so.left.wheight, so.right.wheight),
+            .s = maxU(so.left.side_height, so.right.side_height),
+        },
+        .paren => |inner| .{
+            .q = inner.qheight,
+            .e = inner.wheight,
+            .s = inner.side_height,
+        },
+    };
+    body.qheight = h.q;
+    body.wheight = h.e;
+    body.side_height = h.s;
+}
+
+fn coreHeights(self: anytype, core: *const ast.SelectCore) Error!QHeights {
+    var h = QHeights{};
+    for (core.items.constItems()) |item| {
+        switch (item.kind) {
+            .star => h.q = maxU(h.q, 1),
+            .qualified_star => h.q = maxU(h.q, 2),
+            .expr => |ae| {
+                h.q = maxU(h.q, ae.expr.depth);
+                h.e = maxU(h.e, ae.expr.wheight);
+            },
+        }
+    }
+    switch (core.distinct) {
+        .distinct_on => |exprs| {
+            for (exprs.constItems()) |e| {
+                h.q = maxU(h.q, e.depth);
+                h.e = maxU(h.e, e.wheight);
+            }
+        },
+        else => {},
+    }
+    if (core.where) |where| {
+        h.q = maxU(h.q, where.depth);
+        h.e = maxU(h.e, where.wheight);
+        h.s = maxU(h.s, try spineSide(self, where, 1, 1));
+    }
+    for (core.group_by.constItems()) |item| {
+        const g = try groupHeights(self, item);
+        h.q = maxU(h.q, g.q);
+        h.e = maxU(h.e, g.e);
+    }
+    if (core.having) |having| {
+        h.q = maxU(h.q, having.depth);
+        h.e = maxU(h.e, having.wheight);
+        h.s = maxU(h.s, try spineSide(self, having, 1, 1));
+    }
+    // FROM heights come last: join ON contributions
+    // depend on the query height computed above. A
+    // FROM clause with two or more joins raises the
+    // query height to at least 2 in SQLite's
+    // accounting.
+    var joins: u32 = 0;
+    for (core.from.constItems()) |*te| joins += joinCount(te);
+    if (joins >= 2) h.q = maxU(h.q, 2);
+    for (core.from.constItems()) |*te| {
+        const t = try tableHeights(self, te, h.q);
+        h.e = maxU(h.e, t.e);
+        h.s = maxU(h.s, t.s);
+    }
+    return h;
+}
+
+/// Joins along the left spine of a table expression
+/// (parenthesized joins form their own spine).
+fn joinCount(te: *const ast.TableExpr) u32 {
+    var n: u32 = 0;
+    var cur = te;
+    while (cur.kind == .join) {
+        n += 1;
+        cur = cur.kind.join.left;
+    }
+    return n;
+}
+
+fn groupHeights(self: anytype, item: ast.GroupItem) Error!QHeights {
+    var h = QHeights{};
+    var stack: SmallVector(ast.GroupItem, 4) = .{};
+    defer stack.deinit(self.arena);
+    try stack.append(self.arena, item);
+    while (stack.len > 0) {
+        const cur = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        switch (cur) {
+            .expr => |e| {
+                h.q = maxU(h.q, e.depth);
+                h.e = maxU(h.e, e.wheight);
+            },
+            .rollup, .cube => |exprs| {
+                for (exprs.constItems()) |e| {
+                    h.q = maxU(h.q, e.depth);
+                    h.e = maxU(h.e, e.wheight);
+                }
+            },
+            .grouping_sets => |sets| {
+                for (sets) |sub| try stack.append(self.arena, sub);
+            },
+            .empty => {},
+        }
+    }
+    return h;
+}
+
+/// Heights of a FROM table expression. Join ON
+/// expressions accumulate extra units along the
+/// join spine in SQLite's accounting: an ON at
+/// spine depth `k` (1 at the outermost join) of a
+/// `j`-join tree contributes its effective height
+/// plus `k - 1`, plus one more except at the
+/// innermost join, where the outermost join of a
+/// single-join tree instead contributes one only
+/// when the query height is 1. Table-function
+/// arguments are checked at base zero with two
+/// extra units, recorded on the side height.
+fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32) Error!QHeights {
+    var h = QHeights{};
+    const j = joinCount(te);
+    var cur = te;
+    var k: u32 = 1;
+    while (true) {
+        switch (cur.kind) {
+            .join => |join| {
+                if (join.constraint) |constraint| {
+                    if (constraint == .on) {
+                        const on = constraint.on;
+                        var extra = k - 1;
+                        if (k == 1) {
+                            if (j >= 2) extra += 1;
+                            if (q == 1) extra += 1;
+                        } else if (k < j) {
+                            extra += 1;
+                        }
+                        h.e = maxU(h.e, on.wheight + extra);
+                        h.s = maxU(h.s, try spineSide(self, on, 2, 1));
+                    }
+                }
+                const right = try tableHeights(self, join.right, q);
+                h.e = maxU(h.e, right.e);
+                h.s = maxU(h.s, right.s);
+                cur = join.left;
+                k += 1;
+            },
+            .table => break,
+            .subquery => |sub| {
+                h.e = maxU(h.e, sub.query.wheight);
+                h.s = maxU(h.s, sub.query.side_height);
+                break;
+            },
+            .function => |f| {
+                const arg_w = @TypeOf(self.*).callArgW(&f.call);
+                h.e = maxU(h.e, arg_w);
+                h.s = maxU(h.s, arg_w + 2);
+                break;
+            },
+            .values => |v| {
+                for (v.rows) |row| {
+                    for (row.constItems()) |e| h.e = maxU(h.e, e.wheight);
+                }
+                break;
+            },
+            .paren => |p| {
+                const inner = try tableHeights(self, p.inner, q);
+                h.e = maxU(h.e, inner.e);
+                h.s = maxU(h.s, inner.s);
+                break;
+            },
+        }
+    }
+    return h;
+}
+
+/// The largest side height from row comparisons and
+/// BETWEEN bounds on the AND/OR spine of `e`:
+/// SQLite checks row elements at base zero, plus a
+/// position bonus (WHERE and HAVING one unit, join
+/// ON two). BETWEEN bounds ride the same spine:
+/// WHERE analysis splits a BETWEEN into two
+/// comparison terms, adding one unit to each bound
+/// in WHERE, HAVING, and ON positions.
+fn spineSide(self: anytype, e: *const Expr, rowcmp_bonus: u32, between_bonus: u32) Error!u32 {
+    var best: u32 = 0;
+    var stack: SmallVector(*const Expr, 8) = .{};
+    defer stack.deinit(self.arena);
+    try stack.append(self.arena, e);
+    while (stack.len > 0) {
+        const cur = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        switch (cur.kind) {
+            .binary => |b| {
+                if (b.op == .and_ or b.op == .or_) {
+                    try stack.append(self.arena, b.left);
+                    try stack.append(self.arena, b.right);
+                } else if (b.op.isComparison() and (b.left.kind == .row or b.right.kind == .row)) {
+                    best = maxU(best, rowElemW(b.left) + rowcmp_bonus);
+                    best = maxU(best, rowElemW(b.right) + rowcmp_bonus);
+                }
+            },
+            .is_distinct_from => |n| {
+                if (n.left.kind == .row or n.right.kind == .row) {
+                    best = maxU(best, rowElemW(n.left) + rowcmp_bonus);
+                    best = maxU(best, rowElemW(n.right) + rowcmp_bonus);
+                }
+            },
+            .in_ => |n| {
+                if (n.expr.kind == .row) {
+                    best = maxU(best, rowElemW(n.expr) + rowcmp_bonus);
+                    best = maxU(best, inSourceSide(self, n.source) + rowcmp_bonus);
+                }
+            },
+            .between => |b| {
+                if (between_bonus > 0) {
+                    best = maxU(best, b.low.wheight + between_bonus);
+                    best = maxU(best, b.high.wheight + between_bonus);
+                }
+            },
+            else => {},
+        }
+    }
+    return best;
+}
+
+fn rowElemW(e: *const Expr) u32 {
+    if (e.kind != .row) return e.wheight;
+    var best: u32 = 0;
+    for (e.kind.row.constItems()) |item| best = maxU(best, item.wheight);
+    return best;
+}
+
+fn inSourceSide(self: anytype, source: Expr.InSource) u32 {
+    return switch (source) {
+        .list => |items| blk: {
+            var best: u32 = 0;
+            for (items.constItems()) |item| best = maxU(best, rowElemW(item));
+            break :blk best;
+        },
+        .query => |q| maxU(q.wheight, q.side_height),
+        .table => 1,
+        .table_function => |call| @TypeOf(self.*).callArgW(&call) + 2,
+    };
 }
 
 fn bodyEndsInValues(body: *const QueryBody) bool {
@@ -262,11 +586,13 @@ pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
             }
             arm.limit = try self.parseLimitClause();
             if (self.setOpPrec() != null) {
+                try finishQueryHeights(self, &arm);
                 const q = try self.create(Query, arm);
                 left = try self.create(QueryBody, .{
                     .span = left.span,
                     .kind = .{ .paren = q },
                 });
+                try finishBodyHeights(self, left);
             } else {
                 self.pos = save;
             }
@@ -286,6 +612,7 @@ pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
             .span = left.span.join(right.span),
             .kind = .{ .set_op = .{ .op = so.op, .all = all, .left = left, .right = right } },
         });
+        try finishBodyHeights(self, left);
     }
     return left;
 }
@@ -298,28 +625,37 @@ pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
         const open = self.advance();
         const q = try self.parseQuery();
         const close = try self.expect(.rparen, "')'");
-        return try self.create(QueryBody, .{
+        const body = try self.create(QueryBody, .{
             .span = open.span.join(close.span),
             .kind = .{ .paren = q },
         });
+        try finishBodyHeights(self, body);
+        return body;
     }
     if (self.atKw(.values)) {
         const rows = try self.parseValuesRows();
-        return try self.create(QueryBody, .{
+        const body = try self.create(QueryBody, .{
             .span = self.cur().span,
             .kind = .{ .values = rows },
         });
+        try finishBodyHeights(self, body);
+        return body;
     }
     // The TABLE command is a dialect hook (PostgreSQL).
     {
         var ctx = self.hookCtx();
-        if (try @TypeOf(self.*).Hooks.tryParseTableCommand(&ctx)) |body| return body;
+        if (try @TypeOf(self.*).Hooks.tryParseTableCommand(&ctx)) |body| {
+            try finishBodyHeights(self, body);
+            return body;
+        }
     }
     const core = try self.parseSelectCore();
-    return try self.create(QueryBody, .{
+    const body = try self.create(QueryBody, .{
         .span = core.span,
         .kind = .{ .select = core },
     });
+    try finishBodyHeights(self, body);
+    return body;
 }
 
 pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {

@@ -21,114 +21,249 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// The maximum expression-tree depth, matching
-/// SQLite's SQLITE_MAX_EXPR_DEPTH default. Iterative
-/// operator chains build left-deep trees without
-/// parser recursion, so the bound is enforced on the
-/// tree itself: every consumer that recurses over an
-/// expression tree (printer, equality, checker) is
-/// then bounded by construction.
+/// The maximum expression height, matching
+/// SQLite's SQLITE_MAX_EXPR_DEPTH default. SQLite
+/// checks every expression's height against an
+/// accumulated base: entering a subquery adds the
+/// subquery node's own height to the base its inner
+/// expressions are checked against, so nested
+/// subqueries consume height quadratically. The
+/// parser mirrors that accounting bottom-up (see
+/// kindHeights) and rejects any node whose
+/// effective height exceeds the limit.
 pub const max_expr_depth: u32 = 1000;
 
 pub fn makeExpr(self: anytype, span: Span, kind: Expr.Kind) Error!*Expr {
-    const depth = payloadDepth(kind) + 1;
-    if (depth > max_expr_depth) return self.failAt(span, .too_deep, "");
-    return try self.create(Expr, .{ .span = span, .kind = kind, .depth = depth });
+    const h = kindHeights(kind);
+    if (h.w > max_expr_depth) return self.failAt(span, .too_deep, "");
+    return try self.create(Expr, .{ .span = span, .kind = kind, .depth = h.h, .wheight = h.w });
 }
 
-/// The deepest child-expression depth inside a kind
-/// payload, enumerated per kind. Subqueries
-/// contribute 0: their internal expressions form
-/// their own tree, as in SQLite, and query nesting
-/// is bounded separately.
-fn payloadDepth(kind: Expr.Kind) u32 {
+/// Expression heights under SQLite's accounting.
+/// `h` is the node's own height (a leaf is 1); `w`
+/// is the effective height: the largest accumulated
+/// height of any expression in the subtree at base
+/// zero. A subquery node's `w` adds its height to
+/// the inner query's effective height, because
+/// SQLite checks the inner expressions against a
+/// base raised by the subquery node's height.
+/// Heights were calibrated against the SQLite
+/// oracle at each construct's boundary; constructs
+/// SQLite checks at base zero (window, FILTER, and
+/// aggregate ORDER BY expressions, BETWEEN bounds,
+/// row-comparison elements) contribute only their
+/// own bounded `w` and do not accumulate.
+pub const Heights = struct { h: u32, w: u32 };
+
+fn kindHeights(kind: Expr.Kind) Heights {
     return switch (kind) {
-        .literal, .column, .parameter, .default, .typed_literal, .subquery, .exists => 0,
-        .unary => |u| u.expr.depth,
-        .binary => |b| @max(b.left.depth, b.right.depth),
-        .is_null => |n| n.expr.depth,
-        .is_truth => |n| n.expr.depth,
-        .is_distinct_from => |n| @max(n.left.depth, n.right.depth),
-        .between => |b| @max(b.expr.depth, @max(b.low.depth, b.high.depth)),
-        .in_ => |n| @max(n.expr.depth, inSourceDepth(n.source)),
-        .like => |l| @max(l.expr.depth, @max(l.pattern.depth, optDepth(l.escape))),
-        .case_ => |c| blk: {
-            var best = @max(optDepth(c.operand), optDepth(c.else_));
-            for (c.whens.constItems()) |when| {
-                best = @max(best, @max(when.condition.depth, when.result.depth));
-            }
-            break :blk best;
+        .literal, .parameter, .default, .typed_literal => .{ .h = 1, .w = 1 },
+        // A qualified column carries one extra unit:
+        // SQLite builds it as a dot node whose height
+        // survives resolution to a column reference.
+        .column => |qn| blk: {
+            const h: u32 = if (qn.parts.len > 1) 2 else 1;
+            break :blk .{ .h = h, .w = h };
         },
-        .cast => |c| c.expr.depth,
-        .function_call => |call| callDepth(&call),
-        .extract => |x| x.source.depth,
-        .substring => |sub| @max(sub.string.depth, @max(optDepth(sub.from), optDepth(sub.for_))),
-        .trim => |tr| @max(tr.source.depth, optDepth(tr.chars)),
-        .position => |pos| @max(pos.substring.depth, pos.string.depth),
-        .overlay => |o| @max(o.string.depth, @max(o.placing.depth, @max(o.from.depth, optDepth(o.for_)))),
-        .row => |items| sliceDepth(items.constItems()),
+        .unary => |u| plus1(u.expr),
+        .binary => |b| blk: {
+            // A comparison against a row value is
+            // height-transparent in SQLite: the
+            // elements are checked at base zero and
+            // the comparison adds nothing to the
+            // containing tree. Position adjustments
+            // for WHERE, HAVING, and ON clauses ride
+            // on the query's side height instead.
+            if (b.op.isComparison() and (isRow(b.left) or isRow(b.right))) {
+                break :blk .{ .h = 1, .w = 1 };
+            }
+            break :blk plus1Pair(b.left, b.right);
+        },
+        .is_null => |n| plus1(n.expr),
+        .is_truth => |n| plus1(n.expr),
+        .is_distinct_from => |n| blk: {
+            if (isRow(n.left) or isRow(n.right)) break :blk .{ .h = 1, .w = 1 };
+            break :blk plus1Pair(n.left, n.right);
+        },
+        .between => |b| blk: {
+            // The bounds are checked at base zero;
+            // only the operand accumulates.
+            const h: u32 = b.expr.depth + 1;
+            break :blk .{ .h = h, .w = maxU(h, b.expr.wheight) };
+        },
+        .in_ => |n| inHeights(&n),
+        .like => |l| blk: {
+            const h: u32 = maxU(l.expr.depth, maxU(l.pattern.depth, optH(l.escape))) + 1;
+            const w = maxU(h, maxU(l.expr.wheight, maxU(l.pattern.wheight, optW(l.escape))));
+            break :blk .{ .h = h, .w = w };
+        },
+        .case_ => |c| blk: {
+            var h = maxU(optH(c.operand), optH(c.else_));
+            var w = maxU(optW(c.operand), optW(c.else_));
+            for (c.whens.constItems()) |when| {
+                h = maxU(h, maxU(when.condition.depth, when.result.depth));
+                w = maxU(w, maxU(when.condition.wheight, when.result.wheight));
+            }
+            h += 1;
+            break :blk .{ .h = h, .w = maxU(h, w) };
+        },
+        .cast => |c| plus1(c.expr),
+        .function_call => |call| callHeights(&call),
+        .extract => |x| plus1(x.source),
+        .substring => |sub| blk: {
+            const h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_))) + 1;
+            const w = maxU(h, maxU(sub.string.wheight, maxU(optW(sub.from), optW(sub.for_))));
+            break :blk .{ .h = h, .w = w };
+        },
+        .trim => |tr| blk: {
+            const h: u32 = maxU(tr.source.depth, optH(tr.chars)) + 1;
+            const w = maxU(h, maxU(tr.source.wheight, optW(tr.chars)));
+            break :blk .{ .h = h, .w = w };
+        },
+        .position => |pos| plus1Pair(pos.substring, pos.string),
+        .overlay => |o| blk: {
+            const h: u32 = maxU(o.string.depth, maxU(o.placing.depth, maxU(o.from.depth, optH(o.for_)))) + 1;
+            const w = maxU(h, maxU(o.string.wheight, maxU(o.placing.wheight, maxU(o.from.wheight, optW(o.for_)))));
+            break :blk .{ .h = h, .w = w };
+        },
+        .subquery => |q| subqueryHeights(q),
+        .exists => |q| subqueryHeights(q),
+        .row => |items| blk: {
+            var h: u32 = 1;
+            var w: u32 = 1;
+            for (items.constItems()) |item| {
+                h = maxU(h, item.depth);
+                w = maxU(w, item.wheight);
+            }
+            break :blk .{ .h = h, .w = w };
+        },
         .array => |a| switch (a) {
-            .elements => |items| sliceDepth(items.constItems()),
-            .query => 0,
+            .elements => |items| blk: {
+                var h: u32 = 0;
+                var w: u32 = 0;
+                for (items.constItems()) |item| {
+                    h = maxU(h, item.depth);
+                    w = maxU(w, item.wheight);
+                }
+                h += 1;
+                break :blk .{ .h = h, .w = maxU(h, w) };
+            },
+            .query => |q| subqueryHeights(q),
         },
         .subscript => |sub| blk: {
-            var best = @max(sub.base.depth, optDepth(sub.index));
-            if (sub.slice) |sl| best = @max(best, @max(optDepth(sl.lower), optDepth(sl.upper)));
-            break :blk best;
+            var h = maxU(sub.base.depth, optH(sub.index));
+            var w = maxU(sub.base.wheight, optW(sub.index));
+            if (sub.slice) |sl| {
+                h = maxU(h, maxU(optH(sl.lower), optH(sl.upper)));
+                w = maxU(w, maxU(optW(sl.lower), optW(sl.upper)));
+            }
+            h += 1;
+            break :blk .{ .h = h, .w = maxU(h, w) };
         },
-        .field => |f| f.base.depth,
-        .collate => |c| c.expr.depth,
-        .quantified => |q| @max(q.left.depth, q.right.depth),
+        .field => |f| plus1(f.base),
+        .collate => |c| .{ .h = c.expr.depth, .w = c.expr.wheight },
+        .quantified => |q| plus1Pair(q.left, q.right),
     };
 }
 
-fn optDepth(e: ?*Expr) u32 {
+fn maxU(a: u32, b: u32) u32 {
+    return if (a > b) a else b;
+}
+
+fn isRow(e: *const Expr) bool {
+    return e.kind == .row;
+}
+
+fn plus1(e: *const Expr) Heights {
+    const h: u32 = e.depth + 1;
+    return .{ .h = h, .w = maxU(h, e.wheight) };
+}
+
+fn plus1Pair(a: *const Expr, b: *const Expr) Heights {
+    const h: u32 = maxU(a.depth, b.depth) + 1;
+    return .{ .h = h, .w = maxU(h, maxU(a.wheight, b.wheight)) };
+}
+
+fn optH(e: ?*Expr) u32 {
     return if (e) |x| x.depth else 0;
 }
 
-fn sliceDepth(items: []const *Expr) u32 {
-    var best: u32 = 0;
-    for (items) |item| best = @max(best, item.depth);
-    return best;
+fn optW(e: ?*Expr) u32 {
+    return if (e) |x| x.wheight else 0;
 }
 
-fn inSourceDepth(source: Expr.InSource) u32 {
-    return switch (source) {
-        .list => |items| sliceDepth(items.constItems()),
-        .query, .table => 0,
-        .table_function => |call| callDepth(&call),
+fn subqueryHeights(q: *const Query) Heights {
+    const h: u32 = q.qheight + 1;
+    return .{ .h = h, .w = maxU(h + q.wheight, q.side_height) };
+}
+
+fn inHeights(n: *const Expr.In) Heights {
+    // A row left operand makes the IN a row
+    // comparison: height-transparent, elements and
+    // any query source checked at base zero.
+    if (isRow(n.expr)) return .{ .h = 1, .w = 1 };
+    return switch (n.source) {
+        .list => |items| blk: {
+            var h = n.expr.depth;
+            var w = n.expr.wheight;
+            for (items.constItems()) |item| {
+                h = maxU(h, item.depth);
+                w = maxU(w, item.wheight);
+            }
+            // A single-element list carries one
+            // extra height unit in SQLite.
+            h += @as(u32, if (items.len == 1) 2 else 1);
+            break :blk .{ .h = h, .w = maxU(h, w) };
+        },
+        .query => |q| blk: {
+            const h: u32 = maxU(n.expr.depth, q.qheight) + 1;
+            const w = maxU(h, maxU(n.expr.wheight, maxU(h + q.wheight, q.side_height)));
+            break :blk .{ .h = h, .w = w };
+        },
+        // IN over a bare table reads as IN (SELECT *
+        // FROM t): the implicit query contributes
+        // height 1 on both measures.
+        .table => blk: {
+            const h: u32 = n.expr.depth + 1;
+            break :blk .{ .h = h, .w = maxU(h + 1, n.expr.wheight) };
+        },
+        .table_function => |call| blk: {
+            const arg_w = callArgW(&call);
+            const h: u32 = n.expr.depth + 1;
+            break :blk .{ .h = h, .w = maxU(h, maxU(n.expr.wheight, maxU(h + arg_w, arg_w + 2))) };
+        },
     };
 }
 
-fn callDepth(call: *const ast.FunctionCall) u32 {
-    var best: u32 = optDepth(call.filter);
+/// The largest argument effective height of a call.
+/// Window, FILTER, aggregate ORDER BY, and WITHIN
+/// GROUP expressions are checked at base zero in
+/// SQLite and contribute nothing here; their own
+/// effective heights are bounded at construction.
+pub fn callArgW(call: *const ast.FunctionCall) u32 {
+    var w: u32 = 0;
     for (call.args.constItems()) |arg| {
-        best = @max(best, switch (arg) {
-            .expr => |e| e.depth,
-            .named => |n| n.value.depth,
+        w = maxU(w, switch (arg) {
+            .expr => |e| e.wheight,
+            .named => |n| n.value.wheight,
         });
     }
-    for (call.order_by.constItems()) |item| best = @max(best, item.expr.depth);
-    if (call.within_group) |group| {
-        for (group.constItems()) |item| best = @max(best, item.expr.depth);
-    }
-    if (call.over) |window| {
-        best = @max(best, sliceDepth(window.partition_by.constItems()));
-        for (window.order_by.constItems()) |item| best = @max(best, item.expr.depth);
-        if (window.frame) |frame| {
-            best = @max(best, boundDepth(frame.start));
-            if (frame.end) |end| best = @max(best, boundDepth(end));
-        }
-    }
-    return best;
+    return w;
 }
 
-fn boundDepth(bound: ast.Window.Bound) u32 {
-    return switch (bound) {
-        .preceding => |e| e.depth,
-        .following => |e| e.depth,
-        else => 0,
-    };
+fn callHeights(call: *const ast.FunctionCall) Heights {
+    var h: u32 = 0;
+    var w: u32 = 0;
+    for (call.args.constItems()) |arg| {
+        const e = switch (arg) {
+            .expr => |x| x,
+            .named => |n| n.value,
+        };
+        h = maxU(h, e.depth);
+        w = maxU(w, e.wheight);
+    }
+    h += 1;
+    return .{ .h = h, .w = maxU(h, w) };
 }
 
 /// True when a quantified comparison starts at the
