@@ -158,6 +158,26 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 
+    // Attack-surface suites. Each has its own step so CI
+    // can name it as a separate matrix check; all of
+    // them also run under the plain test step.
+    const attack_suites = [_]struct { step: []const u8, path: []const u8, desc: []const u8 }{
+        .{ .step = "test-hostile", .path = "tests/hostile_structure_test.zig", .desc = "Run the hostile-structure suite" },
+    };
+    for (attack_suites) |suite| {
+        const t = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(suite.path),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "sqlforge", .module = mod }},
+            }),
+        });
+        const run = b.addRunArtifact(t);
+        b.step(suite.step, suite.desc).dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+
     const examples_step = b.step("examples", "Build and run examples");
     const example_names = [_][]const u8{
         "parse_inspect",

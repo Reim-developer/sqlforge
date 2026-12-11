@@ -157,6 +157,12 @@ pub fn printExpr(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {
 }
 
 pub fn writeExpr(w: *Writer, ctx: Ctx, e: *const Expr, ctx_bp: u8) Writer.Error!void {
+    // Binary left spines iterate: a left-deep tree
+    // (a long operator chain) must not recurse once
+    // per link. Right operands recurse through this
+    // function, but their depth is bounded by the
+    // parser's nesting budget.
+    if (e.kind == .binary) return writeBinarySpine(w, ctx, e, ctx_bp);
     if (exprBp(ctx, e) < ctx_bp) {
         try w.writeByte('(');
         try writeExprInner(w, ctx, e);
@@ -164,6 +170,65 @@ pub fn writeExpr(w: *Writer, ctx: Ctx, e: *const Expr, ctx_bp: u8) Writer.Error!
         return;
     }
     try writeExprInner(w, ctx, e);
+}
+
+const SpineFrame = struct {
+    node: *const Expr,
+    paren: bool,
+    right_bp: u8,
+};
+
+/// Print a binary expression by walking its left
+/// spine: collect frames down the spine, emit every
+/// opening parenthesis the spine needs, print the
+/// leftmost operand, then unwind printing each
+/// operator and right operand. Parentheses open in
+/// spine order before the leftmost operand because
+/// each frame's parentheses wrap everything its
+/// subtree prints.
+fn writeBinarySpine(w: *Writer, ctx: Ctx, e: *const Expr, ctx_bp: u8) Writer.Error!void {
+    var frames: std.ArrayList(SpineFrame) = .empty;
+    defer frames.deinit(std.heap.page_allocator);
+    var cur: *const Expr = e;
+    var parent_bp = ctx_bp;
+    while (cur.kind == .binary) {
+        const b = cur.kind.binary;
+        const bp = dialect_mod.bindingPowerForMode(ctx.mode, b.op);
+        const right_assoc = b.op == .pow and dialect_mod.powRightAssocForMode(ctx.mode);
+        const left_bp = if (right_assoc) bp + 1 else bp;
+        const right_bp = if (right_assoc) bp else bp + 1;
+        frames.append(std.heap.page_allocator, .{
+            .node = cur,
+            .paren = bp < parent_bp,
+            .right_bp = right_bp,
+        }) catch {
+            // Allocation failure: fall back to plain
+            // recursion (correct, merely deep).
+            if (exprBp(ctx, e) < ctx_bp) {
+                try w.writeByte('(');
+                try writeExprInner(w, ctx, e);
+                try w.writeByte(')');
+                return;
+            }
+            try writeExprInner(w, ctx, e);
+            return;
+        };
+        parent_bp = left_bp;
+        cur = b.left;
+    }
+    for (frames.items) |frame| {
+        if (frame.paren) try w.writeByte('(');
+    }
+    try writeExpr(w, ctx, cur, parent_bp);
+    var i = frames.items.len;
+    while (i > 0) {
+        i -= 1;
+        const frame = frames.items[i];
+        const b = frame.node.kind.binary;
+        try w.print(" {s} ", .{binaryOpText(b.op)});
+        try writeExpr(w, ctx, b.right, frame.right_bp);
+        if (frame.paren) try w.writeByte(')');
+    }
 }
 
 pub fn writeExprInner(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {

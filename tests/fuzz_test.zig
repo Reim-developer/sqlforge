@@ -247,7 +247,13 @@ test "hostile: operator soup terminates" {
     defer source.deinit(allocator);
     try source.appendSlice(allocator, "SELECT 1");
     for (0..5_000) |_| try source.appendSlice(allocator, " + 1 * 2 - 3 / 4");
-    var parsed = try sqlforge.parse(allocator, source.items, .sqlite);
-    defer parsed.deinit();
-    try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
+    // The soup builds a left-deep tree far beyond the
+    // expression-depth bound (1000, as in SQLite):
+    // termination is a positioned too_deep rejection.
+    var diag: sqlforge.Diagnostic = undefined;
+    try std.testing.expectError(
+        error.ParseError,
+        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
+    );
+    try std.testing.expectEqual(sqlforge.diag.Kind.too_deep, diag.kind);
 }

@@ -21,8 +21,114 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
+/// The maximum expression-tree depth, matching
+/// SQLite's SQLITE_MAX_EXPR_DEPTH default. Iterative
+/// operator chains build left-deep trees without
+/// parser recursion, so the bound is enforced on the
+/// tree itself: every consumer that recurses over an
+/// expression tree (printer, equality, checker) is
+/// then bounded by construction.
+pub const max_expr_depth: u32 = 1000;
+
 pub fn makeExpr(self: anytype, span: Span, kind: Expr.Kind) Error!*Expr {
-    return try self.create(Expr, .{ .span = span, .kind = kind });
+    const depth = payloadDepth(kind) + 1;
+    if (depth > max_expr_depth) return self.failAt(span, .too_deep, "");
+    return try self.create(Expr, .{ .span = span, .kind = kind, .depth = depth });
+}
+
+/// The deepest child-expression depth inside a kind
+/// payload, enumerated per kind. Subqueries
+/// contribute 0: their internal expressions form
+/// their own tree, as in SQLite, and query nesting
+/// is bounded separately.
+fn payloadDepth(kind: Expr.Kind) u32 {
+    return switch (kind) {
+        .literal, .column, .parameter, .default, .typed_literal, .subquery, .exists => 0,
+        .unary => |u| u.expr.depth,
+        .binary => |b| @max(b.left.depth, b.right.depth),
+        .is_null => |n| n.expr.depth,
+        .is_truth => |n| n.expr.depth,
+        .is_distinct_from => |n| @max(n.left.depth, n.right.depth),
+        .between => |b| @max(b.expr.depth, @max(b.low.depth, b.high.depth)),
+        .in_ => |n| @max(n.expr.depth, inSourceDepth(n.source)),
+        .like => |l| @max(l.expr.depth, @max(l.pattern.depth, optDepth(l.escape))),
+        .case_ => |c| blk: {
+            var best = @max(optDepth(c.operand), optDepth(c.else_));
+            for (c.whens.constItems()) |when| {
+                best = @max(best, @max(when.condition.depth, when.result.depth));
+            }
+            break :blk best;
+        },
+        .cast => |c| c.expr.depth,
+        .function_call => |call| callDepth(&call),
+        .extract => |x| x.source.depth,
+        .substring => |sub| @max(sub.string.depth, @max(optDepth(sub.from), optDepth(sub.for_))),
+        .trim => |tr| @max(tr.source.depth, optDepth(tr.chars)),
+        .position => |pos| @max(pos.substring.depth, pos.string.depth),
+        .overlay => |o| @max(o.string.depth, @max(o.placing.depth, @max(o.from.depth, optDepth(o.for_)))),
+        .row => |items| sliceDepth(items.constItems()),
+        .array => |a| switch (a) {
+            .elements => |items| sliceDepth(items.constItems()),
+            .query => 0,
+        },
+        .subscript => |sub| blk: {
+            var best = @max(sub.base.depth, optDepth(sub.index));
+            if (sub.slice) |sl| best = @max(best, @max(optDepth(sl.lower), optDepth(sl.upper)));
+            break :blk best;
+        },
+        .field => |f| f.base.depth,
+        .collate => |c| c.expr.depth,
+        .quantified => |q| @max(q.left.depth, q.right.depth),
+    };
+}
+
+fn optDepth(e: ?*Expr) u32 {
+    return if (e) |x| x.depth else 0;
+}
+
+fn sliceDepth(items: []const *Expr) u32 {
+    var best: u32 = 0;
+    for (items) |item| best = @max(best, item.depth);
+    return best;
+}
+
+fn inSourceDepth(source: Expr.InSource) u32 {
+    return switch (source) {
+        .list => |items| sliceDepth(items.constItems()),
+        .query, .table => 0,
+        .table_function => |call| callDepth(&call),
+    };
+}
+
+fn callDepth(call: *const ast.FunctionCall) u32 {
+    var best: u32 = optDepth(call.filter);
+    for (call.args.constItems()) |arg| {
+        best = @max(best, switch (arg) {
+            .expr => |e| e.depth,
+            .named => |n| n.value.depth,
+        });
+    }
+    for (call.order_by.constItems()) |item| best = @max(best, item.expr.depth);
+    if (call.within_group) |group| {
+        for (group.constItems()) |item| best = @max(best, item.expr.depth);
+    }
+    if (call.over) |window| {
+        best = @max(best, sliceDepth(window.partition_by.constItems()));
+        for (window.order_by.constItems()) |item| best = @max(best, item.expr.depth);
+        if (window.frame) |frame| {
+            best = @max(best, boundDepth(frame.start));
+            if (frame.end) |end| best = @max(best, boundDepth(end));
+        }
+    }
+    return best;
+}
+
+fn boundDepth(bound: ast.Window.Bound) u32 {
+    return switch (bound) {
+        .preceding => |e| e.depth,
+        .following => |e| e.depth,
+        else => 0,
+    };
 }
 
 /// True when a quantified comparison starts at the

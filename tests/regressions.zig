@@ -87,4 +87,5 @@ comptime {
     _ = @import("regressions/082_CrDiagnosticLine.zig");
     _ = @import("regressions/083_CrlfStatementEquivalence.zig");
     _ = @import("regressions/084_CommentTriviaRoundTrip.zig");
+    _ = @import("regressions/085_ExpressionTreeDepth.zig");
 }
