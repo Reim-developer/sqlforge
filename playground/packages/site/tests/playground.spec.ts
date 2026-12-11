@@ -55,6 +55,31 @@ test("running the valid preset shows the AST first, then the canonical print", a
     expect(astBox.y).toBeLessThan(printBox.y);
   }
 
+  // The tree action buttons share one geometry: equal
+  // height, one line of text each, same baseline.
+  const expand = page.getByRole("button", { name: "Expand all" });
+  const collapse = page.getByRole("button", { name: "Collapse all" });
+  const expandBox = await expand.boundingBox();
+  const collapseBox = await collapse.boundingBox();
+  expect(expandBox).not.toBeNull();
+  expect(collapseBox).not.toBeNull();
+  if (expandBox !== null && collapseBox !== null) {
+    expect(expandBox.height).toBe(collapseBox.height);
+    expect(expandBox.y).toBe(collapseBox.y);
+  }
+  for (const button of [expand, collapse]) {
+    const wrapped = await button.evaluate(
+      (node) => node.scrollHeight > node.clientHeight + 1,
+    );
+    expect(wrapped).toBe(false);
+  }
+
+  // Internal height-accounting fields never reach the
+  // public AST surface.
+  await expect(ast).not.toContainText("qheight");
+  await expect(ast).not.toContainText("wheight");
+  await expect(ast).not.toContainText("side_height");
+
   await page.screenshot({
     path: "test-results/playground-valid.png",
     fullPage: true,

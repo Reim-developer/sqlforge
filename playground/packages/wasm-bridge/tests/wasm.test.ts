@@ -39,6 +39,20 @@ describe("wasm boundary", () => {
     });
   });
 
+  it("omits parser height-accounting fields from the AST", () => {
+    const result = wasm.run(
+      "SELECT id FROM (SELECT id FROM people WHERE age > 18) AS sub;",
+      0,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const serialized = JSON.stringify(result.statements);
+    expect(serialized).not.toContain('"qheight"');
+    expect(serialized).not.toContain('"wheight"');
+    expect(serialized).not.toContain('"side_height"');
+    expect(serialized).not.toContain('"depth"');
+  });
+
   it("reports a positioned diagnostic for invalid input", () => {
     const result = wasm.run("SELECT * FORM t;", 0);
     expect(result.ok).toBe(false);

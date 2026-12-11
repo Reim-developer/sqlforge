@@ -728,16 +728,25 @@ function setAllDetails(open: boolean): void {
 }
 .tree-actions {
   display: flex;
+  align-items: center;
   gap: 0.4rem;
+  flex-shrink: 0;
 }
 .tree-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.9rem;
+  min-width: 6.75rem;
+  padding: 0 0.6rem;
+  white-space: nowrap;
   font: inherit;
   font-size: 0.8rem;
+  line-height: 1;
   color: var(--sl-color-text, #1a1a1a);
   background: var(--sl-color-bg, #ffffff);
   border: 1px solid var(--sl-color-gray-5, #d8d8d8);
   border-radius: 0.375rem;
-  padding: 0.2rem 0.6rem;
   cursor: pointer;
 }
 .tree-actions button:hover {
