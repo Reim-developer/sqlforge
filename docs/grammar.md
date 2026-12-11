@@ -276,9 +276,16 @@ material; no gate depends on PostgreSQL acceptance.
 - CTE bodies are queries only.
 - `SELECT ... INTO` is not supported.
 - Expression nesting deeper than 256 levels is rejected with
-  a `too_deep` diagnostic. Query nesting has a separate budget
-  of 64 units (two units per subquery level, 32 levels), sized
-  for small thread stacks.
+  a `too_deep` diagnostic; expression trees are bounded at
+  depth 1000, matching SQLite's `SQLITE_MAX_EXPR_DEPTH`.
+  Query nesting has a separate budget of 64 units (two units
+  per subquery level, 32 levels), sized for small thread
+  stacks. SQLite bounds the same recursion through its
+  parser stack (`YYSTACKDEPTH`) and
+  `SQLITE_MAX_COMPOUND_SELECT` (500 terms); the query budget
+  here is the resource bound that keeps recursive descent
+  inside a 1 MiB thread stack, and inputs past it are
+  rejected with `too_deep` rather than overflowing.
 - The printer emits one canonical form; original formatting
   is not preserved. Comments print only on request, at
   statement boundaries (see docs/api.md).
