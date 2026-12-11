@@ -36,6 +36,16 @@ pub fn eql(
     if (T == Expr) {
         return eqlExprIterative(a_interner, &a, b_interner, &b);
     }
+    // Join and set-operation chains build left-deep
+    // trees of unbounded length; reflective recursion
+    // over their spines overflows small stacks, so
+    // those pairs compare spine-iteratively below.
+    if (T == ast.TableExpr) {
+        return eqlTableExpr(a_interner, &a, b_interner, &b);
+    }
+    if (T == ast.QueryBody) {
+        return eqlQueryBody(a_interner, &a, b_interner, &b);
+    }
     if (T == Name) {
         return std.mem.eql(u8, a_interner.str(a.id), b_interner.str(b.id));
     }
@@ -133,6 +143,86 @@ fn eqlReflectiveExpr(
 ) bool {
     if (std.meta.activeTag(a.kind) != std.meta.activeTag(b.kind)) return false;
     return eql(Expr.Kind, a_interner, a.kind, b_interner, b.kind);
+}
+
+/// Table-expression equality with the join spine
+/// compared iteratively in chunks (stack use grows
+/// with spine/64, not spine). Non-join nodes and join
+/// operands compare through the reflective comparator,
+/// whose recursion there is bounded by the parser's
+/// query-depth budget.
+fn eqlTableExpr(
+    a_interner: *const interner_mod.Interner,
+    a: *const ast.TableExpr,
+    b_interner: *const interner_mod.Interner,
+    b: *const ast.TableExpr,
+) bool {
+    var abuf: [64]*const ast.TableExpr = undefined;
+    var bbuf: [64]*const ast.TableExpr = undefined;
+    var n: usize = 0;
+    var ca = a;
+    var cb = b;
+    while (ca.kind == .join and cb.kind == .join and n < abuf.len) {
+        abuf[n] = ca;
+        bbuf[n] = cb;
+        n += 1;
+        ca = ca.kind.join.left;
+        cb = cb.kind.join.left;
+    }
+    if (ca.kind == .join and cb.kind == .join) {
+        if (!eqlTableExpr(a_interner, ca, b_interner, cb)) return false;
+    } else if (ca.kind == .join or cb.kind == .join) {
+        return false;
+    } else {
+        if (ca.lateral != cb.lateral) return false;
+        if (!eql(ast.TableExpr.Kind, a_interner, ca.kind, b_interner, cb.kind)) return false;
+    }
+    for (abuf[0..n], bbuf[0..n]) |an, bn| {
+        if (an.lateral != bn.lateral) return false;
+        const aj = &an.kind.join;
+        const bj = &bn.kind.join;
+        if (aj.kind != bj.kind or aj.natural != bj.natural) return false;
+        if (!eqlTableExpr(a_interner, aj.right, b_interner, bj.right)) return false;
+        if (!eql(?ast.TableExpr.Constraint, a_interner, aj.constraint, b_interner, bj.constraint)) return false;
+    }
+    return true;
+}
+
+/// Query-body equality with the set-operation spine
+/// compared iteratively in chunks, as in
+/// `eqlTableExpr`.
+fn eqlQueryBody(
+    a_interner: *const interner_mod.Interner,
+    a: *const ast.QueryBody,
+    b_interner: *const interner_mod.Interner,
+    b: *const ast.QueryBody,
+) bool {
+    var abuf: [64]*const ast.QueryBody = undefined;
+    var bbuf: [64]*const ast.QueryBody = undefined;
+    var n: usize = 0;
+    var ca = a;
+    var cb = b;
+    while (ca.kind == .set_op and cb.kind == .set_op and n < abuf.len) {
+        abuf[n] = ca;
+        bbuf[n] = cb;
+        n += 1;
+        ca = ca.kind.set_op.left;
+        cb = cb.kind.set_op.left;
+    }
+    if (ca.kind == .set_op and cb.kind == .set_op) {
+        if (!eqlQueryBody(a_interner, ca, b_interner, cb)) return false;
+    } else if (ca.kind == .set_op or cb.kind == .set_op) {
+        return false;
+    } else {
+        if (!eql(ast.QueryBody.Kind, a_interner, ca.kind, b_interner, cb.kind)) return false;
+    }
+    for (abuf[0..n], bbuf[0..n]) |an, bn| {
+        const as = &an.kind.set_op;
+        const bs = &bn.kind.set_op;
+        if (as.op != bs.op or as.all != bs.all) return false;
+        if (!eqlQueryBody(a_interner, as.right, b_interner, bs.right)) return false;
+    }
+    return true;
 }
 
 /// The reflective comparator with expression children

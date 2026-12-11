@@ -29,6 +29,60 @@ fn walkValue(
     comptime visit: fn (@TypeOf(ctx), *const Node) void,
 ) void {
     if (T == Node) visit(ctx, value);
+    // Join and set-operation chains build left-deep
+    // trees of unbounded length; reflective recursion
+    // over their spines overflows small stacks. Walk
+    // those spines in chunks, preserving the exact
+    // pre-order of the reflective formulation.
+    if (T == ast.TableExpr and value.kind == .join) {
+        var buf: [64]*const ast.TableExpr = undefined;
+        var n: usize = 0;
+        var cur = value;
+        while (cur.kind == .join and n < buf.len) {
+            buf[n] = cur;
+            n += 1;
+            cur = cur.kind.join.left;
+        }
+        for (buf[0..n], 0..) |node, i| {
+            if (i > 0 and Node == ast.TableExpr) visit(ctx, node);
+            walkValue(Node, ast.Span, &node.span, ctx, visit);
+            walkValue(Node, bool, &node.lateral, ctx, visit);
+        }
+        walkValue(Node, ast.TableExpr, cur, ctx, visit);
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const j = &buf[i].kind.join;
+            walkValue(Node, ast.TableExpr.JoinKind, &j.kind, ctx, visit);
+            walkValue(Node, bool, &j.natural, ctx, visit);
+            walkValue(Node, ast.TableExpr, j.right, ctx, visit);
+            walkValue(Node, ?ast.TableExpr.Constraint, &j.constraint, ctx, visit);
+        }
+        return;
+    }
+    if (T == ast.QueryBody and value.kind == .set_op) {
+        var buf: [64]*const ast.QueryBody = undefined;
+        var n: usize = 0;
+        var cur = value;
+        while (cur.kind == .set_op and n < buf.len) {
+            buf[n] = cur;
+            n += 1;
+            cur = cur.kind.set_op.left;
+        }
+        for (buf[0..n], 0..) |node, i| {
+            if (i > 0 and Node == ast.QueryBody) visit(ctx, node);
+            walkValue(Node, ast.Span, &node.span, ctx, visit);
+            walkValue(Node, @TypeOf(node.kind.set_op.op), &node.kind.set_op.op, ctx, visit);
+            walkValue(Node, bool, &node.kind.set_op.all, ctx, visit);
+        }
+        walkValue(Node, ast.QueryBody, cur, ctx, visit);
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            walkValue(Node, ast.QueryBody, buf[i].kind.set_op.right, ctx, visit);
+        }
+        return;
+    }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             // SmallVector storage past `len` is uninitialized;

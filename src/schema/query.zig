@@ -153,10 +153,12 @@ pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const 
 }
 
 pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
-    switch (body.kind) {
+    var cur = body;
+    while (cur.kind == .set_op) cur = cur.kind.set_op.left;
+    switch (cur.kind) {
         .select => |*core| return self.checkSelectCore(core, scope),
         .values => |rows| return .{ .cols = try self.checkValues(rows, scope) },
-        .set_op => |set| return self.checkQueryBodyFirstBranch(set.left, scope),
+        .set_op => unreachable,
         .paren => |inner| return self.checkQuery(inner, scope),
     }
 }
@@ -179,28 +181,53 @@ pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) 
     switch (body.kind) {
         .select => |*core| return self.checkSelectCore(core, scope),
         .values => |rows| return .{ .cols = try self.checkValues(rows, scope) },
-        .set_op => |set| {
-            try checkArmClauses(self, set.left);
-            try checkArmClauses(self, set.right);
-            const left = try self.checkQueryBody(set.left, scope);
-            const right = try self.checkQueryBody(set.right, scope);
-            if (left.cols.len != right.cols.len) {
-                try self.fail(body.span, .arity_mismatch, "", "set operation column count mismatch: {d} vs {d}", .{ left.cols.len, right.cols.len });
-                return .{ .cols = left.cols };
+        .set_op => {
+            // Set-operation chains build left-deep
+            // trees of unbounded length; fold the spine
+            // iteratively so a hostile chain cannot
+            // overflow the stack. Diagnostic order
+            // matches the recursive formulation: arm
+            // clause checks run outermost-first, then
+            // arms check and join innermost-first.
+            var spine: SmallVector(*const ast.QueryBody, 8) = .{};
+            defer spine.deinit(self.alloc);
+            var cur = body;
+            while (cur.kind == .set_op) {
+                try spine.append(self.alloc, cur);
+                cur = cur.kind.set_op.left;
             }
-            var joined: SmallVector(ResultColumn, 8) = .{};
-            for (left.cols, right.cols) |l, r| {
-                const class = joinClasses(self.dialect, l.class, r.class) orelse blk: {
-                    try self.fail(body.span, .type_mismatch, "", "set operation column types are incompatible: {s} and {s}", .{ className(l.class), className(r.class) });
-                    break :blk .any;
-                };
-                try joined.append(self.alloc, .{
-                    .name = l.name,
-                    .class = class,
-                    .nullable = l.nullable or r.nullable,
-                });
+            const nodes = spine.constItems();
+            for (nodes[0 .. nodes.len - 1]) |node| {
+                try checkArmClauses(self, node.kind.set_op.right);
             }
-            return .{ .cols = try self.finish(ResultColumn, 8, &joined) };
+            try checkArmClauses(self, cur);
+            try checkArmClauses(self, nodes[nodes.len - 1].kind.set_op.right);
+            var left = try self.checkQueryBody(cur, scope);
+            var i = nodes.len;
+            while (i > 0) {
+                i -= 1;
+                const node = nodes[i];
+                const set = &node.kind.set_op;
+                const right = try self.checkQueryBody(set.right, scope);
+                if (left.cols.len != right.cols.len) {
+                    try self.fail(node.span, .arity_mismatch, "", "set operation column count mismatch: {d} vs {d}", .{ left.cols.len, right.cols.len });
+                    continue;
+                }
+                var joined: SmallVector(ResultColumn, 8) = .{};
+                for (left.cols, right.cols) |l, r| {
+                    const class = joinClasses(self.dialect, l.class, r.class) orelse blk: {
+                        try self.fail(node.span, .type_mismatch, "", "set operation column types are incompatible: {s} and {s}", .{ className(l.class), className(r.class) });
+                        break :blk .any;
+                    };
+                    try joined.append(self.alloc, .{
+                        .name = l.name,
+                        .class = class,
+                        .nullable = l.nullable or r.nullable,
+                    });
+                }
+                left = .{ .cols = try self.finish(ResultColumn, 8, &joined) };
+            }
+            return left;
         },
         .paren => |inner| return self.checkQuery(inner, scope),
     }

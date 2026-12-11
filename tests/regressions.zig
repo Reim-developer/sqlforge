@@ -90,4 +90,7 @@ comptime {
     _ = @import("regressions/085_ExpressionTreeDepth.zig");
     _ = @import("regressions/086_CheckerSpineStack.zig");
     _ = @import("regressions/087_UnaryChainRoundTrip.zig");
+    _ = @import("regressions/088_JoinChainStack.zig");
+    _ = @import("regressions/089_SetOpChainStack.zig");
+    _ = @import("regressions/090_PrinterSpineStack.zig");
 }

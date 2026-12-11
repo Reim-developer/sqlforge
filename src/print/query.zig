@@ -93,30 +93,52 @@ pub fn printQueryBody(w: *Writer, ctx: Ctx, body: *const ast.QueryBody, ctx_prec
                 try printParenQuery(w, ctx, q);
             }
         },
-        .set_op => |*so| {
-            const prec = setOpPrec(so.op);
-            if (prec < ctx_prec) {
-                try w.writeByte('(');
-                try printSetOp(w, ctx, so);
-                try w.writeByte(')');
-                return;
-            }
-            try printSetOp(w, ctx, so);
-        },
+        .set_op => try printSetOpSpine(w, ctx, body, ctx_prec),
     }
 }
 
-pub fn printSetOp(w: *Writer, ctx: Ctx, so: *const ast.QueryBody.SetOp) Writer.Error!void {
-    const prec = setOpPrec(so.op);
-    try printQueryBody(w, ctx, so.left, prec);
-    try w.writeAll(enumText(@TypeOf(so.op), so.op, .{
-        .union_ = " UNION",
-        .intersect = " INTERSECT",
-        .except = " EXCEPT",
-    }));
-    if (so.all) try w.writeAll(" ALL");
-    try w.writeByte(' ');
-    try printQueryBody(w, ctx, so.right, prec + 1);
+/// Print a set-operation chain. Chains build
+/// left-deep trees of unbounded length; the spine is
+/// printed in chunks so stack use grows with
+/// spine/64, not spine. Parenthesization matches the
+/// recursive formulation exactly: a node is wrapped
+/// when its precedence is below the context
+/// precedence it was reached with (the external
+/// context for the outermost node, the parent node's
+/// precedence for each deeper node).
+fn printSetOpSpine(w: *Writer, ctx: Ctx, body: *const ast.QueryBody, ctx_prec: u8) Writer.Error!void {
+    var buf: [64]*const ast.QueryBody = undefined;
+    var wrapped: [64]bool = undefined;
+    var n: usize = 0;
+    var cur = body;
+    var prec_ctx = ctx_prec;
+    while (cur.kind == .set_op and n < buf.len) {
+        const prec = setOpPrec(cur.kind.set_op.op);
+        buf[n] = cur;
+        wrapped[n] = prec < prec_ctx;
+        prec_ctx = prec;
+        n += 1;
+        cur = cur.kind.set_op.left;
+    }
+    for (wrapped[0..n]) |wrap| {
+        if (wrap) try w.writeByte('(');
+    }
+    try printQueryBody(w, ctx, cur, prec_ctx);
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        const so = &buf[i].kind.set_op;
+        const prec = setOpPrec(so.op);
+        try w.writeAll(enumText(@TypeOf(so.op), so.op, .{
+            .union_ = " UNION",
+            .intersect = " INTERSECT",
+            .except = " EXCEPT",
+        }));
+        if (so.all) try w.writeAll(" ALL");
+        try w.writeByte(' ');
+        try printQueryBody(w, ctx, so.right, prec + 1);
+        if (wrapped[i]) try w.writeByte(')');
+    }
 }
 
 pub fn printValuesRow(w: *Writer, ctx: Ctx, row: *const mem.SmallVector(*Expr, 4)) Writer.Error!void {
@@ -217,31 +239,52 @@ pub fn printTableExpr(w: *Writer, ctx: Ctx, t: *const ast.TableExpr) Writer.Erro
             try printValues(w, ctx, v.rows);
             if (v.alias) |alias| try printTableAlias(w, ctx, alias);
         },
-        .join => |*j| {
-            try printTableExpr(w, ctx, j.left);
-            try w.writeByte(' ');
-            if (j.natural) try w.writeAll("NATURAL ");
-            try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
-                .cross = "CROSS JOIN ",
-                .inner = "JOIN ",
-                .left = "LEFT JOIN ",
-                .right = "RIGHT JOIN ",
-                .full = "FULL JOIN ",
-            }));
-            try printTableExpr(w, ctx, j.right);
-            if (j.constraint) |constraint| {
-                switch (constraint) {
-                    .on => |e| try printOptKeywordExpr(w, ctx, " ON ", e),
-                    .using => |cols| try printParenList(w, ctx, " USING (", cols, printName),
-                }
-            }
-        },
+        .join => try printJoinSpine(w, ctx, t),
         .paren => |*p| {
             try w.writeByte('(');
             try printTableExpr(w, ctx, p.inner);
             try w.writeByte(')');
             if (p.alias) |alias| try printTableAlias(w, ctx, alias);
         },
+    }
+}
+
+/// Print a join chain. Chains build left-deep trees
+/// of unbounded length; the spine is printed in
+/// chunks so stack use grows with spine/64, not
+/// spine. Output matches the recursive formulation:
+/// leftmost operand first, then each join from
+/// innermost to outermost.
+fn printJoinSpine(w: *Writer, ctx: Ctx, t: *const ast.TableExpr) Writer.Error!void {
+    var buf: [64]*const ast.TableExpr = undefined;
+    var n: usize = 0;
+    var cur = t;
+    while (cur.kind == .join and n < buf.len) {
+        buf[n] = cur;
+        n += 1;
+        cur = cur.kind.join.left;
+    }
+    try printTableExpr(w, ctx, cur);
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        const j = &buf[i].kind.join;
+        try w.writeByte(' ');
+        if (j.natural) try w.writeAll("NATURAL ");
+        try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
+            .cross = "CROSS JOIN ",
+            .inner = "JOIN ",
+            .left = "LEFT JOIN ",
+            .right = "RIGHT JOIN ",
+            .full = "FULL JOIN ",
+        }));
+        try printTableExpr(w, ctx, j.right);
+        if (j.constraint) |constraint| {
+            switch (constraint) {
+                .on => |e| try printOptKeywordExpr(w, ctx, " ON ", e),
+                .using => |cols| try printParenList(w, ctx, " USING (", cols, printName),
+            }
+        }
     }
 }
 
