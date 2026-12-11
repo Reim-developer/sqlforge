@@ -84,7 +84,7 @@ pub const BodySetFrame = struct {
     stage: enum { start, primary_done, arm_order, arm_order_done, arm_limit_done, loop, right_done } = .start,
     min_prec: u8,
     left: ?*QueryBody = null,
-    save_pos: usize = 0,
+    save_state: parser_mod.SaveState = undefined,
     arm: Query = undefined,
     pending_op: @FieldType(QueryBody.SetOp, "op") = .union_,
     pending_all: bool = false,
@@ -352,7 +352,7 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
                 if (f.left.?.kind != .paren and
                     (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
                 {
-                    f.save_pos = self.pos;
+                    f.save_state = self.saveState();
                     f.arm = .{ .span = f.left.?.span, .with = null, .body = f.left.? };
                     f.stage = .arm_order;
                     return;
@@ -385,7 +385,7 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
                 });
                 try self.finishBodyHeights(f.left.?);
             } else {
-                self.pos = f.save_pos;
+                self.restoreState(f.save_state);
             }
             f.stage = .loop;
         },
