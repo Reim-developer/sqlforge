@@ -1,0 +1,53 @@
+---
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import Base from "../layouts/Base.astro";
+
+// The index is generated from the examples directory at
+// build time: file name plus the first doc-comment line
+// of each example. Examples are programs; CI builds and
+// runs every one.
+const examplesDir = join(process.cwd(), "..", "examples");
+const files = readdirSync(examplesDir)
+  .filter((name) => name.endsWith(".zig"))
+  .sort();
+
+function summary(file: string): string {
+  const text = readFileSync(join(examplesDir, file), "utf8");
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("//!")) return trimmed.slice(3).trim();
+    if (trimmed.length > 0 && !trimmed.startsWith("//")) break;
+  }
+  return "";
+}
+
+const rows = files.map((file) => ({ file, summary: summary(file) }));
+---
+
+<Base title="Examples">
+  <h1>Examples</h1>
+  <p>
+    Each example is a small self-contained program in the repository's
+    <code>examples/</code> directory. The build step <code
+      >zig build examples</code
+    > compiles and runs every example.
+  </p>
+  <table>
+    <thead>
+      <tr><th>Example</th><th>Subject</th></tr>
+    </thead>
+    <tbody>
+      {
+        rows.map((row) => (
+          <tr>
+            <td>
+              <code>{row.file}</code>
+            </td>
+            <td>{row.summary}</td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</Base>

@@ -1,0 +1,30 @@
+---
+import { getCollection, render, type CollectionEntry } from "astro:content";
+import Base from "../layouts/Base.astro";
+
+// The guide-level API content renders from docs/api.md.
+// The generated per-declaration reference (Zig autodoc
+// output) mounts at the marked integration point below
+// once it is produced; the page structure does not change.
+const guides = await getCollection("guides");
+const api = guides.find(
+  (entry: CollectionEntry<"guides">) => entry.id === "api",
+);
+if (api === undefined)
+  throw new Error("docs/api.md not found in guides collection");
+const { Content } = await render(api);
+---
+
+<Base title="API reference">
+  <Content />
+  <h2>Generated declaration reference</h2>
+  <p>
+    The per-declaration reference is generated from the doc comments in the
+    library source with Zig autodoc. It is published at this location when
+    generated:
+    <code>api/generated/</code>. Until the generated output is present, the
+    guide above specifies the entry points, ownership rules, error model,
+    printing, and traversal contracts.
+  </p>
+  <!-- autodoc-integration-point: generated reference mounts here -->
+</Base>

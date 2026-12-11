@@ -1,0 +1,77 @@
+---
+import Base from "../layouts/Base.astro";
+const base = import.meta.env.BASE_URL;
+---
+
+<Base title="Overview">
+  <h1>sqlforge</h1>
+  <p>
+    sqlforge is a SQL parser library for Zig. It parses SQLite SQL into a typed
+    abstract syntax tree (AST) with a source span on every node, reports syntax
+    failures as positioned diagnostics, and prints any accepted statement in a
+    canonical form with a parse/print/parse round-trip guarantee.
+  </p>
+  <p>
+    On top of the parser, the schema layer derives a schema from DDL at compile
+    time and checks queries against it, so unknown tables, unknown columns,
+    arity errors, and other prepare-class failures are compile errors instead of
+    runtime failures. Checking mirrors SQLite's prepare verdicts: statements
+    SQLite accepts at prepare are accepted here, including the runtime typing
+    SQLite settles at execution.
+  </p>
+
+  <h2>Dialect status</h2>
+  <table>
+    <thead>
+      <tr><th>Dialect</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>SQLite</td>
+        <td>
+          Complete. Every statement form in the SQLite language documentation
+          parses and round-trips through the canonical printer; the parser and
+          schema differentials report no divergence from current SQLite.
+        </td>
+      </tr>
+      <tr>
+        <td>PostgreSQL</td>
+        <td
+          >Planned. The <code>.postgres</code> dialect value is reserved; selecting
+          it returns
+          <code>error.NotImplemented</code>.</td
+        >
+      </tr>
+      <tr><td>MySQL</td><td>Planned.</td></tr>
+      <tr><td>T-SQL</td><td>Planned.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Dialect selection is explicit and required; there is no default. Supported
+    syntax and limitations are specified in the <a
+      href={`${base}guide/grammar/`}>grammar reference</a
+    >.
+  </p>
+
+  <h2>Usage</h2>
+  <pre><code>const sqlforge = @import("sqlforge");
+
+var parsed = try sqlforge.parse(allocator, "SELECT id, name FROM people WHERE age &gt; 18", .sqlite);
+defer parsed.deinit();
+
+const stmt = &amp;parsed.statements[0];
+const core = stmt.kind.query.body.kind.select;
+// core.items, core.from, core.where are typed AST nodes.</code></pre>
+  <p>
+    The full API is specified in the <a href={`${base}api/`}>API reference</a>,
+    schema checking in the <a href={`${base}guide/schema/`}
+      >schema checking guide</a
+    >, and runnable examples are indexed under <a href={`${base}examples/`}
+      >examples</a
+    >. The
+    <a href={`${base}playground/`}>playground</a> runs the parser in the browser.
+  </p>
+
+  <h2>Requirements</h2>
+  <p>Zig 0.17.0. No runtime dependencies.</p>
+</Base>
