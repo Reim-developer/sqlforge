@@ -169,7 +169,14 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
     const target = self.frames.len;
     try pushFrame(self, .{ .query = .{ .query = query, .outer = outer } });
     try runMachine(self, target);
-    return self.res_outcome;
+    const outcome = self.res_outcome;
+    // SQLITE_MAX_COLUMN (2000) caps every result set:
+    // a query producing more columns is rejected at
+    // prepare time ("too many columns in result set").
+    if (!self.dialect.strict_types and outcome.cols.len > 2000) {
+        try self.fail(query.span, .constraint_violation, "", "too many columns in result set", .{});
+    }
+    return outcome;
 }
 
 pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
@@ -603,6 +610,15 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
     switch (f.stage) {
         .start => {
             f.key = try self.nameKey(f.cte.name);
+            // SQLite rejects duplicate WITH table names
+            // (case-insensitively) at prepare time.
+            for (f.scope.ctes.constItems()) |existing| {
+                if (std.mem.eql(u8, existing.key, f.key)) {
+                    try self.fail(f.cte.name.span, .constraint_violation, self.nameText(f.cte.name), "duplicate WITH table name: {s}", .{self.nameText(f.cte.name)});
+                    popFrame(self);
+                    return;
+                }
+            }
             // Data-modifying CTE bodies
             // (PostgreSQL): validate the DML
             // statement and expose its RETURNING
@@ -2327,6 +2343,13 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
         },
         .tail => {
             const arg_count = f.call.args.len;
+            // SQLITE_MAX_FUNCTION_ARG (127) caps every
+            // function call, known or unknown: SQLite
+            // reports the argument count before the
+            // unknown-function verdict.
+            if (!self.dialect.strict_types and arg_count > 127) {
+                try self.fail(f.span, .function_arity, f.name_text, "too many arguments on function {s}", .{f.name_text});
+            }
             if (f.builtin) |b| {
                 try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
                 if (!f.call.star) {

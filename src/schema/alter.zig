@@ -212,6 +212,11 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                     }
                     continue;
                 }
+                // SQLITE_MAX_COLUMN (2000) caps ADD COLUMN.
+                if (!self.dialect.strict_types and columns.len >= 2000) {
+                    try self.fail(add.column.name.span, .constraint_violation, table.name, "too many columns on {s}", .{table.name});
+                    continue;
+                }
                 const col = try self.columnFromDefPass1(add.column, table.strict, &columns);
                 if (col.primary_key) {
                     try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a PRIMARY KEY column: {s}", .{col.name});
