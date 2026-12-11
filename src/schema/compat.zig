@@ -27,6 +27,10 @@ const SmallVector = mem.SmallVector;
 pub const checkDateLiteral = expr_mod.checkDateLiteral;
 
 pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
+    // Affinity dialects (SQLite) accept every comparison
+    // at prepare time: operand classes only drive the
+    // runtime conversion, never a prepare rejection.
+    if (!self.dialect.strict_types) return true;
     const d = self.dialect;
     if (a.class == .any or b.class == .any) return true;
     if (a.is_param or b.is_param) return true;
@@ -58,6 +62,8 @@ pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
 }
 
 pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) CheckError!void {
+    try self.validateCollationUse(a);
+    try self.validateCollationUse(b);
     if (a.class == .datetime) try self.checkDateLiteral(span, b);
     if (b.class == .datetime) try self.checkDateLiteral(span, a);
     if (!self.compareCompat(a, b)) {
@@ -67,7 +73,41 @@ pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) Chec
     }
 }
 
+/// Validate an explicit COLLATE at a point where the
+/// collation is used. SQLite resolves collation names
+/// only at use sites (comparisons, ORDER BY, GROUP BY,
+/// DISTINCT, indexed columns); a COLLATE expression
+/// whose collation is never used is accepted with any
+/// name. Records the collation resolution exactly
+/// once per use.
+pub fn validateCollationUse(self: anytype, info: ExprInfo) CheckError!void {
+    const cname = info.collation orelse return;
+    for (self.validated_collations.constItems()) |span| {
+        if (span.start == info.collation_span.start and span.len == info.collation_span.len) return;
+    }
+    try self.validated_collations.append(self.alloc, info.collation_span);
+    if (self.dialect.strict_types) {
+        try self.noteUnchecked(info.collation_span, "collation name");
+        try self.recordResolution(info.collation_span, .collation, .unchecked, "", "", 0);
+        return;
+    }
+    const known = std.ascii.eqlIgnoreCase(cname, "binary") or
+        std.ascii.eqlIgnoreCase(cname, "nocase") or
+        std.ascii.eqlIgnoreCase(cname, "rtrim");
+    if (!known) {
+        try self.fail(info.collation_span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+        try self.recordResolution(info.collation_span, .collation, .unresolved, "", "", 0);
+    } else {
+        try self.recordResolution(info.collation_span, .collation, .resolved, cname, "", 0);
+    }
+}
+
 pub fn assignCompat(self: anytype, target: TypeClass, src: ExprInfo, strict_table: bool) bool {
+    // Affinity dialects (SQLite, STRICT tables included)
+    // accept every assignment at prepare time; datatype
+    // enforcement is an execution-time failure, not a
+    // prepare rejection, so it is not modeled here.
+    if (!self.dialect.strict_types) return true;
     const d = self.dialect;
     if (isNullLiteral(src)) return true;
     if (src.class == .any or target == .any or src.is_param) return true;
@@ -96,10 +136,9 @@ pub fn assignCompat(self: anytype, target: TypeClass, src: ExprInfo, strict_tabl
 }
 
 pub fn checkAssignable(self: anytype, span: Span, target: *const ColInfo, src: ExprInfo, strict_table: bool) CheckError!void {
-    if (isNullLiteral(src) and !target.nullable) {
-        try self.fail(span, .not_null_violation, target.name, "NULL assigned to NOT NULL column: {s}", .{target.name});
-        return;
-    }
+    // NOT NULL is enforced at execution in both shipped
+    // dialects, never at prepare time, so a NULL source
+    // is not a checker rejection.
     if (!self.assignCompat(target.class, src, strict_table)) {
         try self.fail(span, .type_mismatch, target.name, "cannot assign {s} to {s} column: {s}", .{
             className(src.class), className(target.class), target.name,

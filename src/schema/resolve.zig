@@ -34,8 +34,38 @@ const aliasInfo = check.aliasInfo;
 // -- tables ----------------------------------------------------
 
 pub fn findTable(self: anytype, key: []const u8) ?*const Table {
+    // Temp relations shadow main relations.
+    var main_match: ?*const Table = null;
     for (self.tables) |*t| {
-        if (std.mem.eql(u8, t.key, key)) return t;
+        if (!std.mem.eql(u8, t.key, key)) continue;
+        if (t.temp) return t;
+        main_match = t;
+    }
+    return main_match;
+}
+
+/// Find a table by match key within one schema
+/// namespace: `temp` selects the temp namespace,
+/// otherwise the main namespace.
+pub fn findTableIn(self: anytype, key: []const u8, temp: bool) ?*const Table {
+    for (self.tables) |*t| {
+        if (t.temp == temp and std.mem.eql(u8, t.key, key)) return t;
+    }
+    return null;
+}
+
+/// Find a modeled index by match key.
+pub fn findIndex(self: anytype, key: []const u8) ?*const model.Index {
+    for (self.indexes) |*idx| {
+        if (std.mem.eql(u8, idx.key, key)) return idx;
+    }
+    return null;
+}
+
+/// Find a modeled trigger by match key.
+pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
+    for (self.triggers) |*trg| {
+        if (std.mem.eql(u8, trg.key, key)) return trg;
     }
     return null;
 }
@@ -46,6 +76,7 @@ pub fn findTable(self: anytype, key: []const u8) ?*const Table {
 pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     const parts = qn.parts.constItems();
     const display = try self.qualifiedText(qn);
+    var qualifier_temp: ?bool = null;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
@@ -53,16 +84,23 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
             try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
             return null;
         }
+        qualifier_temp = std.mem.eql(u8, schema_key, "temp");
     } else if (parts.len >= 3) {
         try self.noteUnchecked(qn.span, "three-part table name");
     }
     const key = try self.nameKey(parts[parts.len - 1]);
-    const table = self.findTable(key) orelse {
+    const found = if (qualifier_temp) |temp| self.findTableIn(key, temp) else self.findTable(key);
+    const table = found orelse {
         try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
         try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
         return null;
     };
     try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
+    if (table.view_error) {
+        // The CREATE VIEW was accepted; SQLite reports
+        // the body error when the view is used.
+        try self.fail(qn.span, .constraint_violation, table.name, "error in view {s}: view body does not resolve", .{table.name});
+    }
     return table;
 }
 
@@ -70,6 +108,12 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
 
 pub fn newScope(self: anytype, parent: ?*Scope) CheckError!*Scope {
     return self.create(Scope, .{ .parent = parent });
+}
+
+fn isInsertExcludedModule(module: ?[]const u8) bool {
+    const m = module orelse return false;
+    return std.ascii.eqlIgnoreCase(m, "fts3") or std.ascii.eqlIgnoreCase(m, "fts4") or
+        std.ascii.eqlIgnoreCase(m, "fts5") or std.ascii.eqlIgnoreCase(m, "dbstat");
 }
 
 pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo {
@@ -83,6 +127,8 @@ pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo 
             .generated = c.generated,
             .primary_key = c.primary_key,
             .has_default = c.has_default,
+            .aux = c.hidden,
+            .insert_excluded = c.hidden and isInsertExcludedModule(table.module),
         });
     }
     return self.finish(ColInfo, 8, &cols);
@@ -97,10 +143,10 @@ pub fn makeBinding(self: anytype, key: []const u8, display: []const u8, cols: []
         .display = display,
         .cols = cols,
         .table = table,
-        // A virtual table's columns are defined by
-        // its module and are not modeled, so column
-        // references against it are unchecked.
-        .unknown_columns = if (table) |t| t.virtual else false,
+        // Columns are unknown for virtual tables whose
+        // module is not modeled and for views whose
+        // body columns could not be determined.
+        .unknown_columns = if (table) |t| t.unknown_columns or (t.virtual and t.columns.len == 0) else false,
     };
 }
 
@@ -119,6 +165,24 @@ pub const Lookup = union(enum) {
     unknown_binding,
     not_found,
 };
+
+/// Append a "tablekey.colkey" identity for a resolved
+/// reference when a collector is active (view-body
+/// dependency collection for ALTER DROP COLUMN).
+pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
+    const collector = self.ref_collector orelse return;
+    var cur: ?*Scope = scope;
+    while (cur) |s| : (cur = s.parent) {
+        for (s.bindings.items()) |*b| {
+            if (b.id != r.binding_id) continue;
+            const table = b.table orelse return;
+            if (r.col_index >= b.cols.len) return;
+            const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ table.key, b.cols[r.col_index].key });
+            try collector.append(self.alloc, identity);
+            return;
+        }
+    }
+}
 
 pub fn lookupUnqualified(self: anytype, scope: *Scope, key: []const u8) CheckError!Lookup {
     var cur: ?*Scope = scope;
@@ -197,6 +261,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
         }
         switch (try self.lookupUnqualified(scope, key)) {
             .found => |r| {
+                try self.collectRef(scope, r);
                 try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
                 var info: ExprInfo = .{
                     .class = r.class,
@@ -223,6 +288,18 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                         return aliasInfo(entry);
                     }
                 }
+                // SQLite's double-quoted string literal
+                // fallback: a double-quoted name matching
+                // no column is read as a string literal.
+                if (!self.dialect.strict_types and parts[0].span.start < self.source.len and self.source[parts[0].span.start] == '"') {
+                    try self.noteUnchecked(qn.span, "double-quoted string literal");
+                    try self.recordResolution(qn.span, .column, .unchecked, "", "", 0);
+                    return .{
+                        .class = .text,
+                        .nullable = false,
+                        .literal = .{ .class = .text, .is_string = true, .text = self.nameText(parts[0]) },
+                    };
+                }
                 try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
                 try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
                 return null;
@@ -231,19 +308,48 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     }
     // Qualified: binding.column (schema.binding.column
     // resolves by its last two parts).
+    var schema_temp: ?bool = null;
     if (parts.len >= 3) {
         const schema_key = try self.nameKey(parts[parts.len - 3]);
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.noteUnchecked(qn.span, "three-part name with unmodeled schema qualifier");
+        } else {
+            schema_temp = std.mem.eql(u8, schema_key, "temp");
         }
     }
     const binding_key = try self.nameKey(parts[parts.len - 2]);
     const col_key = try self.nameKey(parts[parts.len - 1]);
+    // Two bindings with the same name in the nearest
+    // scope level make a qualified reference ambiguous,
+    // as in SQLite.
+    {
+        var cur: ?*Scope = scope;
+        while (cur) |s| : (cur = s.parent) {
+            var matches: usize = 0;
+            for (s.bindings.items()) |*b| {
+                if (std.mem.eql(u8, b.key, binding_key)) matches += 1;
+            }
+            if (matches > 1) {
+                try self.fail(qn.span, .ambiguous_column, display, "ambiguous column name: {s}", .{display});
+                try self.recordResolution(qn.span, .column, .ambiguous, "", "", 0);
+                return null;
+            }
+            if (matches == 1) break;
+        }
+    }
     const binding = findBinding(scope, binding_key) orelse {
         try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
         try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
         return null;
     };
+    if (schema_temp) |want_temp| {
+        const binding_temp = if (binding.table) |t| t.temp else false;
+        if (binding_temp != want_temp) {
+            try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
+            try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
+            return null;
+        }
+    }
     if (binding.unknown_columns) {
         try self.noteUnchecked(qn.span, "column reference into a relation with unknown columns");
         try self.recordResolution(qn.span, .column, .unchecked, binding.display, "", binding.id);
@@ -252,6 +358,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     for (binding.cols, 0..) |c, ci| {
         if (std.mem.eql(u8, c.key, col_key)) {
             const r = bindingCol(binding, ci);
+            try self.collectRef(scope, r);
             try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
             var info: ExprInfo = .{
                 .class = r.class,

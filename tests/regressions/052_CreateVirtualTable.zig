@@ -84,7 +84,11 @@ test "regression 052: virtual tables register with unchecked columns" {
     defer derived.deinit();
     const table = derived.table("docs").?;
     try testing.expect(table.virtual);
-    try testing.expectEqual(@as(usize, 0), table.columns.len);
+    // Module columns are modeled (title, body, plus
+    // the hidden table-name and rank columns); the
+    // original bug was that the table did not
+    // register at all.
+    try testing.expectEqual(@as(usize, 4), table.columns.len);
 
     var report = try schema.check(
         testing.allocator,
@@ -94,7 +98,7 @@ test "regression 052: virtual tables register with unchecked columns" {
     );
     defer report.deinit();
     try testing.expect(report.status != .failed);
-    try testing.expect(report.unchecked.len > 0);
+    try testing.expectEqual(@as(usize, 0), report.unchecked.len);
 
     var bad = try schema.check(
         testing.allocator,

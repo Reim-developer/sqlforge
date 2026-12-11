@@ -25,8 +25,10 @@ const Q = People.check("SELECT id, name FROM people WHERE id = 1");
 The same validation core serves runtime checking of dynamic
 SQL, returning structured diagnostics. Constructs the checker
 does not validate are reported as unchecked, never silently
-passed. Checking follows SQLite type-affinity semantics;
-the dialect rules sit behind one seam so further dialects
+passed. Checking mirrors SQLite's prepare verdicts:
+statements SQLite accepts at prepare are accepted here,
+including the runtime typing SQLite settles at execution.
+The dialect rules sit behind one seam so further dialects
 plug in without checker changes. See
 [docs/schema.md](docs/schema.md).
 
@@ -42,7 +44,7 @@ Dialect status:
 
 | Dialect | Status |
 | --- | --- |
-| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer, and the differential corpora report no unclassified divergence from SQLite (see [docs/grammar.md](docs/grammar.md)). |
+| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from SQLite, classified or otherwise (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). |
 | PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
 | MySQL | Planned. |
 | T-SQL | Planned. |

@@ -9,7 +9,6 @@
 //!   name: text
 //!   status: failed
 //!   1:8: no such column: nme
-//!   1:30: cannot compare text with integer
 //!   status: ok_with_unchecked
 //!   my_fn(name): any
 //!   unchecked: unknown function
@@ -32,13 +31,20 @@ pub fn main(init: std.process.Init) !void {
     , schema.sqlite);
     defer s.deinit();
 
-    const queries = [_][]const u8{
-        "SELECT name FROM people WHERE id = 1",
-        "SELECT nme FROM people WHERE name = 42",
-        "SELECT my_fn(name) FROM people",
+    // The checker mirrors SQLite prepare: runtime
+    // typing (name = 42) is accepted, while a
+    // misspelled column fails. The third query models
+    // a connection with user functions registered, so
+    // unknown functions report as unchecked instead
+    // of failing.
+    const queries = [_]struct { sql: []const u8, options: schema.Options }{
+        .{ .sql = "SELECT name FROM people WHERE id = 1", .options = .{} },
+        .{ .sql = "SELECT nme FROM people WHERE name = 42", .options = .{} },
+        .{ .sql = "SELECT my_fn(name) FROM people", .options = .{ .unknown_functions = .unchecked } },
     };
-    for (queries) |sql| {
-        var report = try schema.check(alloc, &s, sql, .{});
+    for (queries) |query| {
+        const sql = query.sql;
+        var report = try schema.check(alloc, &s, sql, query.options);
         defer report.deinit();
         try w.print("status: {s}\n", .{@tagName(report.status)});
         if (report.status != .failed) {

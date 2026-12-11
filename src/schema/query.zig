@@ -203,6 +203,14 @@ pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) 
             try checkArmClauses(self, cur);
             try checkArmClauses(self, nodes[nodes.len - 1].kind.set_op.right);
             var left = try self.checkQueryBody(cur, scope);
+            // Compound deduplication and ordering use
+            // the left arm's collations.
+            for (left.cols) |rc| {
+                try self.validateCollationUse(.{
+                    .collation = rc.collation,
+                    .collation_span = rc.collation_span,
+                });
+            }
             var i = nodes.len;
             while (i > 0) {
                 i -= 1;
@@ -223,6 +231,8 @@ pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) 
                         .name = l.name,
                         .class = class,
                         .nullable = l.nullable or r.nullable,
+                        .collation = l.collation,
+                        .collation_span = l.collation_span,
                     });
                 }
                 left = .{ .cols = try self.finish(ResultColumn, 8, &joined) };
@@ -270,6 +280,12 @@ pub fn resultAliases(self: anytype, cols: []const ResultColumn) CheckError![]con
             .index = i,
             .class = c.class,
             .nullable = c.nullable,
+            .info = .{
+                .class = c.class,
+                .nullable = c.nullable,
+                .collation = c.collation,
+                .collation_span = c.collation_span,
+            },
         });
     }
     return self.finish(AliasEntry, 8, &out);
@@ -287,11 +303,18 @@ pub fn checkOrderBy(self: anytype, terms: []const ast.OrderItem, outcome: QueryO
             if (parseOrdinal(term.expr.kind.literal.number)) |ordinal| {
                 if (ordinal < 1 or ordinal > outcome.cols.len) {
                     try self.fail(term.expr.span, .ordinal_out_of_range, term.expr.kind.literal.number, "ORDER BY position {d} is out of range (1..{d})", .{ ordinal, outcome.cols.len });
+                } else {
+                    const rc = outcome.cols[ordinal - 1];
+                    try self.validateCollationUse(.{
+                        .collation = rc.collation,
+                        .collation_span = rc.collation_span,
+                    });
                 }
                 continue;
             }
         }
         const info = try self.checkExpr(term.expr, scope, ectx);
+        try self.validateCollationUse(info);
         if (outcome.group) |group| {
             try self.checkGrouped(term.expr, info, group, "ORDER BY");
         } else if (outcome.has_agg and self.dialect.strict_types) {
@@ -311,7 +334,10 @@ pub fn checkLimitExpr(self: anytype, expr: *const Expr, scope: *Scope, what: []c
         try self.fail(expr.span, .type_mismatch, "", "{s} must not reference columns", .{what});
         return;
     }
-    if (info.class != .integer and info.class != .any and !info.is_param) {
+    // SQLite coerces the LIMIT/OFFSET value at runtime
+    // (text to 0, reals truncated); only strict dialects
+    // require an integer-typed expression.
+    if (self.dialect.strict_types and info.class != .integer and info.class != .any and !info.is_param) {
         try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
     }
 }
@@ -338,6 +364,24 @@ pub fn expandStar(
     only: ?*Binding,
     span: Span,
 ) CheckError!void {
+    // Star expansion over two bindings with the same
+    // name is ambiguous, as in SQLite.
+    {
+        const bindings = scope.bindings.items();
+        for (bindings, 0..) |*b, i| {
+            if (b.key.len == 0) continue;
+            if (only) |o| {
+                if (!std.mem.eql(u8, b.key, o.key)) continue;
+            }
+            for (bindings[i + 1 ..]) |*other| {
+                if (std.mem.eql(u8, b.key, other.key)) {
+                    try self.fail(other.name_span, .ambiguous_column, b.display, "ambiguous column name: {s}", .{b.display});
+                    try self.recordResolution(other.name_span, .table, .ambiguous, "", "", 0);
+                    return;
+                }
+            }
+        }
+    }
     var expanded_any = false;
     for (scope.bindings.items()) |*b| {
         if (only) |o| {
@@ -348,7 +392,7 @@ pub fn expandStar(
             continue;
         }
         for (b.cols, 0..) |c, ci| {
-            if (c.hidden) continue;
+            if (c.hidden or c.aux) continue;
             expanded_any = true;
             try result.append(self.alloc, .{
                 .name = c.name,
@@ -413,6 +457,8 @@ pub fn checkSelectItems(
                     .name = self.resultColumnName(aliased, info),
                     .class = info.class,
                     .nullable = info.nullable,
+                    .collation = info.collation,
+                    .collation_span = info.collation_span,
                 });
                 try col_info.append(self.alloc, infos.len);
                 try col_refs.append(self.alloc, info.col_ref);
@@ -454,6 +500,36 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
     const plain: ExprCtx = .{ .allow_agg = false, .allow_window = false };
     const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
 
+    // Named window definitions register before the
+    // select items so OVER references resolve. Their
+    // expressions are evaluated after grouping, so
+    // their references take part in grouping
+    // validation like select items do.
+    const saved_window_defs = self.window_defs;
+    defer self.window_defs = saved_window_defs;
+    const WindowInfo = struct { span: Span, info: ExprInfo };
+    var window_infos: SmallVector(WindowInfo, 2) = .{};
+    var windows_have_agg = false;
+    {
+        var defs: SmallVector(check.WindowDefEntry, 2) = .{};
+        for (saved_window_defs) |entry| try defs.append(self.alloc, entry);
+        for (core.windows.constItems()) |w| {
+            self.window_defs = defs.constItems();
+            const wi = try self.checkWindowSpec(w.window, scope);
+            if (wi.has_agg) windows_have_agg = true;
+            try window_infos.append(self.alloc, .{ .span = w.window.span, .info = wi });
+            try defs.append(self.alloc, .{
+                .key = try self.nameKey(w.name),
+                .name = self.nameText(w.name),
+                .info = wi,
+                .has_partition = w.window.partition_by.len > 0,
+                .has_order = w.window.order_by.len > 0,
+                .has_frame = w.window.frame != null,
+            });
+        }
+        self.window_defs = try self.finish(check.WindowDefEntry, 2, &defs);
+    }
+
     const items = try self.checkSelectItems(core.items.constItems(), scope, with_agg);
 
     if (core.where) |where| {
@@ -484,9 +560,18 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
         try self.checkBooleanOperand(where.span, info, "WHERE");
     }
     switch (core.distinct) {
+        .distinct => {
+            // DISTINCT compares result values, so
+            // explicit collations on select items are
+            // used here.
+            for (items.infos) |info| {
+                try self.validateCollationUse(info);
+            }
+        },
         .distinct_on => |exprs| {
             for (exprs.constItems()) |e| {
-                _ = try self.checkExpr(e, scope, plain);
+                const info = try self.checkExpr(e, scope, plain);
+                try self.validateCollationUse(info);
             }
             try self.noteUnchecked(core.span, "DISTINCT ON ordering rule");
         },
@@ -522,16 +607,14 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
         having_info = info;
     }
 
-    // Named window definitions. Their expressions are
-    // evaluated after grouping, so their references take
-    // part in grouping validation like select items do.
-    const WindowInfo = struct { span: Span, info: ExprInfo };
-    var window_infos: SmallVector(WindowInfo, 2) = .{};
-    var windows_have_agg = false;
-    for (core.windows.constItems()) |w| {
-        const wi = try self.checkWindowSpec(w.window, scope);
-        if (wi.has_agg) windows_have_agg = true;
-        try window_infos.append(self.alloc, .{ .span = w.window.span, .info = wi });
+    // SQLite rejects HAVING on a query that is not an
+    // aggregate query: no GROUP BY and no aggregate in
+    // the select list. Aggregates inside HAVING itself
+    // do not make the query aggregate.
+    if (core.having) |having| {
+        if (!has_group_by and !items.has_agg) {
+            try self.fail(having.span, .constraint_violation, "", "HAVING clause on a non-aggregate query", .{});
+        }
     }
 
     // Grouping validation.
@@ -605,6 +688,10 @@ pub fn addGroupExpr(self: anytype, group: *GroupCtx, expr: *const Expr, scope: *
             // The ordinal groups by the referenced
             // select item: its refs and structural key.
             const col_index = ordinal - 1;
+            try self.validateCollationUse(.{
+                .collation = items.cols[col_index].collation,
+                .collation_span = items.cols[col_index].collation_span,
+            });
             if (items.col_info[col_index]) |info_index| {
                 for (items.infos[info_index].refs.constItems()) |ref| {
                     try group.cols.append(self.alloc, ref);
@@ -617,12 +704,13 @@ pub fn addGroupExpr(self: anytype, group: *GroupCtx, expr: *const Expr, scope: *
         }
     }
     const mode: AliasMode = if (self.dialect.group_by_prefers_input) .fallback else .first;
-    const info = try self.checkExpr(expr, scope, .{
+    const group_info = try self.checkExpr(expr, scope, .{
         .allow_agg = false,
         .allow_window = false,
         .alias_mode = mode,
     });
-    for (info.refs.constItems()) |ref| {
+    try self.validateCollationUse(group_info);
+    for (group_info.refs.constItems()) |ref| {
         try group.cols.append(self.alloc, ref);
     }
     try group.expr_keys.append(self.alloc, try self.exprKey(expr));

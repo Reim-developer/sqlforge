@@ -266,7 +266,7 @@ pub fn build(b: *std.Build) void {
     const compile_fail_cases = [_]struct { file: []const u8, expect: []const u8 }{
         .{ .file = "tests/compile_fail/invalid_ddl.zig", .expect = "DDL parse error" },
         .{ .file = "tests/compile_fail/unknown_column.zig", .expect = "no such column" },
-        .{ .file = "tests/compile_fail/type_mismatch.zig", .expect = "cannot compare" },
+        .{ .file = "tests/compile_fail/aggregate_misuse.zig", .expect = "aggregate function not allowed here" },
         .{ .file = "tests/compile_fail/capacity_overflow.zig", .expect = "exceeded" },
     };
     for (compile_fail_cases) |case| {

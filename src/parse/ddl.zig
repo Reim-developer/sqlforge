@@ -38,7 +38,7 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
         // Column list, or column names for AS SELECT.
         const save = self.pos;
         // A column-name list before AS SELECT is a
-        // PostgreSQL form.
+        // PostgreSQL form; SQLite rejects it.
         if (@TypeOf(self.*).dialect_desc.pg_fragments and try self.tryParseAsColumns(&ct)) {
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
@@ -192,6 +192,9 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
     }
     if (!self.atKw(.on)) {
         ci.name = try self.parseQualifiedNameOrString();
+    } else if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
+        // SQLite requires an index name.
+        return self.fail(.unexpected_token, "index name");
     }
     _ = try self.expectKw(.on, "ON");
     ci.table = try self.parseQualifiedNameOrString();

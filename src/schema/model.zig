@@ -30,6 +30,17 @@ pub const Column = struct {
     /// direct writes.
     generated: bool = false,
     has_default: bool = false,
+    /// Hidden columns (virtual-table auxiliary columns)
+    /// do not appear in star expansion or implicit
+    /// INSERT target lists.
+    hidden: bool = false,
+    /// Source text of the generated-column expression,
+    /// for ALTER DROP COLUMN dependency checks.
+    generated_expr: []const u8 = "",
+    /// Generated with STORED storage. Loops through
+    /// stored columns are rejected at INSERT/UPDATE
+    /// prepare, not at CREATE.
+    generated_stored: bool = false,
 };
 
 /// One table or view.
@@ -40,12 +51,42 @@ pub const Table = struct {
     without_rowid: bool = false,
     strict: bool = false,
     is_view: bool = false,
-    /// True for a virtual table. Its columns are defined
-    /// by the module and are not modeled: `columns` is
-    /// empty and column references resolve as unchecked.
+    /// True for a virtual table. Columns of the modeled
+    /// modules (fts3, fts4, fts5, rtree, dbstat) are
+    /// derived from the module arguments; other modules
+    /// leave `columns` empty and column references
+    /// resolve as unchecked.
     virtual: bool = false,
     /// The virtual table module name, when virtual.
     module: ?[]const u8 = null,
+    /// Unique column sets (column match keys) declared
+    /// by UNIQUE constraints and unique indexes. The
+    /// primary key is derived from column flags.
+    uniques: []const []const []const u8 = &.{},
+    /// The relation's columns could not be determined
+    /// (a view over an unresolvable body): references
+    /// resolve as unchecked.
+    unknown_columns: bool = false,
+    /// The view body failed validation. SQLite accepts
+    /// the CREATE VIEW and reports the error when the
+    /// view is used, so uses of this relation fail.
+    view_error: bool = false,
+    /// The relation lives in the temp schema and
+    /// shadows a main-schema relation of the same name.
+    temp: bool = false,
+    /// CHECK constraint source texts, for ALTER DROP
+    /// COLUMN dependency checks.
+    checks: []const []const u8 = &.{},
+    /// Column references of a view body as
+    /// "tablekey.colkey", for ALTER DROP COLUMN
+    /// dependency checks.
+    view_refs: []const []const u8 = &.{},
+    /// Foreign-key target references as
+    /// "tablekey.colkey", for ALTER DROP COLUMN
+    /// dependency checks.
+    fk_refs: []const []const u8 = &.{},
+    /// The relation rejects modification (dbstat).
+    read_only: bool = false,
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -70,12 +111,50 @@ pub const Table = struct {
     }
 };
 
+/// One modeled index: its name, owning table, and
+/// column match keys (empty for expression indexes).
+pub const Index = struct {
+    name: []const u8,
+    key: []const u8,
+    table_key: []const u8,
+    unique: bool = false,
+    columns: []const []const u8 = &.{},
+    /// Normalized partial-index predicate text, empty
+    /// for non-partial indexes. UPSERT conflict-target
+    /// matching compares inference predicates against
+    /// it.
+    where_text: []const u8 = "",
+    /// Per-position expression source texts for
+    /// expression index columns (empty for plain
+    /// column positions, parallel to `columns`).
+    expr_texts: []const []const u8 = &.{},
+};
+
+/// One modeled trigger: its name, owning table,
+/// timing, and events. INSTEAD OF triggers make
+/// their view writable for the covered events.
+pub const Trigger = struct {
+    name: []const u8,
+    key: []const u8,
+    table_key: []const u8,
+    instead_of: bool = false,
+    on_insert: bool = false,
+    on_update: bool = false,
+    on_delete: bool = false,
+};
+
 /// A schema: the tables a checker validates against, under
 /// one dialect. Runtime-built schemas own an arena; comptime
 /// schemas point at comptime data and own nothing.
 pub const Schema = struct {
     tables: []const Table,
     dialect: Dialect,
+    /// Modeled indexes, for REINDEX, DROP INDEX, and
+    /// UPSERT conflict-target validation.
+    indexes: []const Index = &.{},
+    /// Modeled triggers, for DROP TRIGGER and
+    /// duplicate-name validation.
+    triggers: []const Trigger = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     pub fn deinit(self: *Schema) void {
@@ -89,10 +168,14 @@ pub const Schema = struct {
 
     /// The table with this match key, if any.
     pub fn table(self: *const Schema, key: []const u8) ?*const Table {
+        // Temp relations shadow main relations.
+        var main_match: ?*const Table = null;
         for (self.tables) |*t| {
-            if (std.mem.eql(u8, t.key, key)) return t;
+            if (!std.mem.eql(u8, t.key, key)) continue;
+            if (t.temp) return t;
+            main_match = t;
         }
-        return null;
+        return main_match;
     }
 };
 
@@ -101,6 +184,8 @@ pub const DiagnosticKind = enum {
     parse_error,
     unknown_table,
     unknown_column,
+    unknown_index,
+    unknown_trigger,
     ambiguous_column,
     unknown_schema,
     duplicate_table,
@@ -108,7 +193,6 @@ pub const DiagnosticKind = enum {
     duplicate_alias,
     arity_mismatch,
     type_mismatch,
-    not_null_violation,
     generated_column_write,
     unknown_function,
     function_arity,
@@ -152,6 +236,11 @@ pub const ResultColumn = struct {
     name: []const u8,
     class: TypeClass,
     nullable: bool,
+    /// An explicit COLLATE on the producing expression,
+    /// validated where the result is ordered or
+    /// deduplicated.
+    collation: ?[]const u8 = null,
+    collation_span: Span = .{ .start = 0, .len = 0 },
 };
 
 /// Outcome classification of a check.
@@ -182,9 +271,12 @@ pub const Report = struct {
 /// Checker options.
 pub const Options = struct {
     /// How to treat calls to functions outside the built-in
-    /// table: report them unchecked (the default, since
-    /// user-defined functions exist) or fail.
-    unknown_functions: enum { unchecked, @"error" } = .unchecked,
+    /// table. The default mirrors a vanilla SQLite
+    /// connection, whose prepare rejects unknown
+    /// functions. Choose `unchecked` when the modeled
+    /// connection registers user-defined functions the
+    /// schema does not describe.
+    unknown_functions: enum { unchecked, @"error" } = .@"error",
 };
 
 /// Programmatic schema construction.
@@ -192,6 +284,8 @@ pub const Builder = struct {
     alloc: std.mem.Allocator,
     dialect: Dialect,
     tables: SmallVector(TableBuilder, 4) = .{},
+    indexes: SmallVector(Index, 2) = .{},
+    triggers: SmallVector(Trigger, 2) = .{},
 
     pub const TableBuilder = struct {
         name: []const u8,
@@ -201,6 +295,8 @@ pub const Builder = struct {
         is_view: bool = false,
         virtual: bool = false,
         module: ?[]const u8 = null,
+        uniques: []const []const []const u8 = &.{},
+        temp: bool = false,
     };
 
     pub const ColumnSpec = struct {
@@ -211,6 +307,8 @@ pub const Builder = struct {
         primary_key: bool = false,
         generated: bool = false,
         has_default: bool = false,
+        hidden: bool = false,
+        unique: bool = false,
     };
 
     pub const Error = error{ DuplicateTable, DuplicateColumn, OutOfMemory };
@@ -225,6 +323,54 @@ pub const Builder = struct {
             t.columns.deinit(self.alloc);
         }
         self.tables.deinit(self.alloc);
+        self.indexes.deinit(self.alloc);
+        self.triggers.deinit(self.alloc);
+    }
+
+    /// Record a modeled index on a table added earlier.
+    /// `columns` are column names; a unique index also
+    /// registers a unique set for UPSERT validation.
+    pub fn addIndex(self: *Builder, name: []const u8, table: []const u8, unique: bool, columns: []const []const u8) Error!void {
+        var nbuf: [256]u8 = undefined;
+        const nkey = try self.alloc.dupe(u8, self.dialect.nameKey(name, false, &nbuf));
+        var tbuf: [256]u8 = undefined;
+        const tkey = try self.alloc.dupe(u8, self.dialect.nameKey(table, false, &tbuf));
+        var cols: SmallVector([]const u8, 4) = .{};
+        for (columns) |c| {
+            var cbuf: [256]u8 = undefined;
+            try cols.append(self.alloc, try self.alloc.dupe(u8, self.dialect.nameKey(c, false, &cbuf)));
+        }
+        try self.indexes.append(self.alloc, .{
+            .name = name,
+            .key = nkey,
+            .table_key = tkey,
+            .unique = unique,
+            .columns = try mem.finishSlice(self.alloc, []const u8, cols.constItems()),
+        });
+    }
+
+    pub const TriggerSpec = struct {
+        instead_of: bool = false,
+        on_insert: bool = false,
+        on_update: bool = false,
+        on_delete: bool = false,
+    };
+
+    /// Record a modeled trigger on a table.
+    pub fn addTrigger(self: *Builder, name: []const u8, table: []const u8, spec: TriggerSpec) Error!void {
+        var buf: [256]u8 = undefined;
+        const key = try self.alloc.dupe(u8, self.dialect.nameKey(name, false, &buf));
+        var tbuf: [256]u8 = undefined;
+        const tkey = try self.alloc.dupe(u8, self.dialect.nameKey(table, false, &tbuf));
+        try self.triggers.append(self.alloc, .{
+            .name = name,
+            .key = key,
+            .table_key = tkey,
+            .instead_of = spec.instead_of,
+            .on_insert = spec.on_insert,
+            .on_update = spec.on_update,
+            .on_delete = spec.on_delete,
+        });
     }
 
     /// Add a table. Names are treated as unquoted
@@ -240,6 +386,7 @@ pub const Builder = struct {
         }
         var tb: TableBuilder = .{ .name = name };
         errdefer tb.columns.deinit(self.alloc);
+        var unique_sets: SmallVector([]const []const u8, 2) = .{};
         for (columns) |spec| {
             var cbuf: [256]u8 = undefined;
             const ckey = self.dialect.nameKey(spec.name, false, &cbuf);
@@ -257,8 +404,14 @@ pub const Builder = struct {
                 .primary_key = spec.primary_key,
                 .generated = spec.generated,
                 .has_default = spec.has_default,
+                .hidden = spec.hidden,
             });
+            if (spec.unique) {
+                const set = try self.alloc.dupe([]const u8, &.{try self.alloc.dupe(u8, ckey)});
+                try unique_sets.append(self.alloc, set);
+            }
         }
+        tb.uniques = try mem.finishSlice(self.alloc, []const []const u8, unique_sets.constItems());
         try self.tables.append(self.alloc, tb);
     }
 
@@ -296,6 +449,18 @@ pub const Builder = struct {
             const key = try alloc.dupe(u8, self.dialect.nameKey(tb.name, false, &key_buf));
             const cols = try alloc.dupe(Column, tb.columns.constItems());
             for (cols) |*c| c.key = try alloc.dupe(u8, c.key);
+            var uniques: SmallVector([]const []const u8, 2) = .{};
+            for (tb.uniques) |set| {
+                var copied: SmallVector([]const u8, 4) = .{};
+                for (set) |k| try copied.append(alloc, try alloc.dupe(u8, k));
+                try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
+            }
+            for (self.indexes.constItems()) |idx| {
+                if (!idx.unique or !std.mem.eql(u8, idx.table_key, key)) continue;
+                var copied: SmallVector([]const u8, 4) = .{};
+                for (idx.columns) |k| try copied.append(alloc, try alloc.dupe(u8, k));
+                try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
+            }
             try tables.append(alloc, .{
                 .name = tb.name,
                 .key = key,
@@ -305,11 +470,39 @@ pub const Builder = struct {
                 .is_view = tb.is_view,
                 .virtual = tb.virtual,
                 .module = tb.module,
+                .uniques = try mem.finishSlice(alloc, []const []const u8, uniques.constItems()),
+                .temp = tb.temp,
+            });
+        }
+        var indexes: SmallVector(Index, 2) = .{};
+        for (self.indexes.constItems()) |idx| {
+            var cols: SmallVector([]const u8, 4) = .{};
+            for (idx.columns) |k| try cols.append(alloc, try alloc.dupe(u8, k));
+            try indexes.append(alloc, .{
+                .name = idx.name,
+                .key = try alloc.dupe(u8, idx.key),
+                .table_key = try alloc.dupe(u8, idx.table_key),
+                .unique = idx.unique,
+                .columns = try mem.finishSlice(alloc, []const u8, cols.constItems()),
+            });
+        }
+        var triggers: SmallVector(Trigger, 2) = .{};
+        for (self.triggers.constItems()) |t| {
+            try triggers.append(alloc, .{
+                .name = t.name,
+                .key = try alloc.dupe(u8, t.key),
+                .table_key = try alloc.dupe(u8, t.table_key),
+                .instead_of = t.instead_of,
+                .on_insert = t.on_insert,
+                .on_update = t.on_update,
+                .on_delete = t.on_delete,
             });
         }
         return .{
             .tables = try mem.finishSlice(alloc, Table, tables.constItems()),
             .dialect = self.dialect,
+            .indexes = try mem.finishSlice(alloc, Index, indexes.constItems()),
+            .triggers = try mem.finishSlice(alloc, Trigger, triggers.constItems()),
             .arena = arena,
         };
     }

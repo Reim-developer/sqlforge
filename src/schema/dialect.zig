@@ -215,7 +215,7 @@ pub const sqlite: Dialect = .{
     .scalar_subquery_multi_col_error = true,
     .rowid_columns = true,
     .primary_key_implies_not_null = false,
-    .known_schemas = &.{"main"},
+    .known_schemas = &.{ "main", "temp" },
     .class_of_declared = sqliteClassOfDeclared,
     .class_of_number_literal = sqliteNumberClass,
 };

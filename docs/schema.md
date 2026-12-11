@@ -8,10 +8,21 @@ same verdict and the same diagnostics either way.
 
 A schema is a set of tables and views with typed columns.
 Checking a statement verifies that referenced tables and
-columns exist, that arities match, and that operand types
-are compatible under the rules of a chosen dialect. A
-checked query also yields its result columns: names, type
-classes, and nullability.
+columns exist and that arities match. A checked query also
+yields its result columns: names, type classes, and
+nullability.
+
+The checker mirrors the verdict of the modeled engine at
+prepare time: it rejects exactly the statements the engine
+rejects while preparing them, and accepts everything else.
+Matters the engine settles at execution - type affinity
+conversion, coercion, `NOT NULL` and `STRICT` datatype
+enforcement, constraint satisfaction by stored rows - are
+not checked, because they cannot be decided statically and
+their absence is not a defect. A rejection with no
+prepare-time counterpart in the engine is a bug in this
+library, never a feature: it would define a stricter
+language than the one modeled.
 
 Constructs the checker does not validate are reported as
 unchecked. They are never silently treated as valid.
@@ -72,10 +83,10 @@ see the effects of earlier ones:
 | Statement | Effect on the schema |
 | --- | --- |
 | `CREATE TABLE` | Adds a table. Column types, nullability, primary keys, defaults, generated columns, and constraints are validated (see below). `CREATE TABLE AS` derives columns from the query result. |
-| `CREATE VIEW` | Adds a view whose columns are the query's result columns. The query is validated at creation. |
-| `CREATE VIRTUAL TABLE` | Adds a virtual table. Its columns are defined by the module and are not modeled (see below). |
-| `CREATE INDEX` | Validated against the schema (table and columns exist, predicate is well-formed). Indexes are not stored in the model. |
-| `CREATE TRIGGER` | Validated (table, `UPDATE OF` columns, `WHEN` expression). Trigger bodies are reported unchecked. |
+| `CREATE VIEW` | Adds a view whose columns are the query's result columns. Body validation is deferred to use, as in SQLite: creation accepts an unresolvable body, and uses of the view report the deferred failure. A column list truncates or extends the result columns, and duplicate result names are renamed with a `:N` suffix. |
+| `CREATE VIRTUAL TABLE` | Adds a virtual table. Columns of the modeled modules (FTS3, FTS4, FTS5, RTREE, dbstat) are derived from the module arguments; other modules register with unmodeled columns (see below). |
+| `CREATE INDEX` | Validated against the schema (table and columns exist, collations resolve, predicate is well-formed and deterministic) and stored in the model, so `DROP INDEX`, `REINDEX`, `INDEXED BY`, `ANALYZE`, and UPSERT target matching resolve against it. Index names share the schema namespace with tables, views, and triggers. |
+| `CREATE TRIGGER` | Validated (table exists, timing matches the target kind) and stored in the model, so `DROP TRIGGER` resolves and `INSTEAD OF` triggers license DML on views. `UPDATE OF` columns, `WHEN` expressions, and bodies are deferred, as in SQLite. |
 | `ALTER TABLE` | Applies add/drop/rename column, rename table, set type, set/drop default, set/drop not null, and add constraint. |
 | `DROP TABLE` / `DROP VIEW` | Removes the table or view. Existence is required unless `IF EXISTS` is present. Dropping a table as a view (or the reverse) is an error. |
 | Other statements | Reported unchecked, except transaction control, which is a no-op. |
@@ -84,19 +95,23 @@ see the effects of earlier ones:
 skips body validation and reports the statement unchecked,
 matching SQLite.
 
-Virtual tables register as present tables whose columns
-are defined by the module (`Table.virtual`, with the module
-name in `Table.module`). Module columns cannot be derived
-from the statement in general, so they are not modeled:
-column references, star expansion, INSERT target lists and
-arity, and assignments against a virtual table resolve as
-unchecked and are reported in the unchecked list, never
-silently passed. Table existence is still checked, source
-expressions and query shapes still validate, and an alias
-column-name list names the module columns directly. As in
-SQLite, `CREATE INDEX` and `CREATE TRIGGER` on a virtual
-table are rejected, `ALTER TABLE` permits only
-`RENAME TO`, and `DROP TABLE` removes it.
+Virtual tables register as present tables (`Table.virtual`,
+with the module name in `Table.module`). For the modeled
+modules - FTS3, FTS4, FTS5, RTREE (and `rtree_i32`), and
+dbstat - columns are derived from the module arguments,
+including hidden columns: the FTS table-name column and
+`rank` (FTS5) or `docid` (FTS3/FTS4), and dbstat's fixed
+column set. References, star expansion, INSERT targets and
+arity, and assignments against a modeled virtual table are
+checked as for an ordinary table; dbstat is read-only, as
+in SQLite. For unmodeled modules, column references, star
+expansion, INSERT target lists and arity, and assignments
+resolve as unchecked and are reported in the unchecked
+list, never silently passed; an alias column-name list
+names the module columns directly. As in SQLite,
+`CREATE INDEX` and `CREATE TRIGGER` on a virtual table are
+rejected, `ALTER TABLE` permits only `RENAME TO`, and
+`DROP TABLE` removes it.
 
 ### Programmatic construction
 
@@ -115,8 +130,11 @@ defer s.deinit();
 
 Duplicate tables and columns are errors. Names are treated
 as unquoted for match-key purposes. `addVirtualTable(name,
-module)` registers a virtual table with unmodeled columns,
-as derivation from `CREATE VIRTUAL TABLE` does.
+module)` registers a virtual table with unmodeled columns.
+`addIndex` and `addTrigger` register indexes and triggers
+so that `DROP INDEX`, `REINDEX`, `INDEXED BY`, UPSERT
+target matching, and view DML resolve against them, as
+derivation from DDL does.
 
 ## Type classes
 
@@ -136,9 +154,11 @@ Every column and expression has a type class:
 `integer`, `real`, and `numeric` form the numeric family.
 When two classes must join (CASE branches, set operations,
 `coalesce`-style functions), the join is the least class
-that holds both, or a type mismatch where no such class
-exists. `any` joins with every class and yields the other
-class: an unknown type adopts the known one.
+that holds both; where no such class exists the join is
+`any`, because the engine resolves the mixture at runtime.
+`any` joins with every class and yields the other class: an
+unknown type adopts the known one. Classes describe result
+columns; under SQLite they never cause a rejection.
 
 ### Dialect mapping
 
@@ -155,8 +175,11 @@ containing `REAL`, `FLOA`, or `DOUB` maps to `real`;
 declared type maps to `any`: SQLite assigns such columns
 BLOB affinity, meaning no conversion preference, so every
 value class is accepted. SQLite tables declared `STRICT`
-are checked strictly, and their declared types must be one
-of the types SQLite permits for `STRICT` tables.
+must declare a datatype for every column, and each declared
+type must be one of the types SQLite permits for `STRICT`
+tables; both rules are enforced at `CREATE TABLE`, as in
+SQLite. Datatype enforcement on written values is an
+execution-time rule and is not checked.
 
 Under a strict dialect, declared types map by name from a
 fixed table, and a declared type outside the table is an
@@ -176,12 +199,13 @@ carries for future dialects.
 
 A `Dialect` carries:
 
-- `strict_types`: when true, type mismatches that SQLite
-  defers to execution (incompatible comparisons, assignments
-  across classes, ungrouped columns, boolean misuse, invalid
-  date literals, and similar) are errors. SQLite does not
-  set this, except that `STRICT` tables are always checked
-  strictly.
+- `strict_types`: when true, the dialect's own prepare
+  semantics reject type mismatches (incompatible
+  comparisons, assignments across classes, ungrouped
+  columns, boolean misuse, invalid date literals, and
+  similar). This flag exists for dialects whose engines
+  decide these questions at prepare time; SQLite does not
+  set it, because SQLite decides them at execution.
 - Name rules: whether quoted names are case-sensitive, and
   the match-key function. SQLite folds ASCII case for all
   names.
@@ -198,8 +222,11 @@ A `Dialect` carries:
   `INTEGER PRIMARY KEY`, `STRICT`, and `WITHOUT ROWID`
   tables.
 - `known_schemas`: schema qualifiers that resolve to
-  modeled tables (`main` for SQLite). Other qualifiers are
-  reported unchecked or as unknown, per position.
+  modeled tables (`main` and `temp` for SQLite). Temporary
+  relations shadow main relations of the same name, and a
+  qualified name resolves within its namespace. Other
+  qualifiers are reported unchecked or as unknown, per
+  position.
 - `class_of_declared` and `class_of_number_literal`:
   function pointers mapping declared type text and number
   literals to type classes.
@@ -296,10 +323,11 @@ offending `name` where applicable, and a rendered
 | `duplicate_column` | A column name is defined twice. |
 | `duplicate_alias` | A table alias or output alias is defined twice. |
 | `arity_mismatch` | A value list, row, or subquery has the wrong number of columns. |
-| `type_mismatch` | Operand or assigned types are incompatible. |
-| `not_null_violation` | A NULL is written to, or a value omitted from, a NOT NULL column without a default. |
+| `type_mismatch` | Operand or assigned types are incompatible (strict dialects only; SQLite resolves typing at execution). |
+| `unknown_index` | A referenced index does not exist, or does not belong to the named table. |
+| `unknown_trigger` | A referenced trigger does not exist. |
 | `generated_column_write` | An INSERT or UPDATE writes a generated column. |
-| `unknown_function` | A function is not in the built-in set (only with `unknown_functions = .error`). |
+| `unknown_function` | A function is not in the built-in set, as a vanilla engine prepare rejects it (the default; see `unknown_functions` below). |
 | `function_arity` | A built-in function receives the wrong number of arguments. |
 | `aggregate_misuse` | An aggregate or window function appears where aggregates are not permitted, aggregates nest, or a window-only function lacks `OVER`. |
 | `ungrouped_column` | A selected column is neither grouped nor aggregated (strict dialects). |
@@ -312,8 +340,13 @@ offending `name` where applicable, and a rendered
 | `unsupported_ddl` | A DDL statement cannot be modeled. |
 
 `Options.unknown_functions` selects whether calls to
-functions outside the built-in set are reported unchecked
-(the default) or as `unknown_function` errors.
+functions outside the built-in set are `unknown_function`
+errors (the default, mirroring a vanilla connection) or
+reported unchecked, for connections with user functions
+registered. The `REGEXP` operator follows the same option,
+because SQLite implements it through a user function;
+`MATCH` is accepted against any operand, because a vanilla
+connection registers `match()`.
 
 ## Checked coverage
 
@@ -357,27 +390,44 @@ The checker validates, for every statement kind:
   strict dialects. `VALUES` rows must agree in arity.
 - `INSERT`: column list existence, `VALUES` arity against
   the column list or the insertable columns (generated
-  columns excluded), per-column type compatibility,
-  `DEFAULT` handling, `INSERT ... SELECT` arity and types,
-  `ON CONFLICT` targets and `DO UPDATE` (with the
-  `excluded` pseudo-table), and `RETURNING`.
+  columns excluded), `DEFAULT` handling, `INSERT ...
+  SELECT` arity, `ON CONFLICT` targets matched against
+  primary keys and unique constraints (including
+  partial-index predicates and expression targets),
+  `DO UPDATE` (with the `excluded` pseudo-table), and
+  `RETURNING`. `rowid` and its aliases are DML targets on
+  rowid tables.
 - `UPDATE` and `DELETE`: target and `FROM`/`USING`
-  bindings, `SET` targets and types, `WHERE`, and
-  `RETURNING`. Writing a generated column or a view is an
-  error.
+  bindings, `SET` targets (including row assignments from
+  subqueries), `WHERE`, and `RETURNING`. Writing a
+  generated column is an error; writing a view requires a
+  covering `INSTEAD OF` trigger.
 - DDL validation as listed under derivation: duplicate
   columns, multiple primary keys, `AUTOINCREMENT` rules,
   `WITHOUT ROWID` requires a primary key, foreign key
-  targets and arities, `CHECK`/`DEFAULT`/generated-column
+  local columns and local/referenced arity (target
+  validation defers to use), `CHECK`/`DEFAULT`/generated
   expression rules (no subqueries; no column references in
-  `DEFAULT`; no self-reference in generated columns),
-  partial-index predicates, and `ALTER` constraints.
-- Function calls against a built-in table of roughly 110
-  functions: arity ranges, return classes, nullability
-  rules, aggregate and window-only flags, and dialect
-  availability. `count(*)` is the only starred call.
-  `EXTRACT` field names are validated under strict
-  dialects. Unknown collations are errors under SQLite.
+  `DEFAULT`; generated expressions are deterministic, and
+  reference loops follow SQLite's timing: virtual-only
+  loops fail at `CREATE`, stored loops at `INSERT` and
+  `UPDATE`), partial-index predicates, `ALTER` constraints
+  including `DROP COLUMN` dependency checks, and
+  `REINDEX`, `DROP INDEX`, and `DROP TRIGGER` existence.
+- Function calls against the built-in table, which covers
+  the engine's function registry: arity ranges, return
+  classes, nullability rules, aggregate and window-only
+  flags, and dialect availability. `count(*)` is the only
+  starred call. `EXTRACT` field names are validated under
+  strict dialects. Collation names validate where the
+  collation is used - comparisons, `ORDER BY`, `GROUP BY`,
+  `DISTINCT`, `min`/`max`, `DISTINCT` aggregates, and
+  indexed columns - with structural propagation through
+  expressions; a bare collation on an unused value is
+  accepted, as in SQLite. `HAVING` requires an aggregate
+  query, `RANGE` offset frames require one `ORDER BY`
+  expression, and named windows resolve against `WINDOW`
+  definitions.
 - Result columns: names follow the dialect (aliases win;
   column references use the schema's display name; other
   expressions use source text under SQLite), classes
@@ -385,34 +435,19 @@ The checker validates, for every statement kind:
   through expressions, outer joins, `CASE`, and function
   nullability rules.
 
-### Type compatibility
+### Runtime typing
 
-Comparisons require compatible classes. Numeric classes
-compare with each other. Text compares with `datetime`
-when one side is a literal. A string literal that parses
-as a number compares with numeric operands; other text
-against numeric is a mismatch. Blob compares only with
-blob, `any`, parameters, and NULL. Boolean compares with
-integer only under non-strict dialects.
-
-Assignments (INSERT values, UPDATE SET, DEFAULT) follow
-the same classes with direction: numeric values assign to
-text columns; text assigns to numeric columns when the
-literal parses as a number, and under non-strict dialects
-for other text expressions; blob assigns only to blob.
-Writing NULL to a NOT NULL column, or omitting a NOT NULL
-column that has no default and is not an integer primary
-key or generated, is a `not_null_violation`.
-
-Arithmetic requires numeric operands. Text operands that
-parse as numbers are accepted; text columns are accepted
-under non-strict dialects and rejected under strict ones.
-Blob arithmetic is rejected under strict dialects.
-Datetime arithmetic is special-cased under strict
-dialects (date plus or minus an integer is a datetime;
-datetime minus datetime is an integer). `LIMIT` and
-`OFFSET` must be integer-class expressions without column
-references.
+Under SQLite, comparisons and assignments accept every
+pairing of type classes: affinity conversion and coercion
+are execution-time semantics, so `age = 'abc'`,
+`name = 42`, writing text into an integer column, and
+writing NULL into a `NOT NULL` column all prepare
+successfully and are accepted here. `LIMIT` and `OFFSET`
+expressions are likewise untyped, except that column
+references in them are rejected, as prepare rejects them.
+Under a strict dialect (`strict_types`), the same
+positions enforce class compatibility, because that
+dialect's engine decides them at prepare time.
 
 Parameters (`?`, `$1`, `:name`, and the other forms) have
 class `any` and are compatible with every context. Their
@@ -423,42 +458,53 @@ runtime values are the caller's responsibility.
 The following are reported in `unchecked` rather than
 validated:
 
-- Calls to functions outside the built-in set (unless
-  `unknown_functions = .error`), named-argument calls, and
-  schema-qualified calls under unknown schemas.
-- Table functions without an alias column list: their
-  columns are unknown, so column references against them
-  and star expansion over them are unchecked.
-- Virtual table columns: defined by the module and not
-  modeled, so column references, star expansion, INSERT
-  targets and arity, and assignments against a virtual
-  table are unchecked.
-- Trigger bodies; `DROP INDEX` and `DROP TRIGGER` targets;
-  index name uniqueness, index methods, and operator
-  classes. Indexes and triggers are validated at creation
-  but not stored in the model.
-- Foreign keys whose target table is absent, under
-  SQLite (SQLite resolves them lazily).
+- Calls to functions outside the built-in set when
+  `unknown_functions = .unchecked`, named-argument calls,
+  and schema-qualified calls under unknown schemas.
+- Table functions outside the modeled registry subset:
+  the JSON and pragma table functions are modeled with
+  their columns (including eponymous, parenthesis-free
+  forms); other known pragmas bind with unknown columns,
+  so column references against them are unchecked.
+- Virtual tables of unmodeled modules: column references,
+  star expansion, INSERT targets and arity, and
+  assignments are unchecked (modeled modules are checked;
+  see the schema model above).
+- Trigger bodies, `UPDATE OF` column lists, and `WHEN`
+  expressions, which SQLite defers to execution.
+- Foreign key targets whose table or columns are absent,
+  and foreign key arity against the target primary key:
+  SQLite resolves these lazily, at use.
 - `ADD COLUMN` with `NOT NULL` and no default: whether
   the table is empty is not known statically.
-- Named window references, window frame exclusions, the
+- Partial-index inference beyond predicate equality:
+  SQLite proves predicate implication, and this checker
+  models the textual-equality subset; an `ON CONFLICT`
+  target whose inference predicate implies a partial
+  index predicate without matching its text is rejected
+  here and accepted by SQLite.
+- `PRAGMA` statements as statements (their table-function
+  forms are modeled), window frame exclusions, the
   restriction that frame-bound expressions contain no
-  variables (frame bounds are name- and type-checked, but
-  column references in them are accepted), the
-  `DISTINCT ON` ordering rule, array types and values,
-  composite field access, custom operators, and
-  three-part names under unknown schemas.
-- `PRAGMA` statements and temporary-table DDL.
+  variables (frame bounds are name-checked, but column
+  references in them are accepted), the `DISTINCT ON`
+  ordering rule, array types and values, composite field
+  access, custom operators, and three-part names under
+  unknown schemas.
 - `EXTRACT` under SQLite, which has no such construct.
 
 ## Limitations
 
 - SQLite checking is verified differentially against
   SQLite itself: accept/reject verdicts and result column
-  names agree except for classified divergences, which are
-  cases where this checker is deliberately stricter (type
-  mismatches and NOT NULL violations that SQLite defers to
-  execution, eager DDL validation).
+  names agree, with no classified divergences. The
+  differential treats a sqlforge rejection where SQLite
+  accepts as a failure; the only permitted classified
+  divergences are documented SQLite limits that resource
+  budgets mirror and oracle-version skew, each stated with
+  its source. Modeling boundaries are the unchecked
+  constructs listed above, plus the partial-index
+  implication subset.
 - The checker validates one statement at a time against a
   fixed schema. It does not track data-dependent
   constraints: uniqueness of values, `CHECK` satisfaction

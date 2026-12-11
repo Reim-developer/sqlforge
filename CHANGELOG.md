@@ -116,6 +116,31 @@
 
 ### Fixed
 
+- Schema checking now mirrors SQLite prepare verdicts
+  exactly. Rejections SQLite does not make at prepare are
+  removed: type-affinity mismatches in comparisons and
+  assignments, `NOT NULL` enforcement, `LIMIT` and
+  `DEFAULT` typing, eager view-body and foreign-key-target
+  validation, and bare collation names. Rejections SQLite
+  does make are now modeled: unknown functions fail by
+  default, `HAVING` requires an aggregate query, UPSERT
+  conflict targets must match a primary key or unique
+  constraint, duplicate binding names are ambiguous,
+  collations validate at use sites, indexes and triggers
+  are modeled (`DROP INDEX`, `REINDEX`, `INDEXED BY`),
+  FTS3/FTS4/FTS5, RTREE, and dbstat columns are checked,
+  table-valued functions follow the SQLite registry, the
+  `temp` namespace shadows `main`, generated-column loops
+  and nondeterminism follow SQLite's timing, and
+  `ALTER TABLE DROP COLUMN` validates dependents. The
+  schema differential treats a sqlforge rejection where
+  SQLite accepts as a failure and reports no classified
+  divergences. Parser corrections in the same round:
+  `DEFAULT` in a `VALUES` row, unnamed `CREATE INDEX`,
+  schema-qualified scalar function names, and column-name
+  lists in `CREATE TABLE AS` are rejected, as SQLite
+  rejects them.
+
 - Long join and set-operation chains (for example 5,000
   joins or 50,000 `UNION` arms) no longer overflow the
   stack in schema checking, printing, structural

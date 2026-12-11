@@ -167,6 +167,14 @@ pub const ColInfo = struct {
     /// Hidden from unqualified resolution and star expansion
     /// (the right side of a USING/NATURAL merged column).
     hidden: bool = false,
+    /// Auxiliary virtual-table column (fts5 rank and
+    /// table-name columns): resolvable by name, but
+    /// excluded from star expansion and implicit INSERT
+    /// target lists.
+    aux: bool = false,
+    /// Excluded from implicit INSERT target lists
+    /// (FTS hidden columns and the pseudo rowid).
+    insert_excluded: bool = false,
 };
 
 pub const Binding = struct {
@@ -183,6 +191,10 @@ pub const Binding = struct {
     /// Set when this binding sits on the nullable side of an
     /// outer join.
     nullable_side: bool = false,
+    /// Span of the name that introduced the binding
+    /// (alias or table name), for duplicate-binding
+    /// diagnostics.
+    name_span: Span = .{ .start = 0, .len = 0 },
 };
 
 /// A CTE visible to table references. CTEs live apart from
@@ -219,7 +231,7 @@ pub const Resolved = struct {
 /// resolution state of each identifier occurrence;
 /// recording never changes checker verdicts.
 pub const Resolution = struct {
-    pub const Kind = enum { column, table, cte, alias, function, collation, type_name, extract_field, field, window, schema };
+    pub const Kind = enum { column, table, cte, alias, function, collation, type_name, extract_field, field, window, schema, index, trigger };
     pub const State = enum { resolved, unresolved, ambiguous, unchecked };
 
     span: Span,
@@ -246,9 +258,24 @@ pub const ExprInfo = struct {
     is_param: bool = false,
     literal: ?LiteralInfo = null,
     col_ref: ?Resolved = null,
+    /// An explicit COLLATE on this expression, awaiting
+    /// a context that uses the collation (comparison,
+    /// ORDER BY, GROUP BY, DISTINCT, indexed column).
+    /// SQLite resolves collation names only where the
+    /// collation is used; a bare COLLATE expression is
+    /// accepted even with an unknown name.
+    collation: ?[]const u8 = null,
+    collation_span: Span = .{ .start = 0, .len = 0 },
     refs: SmallVector(RefUse, 2) = .{},
 
     pub fn mergeRefs(self: *ExprInfo, alloc: std.mem.Allocator, other: ExprInfo) CheckError!void {
+        // Collation derivation walks into operand
+        // expressions: the first explicit collation
+        // found propagates to the combined value.
+        if (self.collation == null and other.collation != null) {
+            self.collation = other.collation;
+            self.collation_span = other.collation_span;
+        }
         for (other.refs.constItems()) |r| try self.refs.append(alloc, r);
         self.has_agg = self.has_agg or other.has_agg;
         self.has_window = self.has_window or other.has_window;
@@ -263,7 +290,10 @@ pub const ExprInfo = struct {
         self.col_ref = null;
     }
 
-    /// Reclassify a computed value.
+    /// Reclassify a computed value. Collation
+    /// derivation is structural in SQLite and walks
+    /// through operators, so the collation survives
+    /// reclassification.
     pub fn reclassify(self: *ExprInfo, class: TypeClass) void {
         self.class = class;
         self.clearValue();
@@ -297,6 +327,15 @@ pub const AliasEntry = struct {
     /// The aliased expression's info, when known (select
     /// items); null for set-operation results.
     info: ?ExprInfo = null,
+};
+
+pub const WindowDefEntry = struct {
+    key: []const u8,
+    name: []const u8,
+    info: ExprInfo,
+    has_partition: bool,
+    has_order: bool,
+    has_frame: bool,
 };
 
 pub const GroupCtx = struct {
@@ -399,6 +438,19 @@ pub fn Ctx(comptime InternerT: type) type {
         alloc: std.mem.Allocator,
         dialect: Dialect,
         tables: []const Table,
+        indexes: []const model.Index = &.{},
+        triggers: []const model.Trigger = &.{},
+        /// Collation spans already validated, so a
+        /// collation propagated through nested
+        /// comparisons reports once.
+        validated_collations: SmallVector(Span, 4) = .{},
+        /// Named window definitions of the SELECT core
+        /// currently being checked.
+        window_defs: []const WindowDefEntry = &.{},
+        /// When set, resolved column references append
+        /// "tablekey.colkey" identities (view-body
+        /// dependency collection).
+        ref_collector: ?*SmallVector([]const u8, 8) = null,
         interner: *const InternerT,
         source: []const u8,
         options: Options,
@@ -568,12 +620,16 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const Lookup = resolve_mod.Lookup;
         pub const findTable = resolve_mod.findTable;
+        pub const findTableIn = resolve_mod.findTableIn;
+        pub const findIndex = resolve_mod.findIndex;
+        pub const findTrigger = resolve_mod.findTrigger;
         pub const resolveTable = resolve_mod.resolveTable;
         pub const newScope = resolve_mod.newScope;
         pub const tableCols = resolve_mod.tableCols;
         pub const makeBinding = resolve_mod.makeBinding;
         pub const tableScope = resolve_mod.tableScope;
         pub const lookupUnqualified = resolve_mod.lookupUnqualified;
+        pub const collectRef = resolve_mod.collectRef;
         pub const rowidCol = resolve_mod.rowidCol;
         pub const findAlias = resolve_mod.findAlias;
         pub const resolveColumn = resolve_mod.resolveColumn;
@@ -583,6 +639,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkDateLiteral = compat_mod.checkDateLiteral;
         pub const compareCompat = compat_mod.compareCompat;
         pub const checkComparison = compat_mod.checkComparison;
+        pub const validateCollationUse = compat_mod.validateCollationUse;
         pub const assignCompat = compat_mod.assignCompat;
         pub const checkAssignable = compat_mod.checkAssignable;
         pub const booleanOk = compat_mod.booleanOk;
@@ -603,6 +660,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const joinCaseResult = expr_mod.joinCaseResult;
         pub const checkFunctionCall = expr_mod.checkFunctionCall;
         pub const checkWindowSpec = expr_mod.checkWindowSpec;
+        pub const checkLikeOperator = expr_mod.checkLikeOperator;
         pub const checkFrameBound = expr_mod.checkFrameBound;
         pub const fnReturnClass = builtins_mod.fnReturnClass;
         pub const fnNullable = builtins_mod.fnNullable;
@@ -635,6 +693,8 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const colsFromResult = tables_mod.colsFromResult;
 
         pub const addTableExpr = tables_mod.addTableExpr;
+        pub const bindTableFunction = tables_mod.bindTableFunction;
+        pub const bindEponymousTvf = tables_mod.bindEponymousTvf;
 
         pub const mergeUsingColumn = tables_mod.mergeUsingColumn;
 
@@ -669,12 +729,14 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const dmlTarget = dml_mod.dmlTarget;
 
         pub const checkInsert = dml_mod.checkInsert;
+        pub const dmlCols = dml_mod.dmlCols;
 
         pub const isIntegerPk = dml_mod.isIntegerPk;
 
         pub const checkInsertValue = dml_mod.checkInsertValue;
 
         pub const checkOnConflict = dml_mod.checkOnConflict;
+        pub const checkConflictTarget = dml_mod.checkConflictTarget;
 
         pub const checkIndexedColumn = ddl_mod.checkIndexedColumn;
 
@@ -697,6 +759,8 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const checkDdlExpr = ddl_mod.checkDdlExpr;
 
+        pub const checkDeterministic = ddl_mod.checkDeterministic;
+
         pub const scopeFromColumns = ddl_mod.scopeFromColumns;
 
         pub const validateForeignKey = ddl_mod.validateForeignKey;
@@ -716,8 +780,13 @@ pub fn Ctx(comptime InternerT: type) type {
         /// TABLE: present, with module-defined columns
         /// left unmodeled.
         pub const deriveCreateVirtualTable = ddl_mod.deriveCreateVirtualTable;
+        pub const virtualTableColumns = ddl_mod.virtualTableColumns;
+        pub const collectFkRefs = ddl_mod.collectFkRefs;
+        pub const checkGeneratedLoops = ddl_mod.checkGeneratedLoops;
+        pub const checkGeneratedWriteLoops = ddl_mod.checkGeneratedWriteLoops;
 
         pub const checkCreateIndex = ddl_mod.checkCreateIndex;
+        pub const normalizePredicateText = ddl_mod.normalizePredicateText;
 
         pub const checkCreateTrigger = ddl_mod.checkCreateTrigger;
 
@@ -728,6 +797,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// keeps it). Returns null when the table is missing
         /// and IF EXISTS applies.
         pub const applyAlter = alter_mod.applyAlter;
+        pub const dropColumnBlocked = alter_mod.dropColumnBlocked;
 
         // -- statement dispatch -------------------------------------------
 

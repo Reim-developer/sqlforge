@@ -694,6 +694,12 @@ pub fn parseNameRest(self: anytype, first: Name) Error!*Expr {
         .parts = owned,
     };
     if (self.at(.lparen)) {
+        if (owned.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+            // SQLite function names are unqualified
+            // (schema-qualified calls are table-valued
+            // functions in FROM only).
+            return self.fail(.unexpected_token, "'('");
+        }
         const call = try self.parseFunctionCallRest(qn);
         return try self.makeExpr(call.span, .{ .function_call = call });
     }
@@ -833,6 +839,9 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
     // Function call: qualified name followed by '('.
     if (self.looksLikeFunctionCall()) {
         const qn = try self.parseQualifiedName();
+        if (qn.parts.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+            return self.fail(.unexpected_token, "'('");
+        }
         const call = try self.parseFunctionCallRest(qn);
         return try self.makeExpr(call.span, .{ .function_call = call });
     }
