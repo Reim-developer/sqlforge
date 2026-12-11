@@ -211,135 +211,18 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     return materializeSchema(outcome.tables, outcome.indexes, outcome.triggers, dialect);
 }
 
-/// Copy a comptime string into const storage so it can be
-/// captured by type declarations and runtime constants.
-/// Slices into comptime vars (allocator buffers, typed
-/// pools) cannot escape comptime evaluation directly.
-fn constStr(comptime s: []const u8) []const u8 {
-    const arr: [s.len]u8 = s[0..s.len].*;
-    return &arr;
-}
-
-fn constTexts(comptime texts: []const []const u8) []const []const u8 {
-    comptime var out: [texts.len][]const u8 = undefined;
-    inline for (texts, 0..) |t, i| out[i] = constStr(t);
-    const const_out: [texts.len][]const u8 = out;
-    return &const_out;
-}
-
 fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []const model.Index, comptime triggers: []const model.Trigger, comptime dialect: Dialect) Schema {
-    comptime var out: [tables.len]model.Table = undefined;
-    inline for (tables, 0..) |t, i| {
-        comptime var cols: [t.columns.len]model.Column = undefined;
-        inline for (t.columns, 0..) |c, j| {
-            cols[j] = .{
-                .name = constStr(c.name),
-                .key = constStr(c.key),
-                .declared = constStr(c.declared),
-                .class = c.class,
-                .nullable = c.nullable,
-                .primary_key = c.primary_key,
-                .generated = c.generated,
-                .has_default = c.has_default,
-                .hidden = c.hidden,
-                .generated_expr = constStr(c.generated_expr),
-                .generated_stored = c.generated_stored,
-                .collation = constStr(c.collation),
-            };
-        }
-        const const_cols: [t.columns.len]model.Column = cols;
-        comptime var uniques: [t.uniques.len][]const []const u8 = undefined;
-        inline for (t.uniques, 0..) |set, ui| {
-            comptime var keys: [set.len][]const u8 = undefined;
-            inline for (set, 0..) |k, ki| keys[ki] = constStr(k);
-            const const_keys: [set.len][]const u8 = keys;
-            uniques[ui] = &const_keys;
-        }
-        const const_uniques: [t.uniques.len][]const []const u8 = uniques;
-        out[i] = .{
-            .name = constStr(t.name),
-            .key = constStr(t.key),
-            .columns = &const_cols,
-            .without_rowid = t.without_rowid,
-            .strict = t.strict,
-            .is_view = t.is_view,
-            .virtual = t.virtual,
-            .module = if (t.module) |m| constStr(m) else null,
-            .uniques = &const_uniques,
-            .unknown_columns = t.unknown_columns,
-            .view_error = t.view_error,
-            .view_error_diag = t.view_error_diag,
-            .temp = t.temp,
-            .checks = constTexts(t.checks),
-            .view_refs = constTexts(t.view_refs),
-            .fk_refs = constTexts(t.fk_refs),
-            .read_only = t.read_only,
-        };
-    }
-    const const_tables: [tables.len]model.Table = out;
-    comptime var idx_out: [indexes.len]model.Index = undefined;
-    inline for (indexes, 0..) |idx, i| {
-        comptime var keys: [idx.columns.len][]const u8 = undefined;
-        inline for (idx.columns, 0..) |k, ki| keys[ki] = constStr(k);
-        const const_keys: [idx.columns.len][]const u8 = keys;
-        idx_out[i] = .{
-            .name = constStr(idx.name),
-            .key = constStr(idx.key),
-            .table_key = constStr(idx.table_key),
-            .unique = idx.unique,
-            .columns = &const_keys,
-            .where_text = constStr(idx.where_text),
-            .where_key = constStr(idx.where_key),
-            .where_unknown = idx.where_unknown,
-            .expr_texts = constTexts(idx.expr_texts),
-            .expr_keys = constTexts(idx.expr_keys),
-            .collates = constTexts(idx.collates),
-        };
-    }
-    const const_indexes: [indexes.len]model.Index = idx_out;
-    comptime var trg_out: [triggers.len]model.Trigger = undefined;
-    inline for (triggers, 0..) |trg, i| {
-        trg_out[i] = .{
-            .name = constStr(trg.name),
-            .key = constStr(trg.key),
-            .table_key = constStr(trg.table_key),
-            .instead_of = trg.instead_of,
-            .on_insert = trg.on_insert,
-            .on_update = trg.on_update,
-            .on_delete = trg.on_delete,
-        };
-    }
-    const const_triggers: [triggers.len]model.Trigger = trg_out;
-    return .{ .tables = &const_tables, .dialect = dialect, .indexes = &const_indexes, .triggers = &const_triggers, .arena = null };
+    return .{
+        .tables = model.constCopy([]const model.Table, tables),
+        .dialect = dialect,
+        .indexes = model.constCopy([]const model.Index, indexes),
+        .triggers = model.constCopy([]const model.Trigger, triggers),
+        .arena = null,
+    };
 }
 
 fn materializeOutcome(comptime outcome: Outcome) Outcome {
-    comptime var diags: [outcome.diagnostics.len]Diagnostic = undefined;
-    inline for (outcome.diagnostics, 0..) |d, i| {
-        diags[i] = .{
-            .span = d.span,
-            .kind = d.kind,
-            .name = constStr(d.name),
-            .message = constStr(d.message),
-        };
-    }
-    const const_diags: [outcome.diagnostics.len]Diagnostic = diags;
-    comptime var unchecked: [outcome.unchecked.len]Unchecked = undefined;
-    inline for (outcome.unchecked, 0..) |u, i| {
-        unchecked[i] = .{ .span = u.span, .construct = constStr(u.construct) };
-    }
-    const const_unchecked: [outcome.unchecked.len]Unchecked = unchecked;
-    comptime var cols: [outcome.result_columns.len]ResultColumn = undefined;
-    inline for (outcome.result_columns, 0..) |c, i| {
-        cols[i] = .{ .name = constStr(c.name), .class = c.class, .nullable = c.nullable };
-    }
-    const const_cols: [outcome.result_columns.len]ResultColumn = cols;
-    return .{
-        .diagnostics = &const_diags,
-        .unchecked = &const_unchecked,
-        .result_columns = &const_cols,
-        .statement_kind = outcome.statement_kind,
-    };
+    return model.constCopy(Outcome, outcome);
 }
 
 fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime copts: ComptimeOptions) Outcome {
@@ -413,4 +296,16 @@ fn formatUnchecked(comptime source: []const u8, comptime unchecked: []const Unch
         msg = msg ++ std.fmt.comptimePrint("\n  {d}:{d}: unchecked: {s}", .{ lc.line, lc.col, u.construct });
     }
     return msg;
+}
+
+test "comptime outcome preserves result collation" {
+    const S = comptimeSchema("CREATE TABLE t (a TEXT COLLATE NOCASE)");
+    const outcome = S.tryCheck("SELECT a COLLATE NOCASE FROM t");
+    try std.testing.expectEqual(@as(usize, 0), outcome.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), outcome.result_columns.len);
+    const collation = outcome.result_columns[0].collation orelse return error.MissingCollation;
+    try std.testing.expectEqualStrings("NOCASE", collation);
+    try std.testing.expect(outcome.result_columns[0].collation_span.len > 0);
+    const Q = S.check("SELECT a COLLATE NOCASE FROM t");
+    try std.testing.expectEqualStrings("NOCASE", Q.result_columns[0].collation.?);
 }

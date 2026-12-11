@@ -240,12 +240,6 @@ fn replaceAll(alloc: std.mem.Allocator, text: []const u8, from: []const u8, to: 
     return mem.finishSlice(alloc, u8, out.constItems());
 }
 
-fn dupeTexts(alloc: std.mem.Allocator, texts: []const []const u8) DeriveError![]const []const u8 {
-    var out: mem.SmallVector([]const u8, 4) = .{};
-    for (texts) |t| try out.append(alloc, try alloc.dupe(u8, t));
-    return mem.finishSlice(alloc, []const u8, out.constItems());
-}
-
 pub fn deriveCore(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
@@ -447,85 +441,10 @@ pub fn deriveCore(
     }
     // Deep-copy strings so the schema does not borrow from
     // the parse's interner.
-    var owned: mem.SmallVector(Table, 4) = .{};
-    for (tables.constItems()) |t| {
-        var cols: mem.SmallVector(Column, 8) = .{};
-        for (t.columns) |c| {
-            try cols.append(alloc, .{
-                .name = try alloc.dupe(u8, c.name),
-                .key = try alloc.dupe(u8, c.key),
-                .declared = try alloc.dupe(u8, c.declared),
-                .class = c.class,
-                .nullable = c.nullable,
-                .primary_key = c.primary_key,
-                .generated = c.generated,
-                .has_default = c.has_default,
-                .hidden = c.hidden,
-                .generated_expr = try alloc.dupe(u8, c.generated_expr),
-                .generated_stored = c.generated_stored,
-                .collation = try alloc.dupe(u8, c.collation),
-            });
-        }
-        var uniques: mem.SmallVector([]const []const u8, 2) = .{};
-        for (t.uniques) |set| {
-            var copied: mem.SmallVector([]const u8, 4) = .{};
-            for (set) |k| try copied.append(alloc, try alloc.dupe(u8, k));
-            try uniques.append(alloc, try mem.finishSlice(alloc, []const u8, copied.constItems()));
-        }
-        try owned.append(alloc, .{
-            .name = try alloc.dupe(u8, t.name),
-            .key = try alloc.dupe(u8, t.key),
-            .columns = try mem.finishSlice(alloc, Column, cols.constItems()),
-            .without_rowid = t.without_rowid,
-            .strict = t.strict,
-            .is_view = t.is_view,
-            .virtual = t.virtual,
-            .module = if (t.module) |m| try alloc.dupe(u8, m) else null,
-            .uniques = try mem.finishSlice(alloc, []const []const u8, uniques.constItems()),
-            .unknown_columns = t.unknown_columns,
-            .view_error = t.view_error,
-            .view_error_diag = t.view_error_diag,
-            .temp = t.temp,
-            .checks = try dupeTexts(alloc, t.checks),
-            .view_refs = try dupeTexts(alloc, t.view_refs),
-            .fk_refs = try dupeTexts(alloc, t.fk_refs),
-            .read_only = t.read_only,
-        });
-    }
-    var owned_indexes: mem.SmallVector(model.Index, 2) = .{};
-    for (indexes.constItems()) |idx| {
-        var cols: mem.SmallVector([]const u8, 4) = .{};
-        for (idx.columns) |k| try cols.append(alloc, try alloc.dupe(u8, k));
-        try owned_indexes.append(alloc, .{
-            .name = try alloc.dupe(u8, idx.name),
-            .key = try alloc.dupe(u8, idx.key),
-            .table_key = try alloc.dupe(u8, idx.table_key),
-            .unique = idx.unique,
-            .columns = try mem.finishSlice(alloc, []const u8, cols.constItems()),
-            .where_text = try alloc.dupe(u8, idx.where_text),
-            .where_key = try alloc.dupe(u8, idx.where_key),
-            .where_unknown = idx.where_unknown,
-            .expr_texts = try dupeTexts(alloc, idx.expr_texts),
-            .expr_keys = try dupeTexts(alloc, idx.expr_keys),
-            .collates = try dupeTexts(alloc, idx.collates),
-        });
-    }
-    var owned_triggers: mem.SmallVector(model.Trigger, 2) = .{};
-    for (triggers.constItems()) |trg| {
-        try owned_triggers.append(alloc, .{
-            .name = try alloc.dupe(u8, trg.name),
-            .key = try alloc.dupe(u8, trg.key),
-            .table_key = try alloc.dupe(u8, trg.table_key),
-            .instead_of = trg.instead_of,
-            .on_insert = trg.on_insert,
-            .on_update = trg.on_update,
-            .on_delete = trg.on_delete,
-        });
-    }
     return .{
-        .tables = try mem.finishSlice(alloc, Table, owned.constItems()),
-        .indexes = try mem.finishSlice(alloc, model.Index, owned_indexes.constItems()),
-        .triggers = try mem.finishSlice(alloc, model.Trigger, owned_triggers.constItems()),
+        .tables = try model.deepCopy(alloc, []const Table, tables.constItems()),
+        .indexes = try model.deepCopy(alloc, []const model.Index, indexes.constItems()),
+        .triggers = try model.deepCopy(alloc, []const model.Trigger, triggers.constItems()),
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
     };
