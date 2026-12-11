@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,5 +20,6 @@ if (!existsSync(built)) {
     stdio: "inherit",
   });
 }
+mkdirSync(dirname(target), { recursive: true });
 copyFileSync(built, target);
 console.log(`copied ${built} -> ${target}`);

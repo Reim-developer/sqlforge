@@ -436,6 +436,21 @@ pub fn build(b: *std.Build) void {
     const playground_step = b.step("playground-wasm", "Build the playground WebAssembly module");
     playground_step.dependOn(&b.addInstallArtifact(playground_wasm, .{}).step);
 
+    // Playground bridge tests: the wire model and its
+    // reflective builder, compiled natively (the wasm
+    // entry module itself is freestanding-only).
+    const bridge_test = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("playground/packages/wasm-bridge/zig/serialize.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "sqlforge", .module = mod }},
+        }),
+    });
+    const bridge_run = b.addRunArtifact(bridge_test);
+    b.step("test-playground-bridge", "Run the playground bridge tests").dependOn(&bridge_run.step);
+    test_step.dependOn(&bridge_run.step);
+
     const zbench_dep = b.dependency("zbench", .{
         .target = target,
         .optimize = .ReleaseFast,

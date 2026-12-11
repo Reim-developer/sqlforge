@@ -1,145 +1,163 @@
-//! Reflective JSON serialization of sqlforge AST values for
-//! the playground boundary.
+//! Reflective construction of the wire model from sqlforge
+//! AST values.
 //!
 //! One generic walk covers every AST type: structs become
-//! objects carrying their type name and span, tagged unions
-//! become objects carrying the variant name, collections
-//! become arrays, and leaves become JSON scalars. Names
-//! resolve through the parse interner so the output carries
-//! identifier text, never interned ids.
+//! `model.Node` values carrying their type name and span,
+//! tagged unions become `model.Variant` values carrying
+//! the variant name, collections become arrays, and leaves
+//! become scalars. Names resolve through the parse
+//! interner so the model carries identifier text, never
+//! interned ids. The model is serialized by `std.json`
+//! (see model.zig); this module builds values only and
+//! writes no JSON text.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
+const model = @import("model.zig");
 
+const Allocator = std.mem.Allocator;
 const ast = sqlforge.ast;
 const Span = ast.Span;
 const Name = ast.Name;
 
-/// Recursion cap for serialization. AST nesting is bounded
-/// by the dialect limits (expression height 1000, compound
-/// arms 500), so the cap is a safety net, not a limit users
-/// meet: past it, a `truncated` marker replaces the subtree.
+/// Recursion cap for model construction. AST nesting is
+/// bounded by the dialect limits (expression height 1000,
+/// compound arms 500), so the cap is a safety net, not a
+/// limit users meet: past it, a `truncated` variant
+/// replaces the subtree.
 pub const max_depth = 8192;
 
-const Error = std.Io.Writer.Error;
+pub const BuildError = Allocator.Error;
 
-/// Serialize one AST value as JSON.
-pub fn writeValue(
-    writer: *std.Io.Writer,
+/// Build the model value for one AST value. Allocations
+/// come from `arena`, which the caller releases after
+/// serialization; string leaves borrow from the parse.
+pub fn buildValue(
+    arena: Allocator,
     interner: *const sqlforge.Interner,
     value: anytype,
-) Error!void {
-    try writeInner(writer, interner, value, 0);
+) BuildError!model.Value {
+    return buildInner(arena, interner, value, 0);
 }
 
-fn writeInner(
-    writer: *std.Io.Writer,
+/// Build the model node for one statement.
+pub fn buildStatement(
+    arena: Allocator,
+    interner: *const sqlforge.Interner,
+    stmt: ast.Statement,
+) BuildError!model.Node {
+    const value = try buildValue(arena, interner, stmt);
+    return value.node;
+}
+
+fn buildInner(
+    arena: Allocator,
     interner: *const sqlforge.Interner,
     value: anytype,
     depth: usize,
-) Error!void {
+) BuildError!model.Value {
     const T = @TypeOf(value);
     if (depth > max_depth) {
-        try writer.writeAll("{\"kind\":\"truncated\"}");
-        return;
+        return .{ .variant = .{ .kind = "truncated", .value = null } };
     }
     if (T == Span) {
-        try writer.print("{{\"start\":{d},\"len\":{d}}}", .{ value.start, value.len });
-        return;
+        return .{ .span = model.Span.fromAst(value) };
     }
     if (T == Name) {
-        try writer.writeAll("{\"kind\":\"Name\",\"span\":");
-        try writeInner(writer, interner, value.span, depth + 1);
-        try writer.writeAll(",\"fields\":{\"text\":");
-        try writeJsonString(writer, interner.str(value.id));
-        try writer.writeAll("}}");
-        return;
+        const fields = try arena.alloc(model.Field, 1);
+        fields[0] = .{
+            .name = "text",
+            .value = .{ .string = try modelString(arena, interner.str(value.id)) },
+        };
+        return .{ .node = .{
+            .kind = "Name",
+            .span = model.Span.fromAst(value.span),
+            .fields = fields,
+        } };
     }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (@hasDecl(T, "is_small_vector")) {
-                try writer.writeAll("[");
-                for (value.constItems(), 0..) |item, i| {
-                    if (i > 0) try writer.writeAll(",");
-                    try writeInner(writer, interner, item, depth + 1);
+                const items = value.constItems();
+                const values = try arena.alloc(model.Value, items.len);
+                for (items, values) |item, *slot| {
+                    slot.* = try buildInner(arena, interner, item, depth + 1);
                 }
-                try writer.writeAll("]");
-                return;
+                return .{ .array = values };
             }
-            try writer.writeAll("{\"kind\":");
-            try writeJsonString(writer, shortTypeName(T));
-            if (@hasField(T, "span")) {
-                try writer.writeAll(",\"span\":");
-                try writeInner(writer, interner, value.span, depth + 1);
-            }
-            try writer.writeAll(",\"fields\":{");
-            var first = true;
+            const field_count = comptime countModelFields(T);
+            const fields = try arena.alloc(model.Field, field_count);
+            var i: usize = 0;
             inline for (info.field_names) |field_name| {
                 if (!comptime std.mem.eql(u8, field_name, "span")) {
-                    if (!first) try writer.writeAll(",");
-                    first = false;
-                    try writeJsonString(writer, field_name);
-                    try writer.writeAll(":");
-                    try writeInner(writer, interner, @field(value, field_name), depth + 1);
+                    fields[i] = .{
+                        .name = field_name,
+                        .value = try buildInner(arena, interner, @field(value, field_name), depth + 1),
+                    };
+                    i += 1;
                 }
             }
-            try writer.writeAll("}}");
+            return .{ .node = .{
+                .kind = shortTypeName(T),
+                .span = if (@hasField(T, "span")) model.Span.fromAst(value.span) else null,
+                .fields = fields,
+            } };
         },
         .@"union" => |info| {
             if (info.tag_type == null) {
-                try writer.writeAll("{\"kind\":\"untagged\"}");
-                return;
+                return .{ .variant = .{ .kind = "untagged", .value = null } };
             }
-            try writer.writeAll("{\"kind\":");
-            try writeJsonString(writer, @tagName(value));
             switch (value) {
                 inline else => |payload| {
-                    if (@TypeOf(payload) != void) {
-                        try writer.writeAll(",\"value\":");
-                        try writeInner(writer, interner, payload, depth + 1);
+                    if (@TypeOf(payload) == void) {
+                        return .{ .variant = .{ .kind = @tagName(value), .value = null } };
                     }
+                    const slot = try arena.create(model.Value);
+                    slot.* = try buildInner(arena, interner, payload, depth + 1);
+                    return .{ .variant = .{ .kind = @tagName(value), .value = slot } };
                 },
             }
-            try writer.writeAll("}");
         },
         .optional => {
             if (value) |v| {
-                try writeInner(writer, interner, v, depth + 1);
-            } else {
-                try writer.writeAll("null");
+                return buildInner(arena, interner, v, depth + 1);
             }
+            return .null;
         },
         .pointer => |info| {
             if (info.size == .slice) {
                 if (info.child == u8) {
-                    try writeJsonString(writer, value);
-                    return;
+                    return .{ .string = try modelString(arena, value) };
                 }
-                try writer.writeAll("[");
-                for (value, 0..) |item, i| {
-                    if (i > 0) try writer.writeAll(",");
-                    try writeInner(writer, interner, item, depth + 1);
+                const values = try arena.alloc(model.Value, value.len);
+                for (value, values) |item, *slot| {
+                    slot.* = try buildInner(arena, interner, item, depth + 1);
                 }
-                try writer.writeAll("]");
-                return;
+                return .{ .array = values };
             }
-            try writeInner(writer, interner, value.*, depth + 1);
+            return buildInner(arena, interner, value.*, depth + 1);
         },
         .array => {
-            try writer.writeAll("[");
-            for (value, 0..) |item, i| {
-                if (i > 0) try writer.writeAll(",");
-                try writeInner(writer, interner, item, depth + 1);
+            const values = try arena.alloc(model.Value, value.len);
+            for (value, values) |item, *slot| {
+                slot.* = try buildInner(arena, interner, item, depth + 1);
             }
-            try writer.writeAll("]");
+            return .{ .array = values };
         },
-        .@"enum" => try writeJsonString(writer, @tagName(value)),
-        .bool => try writer.writeAll(if (value) "true" else "false"),
-        .int => try writer.print("{d}", .{value}),
-        .float => try writer.print("{d}", .{value}),
-        .void => try writer.writeAll("null"),
-        else => try writer.writeAll("null"),
+        .@"enum" => return .{ .string = @tagName(value) },
+        .bool => return .{ .boolean = value },
+        .int => return .{ .integer = @as(i128, @intCast(value)) },
+        .float => return .{ .float = @as(f64, @floatCast(value)) },
+        else => return .null,
     }
+}
+
+fn countModelFields(comptime T: type) usize {
+    var count: usize = 0;
+    for (@typeInfo(T).@"struct".field_names) |field_name| {
+        if (!std.mem.eql(u8, field_name, "span")) count += 1;
+    }
+    return count;
 }
 
 fn shortTypeName(comptime T: type) []const u8 {
@@ -148,67 +166,83 @@ fn shortTypeName(comptime T: type) []const u8 {
     return full;
 }
 
-/// Write a JSON string literal. Bytes outside printable
-/// ASCII are escaped; invalid UTF-8 sequences become
-/// U+FFFD so the output is always valid JSON text.
-pub fn writeJsonString(writer: *std.Io.Writer, s: []const u8) Error!void {
-    try writer.writeAll("\"");
+/// A model string: `s` itself when it is valid UTF-8,
+/// otherwise an arena copy with each invalid sequence
+/// replaced by U+FFFD, so serialization always emits
+/// valid JSON text.
+pub fn modelString(arena: Allocator, s: []const u8) BuildError![]const u8 {
+    if (std.unicode.utf8ValidateSlice(s)) return s;
+    var list: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < s.len) {
-        const c = s[i];
-        switch (c) {
-            '"' => {
-                try writer.writeAll("\\\"");
-                i += 1;
-            },
-            '\\' => {
-                try writer.writeAll("\\\\");
-                i += 1;
-            },
-            '\n' => {
-                try writer.writeAll("\\n");
-                i += 1;
-            },
-            '\r' => {
-                try writer.writeAll("\\r");
-                i += 1;
-            },
-            '\t' => {
-                try writer.writeAll("\\t");
-                i += 1;
-            },
-            0x08 => {
-                try writer.writeAll("\\b");
-                i += 1;
-            },
-            0x0c => {
-                try writer.writeAll("\\f");
-                i += 1;
-            },
-            0...0x07, 0x0b, 0x0e...0x1f => {
-                try writer.print("\\u{d:0>4}", .{c});
-                i += 1;
-            },
-            else => {
-                if (c < 0x80) {
-                    try writer.writeByte(c);
-                    i += 1;
-                } else {
-                    const n = std.unicode.utf8ByteSequenceLength(c) catch {
-                        try writer.writeAll("\\ufffd");
-                        i += 1;
-                        continue;
-                    };
-                    if (i + n > s.len or !std.unicode.utf8ValidateSlice(s[i .. i + n])) {
-                        try writer.writeAll("\\ufffd");
-                        i += 1;
-                        continue;
-                    }
-                    try writer.writeAll(s[i .. i + n]);
-                    i += n;
-                }
-            },
+        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch {
+            try list.appendSlice(arena, "\u{fffd}");
+            i += 1;
+            continue;
+        };
+        if (i + n > s.len or !std.unicode.utf8ValidateSlice(s[i .. i + n])) {
+            try list.appendSlice(arena, "\u{fffd}");
+            i += 1;
+            continue;
         }
+        try list.appendSlice(arena, s[i .. i + n]);
+        i += n;
     }
-    try writer.writeAll("\"");
+    return list.items;
+}
+
+test "parsed statement builds a serializable model" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var parsed = try sqlforge.parse(std.testing.allocator, "SELECT 18, id FROM people;", .sqlite);
+    defer parsed.deinit();
+
+    const node = try buildStatement(arena, &parsed.interner, parsed.statements[0]);
+    var buf: [4096]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try model.writeResult(&writer, .{ .success = .{
+        .printed = "SELECT 18, id FROM people;",
+        .round_trip = true,
+        .statements = &.{node},
+    } });
+    const out = writer.buffered();
+    try std.testing.expect(std.mem.startsWith(u8, out, "{\"ok\":true,\"printed\":\"SELECT 18, id FROM people;\",\"roundTrip\":true,\"statements\":[{\"kind\":\"Statement\""));
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"text\":\"people\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"text\":\"id\"") != null);
+    // Literal text borrows from the parse; it must reach
+    // the document intact.
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"kind\":\"number\",\"value\":\"18\"") != null);
+}
+
+test "invalid utf-8 becomes replacement characters" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var interner = sqlforge.Interner.init(std.testing.allocator);
+    defer interner.deinit();
+
+    const value = try buildValue(arena, &interner, @as([]const u8, "a\xffb"));
+    var buf: [64]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try std.json.Stringify.value(value, .{}, &writer);
+    try std.testing.expectEqualStrings("\"a\u{fffd}b\"", writer.buffered());
+}
+
+test "scalars and collections build leaf values" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var interner = sqlforge.Interner.init(std.testing.allocator);
+    defer interner.deinit();
+
+    const ints = [_]u32{ 1, 2 };
+    const value = try buildValue(arena, &interner, ints);
+    var buf: [64]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try std.json.Stringify.value(value, .{}, &writer);
+    try std.testing.expectEqualStrings("[1,2]", writer.buffered());
 }
