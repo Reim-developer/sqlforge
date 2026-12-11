@@ -179,6 +179,84 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
     }
 
+    // Compile-fail tests: snippets under
+    // tests/compile_fail/ must fail compilation with
+    // the expected diagnostic substring. Each snippet
+    // compiles against the same module graph as the
+    // test suite, driven through the compiler binary
+    // with an expected exit code and stderr match.
+    const compile_fail_step = b.step("test-compile-fail", "Run the compile-fail suite");
+    const compile_fail_cases = [_]struct { file: []const u8, expect: []const u8 }{
+        .{ .file = "tests/compile_fail/invalid_ddl.zig", .expect = "DDL parse error" },
+        .{ .file = "tests/compile_fail/unknown_column.zig", .expect = "no such column" },
+        .{ .file = "tests/compile_fail/type_mismatch.zig", .expect = "cannot compare" },
+        .{ .file = "tests/compile_fail/capacity_overflow.zig", .expect = "exceeded" },
+    };
+    for (compile_fail_cases) |case| {
+        const run = b.addSystemCommand(&.{ b.graph.zig_exe, "build-obj", "-fno-emit-bin" });
+        run.addArgs(&.{
+            "--dep",                             "sqlforge",
+            b.fmt("-Mroot={s}", .{case.file}),   "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "--dep",                             "lex",
+            "--dep",                             "ast",
+            "--dep",                             "parser",
+            "--dep",                             "printer",
+            "--dep",                             "interner",
+            "--dep",                             "schema",
+            "--dep",                             "dialect",
+            "-Msqlforge=src/root.zig",           "-Odebug",
+            "-Mspan=src/ast/span.zig",           "-Odebug",
+            "-Mmem=src/mem/mem.zig",             "-Odebug",
+            "--dep",                             "span",
+            "-Mdiag=src/diag/errors.zig",        "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "-Mlex=src/lex/lexer.zig",           "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "interner",
+            "-Mast=src/ast/ast.zig",             "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "diag",
+            "--dep",                             "interner",
+            "--dep",                             "mem",
+            "--dep",                             "dialect",
+            "-Mparser=src/parse/parser.zig",     "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "interner",
+            "--dep",                             "mem",
+            "--dep",                             "dialect",
+            "-Mprinter=src/print/printer.zig",   "-Odebug",
+            "--dep",                             "mem",
+            "-Minterner=src/lex/interner.zig",   "-Odebug",
+            "--dep",                             "span",
+            "--dep",                             "mem",
+            "--dep",                             "diag",
+            "--dep",                             "lex",
+            "--dep",                             "ast",
+            "--dep",                             "parser",
+            "--dep",                             "printer",
+            "--dep",                             "interner",
+            "--dep",                             "dialect",
+            "-Mschema=src/schema/schema.zig",    "-Odebug",
+            "--dep",                             "ast",
+            "--dep",                             "lex",
+            "--dep",                             "diag",
+            "--dep",                             "mem",
+            "-Mdialect=src/dialect/dialect.zig",
+        });
+        run.expectExitCode(1);
+        run.expectStdErrMatch(case.expect);
+        compile_fail_step.dependOn(&run.step);
+        test_step.dependOn(&run.step);
+    }
+
     const examples_step = b.step("examples", "Build and run examples");
     const example_names = [_][]const u8{
         "parse_inspect",
