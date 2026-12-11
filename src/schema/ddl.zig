@@ -142,10 +142,13 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.fail(ct.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
             return null;
         }
+        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(ct.name.span, "three-part table name");
+        try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
     }
     if (self.findTable(key) != null) {
         if (ct.if_not_exists) {
@@ -362,9 +365,13 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                         std.ascii.eqlIgnoreCase(text, "rtrim");
                     if (!known) {
                         try self.fail(constraint.span, .constraint_violation, text, "no such collation sequence: {s}", .{text});
+                        try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+                    } else {
+                        try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
                     }
                 } else {
                     try self.noteUnchecked(constraint.span, "collation name");
+                    try self.recordResolution(cname.span, .collation, .unchecked, "", "", 0);
                 }
             },
             .generated => |g| {
@@ -482,10 +489,13 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.fail(vt.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
             return null;
         }
+        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(vt.name.span, "three-part table name");
+        try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
     }
     if (self.findTable(key) != null) {
         if (vt.if_not_exists) {

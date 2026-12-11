@@ -218,9 +218,13 @@ fn combineSpineFrame(self: anytype, frame: *const Expr, a_in: ExprInfo, scope: *
                     std.ascii.eqlIgnoreCase(cname, "rtrim");
                 if (!known) {
                     try self.fail(frame.span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+                    try self.recordResolution(c.name.span, .collation, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(c.name.span, .collation, .resolved, cname, "", 0);
                 }
             } else {
                 try self.noteUnchecked(frame.span, "collation name");
+                try self.recordResolution(c.name.span, .collation, .unchecked, "", "", 0);
             }
             a.clearValue();
             return a;

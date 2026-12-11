@@ -219,7 +219,7 @@ pub const Resolved = struct {
 /// resolution state of each identifier occurrence;
 /// recording never changes checker verdicts.
 pub const Resolution = struct {
-    pub const Kind = enum { column, table, cte, alias, function, collation, type_name, extract_field, field, window };
+    pub const Kind = enum { column, table, cte, alias, function, collation, type_name, extract_field, field, window, schema };
     pub const State = enum { resolved, unresolved, ambiguous, unchecked };
 
     span: Span,
@@ -409,7 +409,11 @@ pub fn Ctx(comptime InternerT: type) type {
         /// Optional resolution log. When set, every name
         /// resolution appends a `Resolution`; when null,
         /// recording is a no-op and checking is unchanged.
+        /// Log storage grows with `resolution_log_alloc`,
+        /// the allocator the log's owner will free it
+        /// with, never with the checker's arena.
         resolution_log: ?*SmallVector(Resolution, 8) = null,
+        resolution_log_alloc: std.mem.Allocator = undefined,
         /// Output aliases visible to the expression currently
         /// being checked (set per clause, restored after).
         aliases: []const AliasEntry = &.{},
@@ -549,7 +553,7 @@ pub fn Ctx(comptime InternerT: type) type {
             binding_id: u32,
         ) CheckError!void {
             if (self.resolution_log) |log| {
-                try log.append(self.alloc, .{
+                try log.append(self.resolution_log_alloc, .{
                     .span = span,
                     .kind = kind,
                     .state = state,

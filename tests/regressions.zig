@@ -93,4 +93,6 @@ comptime {
     _ = @import("regressions/088_JoinChainStack.zig");
     _ = @import("regressions/089_SetOpChainStack.zig");
     _ = @import("regressions/090_PrinterSpineStack.zig");
+    _ = @import("regressions/091_ResolutionLogAllocator.zig");
+    _ = @import("regressions/092_CollationResolutionRecord.zig");
 }

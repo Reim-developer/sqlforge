@@ -100,8 +100,11 @@ pub const Role = enum {
     field_reference,
     /// A named parameter (`:name`, `@name`, `$name`).
     parameter,
-    /// A schema name being referenced (PRAGMA and
-    /// VACUUM qualifiers).
+    /// A schema name being referenced: PRAGMA and
+    /// VACUUM qualifiers, and the schema part of a
+    /// qualified definition name (`CREATE TABLE
+    /// s.t`), which the checker validates separately
+    /// from the definition itself.
     schema_reference,
     /// A schema name being defined (ATTACH ... AS).
     schema_definition,
@@ -168,7 +171,7 @@ pub const State = enum {
 /// Displays borrow from the schema or the parse
 /// interner.
 pub const Target = struct {
-    kind: enum { column, table, cte, alias, function, collation, type_name, extract_field },
+    kind: enum { column, table, cte, alias, function, collation, type_name, extract_field, schema },
     /// Binding display: table name, alias, or function
     /// name, by kind.
     binding_display: []const u8 = "",
@@ -261,7 +264,9 @@ fn collect(
     var ctx: Ctx = .{ .alloc = alloc, .filter = filter };
     errdefer ctx.out.deinit(alloc);
     try walkNames(stmt, &ctx, Ctx.visit);
-    return mem.finishSlice(alloc, Ref, ctx.out.constItems());
+    const out = try mem.finishSlice(alloc, Ref, ctx.out.constItems());
+    ctx.out.deinit(alloc);
+    return out;
 }
 
 /// The result of resolved extraction: occurrences with

@@ -181,12 +181,14 @@ pub fn runCheck(
     stmt: *const Statement,
     options: Options,
 ) CheckError!Outcome {
-    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, null);
+    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, null, alloc);
 }
 
 /// `runCheck` with a resolution log attached: every name
 /// resolution the core performs appends a `Resolution`
-/// to `log`. Verdicts are identical to `runCheck`.
+/// to `log`. Log storage grows with `log_alloc`; the
+/// caller frees the log with that allocator. Verdicts
+/// are identical to `runCheck`.
 pub fn runCheckWithResolutions(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
@@ -197,8 +199,9 @@ pub fn runCheckWithResolutions(
     stmt: *const Statement,
     options: Options,
     log: *SmallVector(Resolution, 8),
+    log_alloc: std.mem.Allocator,
 ) CheckError!Outcome {
-    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, log);
+    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, log, log_alloc);
 }
 
 fn runCheckInner(
@@ -211,9 +214,11 @@ fn runCheckInner(
     stmt: *const Statement,
     options: Options,
     log: ?*SmallVector(Resolution, 8),
+    log_alloc: std.mem.Allocator,
 ) CheckError!Outcome {
     var ctx = Ctx(InternerT).init(alloc, dialect, tables, interner, source, options);
     ctx.resolution_log = log;
+    ctx.resolution_log_alloc = log_alloc;
     const result_columns = try ctx.checkStatementKind(stmt);
     return .{
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
@@ -226,7 +231,8 @@ fn runCheckInner(
 /// `checkStatement` with a resolution log attached.
 /// The report and the log describe the same check:
 /// every name the checker resolved, failed to resolve,
-/// or left unchecked appears in the log.
+/// or left unchecked appears in the log. Log storage
+/// grows with `alloc`; free the log with `alloc`.
 pub fn checkStatementWithResolutions(
     alloc: std.mem.Allocator,
     schema: *const Schema,
@@ -251,6 +257,7 @@ pub fn checkStatementWithResolutions(
         stmt,
         options,
         log,
+        alloc,
     );
     return .{
         .status = outcome.status(),

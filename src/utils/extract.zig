@@ -60,6 +60,16 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
             try self.emit(role, qn.last(), qn.span, qualifier);
         }
 
+        /// A qualified definition name: the schema part
+        /// is its own reference occurrence (the checker
+        /// validates it separately), emitted before the
+        /// definition occurrence.
+        fn emitQualifiedDefinition(self: *Self, role: Role, qn: ast.QualifiedName) Error!void {
+            const parts = qn.parts.constItems();
+            if (parts.len >= 2) try self.emitName(.schema_reference, parts[0]);
+            try self.emitQualified(role, qn);
+        }
+
         fn emitNames(self: *Self, role: Role, names: []const ast.Name) Error!void {
             for (names) |name| try self.emitName(role, name);
         }
@@ -75,12 +85,12 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
                 .create_table => |*ct| try self.walkCreateTable(ct),
                 .create_index => |*ci| try self.walkCreateIndex(ci),
                 .create_view => |*cv| {
-                    try self.emitQualified(.table_definition, cv.name);
+                    try self.emitQualifiedDefinition(.table_definition, cv.name);
                     try self.emitNames(.column_definition, cv.columns.constItems());
                     try self.walkQuery(cv.query);
                 },
                 .create_virtual_table => |*cvt| {
-                    try self.emitQualified(.table_definition, cvt.name);
+                    try self.emitQualifiedDefinition(.table_definition, cvt.name);
                     try self.emitName(.module_name, cvt.module);
                     // Module arguments are opaque token text
                     // stored verbatim; they carry no parsed
@@ -190,7 +200,7 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
         }
 
         fn walkCreateTable(self: *Self, ct: *const ast.CreateTable) Error!void {
-            try self.emitQualified(.table_definition, ct.name);
+            try self.emitQualifiedDefinition(.table_definition, ct.name);
             try self.emitNames(.column_definition, ct.as_columns.constItems());
             for (ct.columns.constItems()) |*col| try self.walkColumnDef(col);
             for (ct.constraints.constItems()) |*con| try self.walkTableConstraint(con);
@@ -246,7 +256,7 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
         }
 
         fn walkCreateIndex(self: *Self, ci: *const ast.CreateIndex) Error!void {
-            if (ci.name) |qn| try self.emitQualified(.index_definition, qn);
+            if (ci.name) |qn| try self.emitQualifiedDefinition(.index_definition, qn);
             try self.emitQualified(.table_reference, ci.table);
             if (ci.method) |name| try self.emitName(.index_method, name);
             for (ci.columns.constItems()) |*col| try self.walkIndexedColumn(col);
@@ -255,7 +265,7 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
         }
 
         fn walkCreateTrigger(self: *Self, ct: *const ast.CreateTrigger) Error!void {
-            try self.emitQualified(.trigger_definition, ct.name);
+            try self.emitQualifiedDefinition(.trigger_definition, ct.name);
             for (ct.events.constItems()) |*ev| {
                 switch (ev.*) {
                     .update => |cols| try self.emitNames(.column_reference, cols.constItems()),
@@ -362,7 +372,7 @@ fn Walker(comptime Ctx: type, comptime visit: fn (Ctx, Ref) Error!void) type {
                 .all, .distinct => {},
             }
             try self.walkSelectItems(core.items.constItems());
-            if (core.into) |*into| try self.emitQualified(.table_definition, into.name);
+            if (core.into) |*into| try self.emitQualifiedDefinition(.table_definition, into.name);
             for (core.from.constItems()) |*te| try self.walkTableExpr(te);
             if (core.where) |expr| try self.walkExpr(expr);
             for (core.group_by.constItems()) |*item| try self.walkGroupItem(item);

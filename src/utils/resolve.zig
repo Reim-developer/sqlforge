@@ -93,6 +93,7 @@ fn merge(
                     .collation => .collation,
                     .type_name => .type_name,
                     .extract_field => .extract_field,
+                    .schema => .schema,
                     // Field and window records are never
                     // resolved (the checker does not
                     // validate them); map defensively.
