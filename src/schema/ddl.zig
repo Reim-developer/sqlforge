@@ -270,53 +270,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     const key = target.key;
     const temp_ns = target.temp_ns;
     if (ct.as_query) |query| {
-        const outcome = try self.checkQuery(query, null);
-        var columns: SmallVector(Column, 8) = .{};
-        if (ct.as_columns.len > 0 and ct.as_columns.len != outcome.cols.len) {
-            try self.fail(ct.span, .arity_mismatch, display, "column name list has {d} names for {d} columns", .{ ct.as_columns.len, outcome.cols.len });
-        }
-        for (outcome.cols, 0..) |rc, i| {
-            var name = rc.name;
-            var ckey = try self.rawKey(rc.name);
-            if (i < ct.as_columns.len) {
-                name = self.nameText(ct.as_columns.constItems()[i]);
-                ckey = try self.nameKey(ct.as_columns.constItems()[i]);
-                for (columns.constItems()) |c| {
-                    if (std.mem.eql(u8, c.key, ckey)) {
-                        try self.fail(ct.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
-                    }
-                }
-            } else {
-                // SQLite renames duplicate result
-                // columns of a CTAS with :1, :2, ...
-                // suffixes.
-                var suffix: usize = 1;
-                while (true) {
-                    var dup = false;
-                    for (columns.constItems()) |c| {
-                        if (std.mem.eql(u8, c.key, ckey)) dup = true;
-                    }
-                    if (!dup) break;
-                    name = try std.fmt.allocPrint(self.alloc, "{s}:{d}", .{ rc.name, suffix });
-                    ckey = try self.rawKey(name);
-                    suffix += 1;
-                }
-            }
-            try columns.append(self.alloc, .{
-                .name = name,
-                .key = ckey,
-                .class = rc.class,
-                .nullable = rc.nullable,
-            });
-        }
-        return .{
-            .name = display,
-            .key = key,
-            .columns = try self.finish(Column, 8, &columns),
-            .without_rowid = ct.without_rowid,
-            .strict = ct.strict,
-            .temp = temp_ns,
-        };
+        return try deriveCreateTableAs(self, ct, query, target);
     }
 
     // SQLITE_MAX_COLUMN (2000): a table holds at most
@@ -326,10 +280,100 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         return null;
     }
     var columns: SmallVector(Column, 8) = .{};
+    const pk_defined = try createTablePass1(self, ct, display, &columns);
+    const provisional: Table = .{
+        .name = display,
+        .key = key,
+        .columns = columns.constItems(),
+        .without_rowid = ct.without_rowid,
+        .strict = ct.strict,
+    };
+    try applyPkNullability(self, ct, display, &columns, pk_defined, &provisional);
+    var uniques: SmallVector([]const []const u8, 2) = .{};
+    var checks: SmallVector([]const u8, 2) = .{};
+    var fk_refs: SmallVector(model.Identity, 2) = .{};
+    try collectCreateTableDeps(self, ct, &provisional, &uniques, &checks, &fk_refs);
+    try createTablePass2(self, ct, display, key, &columns, &provisional, &uniques);
+    // Generated columns must not form a reference
+    // loop (SQLite rejects the CREATE).
+    try self.checkGeneratedLoops(columns.constItems(), ct.span);
+    return .{
+        .name = display,
+        .key = key,
+        .columns = try self.finish(Column, 8, &columns),
+        .without_rowid = ct.without_rowid,
+        .strict = ct.strict,
+        .uniques = try self.finish([]const []const u8, 2, &uniques),
+        .temp = temp_ns,
+        .checks = try self.finish([]const u8, 2, &checks),
+        .fk_refs = try self.finish(model.Identity, 2, &fk_refs),
+    };
+}
+
+/// CREATE TABLE AS: derive the table shape from
+/// the query's result columns.
+fn deriveCreateTableAs(self: anytype, ct: *const ast.CreateTable, query: *const ast.Query, target: CreateTarget) CheckError!?Table {
+    const display = target.display;
+    const key = target.key;
+    const temp_ns = target.temp_ns;
+    const outcome = try self.checkQuery(query, null);
+    var columns: SmallVector(Column, 8) = .{};
+    if (ct.as_columns.len > 0 and ct.as_columns.len != outcome.cols.len) {
+        try self.fail(ct.span, .arity_mismatch, display, "column name list has {d} names for {d} columns", .{ ct.as_columns.len, outcome.cols.len });
+    }
+    for (outcome.cols, 0..) |rc, i| {
+        var name = rc.name;
+        var ckey = try self.rawKey(rc.name);
+        if (i < ct.as_columns.len) {
+            name = self.nameText(ct.as_columns.constItems()[i]);
+            ckey = try self.nameKey(ct.as_columns.constItems()[i]);
+            for (columns.constItems()) |c| {
+                if (std.mem.eql(u8, c.key, ckey)) {
+                    try self.fail(ct.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
+                }
+            }
+        } else {
+            // SQLite renames duplicate result
+            // columns of a CTAS with :1, :2, ...
+            // suffixes.
+            var suffix: usize = 1;
+            while (true) {
+                var dup = false;
+                for (columns.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) dup = true;
+                }
+                if (!dup) break;
+                name = try std.fmt.allocPrint(self.alloc, "{s}:{d}", .{ rc.name, suffix });
+                ckey = try self.rawKey(name);
+                suffix += 1;
+            }
+        }
+        try columns.append(self.alloc, .{
+            .name = name,
+            .key = ckey,
+            .class = rc.class,
+            .nullable = rc.nullable,
+        });
+    }
+    return .{
+        .name = display,
+        .key = key,
+        .columns = try self.finish(Column, 8, &columns),
+        .without_rowid = ct.without_rowid,
+        .strict = ct.strict,
+        .temp = temp_ns,
+    };
+}
+
+/// Pass 1: column names, types, and simple
+/// constraint flags, then table primary keys so
+/// pass 2 sees final PK flags. Returns whether a
+/// primary key is defined.
+fn createTablePass1(self: anytype, ct: *const ast.CreateTable, display: []const u8, columns: *SmallVector(Column, 8)) CheckError!bool {
     var pk_defined = false;
     // Pass 1: names, types, simple constraint flags.
     for (ct.columns.constItems()) |def| {
-        const col = try self.columnFromDefPass1(def, ct.strict, &columns);
+        const col = try self.columnFromDefPass1(def, ct.strict, columns);
         if (col.primary_key) {
             if (pk_defined) {
                 try self.fail(def.span, .constraint_violation, col.name, "table has more than one primary key", .{});
@@ -374,14 +418,13 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             else => {},
         }
     }
+    return pk_defined;
+}
+
+/// PK nullability and table-shape requirements
+/// that follow from the primary key.
+fn applyPkNullability(self: anytype, ct: *const ast.CreateTable, display: []const u8, columns: *SmallVector(Column, 8), pk_defined: bool, provisional: *const Table) CheckError!void {
     // PK nullability.
-    const provisional: Table = .{
-        .name = display,
-        .key = key,
-        .columns = columns.constItems(),
-        .without_rowid = ct.without_rowid,
-        .strict = ct.strict,
-    };
     for (columns.items()) |*c| {
         if (!c.primary_key) continue;
         if (self.dialect.primary_key_implies_not_null or ct.strict or ct.without_rowid) {
@@ -402,9 +445,14 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
             try self.fail(ct.span, .constraint_violation, display, "table must have at least one non-generated column: {s}", .{display});
         }
     }
+}
+
+/// Dependency records: unique sets from column
+/// constraints, CHECK texts, and foreign-key
+/// target references for ALTER DROP COLUMN.
+fn collectCreateTableDeps(self: anytype, ct: *const ast.CreateTable, provisional: *const Table, uniques: *SmallVector([]const []const u8, 2), checks: *SmallVector([]const u8, 2), fk_refs: *SmallVector(model.Identity, 2)) CheckError!void {
     // Unique sets for UPSERT conflict-target
     // validation: column UNIQUE constraints first.
-    var uniques: SmallVector([]const []const u8, 2) = .{};
     for (ct.columns.constItems()) |def| {
         for (def.constraints.constItems()) |constraint| {
             if (constraint.kind == .unique) {
@@ -415,13 +463,11 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     }
     // Dependency records for ALTER DROP COLUMN:
     // CHECK texts and foreign-key target references.
-    var checks: SmallVector([]const u8, 2) = .{};
-    var fk_refs: SmallVector(model.Identity, 2) = .{};
     for (ct.columns.constItems()) |def| {
         for (def.constraints.constItems()) |constraint| {
             switch (constraint.kind) {
                 .check => |e| try checks.append(self.alloc, e.span.slice(self.source)),
-                .references => |fk| try self.collectFkRefs(&fk_refs, fk, &provisional),
+                .references => |fk| try self.collectFkRefs(fk_refs, fk, provisional),
                 else => {},
             }
         }
@@ -429,14 +475,20 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
             .check => |chk| try checks.append(self.alloc, chk.expr.span.slice(self.source)),
-            .foreign_key => |fkc| try self.collectFkRefs(&fk_refs, fkc.fk, &provisional),
+            .foreign_key => |fkc| try self.collectFkRefs(fk_refs, fkc.fk, provisional),
             else => {},
         }
     }
+}
+
+/// Pass 2: expression-bearing constraints
+/// (column expressions, UNIQUE, CHECK, and
+/// foreign keys) against the pass-1 shape.
+fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const u8, key: []const u8, columns: *SmallVector(Column, 8), provisional: *const Table, uniques: *SmallVector([]const []const u8, 2)) CheckError!void {
     // Pass 2: expression-bearing constraints.
     const scope = try self.scopeFromColumns(display, key, columns.constItems());
     for (ct.columns.constItems(), 0..) |def, ci| {
-        try self.validateColumnDefExprs(def, ci, columns.items(), scope, &provisional);
+        try self.validateColumnDefExprs(def, ci, columns.items(), scope, provisional);
     }
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
@@ -475,24 +527,10 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
                         try self.recordResolution(col_name.span, .column, .resolved, display, self.nameText(col_name), 0);
                     }
                 }
-                try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
+                try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, provisional);
             },
         }
     }
-    // Generated columns must not form a reference
-    // loop (SQLite rejects the CREATE).
-    try self.checkGeneratedLoops(columns.constItems(), ct.span);
-    return .{
-        .name = display,
-        .key = key,
-        .columns = try self.finish(Column, 8, &columns),
-        .without_rowid = ct.without_rowid,
-        .strict = ct.strict,
-        .uniques = try self.finish([]const []const u8, 2, &uniques),
-        .temp = temp_ns,
-        .checks = try self.finish([]const u8, 2, &checks),
-        .fk_refs = try self.finish(model.Identity, 2, &fk_refs),
-    };
 }
 
 pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool, existing: *SmallVector(Column, 8)) CheckError!Column {
