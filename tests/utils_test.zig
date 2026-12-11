@@ -585,6 +585,167 @@ test "utils: span invariants over a SQLLogicTest shard" {
     try testing.expect(ran > 1000);
 }
 
+// -- reflective coverage -------------------------------------
+//
+// Extraction is a role-mapping layer over the reflective
+// walker, so coverage is a partition claim: every Name
+// node the walker reaches is accounted for by exactly
+// one occurrence (as principal name or qualifier), or
+// lies inside a grouped QualifiedName/TypeName span as
+// a non-final part. A future AST field carrying a name
+// breaks this test (and the extraction mapping fails
+// to compile) instead of being silently missed.
+
+fn spanEq(a: sqlforge.Span, b: sqlforge.Span) bool {
+    return a.start == b.start and a.len == b.len;
+}
+
+fn spanContains(outer: sqlforge.Span, inner: sqlforge.Span) bool {
+    return outer.start <= inner.start and inner.end() <= outer.end();
+}
+
+fn expectNameCoverage(stmt: *const sqlforge.Statement, refs: []const utils.Ref) !void {
+    const NameSpans = struct {
+        spans: std.ArrayList(sqlforge.Span) = .empty,
+        fn visit(self: *@This(), name: *const sqlforge.Name) void {
+            self.spans.append(alloc, name.span) catch unreachable;
+        }
+    };
+    var names: NameSpans = .{};
+    defer names.spans.deinit(alloc);
+    sqlforge.walk.walkNodes(sqlforge.Name, sqlforge.Statement, stmt, &names, NameSpans.visit);
+
+    const GroupSpans = struct {
+        qn_spans: std.ArrayList(sqlforge.Span) = .empty,
+        ty_spans: std.ArrayList(sqlforge.Span) = .empty,
+        ty_nonempty: usize = 0,
+        named_params: usize = 0,
+        fn visitQn(self: *@This(), qn: *const sqlforge.ast.QualifiedName) void {
+            self.qn_spans.append(alloc, qn.span) catch unreachable;
+        }
+        fn visitTy(self: *@This(), ty: *const sqlforge.ast.TypeName) void {
+            self.ty_spans.append(alloc, ty.span) catch unreachable;
+            if (ty.names.len > 0) self.ty_nonempty += 1;
+        }
+        fn visitExpr(self: *@This(), expr: *const sqlforge.Expr) void {
+            if (expr.kind == .parameter and expr.kind.parameter == .named) self.named_params += 1;
+        }
+    };
+    var groups: GroupSpans = .{};
+    defer groups.qn_spans.deinit(alloc);
+    defer groups.ty_spans.deinit(alloc);
+    sqlforge.walk.walkNodes(sqlforge.ast.QualifiedName, sqlforge.Statement, stmt, &groups, GroupSpans.visitQn);
+    sqlforge.walk.walkNodes(sqlforge.ast.TypeName, sqlforge.Statement, stmt, &groups, GroupSpans.visitTy);
+    sqlforge.walk.walkNodes(sqlforge.Expr, sqlforge.Statement, stmt, &groups, GroupSpans.visitExpr);
+
+    // Principal spans partition distinct Name nodes,
+    // and so do qualifier spans; the one allowed
+    // overlap is a qualified definition's schema part,
+    // which is both the schema_reference principal and
+    // the definition's qualifier. Parameter
+    // occurrences have no Name node.
+    const used = try alloc.alloc(bool, names.spans.items.len);
+    defer alloc.free(used);
+    @memset(used, false);
+    const used_qualifier = try alloc.alloc(bool, names.spans.items.len);
+    defer alloc.free(used_qualifier);
+    @memset(used_qualifier, false);
+    var principals: usize = 0;
+    var parameters: usize = 0;
+    var type_names: usize = 0;
+    var qn_refs: usize = 0;
+    for (refs) |ref| {
+        if (ref.role == .parameter) {
+            parameters += 1;
+            continue;
+        }
+        if (ref.role == .type_name) type_names += 1;
+        for (groups.qn_spans.items) |qn_span| {
+            if (spanEq(ref.span, qn_span)) qn_refs += 1;
+        }
+        var matched = false;
+        for (names.spans.items, 0..) |span, i| {
+            if (!used[i] and spanEq(span, ref.name.span)) {
+                used[i] = true;
+                matched = true;
+                break;
+            }
+        }
+        try testing.expect(matched);
+        principals += 1;
+        if (ref.qualifier) |q| {
+            var q_matched = false;
+            for (names.spans.items, 0..) |span, i| {
+                if (!used_qualifier[i] and spanEq(span, q.span)) {
+                    used_qualifier[i] = true;
+                    q_matched = true;
+                    break;
+                }
+            }
+            try testing.expect(q_matched);
+        }
+    }
+    try testing.expectEqual(refs.len, principals + parameters);
+    try testing.expectEqual(groups.named_params, parameters);
+    try testing.expectEqual(groups.ty_nonempty, type_names);
+    try testing.expectEqual(groups.qn_spans.items.len, qn_refs);
+
+    // Every remaining Name node is a non-final part of
+    // a grouped QualifiedName or TypeName, and every
+    // Name node lies inside some occurrence span.
+    for (names.spans.items, 0..) |span, i| {
+        var covered = false;
+        for (refs) |ref| {
+            if (spanContains(ref.span, span)) covered = true;
+        }
+        try testing.expect(covered);
+        if (used[i] or used_qualifier[i]) continue;
+        var grouped = false;
+        for (groups.qn_spans.items) |qn_span| {
+            if (spanContains(qn_span, span)) grouped = true;
+        }
+        for (groups.ty_spans.items) |ty_span| {
+            if (spanContains(ty_span, span)) grouped = true;
+        }
+        try testing.expect(grouped);
+    }
+}
+
+test "utils: reflective name coverage over the accept corpus" {
+    const source = @embedFile("corpus/accept/basic.sql");
+    var parsed = try sqlforge.parse(alloc, source, .sqlite);
+    defer parsed.deinit();
+    try testing.expect(parsed.statements.len > 100);
+    for (parsed.statements) |*stmt| {
+        const refs = try utils.allNames(alloc, stmt);
+        defer alloc.free(refs);
+        try expectNameCoverage(stmt, refs);
+    }
+}
+
+test "utils: reflective name coverage on grouped and qualified forms" {
+    const cases = [_][]const u8{
+        "SELECT s.t.c, t.* FROM s.t WHERE x IN (SELECT y FROM u) AND z = :p",
+        "CREATE TABLE main.t (a unsigned long long, b TEXT COLLATE nocase, CONSTRAINT c1 CHECK (a > 0))",
+        "DROP TRIGGER IF EXISTS trg",
+        "PRAGMA main.table_info(people)",
+        "CREATE INDEX main.i ON t (a COLLATE nocase, b) WHERE a > 0",
+        "WITH c(x) AS (SELECT 1) SELECT * FROM c AS d",
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = excluded.a RETURNING a AS r",
+        "SELECT CAST(x AS double precision), y COLLATE nocase FROM t",
+        "ALTER TABLE t RENAME COLUMN a TO b",
+        "CREATE TRIGGER trg AFTER UPDATE OF a ON t BEGIN SELECT 1; END",
+    };
+    for (cases) |sql| {
+        var parsed = try sqlforge.parse(alloc, sql, .sqlite);
+        defer parsed.deinit();
+        try testing.expectEqual(@as(usize, 1), parsed.statements.len);
+        const refs = try utils.allNames(alloc, &parsed.statements[0]);
+        defer alloc.free(refs);
+        try expectNameCoverage(&parsed.statements[0], refs);
+    }
+}
+
 // -- hostile inputs ------------------------------------------
 
 fn repeatAlloc(text: []const u8, n: usize) ![]u8 {

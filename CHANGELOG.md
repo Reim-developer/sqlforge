@@ -10,8 +10,13 @@
   definitions, aliases, CTEs, functions, parameters, and the
   remaining name families) with source spans that slice the
   source exactly. `walkNames` visits occurrences without
-  allocation; `allNames`, `columnRefs`, and `tableRefs`
-  collect them. `analyze` resolves occurrences against a
+  allocation in traversal order; `allNames`,
+  `columnRefs`, and `tableRefs` collect them in source
+  order. Roles derive from AST context through the new
+  context-aware walker `walk.walkCtx`, which visits
+  every value with its enclosing struct, field, and
+  union variant and supports subtree pruning.
+  `analyze` resolves occurrences against a
   schema through the checker's own resolution core, so each
   reference carries the checker's verdict (resolved with its
   target identity, unresolved, ambiguous, or unchecked);

@@ -187,6 +187,7 @@ verifies the invariant on a sample query.
 | Function | Behavior |
 | --- | --- |
 | `walkNodes(Node, Root, root, ctx, visit)` | Visit every `Node` reachable from `root`, pre-order. Generic over node and root types; recurses by reflection through structs, unions, optionals, slices, pointers, and SmallVectors. |
+| `walkCtx(root, visitor)` | Visit every value reachable from `root`, pre-order, with the context it was reached through. `visitor` points to a struct type declaring `pub const Error` and a generic `visit(T, P, U, visitor, node, parent, field, variant) Error!WalkAction`: `P` is the nearest enclosing struct type, `U` the union type crossed since it, `parent` the enclosing struct pointer, `field` the field of `P` crossed, and `variant` the variant of `U` crossed. Returning `.skip` prunes the subtree; errors propagate. |
 | `walkExprs(stmt, ctx, visit)` | Visit every `Expr` in a statement. |
 | `walkQueryExprs(query, ctx, visit)` | Visit every `Expr` in a query. |
 | `countExprs(stmt)` | Number of expression nodes in a statement. |
@@ -271,15 +272,19 @@ claims no resolution. The resolved layer runs the schema
 checker with its resolution log attached and merges the
 recorded verdicts into the occurrences, so each reference
 carries the checker's own resolution: there is one resolution
-implementation, the checker's. Occurrences are reported in
-source order.
+implementation, the checker's. Roles derive from the
+context each name was reached through in the AST, via the
+context-aware walker (`walkCtx`): traversal shape has one
+implementation, and a name-bearing AST field without a
+stated role fails to compile. The collect helpers report
+occurrences in source order.
 
 | Function | Behavior |
 | --- | --- |
-| `utils.walkNames(stmt, ctx, visit)` | Visit every occurrence in source order. The visitor `fn (ctx, Ref) error{OutOfMemory}!void` may fail with `error.OutOfMemory`, which aborts the walk. No allocation is performed by the walk itself. |
-| `utils.allNames(allocator, stmt)` | Collect every occurrence into a caller-owned slice. |
-| `utils.columnRefs(allocator, stmt)` | Collect `column_reference` and `column_target` occurrences. |
-| `utils.tableRefs(allocator, stmt)` | Collect `table_reference` occurrences. |
+| `utils.walkNames(stmt, ctx, visit)` | Visit every occurrence in AST traversal order. The visitor `fn (ctx, Ref) error{OutOfMemory}!void` may fail with `error.OutOfMemory`, which aborts the walk. No allocation is performed by the walk itself. |
+| `utils.allNames(allocator, stmt)` | Collect every occurrence into a caller-owned slice, in source order. |
+| `utils.columnRefs(allocator, stmt)` | Collect `column_reference` and `column_target` occurrences, in source order. |
+| `utils.tableRefs(allocator, stmt)` | Collect `table_reference` occurrences, in source order. |
 | `utils.analyze(allocator, schema, interner, source, stmt, options)` | Extract occurrences and resolve them against `schema`. Returns an `Analysis` holding the occurrences and the checker `Report` they were derived from; call `deinit`. |
 
 Each occurrence is a `utils.Ref`:
