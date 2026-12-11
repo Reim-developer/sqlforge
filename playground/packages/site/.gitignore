@@ -1,5 +1,7 @@
-node_modules/
-dist/
-.astro/
-public/sqlforge.wasm
+# Generated at build time from the repository sources.
+src/content/docs/guide/
+src/content/docs/reference/api.md
+src/content/docs/reference/examples.md
+src/assets/sqlforge.wasm
+public/og.png
 public/api/

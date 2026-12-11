@@ -1,0 +1,16 @@
+---
+title: Playground
+description: "Run the sqlforge parser in the browser: select a dialect, write SQL, and inspect the typed AST, the canonical printed form, and positioned diagnostics."
+tableOfContents: false
+---
+
+import { Playground } from "@sqlforge/playground";
+import wasmUrl from "@/assets/sqlforge.wasm?url";
+
+The playground runs the sqlforge parser, compiled to WebAssembly, in the browser. Select a dialect, write SQL, and run: the result is either the positioned diagnostic, with the failing span highlighted in the editor, or the typed AST with the canonical printed form and its round-trip verdict.
+
+<Playground client:load wasmUrl={wasmUrl} />
+
+:::note
+The playground runs the same parser build the library ships; verdicts match the library's SQLite mode, including its documented nesting bounds.
+:::

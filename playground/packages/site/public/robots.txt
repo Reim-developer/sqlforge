@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://reim-developer.github.io/sqlforge/sitemap-index.xml

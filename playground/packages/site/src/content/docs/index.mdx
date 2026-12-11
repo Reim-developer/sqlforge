@@ -1,0 +1,68 @@
+---
+title: sqlforge
+description: "sqlforge is a SQL parser library for Zig: typed AST with source spans, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking mirroring SQLite prepare verdicts."
+template: splash
+hero:
+  tagline: A SQL parser library for Zig. Typed AST, positioned diagnostics, canonical printing, and compile-time schema checking.
+  actions:
+    - text: Playground
+      link: /sqlforge/playground/
+      icon: right-arrow
+      variant: primary
+    - text: Supported grammar
+      link: /sqlforge/guide/grammar/
+      icon: open-book
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+sqlforge parses SQLite SQL into a typed abstract syntax tree (AST) with a source span on every node, reports syntax failures as positioned diagnostics, and prints any accepted statement in a canonical form with a parse/print/parse round-trip guarantee.
+
+On top of the parser, the schema layer derives a schema from DDL at compile time and checks queries against it, so unknown tables, unknown columns, arity errors, and other prepare-class failures are compile errors instead of runtime failures. Checking mirrors SQLite's prepare verdicts: statements SQLite accepts at prepare are accepted here, including the runtime typing SQLite settles at execution.
+
+## Usage
+
+```zig title="main.zig"
+const sqlforge = @import("sqlforge");
+
+var parsed = try sqlforge.parse(allocator, "SELECT id, name FROM people WHERE age > 18", .sqlite);
+defer parsed.deinit();
+
+const stmt = &parsed.statements[0];
+const core = stmt.kind.query.body.kind.select;
+// core.items, core.from, core.where are typed AST nodes.
+```
+
+Parse failures return `error.ParseError`; the `WithDiagnostic` entry points also produce a positioned diagnostic that renders against the source text.
+
+## Dialect status
+
+| Dialect    | Status                                                                                                                                                                                                                        |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite.                       |
+| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`.                                                                                                                              |
+| MySQL      | Planned.                                                                                                                                                                                                                      |
+| T-SQL      | Planned.                                                                                                                                                                                                                      |
+
+Dialect selection is explicit and required; there is no default. Supported syntax and limitations are specified in the [grammar reference](/sqlforge/guide/grammar/).
+
+## Requirements
+
+Zig 0.17.0. No runtime dependencies. The benchmark step uses zbench, declared as a development-only dependency in `build.zig.zon`.
+
+## Documentation
+
+<CardGrid>
+  <Card title="Supported grammar" icon="open-book">
+    The SQLite grammar, dialect selection, dialect differences, and limitations. [Read the grammar reference](/sqlforge/guide/grammar/).
+  </Card>
+  <Card title="Schema checking" icon="approve-check">
+    Compile-time and runtime checking against a schema derived from DDL. [Read the schema guide](/sqlforge/guide/schema/).
+  </Card>
+  <Card title="API reference" icon="document">
+    Entry points, ownership, the error model, and the generated declaration reference. [Read the API reference](/sqlforge/reference/api/).
+  </Card>
+  <Card title="Playground" icon="rocket">
+    The parser compiled to WebAssembly, running in the browser: AST, canonical print, and positioned diagnostics. [Open the playground](/sqlforge/playground/).
+  </Card>
+</CardGrid>

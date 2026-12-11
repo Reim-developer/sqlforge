@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..", "..", "..");
 const built = join(repoRoot, "zig-out", "bin", "sqlforge-playground.wasm");
-const target = join(here, "..", "public", "sqlforge.wasm");
+// The module lands in src/assets and is imported with
+// Vite's ?url handling, so the emitted URL carries the
+// configured base path. A public/ copy addressed by a
+// hand-joined string broke under the GitHub Pages
+// subpath.
+const target = join(here, "..", "src", "assets", "sqlforge.wasm");
 
 if (!existsSync(built)) {
   const zig =

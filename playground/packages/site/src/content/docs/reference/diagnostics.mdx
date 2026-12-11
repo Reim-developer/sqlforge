@@ -1,0 +1,33 @@
+---
+title: Diagnostics
+description: "Every sqlforge parse diagnostic kind: its meaning, a minimal triggering input verified against the parser, and the correction."
+---
+
+import { DIAGNOSTIC_CATALOG } from "@sqlforge/wasm-bridge";
+
+A parse failure returns `error.ParseError` and, through the `WithDiagnostic` entry points, a positioned diagnostic: a kind, a source span, and expected/found descriptions. The catalog below lists every kind. Examples are minimal inputs that produce the kind in SQLite mode; each example is verified against the parser. Kinds marked as reserved belong to dialect fragments that SQLite mode never produces.
+
+<table>
+  <thead>
+    <tr>
+      <th>Kind</th>
+      <th>Meaning</th>
+      <th>Example</th>
+      <th>Correction</th>
+    </tr>
+  </thead>
+  <tbody>
+    {DIAGNOSTIC_CATALOG.map((entry) => (
+      <tr>
+        <td>
+          <code>{entry.kind}</code>
+        </td>
+        <td>{entry.meaning}</td>
+        <td>{entry.example === undefined ? "-" : <code>{entry.example}</code>}</td>
+        <td>{entry.fix}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
+
+Schema-checking diagnostics are specified in the [schema checking guide](/sqlforge/guide/schema/), which lists every schema diagnostic kind with its meaning.
