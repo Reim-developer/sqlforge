@@ -37,9 +37,10 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
         const save = self.pos;
-        // A column-name list before AS SELECT is a
-        // PostgreSQL form.
-        if (@TypeOf(self.*).dialect_desc.pg_fragments and try self.tryParseAsColumns(&ct)) {
+        // A column-name list before AS SELECT is part
+        // of both the SQLite and PostgreSQL CREATE
+        // TABLE forms.
+        if (try self.tryParseAsColumns(&ct)) {
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
         self.pos = save;
