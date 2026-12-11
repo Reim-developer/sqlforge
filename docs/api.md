@@ -207,6 +207,36 @@ an error, so callers can inspect partial token streams. Tokens
 borrow text slices from the source. `sqlforge.lex.classifyKeyword`
 maps identifier text to the `Keyword` enum case-insensitively.
 
+The result also carries `line_starts`, the line-start index
+tracked during lexing, and `lineCol(offset)` for 1-based
+line/column lookup. One line-break definition applies
+everywhere (lexer, diagnostics, rendering): CRLF, LF, and CR
+each count as one break. `Parsed.lineCol(offset)` exposes the
+same lookup after parsing.
+
+## Comment trivia
+
+Comments never enter the token stream. The lexer records each
+comment as trivia (`sqlforge.Comment`): its kind (`line` or
+`block`), its span and exact source text, and its attachment
+— the index of the token it belongs to and the side (`leading`
+before that token, `trailing` after it on the same line). A
+leading comment at end of input attaches to the `eof` token.
+
+`Result.leadingComments(token_index)` and
+`Result.trailingComments(token_index)` iterate the comments
+attached to a token. After parsing, `Parsed.comments` holds
+every comment in source order with arena-owned texts.
+
+`Parsed.printStatementsAllocWithComments` prints canonical SQL
+with comments emitted at statement boundaries: comments before
+or inside a statement print ahead of it in source order, a
+comment on the same line as the end of a statement prints
+after its semicolon, and comments after the last statement
+print after it. Re-parsing the output yields equal statements
+and the same comments, and printing is idempotent. Example:
+[examples/comment_trivia.zig](../examples/comment_trivia.zig).
+
 ## Schema checking
 
 The `sqlforge.schema` module validates statements against a

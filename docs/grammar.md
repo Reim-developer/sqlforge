@@ -70,7 +70,10 @@ reasons in the divergence lists under `tools/`.
 - Comments: `--` to end of line; `/* ... */` block comments
   end at the first `*/`. A block comment with body bytes runs
   to end of input when unterminated; a bare `/*` at end of
-  input is an error.
+  input is an error. Line breaks are CRLF, LF, or CR; a line
+  comment ends at any of them. Comments are recorded as
+  trivia attached to tokens (see docs/api.md); they do not
+  affect acceptance.
 - Parameters: `?`, `?NNN`, `:name`, `@name`, `$name`. A
   parameter name is a run of identifier-continuation
   characters and may start with a digit (`$1a`, `@1`, `:1`).
@@ -276,8 +279,9 @@ material; no gate depends on PostgreSQL acceptance.
   a `too_deep` diagnostic. Query nesting has a separate budget
   of 64 units (two units per subquery level, 32 levels), sized
   for small thread stacks.
-- The printer emits one canonical form; comments and original
-  formatting are not preserved.
+- The printer emits one canonical form; original formatting
+  is not preserved. Comments print only on request, at
+  statement boundaries (see docs/api.md).
 - The AST is immutable after parsing; there is no editing API.
 - The first syntax error aborts the parse; there is no error
   recovery.

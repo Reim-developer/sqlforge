@@ -4,6 +4,16 @@
 
 ### Added
 
+- Comment trivia: comments are recorded with leading/trailing
+  token attachment (`Parsed.comments`, `Result.leadingComments`
+  / `trailingComments`) and can be printed with
+  `printStatementsAllocWithComments`. Statement spans now
+  cover the full statement extent.
+- Unified line-break handling: CRLF, LF, and CR each count as
+  one line break for the lexer line index, line comments, and
+  diagnostic positions. `Parsed.lineCol` and
+  `Result.lineCol` expose line/column lookup.
+
 - Schema checking (`sqlforge.schema`): derive a schema from
   DDL and validate statements against it. Compile-time
   checking for literals (`comptimeSchema`, `S.check`) turns
