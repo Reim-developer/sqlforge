@@ -116,4 +116,6 @@ comptime {
     _ = @import("regressions/111_UpsertStructuralPredicateMatch.zig");
     _ = @import("regressions/112_DeepQueryNesting.zig");
     _ = @import("regressions/113_FromSubqueryHeightBoundary.zig");
+    _ = @import("regressions/114_WalkSpineReflectiveOrder.zig");
+    _ = @import("regressions/115_WalkDeepJoinHeapStack.zig");
 }

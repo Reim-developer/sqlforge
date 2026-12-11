@@ -103,6 +103,7 @@ pub fn walkCtx(root: anytype, visitor: anytype) std.meta.Child(@TypeOf(visitor))
     const Root = @typeInfo(@TypeOf(root)).pointer.child;
     const Visitor = std.meta.Child(@TypeOf(visitor));
     var walker: Walker(Visitor) = .{ .visitor = visitor };
+    defer walker.deinit();
     try walker.pushFrame(Root, void, void, null, null, root, null);
     try walker.run();
 }
@@ -138,31 +139,96 @@ pub fn walkCtx(root: anytype, visitor: anytype) std.meta.Child(@TypeOf(visitor))
 fn Walker(comptime Visitor: type) type {
     return struct {
         visitor: *Visitor,
-        frames: [2048]Frame = undefined,
-        len: usize = 0,
-        spine_pool: [8][1024]*const anyopaque = undefined,
-        spine_used: [8]bool = @splat(false),
+        first: ?*Chunk = null,
+        top: ?*Chunk = null,
 
         const Self = @This();
 
+        /// Frames per heap chunk. Chunks are allocated
+        /// on demand and reused after pops; the whole
+        /// chain is freed when the walk ends, so walk
+        /// depth is bounded by heap, not by a fixed
+        /// frame array or the call stack.
+        const chunk_frames = 512;
+
+        const Chunk = struct {
+            frames: [chunk_frames]Frame = undefined,
+            count: usize = 0,
+            prev: ?*Chunk = null,
+            next: ?*Chunk = null,
+        };
+
+        /// A claimed spine buffer: the collected spine
+        /// nodes, heap-grown to the spine's full length
+        /// so no chunk boundary splits a spine.
+        const SpineBuf = struct {
+            items: std.ArrayList(*const anyopaque) = .empty,
+        };
+
         const Frame = struct {
             step: *const fn (*Self, *Frame) Visitor.Error!void,
+            /// The generic reflective step, restored if
+            /// a spine claim or collection fails.
+            generic_step: *const fn (*Self, *Frame) Visitor.Error!void = undefined,
             value: *const anyopaque,
             parent: *const anyopaque,
             state: u32 = 0,
             aux: u32 = 0,
             aux2: u32 = 0,
+            spine: ?*SpineBuf = null,
         };
 
+        fn deinit(self: *Self) void {
+            var chunk = self.first;
+            while (chunk) |c| {
+                const next = c.next;
+                std.heap.page_allocator.destroy(c);
+                chunk = next;
+            }
+            self.first = null;
+            self.top = null;
+        }
+
         fn run(self: *Self) Visitor.Error!void {
-            while (self.len > 0) {
-                const frame = &self.frames[self.len - 1];
+            while (self.top) |chunk| {
+                if (chunk.count == 0) break;
+                const frame = &chunk.frames[chunk.count - 1];
                 try frame.step(self, frame);
             }
         }
 
         fn pop(self: *Self) void {
-            self.len -= 1;
+            const chunk = self.top.?;
+            chunk.count -= 1;
+            if (chunk.count == 0) {
+                if (chunk.prev) |prev| self.top = prev;
+            }
+        }
+
+        /// The chunk a push lands in, allocating (or
+        /// reusing a previously allocated chunk) when
+        /// the current top is full. Null on allocation
+        /// failure; the caller falls back to a fresh
+        /// sub-walker, preserving semantics.
+        fn pushChunk(self: *Self) ?*Chunk {
+            if (self.top) |chunk| {
+                if (chunk.count < chunk_frames) return chunk;
+                if (chunk.next) |next| {
+                    next.count = 0;
+                    self.top = next;
+                    return next;
+                }
+                const next = std.heap.page_allocator.create(Chunk) catch return null;
+                next.* = .{ .prev = chunk };
+                chunk.next = next;
+                self.top = next;
+                return next;
+            }
+            const chunk = std.heap.page_allocator.create(Chunk) catch return null;
+            chunk.* = .{};
+            self.first = chunk;
+            self.top = chunk;
+            return chunk;
         }
 
         fn pushFrame(
@@ -175,44 +241,58 @@ fn Walker(comptime Visitor: type) type {
             value: *const T,
             parent: ?*const P,
         ) Visitor.Error!void {
-            if (self.len == self.frames.len) {
+            const chunk = self.pushChunk() orelse {
                 var sub: Self = .{ .visitor = self.visitor };
+                defer sub.deinit();
                 try sub.pushFrame(T, P, U, field, variant, value, parent);
                 try sub.run();
                 return;
-            }
-            self.frames[self.len] = .{
-                .step = stepFn(Visitor, T, P, U, field, variant),
+            };
+            const step = stepFn(Visitor, T, P, U, field, variant);
+            chunk.frames[chunk.count] = .{
+                .step = step,
+                .generic_step = step,
                 .value = @ptrCast(value),
                 .parent = if (P == void) undefined else @ptrCast(parent.?),
             };
-            self.len += 1;
+            chunk.count += 1;
         }
 
         fn claimSpine(self: *Self, f: *Frame, comptime kind: enum { join, set_op, expr }) bool {
-            for (&self.spine_used, 0..) |*used, i| {
-                if (!used.*) {
-                    used.* = true;
-                    f.aux = @intCast(i);
-                    f.state = 0;
-                    f.aux2 = 0;
-                    f.step = switch (kind) {
-                        .join => spineStepJoin,
-                        .set_op => spineStepSetOp,
-                        .expr => spineStepExpr,
-                    };
-                    return true;
-                }
-            }
-            return false;
+            _ = self;
+            const buf = std.heap.page_allocator.create(SpineBuf) catch return false;
+            buf.* = .{};
+            f.spine = buf;
+            f.state = 0;
+            f.aux2 = 0;
+            f.step = switch (kind) {
+                .join => spineStepJoin,
+                .set_op => spineStepSetOp,
+                .expr => spineStepExpr,
+            };
+            return true;
         }
 
-        fn releaseSpine(self: *Self, slot: u32) void {
-            self.spine_used[slot] = false;
+        fn releaseSpine(self: *Self, f: *Frame) void {
+            _ = self;
+            const buf = f.spine.?;
+            buf.items.deinit(std.heap.page_allocator);
+            std.heap.page_allocator.destroy(buf);
+            f.spine = null;
         }
 
-        fn spineBuf(self: *Self, comptime T: type, slot: u32) *[1024]*const T {
-            return @ptrCast(@alignCast(&self.spine_pool[slot]));
+        fn spineBuf(self: *Self, comptime T: type, f: *Frame) []*const T {
+            _ = self;
+            return @ptrCast(f.spine.?.items.items);
+        }
+
+        /// Abandon a spine whose buffer could not grow:
+        /// restore the generic reflective step so the
+        /// node descends field by field instead.
+        fn abandonSpine(self: *Self, f: *Frame) void {
+            self.releaseSpine(f);
+            f.step = f.generic_step;
+            f.state = 1;
         }
 
         // Spine frame state packing: stage in bits
@@ -224,20 +304,34 @@ fn Walker(comptime Visitor: type) type {
         }
 
         fn spineStepJoin(self: *Self, f: *Frame) Visitor.Error!void {
-            const buf = self.spineBuf(TableExpr, f.aux);
+            // TableExpr carries no fields after `kind`,
+            // so a kind skip needs no trailing visits.
+            // If one is added, this assertion fails and
+            // the join spine gains a reflective tail
+            // like the set-op spine's.
+            comptime std.debug.assert(std.meta.fieldIndex(TableExpr, "kind").? == @typeInfo(TableExpr).@"struct".field_names.len - 1);
+            const buf = self.spineBuf(TableExpr, f);
             const stage = f.state & 0xf;
             const sub = (f.state >> 4) & 0xf;
             const idx = f.state >> 8;
             switch (stage) {
                 0 => {
-                    var n: usize = 0;
+                    var count: usize = 0;
+                    var scan: *const TableExpr = @ptrCast(@alignCast(f.value));
+                    while (scan.kind == .join) {
+                        count += 1;
+                        scan = scan.kind.join.left;
+                    }
+                    f.spine.?.items.ensureTotalCapacity(std.heap.page_allocator, count) catch {
+                        self.abandonSpine(f);
+                        return;
+                    };
                     var cur: *const TableExpr = @ptrCast(@alignCast(f.value));
-                    while (cur.kind == .join and n < buf.len) {
-                        buf[n] = cur;
-                        n += 1;
+                    while (cur.kind == .join) {
+                        f.spine.?.items.appendAssumeCapacity(cur);
                         cur = cur.kind.join.left;
                     }
-                    f.aux2 = @intCast(n);
+                    f.aux2 = @intCast(count);
                     f.state = spineState(1, 0, 0);
                 },
                 1 => {
@@ -251,7 +345,13 @@ fn Walker(comptime Visitor: type) type {
                     switch (sub) {
                         0 => {
                             if (idx > 0) {
-                                const action = try Visitor.visit(TableExpr, Join, void, self.visitor, node, &buf[idx - 1].kind.join, "left", null);
+                                const parent_join = &buf[idx - 1].kind.join;
+                                const paction = try Visitor.visit(*TableExpr, Join, void, self.visitor, &parent_join.left, parent_join, "left", null);
+                                if (paction == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
+                                const action = try Visitor.visit(TableExpr, Join, void, self.visitor, node, parent_join, "left", null);
                                 if (action == .skip) {
                                     f.state = spineState(3, 0, idx);
                                     return;
@@ -281,15 +381,11 @@ fn Walker(comptime Visitor: type) type {
                                 f.state = spineState(3, 0, idx);
                                 return;
                             }
-                            f.state = spineState(1, 5, idx);
-                        },
-                        5 => {
-                            f.state = spineState(1, 6, idx);
-                            try self.pushFrame(JoinKind, Join, void, "kind", null, &join.kind, join);
-                        },
-                        6 => {
+                            // Join's `left` is its first
+                            // field: kind and natural are
+                            // tail fields, visited after
+                            // the left subtree.
                             f.state = spineState(1, 0, idx + 1);
-                            try self.pushFrame(bool, Join, void, "natural", null, &join.natural, join);
                         },
                         else => unreachable,
                     }
@@ -297,11 +393,11 @@ fn Walker(comptime Visitor: type) type {
                 2 => {
                     const n = f.aux2;
                     f.state = spineState(3, 0, n);
-                    try self.pushFrame(TableExpr, Join, void, "left", null, buf[n - 1].kind.join.left, &buf[n - 1].kind.join);
+                    try self.pushFrame(*TableExpr, Join, void, "left", null, &buf[n - 1].kind.join.left, &buf[n - 1].kind.join);
                 },
                 3 => {
                     if (idx == 0) {
-                        self.releaseSpine(f.aux);
+                        self.releaseSpine(f);
                         self.pop();
                         return;
                     }
@@ -309,9 +405,17 @@ fn Walker(comptime Visitor: type) type {
                     switch (sub) {
                         0 => {
                             f.state = spineState(3, 1, idx);
-                            try self.pushFrame(TableExpr, Join, void, "right", null, join.right, join);
+                            try self.pushFrame(JoinKind, Join, void, "kind", null, &join.kind, join);
                         },
                         1 => {
+                            f.state = spineState(3, 2, idx);
+                            try self.pushFrame(bool, Join, void, "natural", null, &join.natural, join);
+                        },
+                        2 => {
+                            f.state = spineState(3, 3, idx);
+                            try self.pushFrame(*TableExpr, Join, void, "right", null, &join.right, join);
+                        },
+                        3 => {
                             f.state = spineState(3, 0, idx - 1);
                             try self.pushFrame(?Constraint, Join, void, "constraint", null, &join.constraint, join);
                         },
@@ -323,20 +427,28 @@ fn Walker(comptime Visitor: type) type {
         }
 
         fn spineStepSetOp(self: *Self, f: *Frame) Visitor.Error!void {
-            const buf = self.spineBuf(QueryBody, f.aux);
+            const buf = self.spineBuf(QueryBody, f);
             const stage = f.state & 0xf;
             const sub = (f.state >> 4) & 0xf;
             const idx = f.state >> 8;
             switch (stage) {
                 0 => {
-                    var n: usize = 0;
+                    var count: usize = 0;
+                    var scan: *const QueryBody = @ptrCast(@alignCast(f.value));
+                    while (scan.kind == .set_op) {
+                        count += 1;
+                        scan = scan.kind.set_op.left;
+                    }
+                    f.spine.?.items.ensureTotalCapacity(std.heap.page_allocator, count) catch {
+                        self.abandonSpine(f);
+                        return;
+                    };
                     var cur: *const QueryBody = @ptrCast(@alignCast(f.value));
-                    while (cur.kind == .set_op and n < buf.len) {
-                        buf[n] = cur;
-                        n += 1;
+                    while (cur.kind == .set_op) {
+                        f.spine.?.items.appendAssumeCapacity(cur);
                         cur = cur.kind.set_op.left;
                     }
-                    f.aux2 = @intCast(n);
+                    f.aux2 = @intCast(count);
                     f.state = spineState(1, 0, 0);
                 },
                 1 => {
@@ -350,7 +462,13 @@ fn Walker(comptime Visitor: type) type {
                     switch (sub) {
                         0 => {
                             if (idx > 0) {
-                                const action = try Visitor.visit(QueryBody, SetOp, void, self.visitor, node, &buf[idx - 1].kind.set_op, "left", null);
+                                const parent_op = &buf[idx - 1].kind.set_op;
+                                const paction = try Visitor.visit(*QueryBody, SetOp, void, self.visitor, &parent_op.left, parent_op, "left", null);
+                                if (paction == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
+                                const action = try Visitor.visit(QueryBody, SetOp, void, self.visitor, node, parent_op, "left", null);
                                 if (action == .skip) {
                                     f.state = spineState(3, 0, idx);
                                     return;
@@ -365,7 +483,7 @@ fn Walker(comptime Visitor: type) type {
                         2 => {
                             const action = try Visitor.visit(QueryBody.Kind, QueryBody, void, self.visitor, &node.kind, node, "kind", null);
                             if (action == .skip) {
-                                f.state = spineState(3, 0, idx);
+                                f.state = spineState(4, 0, idx);
                                 return;
                             }
                             f.state = spineState(1, 3, idx);
@@ -373,7 +491,7 @@ fn Walker(comptime Visitor: type) type {
                         3 => {
                             const action = try Visitor.visit(SetOp, QueryBody, QueryBody.Kind, self.visitor, set_op, node, "kind", "set_op");
                             if (action == .skip) {
-                                f.state = spineState(3, 0, idx);
+                                f.state = spineState(4, 0, idx);
                                 return;
                             }
                             f.state = spineState(1, 4, idx);
@@ -392,37 +510,92 @@ fn Walker(comptime Visitor: type) type {
                 2 => {
                     const n = f.aux2;
                     f.state = spineState(3, 0, n);
-                    try self.pushFrame(QueryBody, SetOp, void, "left", null, buf[n - 1].kind.set_op.left, &buf[n - 1].kind.set_op);
+                    try self.pushFrame(*QueryBody, SetOp, void, "left", null, &buf[n - 1].kind.set_op.left, &buf[n - 1].kind.set_op);
                 },
                 3 => {
                     if (idx == 0) {
-                        self.releaseSpine(f.aux);
+                        self.releaseSpine(f);
                         self.pop();
                         return;
                     }
-                    f.state = spineState(3, 0, idx - 1);
-                    try self.pushFrame(QueryBody, SetOp, void, "right", null, buf[idx - 1].kind.set_op.right, &buf[idx - 1].kind.set_op);
+                    switch (sub) {
+                        0 => {
+                            f.state = spineState(3, 1, idx);
+                            try self.pushFrame(*QueryBody, SetOp, void, "right", null, &buf[idx - 1].kind.set_op.right, &buf[idx - 1].kind.set_op);
+                        },
+                        else => {
+                            // Reflective tail: every
+                            // QueryBody field after `kind`
+                            // (the height fields), in
+                            // declaration order.
+                            const trailing = comptime blk: {
+                                const names = @typeInfo(QueryBody).@"struct".field_names;
+                                const kind_idx = std.meta.fieldIndex(QueryBody, "kind").?;
+                                break :blk names[kind_idx + 1 ..];
+                            };
+                            if (sub - 1 >= trailing.len) {
+                                f.state = spineState(3, 0, idx - 1);
+                                return;
+                            }
+                            f.state = spineState(3, sub + 1, idx);
+                            const node = buf[idx - 1];
+                            inline for (trailing, 0..) |field_name, ti| {
+                                if (ti == sub - 1) {
+                                    try self.pushFrame(@FieldType(QueryBody, field_name), QueryBody, void, field_name, null, &@field(node, field_name), node);
+                                }
+                            }
+                        },
+                    }
+                },
+                4 => {
+                    // A kind or variant skip pruned this
+                    // node's kind subtree; its trailing
+                    // fields are still visited, then the
+                    // spine tails resume below it.
+                    const trailing = comptime blk: {
+                        const names = @typeInfo(QueryBody).@"struct".field_names;
+                        const kind_idx = std.meta.fieldIndex(QueryBody, "kind").?;
+                        break :blk names[kind_idx + 1 ..];
+                    };
+                    if (sub >= trailing.len) {
+                        f.state = spineState(3, 0, idx);
+                        return;
+                    }
+                    f.state = spineState(4, sub + 1, idx);
+                    const node = buf[idx];
+                    inline for (trailing, 0..) |field_name, ti| {
+                        if (ti == sub) {
+                            try self.pushFrame(@FieldType(QueryBody, field_name), QueryBody, void, field_name, null, &@field(node, field_name), node);
+                        }
+                    }
                 },
                 else => unreachable,
             }
         }
 
         fn spineStepExpr(self: *Self, f: *Frame) Visitor.Error!void {
-            const buf = self.spineBuf(Expr, f.aux);
+            const buf = self.spineBuf(Expr, f);
             const stage = f.state & 0xf;
             const sub = (f.state >> 4) & 0xf;
             const idx = f.state >> 8;
             switch (stage) {
                 0 => {
-                    var n: usize = 0;
+                    var count: usize = 0;
+                    var scan: *const Expr = @ptrCast(@alignCast(f.value));
+                    while (spineChild(scan)) |child| {
+                        count += 1;
+                        scan = child;
+                    }
+                    f.spine.?.items.ensureTotalCapacity(std.heap.page_allocator, count) catch {
+                        self.abandonSpine(f);
+                        return;
+                    };
                     var cur: *const Expr = @ptrCast(@alignCast(f.value));
                     while (spineChild(cur)) |child| {
-                        if (n == buf.len) break;
-                        buf[n] = cur;
-                        n += 1;
+                        f.spine.?.items.appendAssumeCapacity(cur);
                         cur = child;
                     }
-                    f.aux2 = @intCast(n);
+                    f.aux2 = @intCast(count);
                     f.state = spineState(1, 0, 0);
                 },
                 1 => {
@@ -435,6 +608,11 @@ fn Walker(comptime Visitor: type) type {
                     switch (sub) {
                         0 => {
                             if (idx > 0) {
+                                const paction = try visitSpinePointer(self, buf[idx - 1]);
+                                if (paction == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
                                 const action = try visitSpineExpr(self, buf[idx - 1], node);
                                 if (action == .skip) {
                                     f.state = spineState(3, 0, idx);
@@ -451,7 +629,7 @@ fn Walker(comptime Visitor: type) type {
                             const action = try Visitor.visit(Expr.Kind, Expr, void, self.visitor, &node.kind, node, "kind", null);
                             if (action == .skip) {
                                 f.state = spineState(3, 0, idx);
-                                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                                try pushExprTrailing(self, node);
                                 return;
                             }
                             f.state = spineState(1, 3, idx);
@@ -460,7 +638,7 @@ fn Walker(comptime Visitor: type) type {
                             const action = try visitSpineVariant(self, node);
                             if (action == .skip) {
                                 f.state = spineState(3, 0, idx);
-                                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                                try pushExprTrailing(self, node);
                                 return;
                             }
                             f.state = spineState(1, 4, idx);
@@ -475,7 +653,7 @@ fn Walker(comptime Visitor: type) type {
                 },
                 3 => {
                     if (idx == 0) {
-                        self.releaseSpine(f.aux);
+                        self.releaseSpine(f);
                         self.pop();
                         return;
                     }
@@ -523,21 +701,40 @@ fn Walker(comptime Visitor: type) type {
             }
         }
 
+        fn visitSpinePointer(self: *Self, parent: *const Expr) Visitor.Error!WalkAction {
+            switch (parent.kind) {
+                .unary => |*v| return Visitor.visit(*Expr, Expr.Unary, void, self.visitor, &v.expr, v, "expr", null),
+                .binary => |*v| return Visitor.visit(*Expr, Expr.Binary, void, self.visitor, &v.left, v, "left", null),
+                .is_null => |*v| return Visitor.visit(*Expr, Expr.IsNull, void, self.visitor, &v.expr, v, "expr", null),
+                .is_truth => |*v| return Visitor.visit(*Expr, Expr.IsTruth, void, self.visitor, &v.expr, v, "expr", null),
+                .is_distinct_from => |*v| return Visitor.visit(*Expr, Expr.IsDistinctFrom, void, self.visitor, &v.left, v, "left", null),
+                .between => |*v| return Visitor.visit(*Expr, Expr.Between, void, self.visitor, &v.expr, v, "expr", null),
+                .in_ => |*v| return Visitor.visit(*Expr, Expr.In, void, self.visitor, &v.expr, v, "expr", null),
+                .like => |*v| return Visitor.visit(*Expr, Expr.Like, void, self.visitor, &v.expr, v, "expr", null),
+                .cast => |*v| return Visitor.visit(*Expr, Expr.Cast, void, self.visitor, &v.expr, v, "expr", null),
+                .subscript => |*v| return Visitor.visit(*Expr, Expr.Subscript, void, self.visitor, &v.base, v, "base", null),
+                .field => |*v| return Visitor.visit(*Expr, Expr.Field, void, self.visitor, &v.base, v, "base", null),
+                .collate => |*v| return Visitor.visit(*Expr, Expr.Collate, void, self.visitor, &v.expr, v, "expr", null),
+                .quantified => |*v| return Visitor.visit(*Expr, Expr.Quantified, void, self.visitor, &v.left, v, "left", null),
+                else => unreachable,
+            }
+        }
+
         fn pushSpineChild(self: *Self, parent: *const Expr) Visitor.Error!void {
             switch (parent.kind) {
-                .unary => |*v| return self.pushFrame(Expr, Expr.Unary, void, "expr", null, v.expr, v),
-                .binary => |*v| return self.pushFrame(Expr, Expr.Binary, void, "left", null, v.left, v),
-                .is_null => |*v| return self.pushFrame(Expr, Expr.IsNull, void, "expr", null, v.expr, v),
-                .is_truth => |*v| return self.pushFrame(Expr, Expr.IsTruth, void, "expr", null, v.expr, v),
-                .is_distinct_from => |*v| return self.pushFrame(Expr, Expr.IsDistinctFrom, void, "left", null, v.left, v),
-                .between => |*v| return self.pushFrame(Expr, Expr.Between, void, "expr", null, v.expr, v),
-                .in_ => |*v| return self.pushFrame(Expr, Expr.In, void, "expr", null, v.expr, v),
-                .like => |*v| return self.pushFrame(Expr, Expr.Like, void, "expr", null, v.expr, v),
-                .cast => |*v| return self.pushFrame(Expr, Expr.Cast, void, "expr", null, v.expr, v),
-                .subscript => |*v| return self.pushFrame(Expr, Expr.Subscript, void, "base", null, v.base, v),
-                .field => |*v| return self.pushFrame(Expr, Expr.Field, void, "base", null, v.base, v),
-                .collate => |*v| return self.pushFrame(Expr, Expr.Collate, void, "expr", null, v.expr, v),
-                .quantified => |*v| return self.pushFrame(Expr, Expr.Quantified, void, "left", null, v.left, v),
+                .unary => |*v| return self.pushFrame(*Expr, Expr.Unary, void, "expr", null, &v.expr, v),
+                .binary => |*v| return self.pushFrame(*Expr, Expr.Binary, void, "left", null, &v.left, v),
+                .is_null => |*v| return self.pushFrame(*Expr, Expr.IsNull, void, "expr", null, &v.expr, v),
+                .is_truth => |*v| return self.pushFrame(*Expr, Expr.IsTruth, void, "expr", null, &v.expr, v),
+                .is_distinct_from => |*v| return self.pushFrame(*Expr, Expr.IsDistinctFrom, void, "left", null, &v.left, v),
+                .between => |*v| return self.pushFrame(*Expr, Expr.Between, void, "expr", null, &v.expr, v),
+                .in_ => |*v| return self.pushFrame(*Expr, Expr.In, void, "expr", null, &v.expr, v),
+                .like => |*v| return self.pushFrame(*Expr, Expr.Like, void, "expr", null, &v.expr, v),
+                .cast => |*v| return self.pushFrame(*Expr, Expr.Cast, void, "expr", null, &v.expr, v),
+                .subscript => |*v| return self.pushFrame(*Expr, Expr.Subscript, void, "base", null, &v.base, v),
+                .field => |*v| return self.pushFrame(*Expr, Expr.Field, void, "base", null, &v.base, v),
+                .collate => |*v| return self.pushFrame(*Expr, Expr.Collate, void, "expr", null, &v.expr, v),
+                .quantified => |*v| return self.pushFrame(*Expr, Expr.Quantified, void, "left", null, &v.left, v),
                 else => unreachable,
             }
         }
@@ -626,12 +823,42 @@ fn Walker(comptime Visitor: type) type {
                 }
                 return;
             }
-            if (sub == post_count) {
+            // Reflective tail: every Expr field after
+            // `kind` (depth, wheight, and any future
+            // trailing field), in declaration order.
+            const trailing = comptime blk: {
+                const names = @typeInfo(Expr).@"struct".field_names;
+                const kind_idx = std.meta.fieldIndex(Expr, "kind").?;
+                break :blk names[kind_idx + 1 ..];
+            };
+            if (sub - post_count < trailing.len) {
                 f.state = spineState(3, sub + 1, idx);
-                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                inline for (trailing, 0..) |field_name, ti| {
+                    if (ti == sub - post_count) {
+                        try self.pushFrame(@FieldType(Expr, field_name), Expr, void, field_name, null, &@field(node, field_name), node);
+                    }
+                }
                 return;
             }
             f.state = spineState(3, 0, idx - 1);
+        }
+
+        /// Push the Expr fields after `kind` in reverse
+        /// order, so the frame stack visits them in
+        /// declaration order after a kind or variant
+        /// skip prunes the kind subtree.
+        fn pushExprTrailing(self: *Self, node: *const Expr) Visitor.Error!void {
+            const trailing = comptime blk: {
+                const names = @typeInfo(Expr).@"struct".field_names;
+                const kind_idx = std.meta.fieldIndex(Expr, "kind").?;
+                break :blk names[kind_idx + 1 ..];
+            };
+            comptime var ti: usize = trailing.len;
+            inline while (ti > 0) {
+                ti -= 1;
+                const field_name = trailing[ti];
+                try self.pushFrame(@FieldType(Expr, field_name), Expr, void, field_name, null, &@field(node, field_name), node);
+            }
         }
     };
 }
@@ -833,9 +1060,9 @@ test "walkCtx: context reaches names in novel positions" {
         via_list: []const ast.Name,
     };
     const names = [_]ast.Name{
-        .{ .span = .{ .start = 0, .len = 1 }, .id = @fromBackingInt(@intCast(0)) },
-        .{ .span = .{ .start = 2, .len = 1 }, .id = @fromBackingInt(@intCast(0)) },
-        .{ .span = .{ .start = 4, .len = 1 }, .id = @fromBackingInt(@intCast(0)) },
+        .{ .span = .{ .start = 0, .len = 1 }, .id = 0 },
+        .{ .span = .{ .start = 2, .len = 1 }, .id = 0 },
+        .{ .span = .{ .start = 4, .len = 1 }, .id = 0 },
     };
     const root: Wrapper = .{
         .direct = names[0],
@@ -975,7 +1202,7 @@ test "walkCtx: expression spine matches reflective pre-order" {
             return e;
         }
         fn name(start: u32) ast.Name {
-            return .{ .span = .{ .start = start, .len = 1 }, .id = @fromBackingInt(@intCast(0)) };
+            return .{ .span = .{ .start = start, .len = 1 }, .id = 0 };
         }
     };
     var cur = try mk.leaf(arena, 0);
@@ -1143,4 +1370,134 @@ test "walkCtx: expression spine skip prunes like the reflective walk" {
     // Depth fields: outer Expr and the right leaf; the
     // skipped inner Expr contributes none.
     try std.testing.expectEqual(@as(usize, 2), skipper.depths);
+}
+
+test "walkCtx: set-op spine matches reflective pre-order" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const leaf = struct {
+        fn make(a: std.mem.Allocator, start: u32) !*QueryBody {
+            const b = try a.create(QueryBody);
+            b.* = .{
+                .span = .{ .start = start, .len = 1 },
+                .kind = .{ .values = &.{} },
+                .qheight = start,
+                .wheight = start + 1,
+                .side_height = start + 2,
+            };
+            return b;
+        }
+    }.make;
+    var cur = try leaf(arena, 0);
+    for (0..40) |i| {
+        const node = try arena.create(QueryBody);
+        node.* = .{
+            .span = .{ .start = @intCast(100 + i), .len = 1 },
+            .kind = .{ .set_op = .{ .op = .union_, .all = i % 2 == 0, .left = cur, .right = try leaf(arena, @intCast(200 + i)) } },
+            .qheight = @intCast(i),
+            .wheight = @intCast(i + 1),
+            .side_height = @intCast(i + 2),
+        };
+        cur = node;
+    }
+
+    const Recorder = struct {
+        alloc: std.mem.Allocator,
+        entries: std.ArrayList([]const u8) = .empty,
+
+        pub const Error = std.mem.Allocator.Error;
+
+        pub fn visit(
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            self: *@This(),
+            node: *const T,
+            parent: ?*const P,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+        ) Error!WalkAction {
+            _ = U;
+            _ = node;
+            _ = parent;
+            try self.entries.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}|{s}|{s}", .{ @typeName(T), field orelse "-", variant orelse "-" }));
+            return .descend;
+        }
+    };
+    var actual: Recorder = .{ .alloc = arena };
+    try walkCtx(cur, &actual);
+
+    var expected: std.ArrayList([]const u8) = .empty;
+    try refWalk(QueryBody, cur, null, null, arena, &expected);
+
+    try std.testing.expectEqual(expected.items.len, actual.entries.items.len);
+    for (expected.items, actual.entries.items) |e, a| {
+        try std.testing.expectEqualStrings(e, a);
+    }
+}
+
+test "walkCtx: join spine matches reflective pre-order" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const leaf: TableExpr = .{
+        .span = .{ .start = 0, .len = 1 },
+        .kind = .{ .table = .{ .name = .{ .span = .{ .start = 0, .len = 1 }, .parts = .{} }, .alias = null } },
+    };
+    var cur = try arena.create(TableExpr);
+    cur.* = leaf;
+    for (0..40) |i| {
+        const right = try arena.create(TableExpr);
+        right.* = leaf;
+        const node = try arena.create(TableExpr);
+        node.* = .{
+            .span = .{ .start = @intCast(i + 1), .len = 1 },
+            .lateral = i % 3 == 0,
+            .kind = .{ .join = .{
+                .left = cur,
+                .kind = .left,
+                .natural = i % 2 == 0,
+                .right = right,
+                .constraint = null,
+            } },
+        };
+        cur = node;
+    }
+
+    const Recorder = struct {
+        alloc: std.mem.Allocator,
+        entries: std.ArrayList([]const u8) = .empty,
+
+        pub const Error = std.mem.Allocator.Error;
+
+        pub fn visit(
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            self: *@This(),
+            node: *const T,
+            parent: ?*const P,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+        ) Error!WalkAction {
+            _ = U;
+            _ = node;
+            _ = parent;
+            try self.entries.append(self.alloc, try std.fmt.allocPrint(self.alloc, "{s}|{s}|{s}", .{ @typeName(T), field orelse "-", variant orelse "-" }));
+            return .descend;
+        }
+    };
+    var actual: Recorder = .{ .alloc = arena };
+    try walkCtx(cur, &actual);
+
+    var expected: std.ArrayList([]const u8) = .empty;
+    try refWalk(TableExpr, cur, null, null, arena, &expected);
+
+    try std.testing.expectEqual(expected.items.len, actual.entries.items.len);
+    for (expected.items, actual.entries.items) |e, a| {
+        try std.testing.expectEqualStrings(e, a);
+    }
 }

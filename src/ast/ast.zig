@@ -84,3 +84,11 @@ const eql_mod = @import("eql.zig");
 pub const eql = eql_mod.eql;
 pub const eqlStatement = eql_mod.eqlStatement;
 pub const eqlExpr = eql_mod.eqlExpr;
+
+test {
+    _ = walk;
+    _ = eql_mod;
+    _ = expr_mod;
+    _ = query_mod;
+    _ = stmt_mod;
+}
