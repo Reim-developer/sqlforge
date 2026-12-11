@@ -37,12 +37,12 @@ Parse failures return `error.ParseError`; the `WithDiagnostic` entry points also
 
 ## Dialect status
 
-| Dialect    | Status                                                                                                                                                                                                                        |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite.                       |
-| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`.                                                                                                                              |
-| MySQL      | Planned.                                                                                                                                                                                                                      |
-| T-SQL      | Planned.                                                                                                                                                                                                                      |
+| Dialect    | Status                                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite. |
+| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`.                                                                                                        |
+| MySQL      | Planned.                                                                                                                                                                                                |
+| T-SQL      | Planned.                                                                                                                                                                                                |
 
 Dialect selection is explicit and required; there is no default. Supported syntax and limitations are specified in the [grammar reference](/sqlforge/guide/grammar/).
 
@@ -54,15 +54,20 @@ Zig 0.17.0. No runtime dependencies. The benchmark step uses zbench, declared as
 
 <CardGrid>
   <Card title="Supported grammar" icon="open-book">
-    The SQLite grammar, dialect selection, dialect differences, and limitations. [Read the grammar reference](/sqlforge/guide/grammar/).
+    The SQLite grammar, dialect selection, dialect differences, and limitations.
+    [Read the grammar reference](/sqlforge/guide/grammar/).
   </Card>
   <Card title="Schema checking" icon="approve-check">
-    Compile-time and runtime checking against a schema derived from DDL. [Read the schema guide](/sqlforge/guide/schema/).
+    Compile-time and runtime checking against a schema derived from DDL. [Read
+    the schema guide](/sqlforge/guide/schema/).
   </Card>
   <Card title="API reference" icon="document">
-    Entry points, ownership, the error model, and the generated declaration reference. [Read the API reference](/sqlforge/reference/api/).
+    Entry points, ownership, the error model, and the generated declaration
+    reference. [Read the API reference](/sqlforge/reference/api/).
   </Card>
   <Card title="Playground" icon="rocket">
-    The parser compiled to WebAssembly, running in the browser: AST, canonical print, and positioned diagnostics. [Open the playground](/sqlforge/playground/).
+    The parser compiled to WebAssembly, running in the browser: AST, canonical
+    print, and positioned diagnostics. [Open the
+    playground](/sqlforge/playground/).
   </Card>
 </CardGrid>

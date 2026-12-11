@@ -146,10 +146,13 @@ for (const file of exampleFiles) {
   const summary = exampleSummary(source);
   examplesPage += `## ${file}\n\n`;
   if (summary.length > 0) examplesPage += `${summary}\n\n`;
-  examplesPage += "```zig title=\"" + file + "\"\n" + source.trimEnd() + "\n```\n\n";
+  examplesPage +=
+    '```zig title="' + file + '"\n' + source.trimEnd() + "\n```\n\n";
 }
 
 const examplesOut = join(outDir, "reference", "examples.md");
 mkdirSync(dirname(examplesOut), { recursive: true });
 writeFileSync(examplesOut, examplesPage);
-console.log(`generated reference/examples.md (${exampleFiles.length} examples)`);
+console.log(
+  `generated reference/examples.md (${exampleFiles.length} examples)`,
+);

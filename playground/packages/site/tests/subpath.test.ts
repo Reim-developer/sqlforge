@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { check } from "linkinator";
+import { check, LinkState } from "linkinator";
 import { SqlforgeWasm } from "@sqlforge/wasm-bridge";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -71,7 +71,11 @@ describe("deployed subpath", () => {
         if (entry.isDirectory()) walk(path);
         else if (/\.(html|js|css)$/.test(entry.name)) {
           const text = readFileSync(path, "utf8");
-          if (/sqlforge(playground|guide|api|diagnostics|examples|stability|sqlforge\.wasm)/.test(text)) {
+          if (
+            /sqlforge(playground|guide|api|diagnostics|examples|stability|sqlforge\.wasm)/.test(
+              text,
+            )
+          ) {
             offenders.push(path);
           }
         }
@@ -85,9 +89,11 @@ describe("deployed subpath", () => {
     const result = await check({
       path: `${ORIGIN}${BASE}/`,
       recurse: true,
-      linksToSkip: [/^https?:\/\/(?!127\.0\.0\.1)/, /^mailto:/],
+      linksToSkip: ["^https?://(?!127\\.0\\.0\\.1)", "^mailto:"],
     });
-    const broken = result.links.filter((link) => link.state === "BROKEN");
+    const broken = result.links.filter(
+      (link) => link.state === LinkState.BROKEN,
+    );
     expect(
       broken.map((link) => `${link.url} (from ${link.parent ?? "?"})`),
     ).toEqual([]);
@@ -104,7 +110,8 @@ describe("deployed subpath", () => {
       name.endsWith(".wasm"),
     );
     expect(assets.length).toBeGreaterThan(0);
-    const wasmName = assets[0] as string;
+    const [wasmName] = assets;
+    if (wasmName === undefined) throw new Error("no wasm asset in dist");
     const wasmUrl = `${ORIGIN}${BASE}/_astro/${wasmName}`;
 
     const client = await SqlforgeWasm.load(wasmUrl);

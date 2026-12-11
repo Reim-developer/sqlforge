@@ -23,7 +23,9 @@ A parse failure returns `error.ParseError` and, through the `WithDiagnostic` ent
           <code>{entry.kind}</code>
         </td>
         <td>{entry.meaning}</td>
-        <td>{entry.example === undefined ? "-" : <code>{entry.example}</code>}</td>
+        <td>
+          {entry.example === undefined ? "-" : <code>{entry.example}</code>}
+        </td>
         <td>{entry.fix}</td>
       </tr>
     ))}

@@ -117,7 +117,9 @@ onMounted(() => {
     extensions: [
       ...sharedExtensions(),
       EditorView.editable.of(false),
-      EditorView.contentAttributes.of({ "aria-label": "Canonical printed SQL" }),
+      EditorView.contentAttributes.of({
+        "aria-label": "Canonical printed SQL",
+      }),
     ],
   });
 });
