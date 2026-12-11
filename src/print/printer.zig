@@ -15,8 +15,7 @@ const Interner = interner_mod.Interner;
 /// Printing context: the interner plus the dialect
 /// mode whose precedence and spellings the output
 /// targets. Printing an AST in the mode it was parsed
-/// in keeps parse/print/parse stable; the default
-/// unified mode matches the historical printer.
+/// in keeps parse/print/parse stable.
 pub const Ctx = struct {
     interner: *const Interner,
     mode: dialect_mod.Mode,

@@ -93,31 +93,47 @@ pub const Result = struct {
     }
 };
 
-/// Dialect-dependent lexing switches. The defaults are
-/// the unified grammar; explicit dialect modes turn off
-/// the constructs their dialect does not have, so the
-/// tokens never form.
+/// Dialect-dependent lexing switches. The defaults
+/// are the SQLite descriptor's switches, stated
+/// explicitly: SQLite is the implemented dialect,
+/// and bare `lex` calls lex SQLite. Dialect-aware
+/// callers build options through `fromDesc` at the
+/// dialect seam.
 pub const Options = struct {
     /// Dollar-quoted strings ($tag$...$tag$). Without
     /// it, `$tag` lexes as a named parameter.
-    dollar_quoting: bool = true,
+    dollar_quoting: bool = false,
     /// E'...' escape strings. Without it, E lexes as a
     /// word and the string as a string token.
-    e_strings: bool = true,
+    e_strings: bool = false,
     /// PostgreSQL operator runs: a run of operator
     /// characters lexes as one operator (with the
     /// trailing +/- rule). Without it, operators lex
     /// as SQLite's known operators only.
-    pg_operator_runs: bool = true,
+    pg_operator_runs: bool = false,
     /// PostgreSQL block comments nest and must
     /// terminate. Without it, a block comment ends
     /// at the first */ and an unterminated comment
     /// runs to end of input (SQLite rules).
-    nested_comments: bool = true,
+    nested_comments: bool = false,
     /// Bracket-quoted identifiers lex raw to the
     /// closing bracket (SQLite). Without it, [ is a
     /// bracket token (subscripts, array literals).
-    bracket_names: bool = false,
+    bracket_names: bool = true,
+
+    /// Lexing switches from a dialect descriptor
+    /// (the dialect seam's `Desc`). The lexer does
+    /// not import the dialect module; any value with
+    /// the descriptor's lexing fields converts.
+    pub fn fromDesc(desc: anytype) Options {
+        return .{
+            .dollar_quoting = desc.dollar_quoting,
+            .e_strings = desc.e_strings,
+            .pg_operator_runs = desc.pg_operator_runs,
+            .nested_comments = desc.nested_comments,
+            .bracket_names = desc.bracket_names,
+        };
+    }
 };
 
 fn isSpace(c: u8) bool {
@@ -930,9 +946,24 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
 
 const testing = std.testing;
 
+/// The PostgreSQL descriptor's lexing switches,
+/// stated literally: the lexer does not import the
+/// dialect module.
+const pg_options: Options = .{
+    .dollar_quoting = true,
+    .e_strings = true,
+    .pg_operator_runs = true,
+    .nested_comments = true,
+    .bracket_names = false,
+};
+
 fn kindsOf(source: []const u8) ![]Kind {
+    return kindsOfOpts(source, .{});
+}
+
+fn kindsOfOpts(source: []const u8, options: Options) ![]Kind {
     const alloc = testing.allocator;
-    const res = try lex(alloc, source);
+    const res = try lexWithOptions(alloc, source, options);
     defer alloc.free(res.tokens);
     defer alloc.free(res.line_starts);
     defer alloc.free(res.trivia);
@@ -980,7 +1011,7 @@ test "lexer basic tokens" {
 }
 
 test "lexer prefixed literals and dollar quoting" {
-    const ks = try kindsOf("E'a\\n' X'0A' B'101' $$body$$ $tag$x$tag$ $1 :nm @nm");
+    const ks = try kindsOfOpts("E'a\\n' X'0A' B'101' $$body$$ $tag$x$tag$ $1 :nm @nm", pg_options);
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
         .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
@@ -1017,7 +1048,7 @@ test "lexer comment trivia" {
 }
 
 test "lexer nested comment" {
-    const ks = try kindsOf("a /* outer /* inner */ still */ b");
+    const ks = try kindsOfOpts("a /* outer /* inner */ still */ b", pg_options);
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{ .word, .word, .eof }, ks);
 }
@@ -1034,7 +1065,7 @@ test "lexer errors are values" {
 }
 
 test "lexer operators" {
-    const ks = try kindsOf("a->'b'->>'c' #> '{x}' @> y::int a+-b");
+    const ks = try kindsOfOpts("a->'b'->>'c' #> '{x}' @> y::int a+-b", pg_options);
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
         .word,   .arrow, .string, .arrow_text,  .string, .hash_arrow,

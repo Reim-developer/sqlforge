@@ -21,22 +21,126 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// The maximum expression height, matching
-/// SQLite's SQLITE_MAX_EXPR_DEPTH default. SQLite
-/// checks every expression's height against an
-/// accumulated base: entering a subquery adds the
-/// subquery node's own height to the base its inner
-/// expressions are checked against, so nested
-/// subqueries consume height quadratically. The
-/// parser mirrors that accounting bottom-up (see
-/// kindHeights) and rejects any node whose
-/// effective height exceeds the limit.
-pub const max_expr_depth: u32 = 1000;
-
+/// The expression-height limit and accounting mode
+/// live on the dialect descriptor (`max_expr_depth`,
+/// `height_mode`). SQLite checks every expression's
+/// height against an accumulated base: entering a
+/// subquery adds the subquery node's own height to
+/// the base its inner expressions are checked
+/// against, so nested subqueries consume height
+/// quadratically. The parser mirrors that accounting
+/// bottom-up (see kindHeights) and rejects any node
+/// whose effective height exceeds the limit.
 pub fn makeExpr(self: anytype, span: Span, kind: Expr.Kind) Error!*Expr {
-    const h = kindHeights(kind);
-    if (h.w > max_expr_depth) return self.failAt(span, .too_deep, "");
+    const desc = @TypeOf(self.*).dialect_desc;
+    const h = switch (desc.height_mode) {
+        .sqlite_accumulating => kindHeights(kind),
+        .plain => plainKindHeights(kind),
+    };
+    if (h.w > desc.max_expr_depth) return self.failAt(span, .too_deep, "");
     return try self.create(Expr, .{ .span = span, .kind = kind, .depth = h.h, .wheight = h.w });
+}
+
+/// Plain tree-depth heights: `h` and `w` coincide at
+/// one plus the tallest child height. Subqueries
+/// contribute their query height without the SQLite
+/// accumulation base.
+fn plainKindHeights(kind: Expr.Kind) Heights {
+    var h: u32 = 0;
+    const child = struct {
+        fn see(e: *const Expr, acc: *u32) void {
+            acc.* = maxU(acc.*, e.depth);
+        }
+        fn seeOpt(e: ?*Expr, acc: *u32) void {
+            if (e) |x| see(x, acc);
+        }
+    };
+    switch (kind) {
+        .literal, .parameter, .default, .typed_literal, .column => {},
+        .unary => |u| child.see(u.expr, &h),
+        .binary => |b| {
+            child.see(b.left, &h);
+            child.see(b.right, &h);
+        },
+        .is_null => |n| child.see(n.expr, &h),
+        .is_truth => |n| child.see(n.expr, &h),
+        .is_distinct_from => |n| {
+            child.see(n.left, &h);
+            child.see(n.right, &h);
+        },
+        .between => |b| {
+            child.see(b.expr, &h);
+            child.see(b.low, &h);
+            child.see(b.high, &h);
+        },
+        .in_ => |n| {
+            child.see(n.expr, &h);
+            switch (n.source) {
+                .list => |items| for (items.constItems()) |item| child.see(item, &h),
+                .query => |q| h = maxU(h, q.qheight),
+                .table => {},
+                .table_function => |call| h = maxU(h, callArgW(&call)),
+            }
+        },
+        .like => |l| {
+            child.see(l.expr, &h);
+            child.see(l.pattern, &h);
+            child.seeOpt(l.escape, &h);
+        },
+        .case_ => |c| {
+            child.seeOpt(c.operand, &h);
+            child.seeOpt(c.else_, &h);
+            for (c.whens.constItems()) |when| {
+                child.see(when.condition, &h);
+                child.see(when.result, &h);
+            }
+        },
+        .cast => |c| child.see(c.expr, &h),
+        .function_call => |call| h = maxU(h, callArgW(&call)),
+        .extract => |x| child.see(x.source, &h),
+        .substring => |sub| {
+            child.see(sub.string, &h);
+            child.seeOpt(sub.from, &h);
+            child.seeOpt(sub.for_, &h);
+        },
+        .trim => |tr| {
+            child.see(tr.source, &h);
+            child.seeOpt(tr.chars, &h);
+        },
+        .position => |pos| {
+            child.see(pos.substring, &h);
+            child.see(pos.string, &h);
+        },
+        .overlay => |o| {
+            child.see(o.string, &h);
+            child.see(o.placing, &h);
+            child.see(o.from, &h);
+            child.seeOpt(o.for_, &h);
+        },
+        .subquery => |q| h = maxU(h, q.qheight),
+        .exists => |q| h = maxU(h, q.qheight),
+        .row => |items| for (items.constItems()) |item| child.see(item, &h),
+        .array => |a| switch (a) {
+            .elements => |items| for (items.constItems()) |item| child.see(item, &h),
+            .query => |q| h = maxU(h, q.qheight),
+        },
+        .subscript => |sub| {
+            child.see(sub.base, &h);
+            child.seeOpt(sub.index, &h);
+            if (sub.slice) |sl| {
+                child.seeOpt(sl.lower, &h);
+                child.seeOpt(sl.upper, &h);
+            }
+        },
+        .field => |f| child.see(f.base, &h),
+        .collate => |c| child.see(c.expr, &h),
+        .quantified => |q| {
+            child.see(q.left, &h);
+            child.see(q.right, &h);
+        },
+    }
+    h += 1;
+    return .{ .h = h, .w = h };
 }
 
 /// Expression heights under SQLite's accounting.

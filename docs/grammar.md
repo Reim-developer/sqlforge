@@ -254,12 +254,17 @@ every input until the dialect lands.
   deeply nested scalar subqueries reach the bound sooner
   than `FROM`-clause nesting, whose expressions accumulate
   only through the enclosing expression. Parentheses add no
-  height. A compound query holds at most 500 arms
-  (`SQLITE_MAX_COMPOUND_SELECT`). A `FROM` clause holds at
-  most 200 terms and a join at most 64 tables. Inputs past
-  these bounds are rejected with the corresponding
-  diagnostic (`too_deep`, `too_many_compound_terms`,
-  `too_many_from_terms`).
+  height. The compound-arm and `FROM` bounds are
+  prepare-stage limits in SQLite (`SQLITE_MAX_COMPOUND_SELECT`
+  and the `FROM` term bounds are checked while preparing,
+  not by the grammar), so sqlforge enforces them in schema
+  checking, not in parsing: parsing a 501-arm compound
+  succeeds, and checking it reports
+  `too_many_compound_terms`. A compound query holds at
+  most 500 arms under SQLite counting. A `FROM` clause
+  holds at most 200 terms and a join at most 64 tables,
+  reported as `too_many_from_terms`. Only the expression
+  height bound is a parse-stage rejection (`too_deep`).
 - Call-stack use in parsing, printing, schema checking,
   and AST comparison is constant in nesting depth; the
   bounds above are the only nesting limits. A default

@@ -63,4 +63,6 @@ pub const sqlite: dialect.Desc = .{
     .unary_minus_bp = 85,
     .pow_right_assoc = true,
     .extra_token_ops = &.{},
+    .max_expr_depth = 1000,
+    .height_mode = .sqlite_accumulating,
 };

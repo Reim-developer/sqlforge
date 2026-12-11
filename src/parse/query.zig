@@ -121,6 +121,7 @@ const QHeights = struct { q: u32 = 0, e: u32 = 0, s: u32 = 0 };
 /// through the node's own height), but their
 /// effective heights join `e`.
 pub fn finishQueryHeights(self: anytype, q: *Query) Error!void {
+    const sqlite_heights = @TypeOf(self.*).dialect_desc.height_mode == .sqlite_accumulating;
     var h = QHeights{
         .q = q.body.qheight,
         .e = q.body.wheight,
@@ -131,13 +132,17 @@ pub fn finishQueryHeights(self: anytype, q: *Query) Error!void {
         h.e = maxU(h.e, item.expr.wheight);
     }
     if (q.limit) |limit| {
+        // SQLite casts LIMIT and OFFSET expressions
+        // to integers, adding one height unit; plain
+        // accounting takes the expressions as written.
+        const extra: u32 = if (sqlite_heights) 1 else 0;
         if (limit.count) |count| {
-            h.q = maxU(h.q, count.depth + 1);
-            h.e = maxU(h.e, maxU(count.depth + 1, count.wheight));
+            h.q = maxU(h.q, count.depth + extra);
+            h.e = maxU(h.e, maxU(count.depth + extra, count.wheight));
         }
         if (limit.offset) |offset| {
-            h.q = maxU(h.q, offset.depth + 1);
-            h.e = maxU(h.e, maxU(offset.depth + 1, offset.wheight));
+            h.q = maxU(h.q, offset.depth + extra);
+            h.e = maxU(h.e, maxU(offset.depth + extra, offset.wheight));
         }
     }
     if (q.with) |with| {
@@ -215,10 +220,11 @@ fn coreHeights(self: anytype, core: *const ast.SelectCore) Error!QHeights {
         },
         else => {},
     }
+    const sqlite_heights = @TypeOf(self.*).dialect_desc.height_mode == .sqlite_accumulating;
     if (core.where) |where| {
         h.q = maxU(h.q, where.depth);
         h.e = maxU(h.e, where.wheight);
-        h.s = maxU(h.s, try spineSide(self, where, 1, 1));
+        if (sqlite_heights) h.s = maxU(h.s, try spineSide(self, where, 1, 1));
     }
     for (core.group_by.constItems()) |item| {
         const g = try groupHeights(self, item);
@@ -228,7 +234,7 @@ fn coreHeights(self: anytype, core: *const ast.SelectCore) Error!QHeights {
     if (core.having) |having| {
         h.q = maxU(h.q, having.depth);
         h.e = maxU(h.e, having.wheight);
-        h.s = maxU(h.s, try spineSide(self, having, 1, 1));
+        if (sqlite_heights) h.s = maxU(h.s, try spineSide(self, having, 1, 1));
     }
     // FROM heights come last: join ON contributions
     // depend on the query height computed above. A
@@ -237,7 +243,7 @@ fn coreHeights(self: anytype, core: *const ast.SelectCore) Error!QHeights {
     // accounting.
     var joins: u32 = 0;
     for (core.from.constItems()) |*te| joins += joinCount(te);
-    if (joins >= 2) h.q = maxU(h.q, 2);
+    if (sqlite_heights and joins >= 2) h.q = maxU(h.q, 2);
     for (core.from.constItems()) |*te| {
         const t = try tableHeights(self, te, h.q, joins);
         h.e = maxU(h.e, t.e);
@@ -310,15 +316,19 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
                 if (join.constraint) |constraint| {
                     if (constraint == .on) {
                         const on = constraint.on;
-                        var extra = k - 1;
-                        if (k == 1) {
-                            if (total_joins >= 2) extra += 1;
-                            if (q == 1) extra += 1;
-                        } else if (k < j) {
-                            extra += 1;
+                        if (@TypeOf(self.*).dialect_desc.height_mode == .sqlite_accumulating) {
+                            var extra = k - 1;
+                            if (k == 1) {
+                                if (total_joins >= 2) extra += 1;
+                                if (q == 1) extra += 1;
+                            } else if (k < j) {
+                                extra += 1;
+                            }
+                            h.e = maxU(h.e, on.wheight + extra);
+                            h.s = maxU(h.s, try spineSide(self, on, 2, 1));
+                        } else {
+                            h.e = maxU(h.e, on.wheight);
                         }
-                        h.e = maxU(h.e, on.wheight + extra);
-                        h.s = maxU(h.s, try spineSide(self, on, 2, 1));
                     }
                 }
                 const right = try tableHeights(self, join.right, q, total_joins);
@@ -336,7 +346,10 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
             .function => |f| {
                 const arg_w = @TypeOf(self.*).callArgW(&f.call);
                 h.e = maxU(h.e, arg_w);
-                h.s = maxU(h.s, arg_w + 2);
+                // SQLite checks table-function arguments
+                // at base zero with two extra units.
+                if (@TypeOf(self.*).dialect_desc.height_mode == .sqlite_accumulating)
+                    h.s = maxU(h.s, arg_w + 2);
                 break;
             },
             .values => |v| {

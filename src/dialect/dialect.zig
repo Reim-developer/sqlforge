@@ -49,11 +49,6 @@ pub const postgres_mod = @import("postgres.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
 
-/// The dialect a parse or print runs in. `unified` is
-/// the historical grammar: the SQLite base with the
-/// PostgreSQL constructs that predate explicit dialect
-/// modes. `sqlite` and `postgres` are the explicit
-/// single-dialect modes.
 /// The dialect selection. SQLite is the only
 /// implemented dialect; PostgreSQL is reserved and
 /// selecting it returns error.NotImplemented (see
@@ -134,6 +129,21 @@ pub const Desc = struct {
     /// Operator table entries merged over the core
     /// (SQLite) operator table.
     extra_token_ops: []const OpPair,
+    /// Expression-height limit: the parser rejects
+    /// any node whose effective height exceeds it.
+    /// SQLite's value is SQLITE_MAX_EXPR_DEPTH (1000).
+    max_expr_depth: u32,
+    /// How expression heights accumulate. SQLite
+    /// checks inner expressions against a base raised
+    /// by each enclosing subquery node's height, so
+    /// heights accumulate quadratically through
+    /// nested subqueries (see parse/expr.zig);
+    /// `plain` is ordinary tree depth, where a
+    /// subquery contributes only its own height.
+    height_mode: HeightMode,
+
+    /// Expression-height accounting mode.
+    pub const HeightMode = enum { sqlite_accumulating, plain };
 
     /// Pratt binding power of an operator in this
     /// dialect. The parser and printer share this
@@ -159,6 +169,14 @@ pub fn descForMode(comptime mode: Mode) Desc {
 pub fn bindingPowerForMode(mode: Mode, op: ast.BinaryOp) u8 {
     return switch (mode) {
         inline else => |m| descForMode(m).bindingPower(op),
+    };
+}
+
+/// Lexing switches for a mode, for runtime callers
+/// (the descriptor itself is comptime-only).
+pub fn lexOptionsForMode(mode: Mode) lexer.Options {
+    return switch (mode) {
+        inline else => |m| lexer.Options.fromDesc(descForMode(m)),
     };
 }
 

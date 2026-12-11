@@ -29,6 +29,7 @@ const lexer = @import("lex");
 const span_mod = @import("span");
 const mem = @import("mem");
 const dialect_mod = @import("dialect.zig");
+const parse_dialect = @import("dialect");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -50,18 +51,9 @@ pub const Ident = struct {
 
 fn lexOptions(dialect: Dialect) lexer.Options {
     // Stored text is scanned under the dialect that
-    // produced it: SQLite texts get bracket-quoted
-    // identifiers and SQLite comment rules, strict
-    // (PostgreSQL-modeled) texts keep the unified
-    // grammar's switches.
-    if (dialect.strict_types) return .{};
-    return .{
-        .dollar_quoting = false,
-        .e_strings = false,
-        .pg_operator_runs = false,
-        .nested_comments = false,
-        .bracket_names = true,
-    };
+    // produced it, through the same descriptor seam
+    // as parsing.
+    return parse_dialect.lexOptionsForMode(dialect.mode);
 }
 
 fn decodeQuoted(alloc: std.mem.Allocator, token: lexer.Token) ScanError![]const u8 {

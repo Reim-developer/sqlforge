@@ -168,25 +168,30 @@ pub const UnaryOp = enum {
 pub const Expr = struct {
     span: Span,
     kind: Kind,
-    /// Expression-tree depth of this node (a leaf is
-    /// 1), computed by the parser at construction.
-    /// The parser rejects trees deeper than the
-    /// dialect limit (1000). That bound alone does not
-    /// make recursion safe: a 1000-deep spine still
-    /// overflows a 1 MiB stack under fat frames, so
-    /// consumers walk spine forms iteratively (see
+    /// Internal height accounting, not grammar
+    /// structure: the expression-tree depth of this
+    /// node (a leaf is 1), computed by the parser at
+    /// construction under the dialect descriptor's
+    /// height mode. The parser rejects trees deeper
+    /// than the dialect limit. That bound alone does
+    /// not make recursion safe: a 1000-deep spine
+    /// still overflows a 1 MiB stack under fat frames,
+    /// so consumers walk spine forms iteratively (see
     /// walk.zig) rather than recursing per level.
+    /// Consumers must not read meaning into the value
+    /// beyond the parser's bound enforcement.
     depth: u32,
-    /// Effective height of this node under SQLite's
-    /// expression-height accounting: the largest
-    /// accumulated height of any expression inside
-    /// this subtree, where a subquery node adds its
-    /// own height to the base its inner expressions
-    /// are checked against. The parser rejects nodes
-    /// whose effective height exceeds the dialect
-    /// limit (1000), mirroring SQLite's
-    /// SQLITE_MAX_EXPR_DEPTH check, which accumulates
-    /// through TK_SELECT nodes the same way.
+    /// Internal height accounting, not grammar
+    /// structure: the effective height of this node
+    /// under the dialect's expression-height
+    /// accounting. Under SQLite's mode it is the
+    /// largest accumulated height of any expression
+    /// inside this subtree, where a subquery node
+    /// adds its own height to the base its inner
+    /// expressions are checked against, mirroring
+    /// SQLITE_MAX_EXPR_DEPTH. The parser rejects
+    /// nodes whose effective height exceeds the
+    /// dialect limit.
     wheight: u32 = 1,
 
     pub const Kind = union(enum) {
