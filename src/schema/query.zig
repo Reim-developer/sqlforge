@@ -311,7 +311,10 @@ pub fn checkLimitExpr(self: anytype, expr: *const Expr, scope: *Scope, what: []c
         try self.fail(expr.span, .type_mismatch, "", "{s} must not reference columns", .{what});
         return;
     }
-    if (info.class != .integer and info.class != .any and !info.is_param) {
+    // SQLite coerces the LIMIT/OFFSET value at runtime
+    // (text to 0, reals truncated); only strict dialects
+    // require an integer-typed expression.
+    if (self.dialect.strict_types and info.class != .integer and info.class != .any and !info.is_param) {
         try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
     }
 }

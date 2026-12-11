@@ -697,6 +697,8 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const checkDdlExpr = ddl_mod.checkDdlExpr;
 
+        pub const checkDeterministic = ddl_mod.checkDeterministic;
+
         pub const scopeFromColumns = ddl_mod.scopeFromColumns;
 
         pub const validateForeignKey = ddl_mod.validateForeignKey;

@@ -27,6 +27,10 @@ const SmallVector = mem.SmallVector;
 pub const checkDateLiteral = expr_mod.checkDateLiteral;
 
 pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
+    // Affinity dialects (SQLite) accept every comparison
+    // at prepare time: operand classes only drive the
+    // runtime conversion, never a prepare rejection.
+    if (!self.dialect.strict_types) return true;
     const d = self.dialect;
     if (a.class == .any or b.class == .any) return true;
     if (a.is_param or b.is_param) return true;
@@ -68,6 +72,11 @@ pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) Chec
 }
 
 pub fn assignCompat(self: anytype, target: TypeClass, src: ExprInfo, strict_table: bool) bool {
+    // Affinity dialects (SQLite, STRICT tables included)
+    // accept every assignment at prepare time; datatype
+    // enforcement is an execution-time failure, not a
+    // prepare rejection, so it is not modeled here.
+    if (!self.dialect.strict_types) return true;
     const d = self.dialect;
     if (isNullLiteral(src)) return true;
     if (src.class == .any or target == .any or src.is_param) return true;
@@ -96,10 +105,9 @@ pub fn assignCompat(self: anytype, target: TypeClass, src: ExprInfo, strict_tabl
 }
 
 pub fn checkAssignable(self: anytype, span: Span, target: *const ColInfo, src: ExprInfo, strict_table: bool) CheckError!void {
-    if (isNullLiteral(src) and !target.nullable) {
-        try self.fail(span, .not_null_violation, target.name, "NULL assigned to NOT NULL column: {s}", .{target.name});
-        return;
-    }
+    // NOT NULL is enforced at execution in both shipped
+    // dialects, never at prepare time, so a NULL source
+    // is not a checker rejection.
     if (!self.assignCompat(target.class, src, strict_table)) {
         try self.fail(span, .type_mismatch, target.name, "cannot assign {s} to {s} column: {s}", .{
             className(src.class), className(target.class), target.name,

@@ -72,6 +72,60 @@ pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlE
     return info;
 }
 
+/// Reject non-deterministic function calls and
+/// CURRENT_* literals in an expression SQLite requires
+/// to be deterministic (generated columns, partial
+/// index predicates). Determinism is a prepare-time
+/// rejection in SQLite, unlike affinity typing.
+pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) CheckError!void {
+    if (self.dialect.strict_types) return;
+    const CtxT = @TypeOf(self.*);
+    const Visitor = struct {
+        ctx: *CtxT,
+        what: []const u8,
+        failed: bool = false,
+
+        fn visit(v: *@This(), node: *const Expr) void {
+            if (v.failed) return;
+            switch (node.kind) {
+                .literal => |lit| {
+                    switch (lit) {
+                        .current_date, .current_time, .current_timestamp => {
+                            v.ctx.fail(node.span, .constraint_violation, "", "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
+                            v.failed = true;
+                        },
+                        else => {},
+                    }
+                },
+                .function_call => |*call| {
+                    const parts = call.name.parts.constItems();
+                    const name = v.ctx.nameText(parts[parts.len - 1]);
+                    var buf: [64]u8 = undefined;
+                    const lower = std.ascii.lowerString(&buf, name);
+                    const nondet = std.mem.eql(u8, lower, "random") or
+                        std.mem.eql(u8, lower, "randomblob") or
+                        std.mem.eql(u8, lower, "changes") or
+                        std.mem.eql(u8, lower, "last_insert_rowid") or
+                        std.mem.eql(u8, lower, "total_changes") or
+                        std.mem.eql(u8, lower, "load_extension");
+                    // Date/time functions are deterministic
+                    // for this rule in SQLite (date('now')
+                    // is accepted in generated columns);
+                    // only the CURRENT_* literals and the
+                    // functions above are prohibited.
+                    if (nondet) {
+                        v.ctx.fail(node.span, .constraint_violation, name, "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
+                        v.failed = true;
+                    }
+                },
+                else => {},
+            }
+        }
+    };
+    var visitor = Visitor{ .ctx = self, .what = what };
+    ast.walk.walkNodes(Expr, Expr, expr, &visitor, Visitor.visit);
+}
+
 pub fn scopeFromColumns(self: anytype, table_name: []const u8, table_key: []const u8, columns: []const Column) CheckError!*Scope {
     var cols: SmallVector(ColInfo, 8) = .{};
     for (columns) |c| {
@@ -118,18 +172,37 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local_count: usize,
             const ckey = try self.nameKey(col_name);
             if (t.column(ckey)) |col| {
                 try self.recordResolution(col_name.span, .column, .resolved, t.name, col.name, 0);
-            } else {
+            } else if (self.dialect.strict_types) {
                 try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
                 try self.recordResolution(col_name.span, .column, .unresolved, t.name, "", 0);
+            } else {
+                // SQLite defers foreign-key target
+                // validation to DML execution (a missing
+                // target column is a "foreign key
+                // mismatch" at insert time, accepted at
+                // CREATE), so the reference is unchecked.
+                try self.noteUnchecked(col_name.span, "foreign key target column");
+                try self.recordResolution(col_name.span, .column, .unchecked, t.name, "", 0);
             }
         }
-    } else {
+    } else if (self.dialect.strict_types) {
         var pk_count: usize = 0;
         for (t.columns) |c| {
             if (c.primary_key) pk_count += 1;
         }
         if (pk_count != local_count) {
             try self.fail(span, .arity_mismatch, display, "foreign key has {d} local columns but the target primary key has {d}", .{ local_count, pk_count });
+        }
+    } else {
+        // Without a target column list SQLite defers
+        // the primary-key arity match to DML execution
+        // as well.
+        var pk_count: usize = 0;
+        for (t.columns) |c| {
+            if (c.primary_key) pk_count += 1;
+        }
+        if (pk_count != local_count) {
+            try self.noteUnchecked(span, "foreign key primary-key arity");
         }
     }
 }
@@ -334,6 +407,8 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                 try self.fail(ty.span, .constraint_violation, declared, "unknown datatype for STRICT table: {s}", .{declared});
             }
         }
+    } else if (strict_table) {
+        try self.fail(def.name.span, .constraint_violation, display, "missing datatype: {s}", .{display});
     } else if (self.dialect.strict_types) {
         try self.fail(def.name.span, .unknown_type, display, "column has no type: {s}", .{display});
     }
@@ -395,14 +470,11 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index: usiz
                 _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
             },
             .default => |e| {
-                const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
-                const target: ColInfo = .{
-                    .name = columns[col_index].name,
-                    .key = columns[col_index].key,
-                    .class = columns[col_index].class,
-                    .nullable = true, // DEFAULT NULL on NOT NULL fails at insert, not create
-                };
-                try self.checkAssignable(e.span, &target, info, self_table.strict);
+                // DEFAULT values are not type-checked
+                // against the column: affinity (and, in
+                // STRICT tables, datatype enforcement)
+                // applies at execution, not at CREATE.
+                _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
             },
             .references => |fk| {
                 try self.validateForeignKey(fk, 1, constraint.span, self_table);
@@ -415,13 +487,11 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index: usiz
                 };
                 if (gen_expr) |e| {
                     const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "generated column" });
-                    for (info.refs.constItems()) |ref| {
-                        if (ref.resolved.col_index == col_index) {
-                            try self.fail(e.span, .constraint_violation, columns[col_index].name, "generated column references itself: {s}", .{columns[col_index].name});
-                        } else if (self.dialect.strict_types and ref.resolved.col_index < columns.len and columns[ref.resolved.col_index].generated) {
-                            try self.fail(e.span, .constraint_violation, columns[col_index].name, "generated column references another generated column: {s}", .{columns[col_index].name});
-                        }
-                    }
+                    // Self-references and references to
+                    // other generated columns are accepted
+                    // at CREATE; loop detection is an
+                    // execution-time failure in SQLite.
+                    try self.checkDeterministic(e, "generated columns");
                     if (def.type_name == null) {
                         columns[col_index].class = info.class;
                     }
@@ -545,6 +615,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!vo
     if (ci.where) |where| {
         const info = try self.checkDdlExpr(where, scope, .{ .allow_column_refs = true, .what = "index predicate" });
         try self.checkBooleanOperand(where.span, info, "index predicate");
+        try self.checkDeterministic(where, "partial index WHERE clauses");
     }
 }
 
@@ -554,6 +625,24 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         try self.fail(ct.span, .constraint_violation, table.name, "cannot create triggers on virtual tables: {s}", .{table.name});
         return;
     }
+    if (table.is_view and ct.timing != .instead_of) {
+        const timing_name: []const u8 = switch (ct.timing) {
+            .before => "BEFORE",
+            .after => "AFTER",
+            .instead_of => "INSTEAD OF",
+        };
+        try self.fail(ct.span, .constraint_violation, table.name, "cannot create {s} trigger on view: {s}", .{ timing_name, table.name });
+        return;
+    }
+    if (!table.is_view and ct.timing == .instead_of) {
+        try self.fail(ct.span, .constraint_violation, table.name, "cannot create INSTEAD OF trigger on table: {s}", .{table.name});
+        return;
+    }
+    // SQLite defers UPDATE OF column validation and
+    // WHEN expression resolution to trigger execution:
+    // both are accepted at CREATE even when they name
+    // columns that do not exist. They are reported
+    // unchecked, never rejected.
     for (ct.events.constItems()) |event| {
         switch (event) {
             .update => |cols| {
@@ -562,21 +651,16 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
                     if (table.column(key)) |col| {
                         try self.recordResolution(col_name.span, .column, .resolved, table.name, col.name, 0);
                     } else {
-                        try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
-                        try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
+                        try self.noteUnchecked(col_name.span, "trigger UPDATE OF column");
+                        try self.recordResolution(col_name.span, .column, .unchecked, table.name, "", 0);
                     }
                 }
             },
             else => {},
         }
     }
-    if (ct.when) |when| {
-        const scope = try self.newScope(null);
-        const cols = try self.tableCols(table);
-        try scope.bindings.append(self.alloc, self.makeBinding(try self.rawKey("old"), "old", cols, table));
-        try scope.bindings.append(self.alloc, self.makeBinding(try self.rawKey("new"), "new", cols, table));
-        const info = try self.checkDdlExpr(when, scope, .{ .allow_column_refs = true, .what = "trigger WHEN" });
-        try self.checkBooleanOperand(when.span, info, "WHEN");
+    if (ct.when != null) {
+        try self.noteUnchecked(ct.span, "trigger WHEN");
     }
     switch (ct.body) {
         .statements => try self.noteUnchecked(ct.span, "trigger body"),

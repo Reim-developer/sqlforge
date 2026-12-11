@@ -125,17 +125,10 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         }
     }
 
-    // Columns not targeted must be fillable.
-    for (cols, 0..) |c, ci| {
-        var targeted = false;
-        for (targets.constItems()) |t| {
-            if (t == ci) targeted = true;
-        }
-        if (targeted or c.generated) continue;
-        if (!c.nullable and !c.has_default and !isIntegerPk(table, c)) {
-            try self.fail(ins.span, .not_null_violation, c.name, "NOT NULL column omitted without a default: {s}", .{c.name});
-        }
-    }
+    // Untargeted columns fill with their DEFAULT or
+    // NULL; a NOT NULL column without a default fails
+    // at execution, not at prepare time, so omission
+    // is not a checker rejection.
 
     // Source.
     switch (ins.source) {
@@ -188,9 +181,8 @@ pub fn isIntegerPk(table: *const Table, col: ColInfo) bool {
 
 pub fn checkInsertValue(self: anytype, expr: *const Expr, target: *const ColInfo, scope: *Scope, ectx: ExprCtx, strict_table: bool) CheckError!void {
     if (expr.kind == .default) {
-        if (!target.nullable and !target.has_default) {
-            try self.fail(expr.span, .not_null_violation, target.name, "DEFAULT used for NOT NULL column without a default: {s}", .{target.name});
-        }
+        // DEFAULT on a NOT NULL column without a default
+        // fails at execution, not at prepare time.
         return;
     }
     const info = try self.checkExpr(expr, scope, ectx);
@@ -274,12 +266,9 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
     }
     switch (assignment.value) {
         .default => {
-            for (targets.constItems()) |ti| {
-                const target = &cols[ti];
-                if (!target.nullable and !target.has_default) {
-                    try self.fail(assignment.span, .not_null_violation, target.name, "DEFAULT used for NOT NULL column without a default: {s}", .{target.name});
-                }
-            }
+            // DEFAULT on a NOT NULL column without a
+            // default fails at execution, not at
+            // prepare time.
         },
         .expr => |expr| {
             if (targets.len > 1) {
