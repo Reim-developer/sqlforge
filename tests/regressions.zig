@@ -96,4 +96,5 @@ comptime {
     _ = @import("regressions/091_ResolutionLogAllocator.zig");
     _ = @import("regressions/092_CollationResolutionRecord.zig");
     _ = @import("regressions/093_WalkerExprSpineStack.zig");
+    _ = @import("regressions/094_NestedExplainStack.zig");
 }
