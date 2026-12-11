@@ -219,7 +219,7 @@ same lookup after parsing.
 Comments never enter the token stream. The lexer records each
 comment as trivia (`sqlforge.Comment`): its kind (`line` or
 `block`), its span and exact source text, and its attachment
-— the index of the token it belongs to and the side (`leading`
+- the index of the token it belongs to and the side (`leading`
 before that token, `trailing` after it on the same line). A
 leading comment at end of input attaches to the `eof` token.
 
