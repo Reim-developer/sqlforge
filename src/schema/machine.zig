@@ -178,8 +178,17 @@ pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckEr
 
 // -- bounds -------------------------------------------
 
-/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: a
-/// compound query holds at most 500 counted arms.
+/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: the
+/// most counted arms in one compound query.
+pub const max_compound_arms: u32 = 500;
+/// SQLite's FROM-clause term bound.
+pub const max_from_terms: u32 = 200;
+/// SQLite's join bound (the width of its table
+/// bitmask).
+pub const max_join_tables: u32 = 64;
+
+/// A compound query holds at most `max_compound_arms`
+/// counted arms.
 /// Oracle-verified counting (SQLite 3.46): a SELECT
 /// arm counts one; a VALUES arm counts one only
 /// when it holds more than one row - a single-row
@@ -207,7 +216,7 @@ fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
             .paren => {},
         }
     }
-    if (counted > 500) {
+    if (counted > max_compound_arms) {
         try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
     }
 }
@@ -235,11 +244,14 @@ fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
         }
     }
     const span = core.from.constItems()[0].span;
-    if (terms > 200) {
-        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: 200", .{});
-    }
-    if (terms > 64) {
-        try self.fail(span, .too_many_from_terms, "", "at most 64 tables in a join", .{});
+    // One diagnostic per FROM clause: SQLite reports
+    // a single prepare error for the clause, so the
+    // wider bound wins and the join bound applies
+    // only below it.
+    if (terms > max_from_terms) {
+        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: {d}", .{max_from_terms});
+    } else if (terms > max_join_tables) {
+        try self.fail(span, .too_many_from_terms, "", "at most {d} tables in a join", .{max_join_tables});
     }
 }
 

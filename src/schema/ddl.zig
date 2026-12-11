@@ -6,6 +6,7 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
+const dialect_mod = @import("dialect.zig");
 const context_mod = @import("context.zig");
 const textscan = @import("textscan.zig");
 const Dialect = model.Dialect;
@@ -251,7 +252,7 @@ fn resolveCreateTarget(
         try self.fail(name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
         return null;
     }
-    const temp_ns = temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
+    const temp_ns = temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), dialect_mod.temp_schema_name));
     if (self.findTableIn(key, temp_ns) != null) {
         if (if_not_exists) {
             try self.noteUnchecked(stmt_span, exists_note);
@@ -1503,7 +1504,7 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
                 const found = if (parts.len == 2)
-                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), "temp"))
+                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), dialect_mod.temp_schema_name))
                 else
                     self.findTable(key);
                 const table = found orelse {

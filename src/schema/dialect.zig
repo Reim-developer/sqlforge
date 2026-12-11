@@ -16,6 +16,11 @@
 const std = @import("std");
 const dialect_mod = @import("dialect");
 
+/// The main schema name (SQLite's permanent schema).
+pub const main_schema_name = "main";
+/// The temporary schema name (SQLite's temp schema).
+pub const temp_schema_name = "temp";
+
 /// The type-class lattice the checker reasons with. Declared
 /// SQL types map onto these classes per dialect; expression
 /// types are classes, never full SQL types.
@@ -265,7 +270,7 @@ pub const sqlite: Dialect = .{
     .scalar_subquery_multi_col_error = true,
     .rowid_columns = true,
     .primary_key_implies_not_null = false,
-    .known_schemas = &.{ "main", "temp" },
+    .known_schemas = &.{ main_schema_name, temp_schema_name },
     .class_of_declared = sqliteClassOfDeclared,
     .class_of_number_literal = sqliteNumberClass,
 };

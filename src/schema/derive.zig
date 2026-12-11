@@ -15,6 +15,7 @@ const mem = @import("mem");
 const parse_dialect = @import("dialect");
 const interner_mod = @import("interner");
 const model = @import("model.zig");
+const dialect_mod = @import("dialect.zig");
 const check_mod = @import("check.zig");
 const parse_with = @import("parse_with.zig");
 
@@ -381,7 +382,7 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 for (drop.names.constItems()) |qn| {
                     const parts = qn.parts.constItems();
                     const key = try ctx.nameKey(parts[parts.len - 1]);
-                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), "temp");
+                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), dialect_mod.temp_schema_name);
                     var kept: mem.SmallVector(Table, 4) = .{};
                     for (state.tables.constItems()) |t| {
                         const matches = std.mem.eql(u8, t.key, key) and (parts.len != 2 or t.temp == drop_temp);

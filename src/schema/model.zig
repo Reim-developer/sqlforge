@@ -272,9 +272,9 @@ pub const DiagnosticKind = enum {
     unsupported_ddl,
     /// A clause appears where the dialect forbids it (for example ORDER BY on a compound arm).
     misplaced_clause,
-    /// The FROM clause exceeds the dialect bound (200 terms; 64 tables per join).
+    /// The FROM clause exceeds the dialect bound (`max_from_terms`; `max_join_tables` per join). One diagnostic per FROM clause.
     too_many_from_terms,
-    /// The compound query exceeds the dialect arm bound (500 under SQLite counting).
+    /// The compound query exceeds the dialect arm bound (`max_compound_arms` under SQLite counting).
     too_many_compound_terms,
 };
 
