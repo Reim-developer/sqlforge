@@ -123,4 +123,5 @@ comptime {
     _ = @import("regressions/118_SchemaCapsAndModules.zig");
     _ = @import("regressions/119_PredkeyAndMatching.zig");
     _ = @import("regressions/120_TextScanReferences.zig");
+    _ = @import("regressions/121_InTableFunctionPrint.zig");
 }

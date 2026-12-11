@@ -1057,9 +1057,9 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                     try printQualifiedName(w, ctx, qn);
                     f.stage = .close;
                 },
-                .table_function => |call| {
+                .table_function => {
                     f.stage = .close;
-                    try pushFrame(ctx, .{ .call = .{ .call = &call } });
+                    try pushFrame(ctx, .{ .call = .{ .call = &f.e.kind.in_.source.table_function } });
                 },
             }
         },
