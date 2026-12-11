@@ -148,7 +148,7 @@ pub const CteFrame = struct {
 /// nesting performs no allocation; chunks are
 /// pooled in the parser and reclaimed wholesale
 /// with the parse arena.
-pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{});
+pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{ .comptime_pool_frames = mem.default_comptime_pool_frames });
 
 pub fn pushFrame(self: anytype, frame: Frame) Error!void {
     try self.frames.push(self.arena, frame);

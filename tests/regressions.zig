@@ -126,4 +126,5 @@ comptime {
     _ = @import("regressions/121_InTableFunctionPrint.zig");
     _ = @import("regressions/122_CompoundArmBoundStage.zig");
     _ = @import("regressions/123_FromTermsSingleDiagnostic.zig");
+    _ = @import("regressions/124_ComptimeScopeAliasing.zig");
 }

@@ -10,13 +10,19 @@ const std = @import("std");
 const small_vector = @import("small_vector.zig");
 const SmallVector = small_vector.SmallVector;
 
+/// Frames in the comptime spill pool when the
+/// caller does not size its own: the fixed pool the
+/// parser and checker machines carve chunks from at
+/// comptime.
+pub const default_comptime_pool_frames: usize = 8192;
+
 pub const FrameStackOptions = struct {
     /// Carve spill chunks from a typed pool at comptime
     /// (the parser and checker run at comptime; the
     /// printer does not).
     comptime_pool: bool = true,
     /// Frames in the comptime spill pool.
-    comptime_pool_frames: usize = 8192,
+    comptime_pool_frames: usize = default_comptime_pool_frames,
     /// Report allocation failure as `error.WriteFailed`
     /// (the printer's error set) instead of
     /// `error.OutOfMemory`.

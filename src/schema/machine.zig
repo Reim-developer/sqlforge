@@ -80,7 +80,7 @@ pub const Frame = union(enum) {
 /// inline buffer is sized to cover ordinary
 /// nesting (a few query levels at four frames
 /// each) without crowding a 1 MiB thread stack.
-pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{});
+pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{ .comptime_pool_frames = mem.default_comptime_pool_frames });
 
 fn pushFrame(self: anytype, frame: Frame) CheckError!void {
     try self.frames.push(self.alloc, frame);
