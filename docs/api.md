@@ -140,8 +140,12 @@ Example: [examples/error_report.zig](../examples/error_report.zig)
 renders a diagnostic with a source caret.
 
 The parser never panics and never loops on hostile input:
-nesting beyond the depth limit (256) is a `too_deep` error, and
-every other malformed input produces a positioned diagnostic.
+expression trees beyond SQLite's height bound (1000) are a
+`too_deep` error, and every other malformed input produces a
+positioned diagnostic. Query nesting has no separate cap:
+parsing, printing, checking, and AST comparison run on heap
+frame stacks, so call-stack use is constant in nesting depth
+(see docs/grammar.md, "Limitations").
 
 ## AST structure
 

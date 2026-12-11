@@ -275,17 +275,31 @@ material; no gate depends on PostgreSQL acceptance.
 
 - CTE bodies are queries only.
 - `SELECT ... INTO` is not supported.
-- Expression nesting deeper than 256 levels is rejected with
-  a `too_deep` diagnostic; expression trees are bounded at
-  depth 1000, matching SQLite's `SQLITE_MAX_EXPR_DEPTH`.
-  Query nesting has a separate budget of 64 units (two units
-  per subquery level, 32 levels), sized for small thread
-  stacks. SQLite bounds the same recursion through its
-  parser stack (`YYSTACKDEPTH`) and
-  `SQLITE_MAX_COMPOUND_SELECT` (500 terms); the query budget
-  here is the resource bound that keeps recursive descent
-  inside a 1 MiB thread stack, and inputs past it are
-  rejected with `too_deep` rather than overflowing.
+- Nesting limits mirror SQLite's documented bounds; there is
+  no separate query-nesting cap. Expression trees are bounded
+  at height 1000, matching `SQLITE_MAX_EXPR_DEPTH`: a
+  subquery, `EXISTS`, or `IN` query node carries the height
+  of the tallest expression in its query, and expressions
+  inside the subquery accumulate against that height, so
+  deeply nested scalar subqueries reach the bound sooner
+  than `FROM`-clause nesting, whose expressions accumulate
+  only through the enclosing expression. Parentheses add no
+  height. A compound query holds at most 500 arms
+  (`SQLITE_MAX_COMPOUND_SELECT`). A `FROM` clause holds at
+  most 200 terms and a join at most 64 tables. Inputs past
+  these bounds are rejected with the corresponding
+  diagnostic (`too_deep`, `too_many_compound_terms`,
+  `too_many_from_terms`).
+- Parsing, printing, schema checking, and AST comparison
+  run on explicit frame stacks allocated from the parse
+  arena (inline buffers cover ordinary nesting), so
+  call-stack use is constant in nesting depth and the
+  bounds above are the only nesting limits. A default
+  SQLite build rejects some deeply nested input earlier
+  with "parser stack overflow": its Lemon parser stack
+  depth (`YYSTACKDEPTH`, 100 by default) is a compile-time
+  build parameter rather than a documented SQL limit, and
+  sqlforge follows the documented bounds instead.
 - The printer emits one canonical form; original formatting
   is not preserved. Comments print only on request, at
   statement boundaries (see docs/api.md).

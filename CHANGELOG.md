@@ -116,6 +116,21 @@
 
 ### Fixed
 
+- Query nesting is no longer capped at 32 subquery levels.
+  The parser's query-nesting budget, a stack-safety number,
+  rejected input SQLite accepts; nesting limits now mirror
+  SQLite's documented bounds: expression height 1000 with
+  subquery height accumulation, 500 compound arms, 200
+  `FROM` terms, and 64 tables in a join. Parsing, printing,
+  schema checking, and AST comparison run on explicit heap
+  frame stacks (inline buffers for ordinary depth, arena
+  chunks beyond), so call-stack use is constant in nesting
+  depth and 500-level nesting completes within a 1 MiB
+  thread stack. A default SQLite build's parser stack
+  depth (`YYSTACKDEPTH`) rejects some of this input
+  earlier; that compile-time build parameter is not a
+  documented SQL limit and is recorded as a classified
+  divergence in the schema differential.
 - UPSERT conflict targets match partial indexes and
   expression targets structurally, mirroring SQLite's
   `sqlite3ExprCompare`: qualified or parenthesized
@@ -147,8 +162,8 @@
   and nondeterminism follow SQLite's timing, and
   `ALTER TABLE DROP COLUMN` validates dependents. The
   schema differential treats a sqlforge rejection where
-  SQLite accepts as a failure and reports no classified
-  divergences. Parser corrections in the same round:
+  SQLite accepts as a failure. Parser corrections in the
+  same round:
   `DEFAULT` in a `VALUES` row, unnamed `CREATE INDEX`,
   schema-qualified scalar function names, and column-name
   lists in `CREATE TABLE AS` are rejected, as SQLite

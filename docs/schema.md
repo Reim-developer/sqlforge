@@ -509,13 +509,24 @@ validated:
 
 - SQLite checking is verified differentially against
   SQLite itself: accept/reject verdicts and result column
-  names agree, with no classified divergences. The
-  differential treats a sqlforge rejection where SQLite
-  accepts as a failure; the only permitted classified
-  divergences are documented SQLite limits that resource
-  budgets mirror and oracle-version skew, each stated with
-  its source. Modeling boundaries are the unchecked
-  constructs listed above.
+  names agree. The differential treats a sqlforge rejection
+  where SQLite accepts as a failure; the only permitted
+  classified divergences are documented SQLite limits that
+  resource budgets mirror and oracle-version skew, each
+  stated with its source. Modeling boundaries are the
+  unchecked constructs listed above.
+- Resource bounds mirror SQLite's: expression height 1000
+  with subquery height accumulation (enforced while
+  parsing), at most 500 arms in a compound query, at most
+  200 `FROM` terms and 64 tables in a join. A default
+  SQLite build additionally rejects deep nesting at its
+  compile-time parser stack depth (`YYSTACKDEPTH`); that
+  build parameter is not a documented SQL limit, and the
+  checker follows the documented bounds, so such inputs
+  are accepted here and recorded as classified divergences
+  in the differential. Checking runs on heap frame stacks,
+  so deeply nested queries check within a 1 MiB thread
+  stack.
 - The checker validates one statement at a time against a
   fixed schema. It does not track data-dependent
   constraints: uniqueness of values, `CHECK` satisfaction
