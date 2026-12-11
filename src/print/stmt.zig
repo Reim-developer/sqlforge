@@ -9,7 +9,6 @@ const printer_core = @import("printer.zig");
 const Ctx = printer_core.Ctx;
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
-const stmt_mod = @import("stmt.zig");
 
 const Writer = std.Io.Writer;
 const Interner = interner_mod.Interner;

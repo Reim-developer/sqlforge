@@ -155,8 +155,6 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCallSuffixes = expr_mod.parseCallSuffixes;
         pub const parseWindow = query_mod.parseWindow;
         pub const frameBoundRank = query_mod.frameBoundRank;
-        pub const parseFrame = query_mod.parseFrame;
-        pub const parseFrameBound = query_mod.parseFrameBound;
         pub const atQueryStart = query_mod.atQueryStart;
         pub const atSubqueryStart = query_mod.atSubqueryStart;
         pub const parseOrderBy = query_mod.parseOrderBy;

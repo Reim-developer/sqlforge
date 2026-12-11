@@ -440,7 +440,7 @@ fn stepBody(w: *Writer, ctx: Ctx, f: *BodyFrame) Writer.Error!void {
 }
 
 pub const CoreFrame = struct {
-    stage: enum { start, distinct_on, distinct_on_done, items, from, from_done, where_done, group, group_done, having_done, windows, window_name, window_done } = .start,
+    stage: enum { start, distinct_on, distinct_on_done, items, from, from_done, where_done, group, group_done, having_done, windows, window_done } = .start,
     core: *const ast.SelectCore,
     index: usize = 0,
 };
@@ -563,7 +563,6 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
             f.stage = .window_done;
             try pushFrame(ctx, .{ .window = .{ .window = &def.window, .paren_always = true } });
         },
-        .window_name => unreachable,
         .window_done => {
             f.index += 1;
             if (f.index < f.core.windows.len) {
@@ -733,11 +732,7 @@ pub const TableFrame = struct {
     i: usize = 0,
 };
 
-fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error!void {
-    try w.writeAll(" AS ");
-    try printName(w, ctx, alias.name);
-    try printOptParenList(w, ctx, " (", alias.columns, printName);
-}
+const printTableAlias = printer_core.printTableAlias;
 
 fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
     switch (f.stage) {
@@ -857,7 +852,6 @@ pub const ExprFrame = struct {
         close,
         child_done,
         binary_left_done,
-        binary_right_done,
         second_done,
         third_done,
         list_item,
@@ -900,7 +894,6 @@ fn stepExpr(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try pushFrame(ctx, .{ .expr = .{ .e = b.right, .ctx_bp = right_bp } });
             return;
         },
-        .binary_right_done => unreachable,
         .second_done => try stepExprSecond(w, ctx, f),
         .third_done => try stepExprThird(w, ctx, f),
         .list_item => try stepExprList(w, ctx, f),
@@ -1551,7 +1544,7 @@ fn stepOrder(w: *Writer, ctx: Ctx, f: *OrderFrame) Writer.Error!void {
 }
 
 pub const WindowFrame = struct {
-    stage: enum { start, partition, partition_done, order_done, frame_done } = .start,
+    stage: enum { start, partition, partition_done, order_done } = .start,
     window: *const ast.Window,
     paren_always: bool = false,
     index: usize = 0,
@@ -1615,6 +1608,5 @@ fn stepWindow(w: *Writer, ctx: Ctx, f: *WindowFrame) Writer.Error!void {
             try w.writeByte(')');
             popFrame(ctx);
         },
-        .frame_done => unreachable,
     }
 }

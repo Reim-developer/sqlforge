@@ -42,10 +42,6 @@ pub fn printQueryBody(w: *Writer, ctx: Ctx, body: *const ast.QueryBody, ctx_prec
     try machine_mod.printQueryBody(w, ctx, body, ctx_prec);
 }
 
-pub fn printValuesRow(w: *Writer, ctx: Ctx, row: *const mem.SmallVector(*Expr, 4)) Writer.Error!void {
-    try printParenList(w, ctx, "(", row.*, printExpr);
-}
-
 pub fn printValues(w: *Writer, ctx: Ctx, rows: []const mem.SmallVector(*Expr, 4)) Writer.Error!void {
     try machine_mod.printValues(w, ctx, rows);
 }
@@ -54,34 +50,8 @@ pub fn printSelectCore(w: *Writer, ctx: Ctx, core: *const ast.SelectCore) Writer
     try machine_mod.printSelectCore(w, ctx, core);
 }
 
-pub fn printWindowDef(w: *Writer, ctx: Ctx, def: *const ast.WindowDef) Writer.Error!void {
-    try printName(w, ctx, def.name);
-    try w.writeAll(" AS ");
-    // A WINDOW definition always prints parenthesized;
-    // the bare-name form belongs to OVER references.
-    try printWindowParen(w, ctx, &def.window);
-}
-
 pub fn printGroupItem(w: *Writer, ctx: Ctx, item: *const ast.GroupItem) Writer.Error!void {
     try machine_mod.printGroupItem(w, ctx, item);
-}
-
-/// Print a select item.
-pub fn printSelectItem(w: *Writer, ctx: Ctx, item: *const ast.SelectItem) Writer.Error!void {
-    switch (item.kind) {
-        .star => try w.writeByte('*'),
-        .qualified_star => |qn| {
-            try printQualifiedName(w, ctx, qn);
-            try w.writeAll(".*");
-        },
-        .expr => |ae| {
-            try writeExpr(w, ctx, ae.expr, 0);
-            if (ae.alias) |alias| {
-                try w.writeAll(" AS ");
-                try printName(w, ctx, alias);
-            }
-        },
-    }
 }
 
 pub fn printSelectList(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Writer.Error!void {
@@ -89,9 +59,7 @@ pub fn printSelectList(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Writ
 }
 
 pub fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error!void {
-    try w.writeAll(" AS ");
-    try printName(w, ctx, alias.name);
-    try printOptParenList(w, ctx, " (", alias.columns, printName);
+    try printer_core.printTableAlias(w, ctx, alias);
 }
 
 /// Print a table expression.

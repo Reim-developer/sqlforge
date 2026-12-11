@@ -9,7 +9,6 @@ const mem = @import("mem");
 const printer_core = @import("printer.zig");
 const dialect_mod = @import("dialect");
 const Ctx = printer_core.Ctx;
-const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
 const stmt_mod = @import("stmt.zig");
 const machine_mod = @import("machine.zig");
@@ -226,12 +225,6 @@ pub fn printFrameBound(w: *Writer, ctx: Ctx, bound: *const ast.Window.Bound) Wri
             try w.writeAll(" FOLLOWING");
         },
     }
-}
-
-/// Print an ORDER BY clause including the keywords.
-pub fn printOrderItem(w: *Writer, ctx: Ctx, item: *const ast.OrderItem) Writer.Error!void {
-    try writeExpr(w, ctx, item.expr, 0);
-    try printOrderNulls(w, item.order, item.nulls);
 }
 
 pub fn printLimit(w: *Writer, ctx: Ctx, limit: ast.Limit) Writer.Error!void {
