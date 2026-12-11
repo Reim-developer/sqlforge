@@ -84,3 +84,43 @@ jobs:
         run: python3 tools/corpus_differential.py --corpus tests/corpus/sqlsmith --divergences tools/sqlsmith_divergences.txt
       - name: SQLancer corpus differential
         run: python3 tools/corpus_differential.py --corpus tests/corpus/sqlancer --divergences tools/sqlancer_divergences.txt
+
+  attack:
+    name: attack (${{ matrix.surface }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [hostile-structure, resource-bounds, comptime-hostile, coverage-fuzz]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Hostile-structure suite
+        if: matrix.surface == 'hostile-structure'
+        run: zig build test-hostile
+      - name: Resource-bounds suite
+        if: matrix.surface == 'resource-bounds'
+        run: zig build test-bounds
+      - name: Comptime-hostile suite
+        if: matrix.surface == 'comptime-hostile'
+        run: zig build test-compile-fail
+      - name: Install clang
+        if: matrix.surface == 'coverage-fuzz'
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Build fuzz harness
+        if: matrix.surface == 'coverage-fuzz'
+        run: zig build fuzz-harness
+      - name: Link fuzz binary
+        if: matrix.surface == 'coverage-fuzz'
+        run: clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz zig-out/lib/libsqlforge-fuzz.a
+      - name: Coverage-guided fuzzing
+        if: matrix.surface == 'coverage-fuzz'
+        run: |
+          mkdir -p fuzz-corpus fuzz-artifacts
+          cp tests/fuzz_seeds/*.sql fuzz-corpus/
+          ./sqlforge-fuzz fuzz-corpus -max_total_time=300 -artifact_prefix=fuzz-artifacts/ -print_final_stats=1
