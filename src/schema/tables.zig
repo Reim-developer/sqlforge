@@ -83,19 +83,6 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
     return binding;
 }
 
-pub fn colsFromResult(self: anytype, cols: []const ResultColumn) CheckError![]const ColInfo {
-    var col_infos: SmallVector(ColInfo, 8) = .{};
-    for (cols) |rc| {
-        try col_infos.append(self.alloc, .{
-            .name = rc.name,
-            .key = try self.rawKey(rc.name),
-            .class = rc.class,
-            .nullable = rc.nullable,
-        });
-    }
-    return self.finish(ColInfo, 8, &col_infos);
-}
-
 /// Bind a table-valued function call. SQLite prepares
 /// only its registered table-valued functions: the
 /// JSON table functions and the pragma table-valued

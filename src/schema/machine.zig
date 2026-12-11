@@ -666,15 +666,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
 
 const WindowInfo = struct { span: Span, info: ExprInfo };
 
-const ItemsResult = struct {
-    cols: []const ResultColumn,
-    infos: []const ExprInfo,
-    item_exprs: []const *const Expr,
-    aliases: []const AliasEntry,
-    col_info: []const ?usize,
-    col_refs: []const ?context_mod.Resolved,
-    has_agg: bool,
-};
+const ItemsResult = context_mod.ItemsResult;
 
 pub const CoreFrame = struct {
     stage: enum { start, from_item, from_done, windows_init, window_item, window_done, items_item, item_expr_done, where_start, where_done, distinct, distinct_on_item, distinct_on_done, group_start, group_done, having_start, having_done, validate } = .start,
@@ -686,13 +678,7 @@ pub const CoreFrame = struct {
     defs: SmallVector(WindowDefEntry, 2) = .{},
     window_infos: SmallVector(WindowInfo, 2) = .{},
     windows_have_agg: bool = false,
-    result: SmallVector(ResultColumn, 8) = .{},
-    infos: SmallVector(ExprInfo, 8) = .{},
-    item_exprs: SmallVector(*const Expr, 8) = .{},
-    aliases: SmallVector(AliasEntry, 8) = .{},
-    col_info: SmallVector(?usize, 8) = .{},
-    col_refs: SmallVector(?context_mod.Resolved, 8) = .{},
-    has_agg: bool = false,
+    items_state: context_mod.ItemsState = .{},
     items: ItemsResult = undefined,
     group: GroupCtx = .{},
     having_info: ?ExprInfo = null,
@@ -772,15 +758,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
         .items_item => {
             const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
             if (f.index >= f.core.items.len) {
-                f.items = .{
-                    .cols = try self.finish(ResultColumn, 8, &f.result),
-                    .infos = try self.finish(ExprInfo, 8, &f.infos),
-                    .item_exprs = try self.finish(*const Expr, 8, &f.item_exprs),
-                    .aliases = try self.finish(AliasEntry, 8, &f.aliases),
-                    .col_info = try self.finish(?usize, 8, &f.col_info),
-                    .col_refs = try self.finish(?context_mod.Resolved, 8, &f.col_refs),
-                    .has_agg = f.has_agg,
-                };
+                f.items = try f.items_state.finish(self);
                 f.stage = .where_start;
                 return;
             }
@@ -788,18 +766,10 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             switch (item.kind) {
                 .star => {
-                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, null, item.span);
+                    try f.items_state.addStar(self, f.scope, item.span);
                 },
                 .qualified_star => |qn| {
-                    const parts = qn.parts.constItems();
-                    const binding = findBinding(f.scope, try self.nameKey(parts[parts.len - 1])) orelse {
-                        const display = try self.qualifiedText(qn);
-                        try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
-                        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
-                        return;
-                    };
-                    try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
-                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, binding, item.span);
+                    try f.items_state.addQualifiedStar(self, qn, f.scope, item.span);
                 },
                 .expr => |aliased| {
                     f.cur_aliased = aliased;
@@ -809,30 +779,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             }
         },
         .item_expr_done => {
-            const aliased = f.cur_aliased;
-            const info = self.takeInfo();
-            if (info.has_agg) f.has_agg = true;
-            const index = f.result.len;
-            try f.result.append(self.alloc, .{
-                .name = self.resultColumnName(aliased, info),
-                .class = info.class,
-                .nullable = info.nullable,
-                .collation = info.collation,
-                .collation_span = info.collation_span,
-            });
-            try f.col_info.append(self.alloc, f.infos.len);
-            try f.col_refs.append(self.alloc, info.col_ref);
-            try f.infos.append(self.alloc, info);
-            try f.item_exprs.append(self.alloc, aliased.expr);
-            if (aliased.alias) |alias| {
-                try f.aliases.append(self.alloc, .{
-                    .key = try self.nameKey(alias),
-                    .index = index,
-                    .class = info.class,
-                    .nullable = info.nullable,
-                    .info = info,
-                });
-            }
+            try f.items_state.recordExpr(self, f.cur_aliased, self.takeInfo());
             f.stage = .items_item;
         },
         .where_start => {
@@ -1126,7 +1073,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
             if (s.alias == null and self.dialect.strict_types) {
                 try self.fail(f.te.span, .missing_alias, "", "subquery in FROM must have an alias", .{});
             }
-            const cols = try self.colsFromResult(outcome.cols);
+            const cols = try self.colInfosFrom(outcome.cols);
             try f.scope.bindings.append(self.alloc, try self.bindingFromCols(cols, s.alias, "", "", null));
             popFrame(self);
         },
@@ -1188,7 +1135,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
         },
         .values_done => {
             const v = f.te.kind.values;
-            const col_infos = try self.colsFromResult(self.takeOutcome().cols);
+            const col_infos = try self.colInfosFrom(self.takeOutcome().cols);
             try f.scope.bindings.append(self.alloc, try self.bindingFromCols(col_infos, v.alias, "", "", null));
             popFrame(self);
         },

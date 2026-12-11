@@ -56,18 +56,12 @@ pub fn findTableIn(self: anytype, key: []const u8, temp: bool) ?*const Table {
 
 /// Find a modeled index by match key.
 pub fn findIndex(self: anytype, key: []const u8) ?*const model.Index {
-    for (self.indexes) |*idx| {
-        if (std.mem.eql(u8, idx.key, key)) return idx;
-    }
-    return null;
+    return check.findByKey(model.Index, self.indexes, key);
 }
 
 /// Find a modeled trigger by match key.
 pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
-    for (self.triggers) |*trg| {
-        if (std.mem.eql(u8, trg.key, key)) return trg;
-    }
-    return null;
+    return check.findByKey(model.Trigger, self.triggers, key);
 }
 
 /// Resolve a table reference to a schema table,
@@ -80,8 +74,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
-            try self.fail(qn.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
-            try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+            try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
         qualifier_temp = std.mem.eql(u8, schema_key, "temp");
@@ -91,8 +84,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     const key = try self.nameKey(parts[parts.len - 1]);
     const found = if (qualifier_temp) |temp| self.findTableIn(key, temp) else self.findTable(key);
     const table = found orelse {
-        try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
-        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+        try self.failRes(qn.span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
         return null;
     };
     try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
@@ -123,6 +115,22 @@ fn isInsertExcludedModule(module: ?[]const u8) bool {
     const m = module orelse return false;
     return std.ascii.eqlIgnoreCase(m, "fts3") or std.ascii.eqlIgnoreCase(m, "fts4") or
         std.ascii.eqlIgnoreCase(m, "fts5") or std.ascii.eqlIgnoreCase(m, "dbstat");
+}
+
+/// Column infos for checked result columns: names
+/// keyed by raw match key, classes and nullability
+/// carried over.
+pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError![]const ColInfo {
+    var col_infos: SmallVector(ColInfo, 8) = .{};
+    for (cols) |rc| {
+        try col_infos.append(self.alloc, .{
+            .name = rc.name,
+            .key = try self.rawKey(rc.name),
+            .class = rc.class,
+            .nullable = rc.nullable,
+        });
+    }
+    return self.finish(ColInfo, 8, &col_infos);
 }
 
 pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo {
