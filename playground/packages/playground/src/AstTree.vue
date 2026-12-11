@@ -2,10 +2,14 @@
 import type { AstNode, AstValue, AstVariant } from "@sqlforge/wasm-bridge";
 import { computed } from "vue";
 
-const props = defineProps<{
-  label: string;
-  value: AstValue;
-}>();
+const props = withDefaults(
+  defineProps<{
+    label: string;
+    value: AstValue;
+    depth?: number;
+  }>(),
+  { depth: 0 },
+);
 
 type ScalarKind = "string" | "number" | "boolean" | "null";
 
@@ -76,6 +80,11 @@ const shape = computed<Shape>(() => {
   return scalarShape(null);
 });
 
+// The first levels render open so the tree reads as a
+// result at a glance; deeper structure stays folded
+// until expanded.
+const initiallyOpen = computed<boolean>(() => props.depth <= 2);
+
 const spanLabel = computed<string>(() => {
   if (shape.value.kind !== "node") return "";
   const span = shape.value.node.span;
@@ -94,13 +103,14 @@ const spanLabel = computed<string>(() => {
     </summary>
     <ul>
       <li v-for="(fieldValue, field) in shape.node.fields" :key="field">
-        <AstTree :label="field" :value="fieldValue" />
+        <AstTree :label="field" :value="fieldValue" :depth="depth + 1" />
       </li>
     </ul>
   </details>
   <details
     v-else-if="shape.kind === 'array' && shape.items.length > 0"
     class="tree-node"
+    :open="initiallyOpen"
   >
     <summary>
       <span class="field-label">{{ label }}</span>
@@ -108,18 +118,26 @@ const spanLabel = computed<string>(() => {
     </summary>
     <ul>
       <li v-for="(item, index) in shape.items" :key="index">
-        <AstTree :label="`[${String(index)}]`" :value="item" />
+        <AstTree
+          :label="`[${String(index)}]`"
+          :value="item"
+          :depth="depth + 1"
+        />
       </li>
     </ul>
   </details>
-  <details v-else-if="shape.kind === 'variant'" class="tree-node">
+  <details
+    v-else-if="shape.kind === 'variant'"
+    class="tree-node"
+    :open="initiallyOpen"
+  >
     <summary>
       <span class="field-label">{{ label }}</span>
       <span class="variant-name">{{ shape.name }}</span>
     </summary>
     <ul v-if="shape.payload !== undefined">
       <li>
-        <AstTree label="value" :value="shape.payload" />
+        <AstTree label="value" :value="shape.payload" :depth="depth + 1" />
       </li>
     </ul>
   </details>

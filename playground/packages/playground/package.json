@@ -21,7 +21,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./style.css": "./dist/index.css"
   },
   "name": "@sqlforge/playground",
   "private": true,

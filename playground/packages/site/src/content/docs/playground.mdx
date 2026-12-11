@@ -5,6 +5,7 @@ tableOfContents: false
 ---
 
 import { Playground } from "@sqlforge/playground";
+import "@sqlforge/playground/style.css";
 import wasmUrl from "@/assets/sqlforge.wasm?url";
 
 The playground runs the sqlforge parser, compiled to WebAssembly, in the browser. Select a dialect, write SQL, and run: the result is either the positioned diagnostic, with the failing span highlighted in the editor, or the typed AST with the canonical printed form and its round-trip verdict.

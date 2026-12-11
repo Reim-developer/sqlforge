@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 // diagnostic with the span highlighted in the editor).
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/playground/");
+  await page.goto("playground/");
   await expect(page.getByTestId("sql-editor")).toBeVisible();
   await expect(page.getByTestId("run-button")).toBeVisible();
 });
@@ -55,7 +55,31 @@ test("running the valid preset shows the AST first, then the canonical print", a
     expect(astBox.y).toBeLessThan(printBox.y);
   }
 
-  await page.screenshot({ path: "test-results/playground-valid.png" });
+  await page.screenshot({
+    path: "test-results/playground-valid.png",
+    fullPage: true,
+  });
+});
+
+test("completion offers SQL keywords in a themed popup", async ({ page }) => {
+  const editor = page.getByTestId("sql-editor");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("SEL");
+
+  const popup = editor.locator(".cm-tooltip-autocomplete");
+  await expect(popup).toBeVisible();
+  await expect(popup).toContainText("SELECT");
+
+  // The popup follows the site theme instead of the
+  // CodeMirror default palette.
+  const background = await popup.evaluate(
+    (node) => getComputedStyle(node).backgroundColor,
+  );
+  expect(background).not.toBe("rgb(33, 33, 33)");
+  expect(background).not.toBe("rgba(0, 0, 0, 0)");
+
+  await page.screenshot({ path: "test-results/playground-completion.png" });
 });
 
 test("running the syntax-error preset shows the diagnostic and highlights the span", async ({
@@ -79,5 +103,8 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
   await expect(highlighted).toBeVisible();
   await expect(highlighted).toContainText("FORM");
 
-  await page.screenshot({ path: "test-results/playground-error.png" });
+  await page.screenshot({
+    path: "test-results/playground-error.png",
+    fullPage: true,
+  });
 });

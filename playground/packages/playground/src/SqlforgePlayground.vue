@@ -9,7 +9,6 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { SQLite, keywordCompletionSource, sql } from "@codemirror/lang-sql";
 import {
   bracketMatching,
-  foldGutter,
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
@@ -135,10 +134,12 @@ function makeTheme(contentMinHeight: string): Extension {
       color: "var(--sl-color-gray-3, #8a8a8a)",
     },
     ".cm-activeLine": {
-      backgroundColor: "var(--sl-color-accent-low, rgba(11, 92, 173, 0.08))",
+      backgroundColor:
+        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
     },
     ".cm-activeLineGutter": {
-      backgroundColor: "var(--sl-color-accent-low, rgba(11, 92, 173, 0.08))",
+      backgroundColor:
+        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
     },
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
       backgroundColor: "var(--sl-color-accent-low, rgba(11, 92, 173, 0.3))",
@@ -183,7 +184,6 @@ function inputExtensions(): Extension[] {
     lineNumbers(),
     highlightActiveLineGutter(),
     history(),
-    foldGutter(),
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -242,7 +242,7 @@ function printExtensions(): Extension[] {
     lineNumbers(),
     syntaxHighlighting(classHighlighter),
     sql({ dialect: SQLite }),
-    makeTheme("5rem"),
+    makeTheme("4rem"),
     EditorView.lineWrapping,
     EditorState.readOnly.of(true),
     EditorView.editable.of(false),
@@ -376,7 +376,14 @@ watch(result, async (value) => {
     extensions: printExtensions(),
   });
   printView.dispatch({
-    changes: { from: 0, to: printView.state.doc.length, insert: value.printed },
+    changes: {
+      from: 0,
+      to: printView.state.doc.length,
+      // Display form: the canonical text without its
+      // trailing newline, which would render as a stray
+      // empty second line.
+      insert: value.printed.trimEnd(),
+    },
   });
 });
 
