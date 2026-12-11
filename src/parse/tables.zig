@@ -136,34 +136,8 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     } else {
         if (!self.atLooseNameStart()) return null;
         if (self.curKw()) |k| {
+            if (@import("dialect").keywordIn(@TypeOf(self.*).dialect_desc.table_alias_stop, k)) return null;
             switch (k) {
-                .where,
-                .group,
-                .order,
-                .having,
-                .limit,
-                .offset,
-                .union_,
-                .intersect,
-                .except,
-                .join,
-                .inner,
-                .left,
-                .right,
-                .full,
-                .cross,
-                .natural,
-                .on,
-                .using,
-                .fetch,
-                .returning,
-                .values,
-                .indexed,
-                .not,
-                .with,
-                .set,
-                .from,
-                => return null,
                 .window => {
                     if ((self.peekNameStart(1) or self.peek(1).kind == .string) and self.peekKw(2) == .as and
                         self.peek(3).kind == .lparen) return null;

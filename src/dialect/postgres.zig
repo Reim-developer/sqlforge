@@ -209,6 +209,14 @@ pub const postgres: dialect.Desc = .{
     .max_expr_depth = 1000,
     .height_mode = .plain,
     .bare_compound_arms = false,
+    // Keyword tables carried from the SQLite base
+    // until the PostgreSQL round calibrates its own
+    // reserved and alias-stop sets.
+    .hard_reserved = &@import("sqlite.zig").sqlite_hard_reserved,
+    .alias_stop = &@import("sqlite.zig").sqlite_alias_stop,
+    .table_alias_stop = &@import("sqlite.zig").sqlite_table_alias_stop,
+    .type_words = &@import("sqlite.zig").sqlite_type_words,
+    .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };
 
 // PostgreSQL is parked: selecting it returns

@@ -509,7 +509,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// (CASE, CAST, EXISTS, literals) keep their
         /// dispatch in expression primaries regardless.
         pub fn isHardReserved(kw: Keyword) bool {
-            return lexer.isHardReserved(kw);
+            return dialect_desc.isHardReserved(kw);
         }
 
         /// Parse a collation name. SQLite accepts fallback

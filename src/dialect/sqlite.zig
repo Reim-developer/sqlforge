@@ -41,6 +41,26 @@ pub const BaseHooks = struct {
     }
 };
 
+/// Keywords that can never be a bare identifier:
+/// SQLite's reserved set. Every other keyword falls
+/// back to an identifier in name positions (SQLite's
+/// %fallback mechanism), so "SELECT end FROM t" names
+/// a column while "SELECT select FROM t" is a syntax
+/// error.
+pub const sqlite_hard_reserved = [_]dialect.Keyword{ .add, .all, .alter, .and_, .as, .autoincrement, .between, .case, .check, .collate, .commit, .constraint, .create, .default, .deferrable, .delete, .distinct, .drop, .else_, .escape, .except, .exists, .foreign, .from, .group, .having, .in_, .index, .insert, .intersect, .into, .is, .isnull, .join, .limit, .not, .notnull, .nothing, .null, .on, .or_, .order, .primary, .references, .returning, .select, .set, .table, .then, .to, .transaction, .union_, .unique, .update, .using, .values, .when, .where };
+
+/// Keywords that can never be a bare select-item alias.
+pub const sqlite_alias_stop = [_]dialect.Keyword{ .from, .where, .having, .union_, .intersect, .except, .returning, .values, .join, .inner, .left, .right, .full, .cross, .natural, .on, .using, .into, .set, .distinct, .all, .when, .then, .else_, .or_, .and_, .not, .is, .isnull, .notnull, .between, .in_, .like, .glob, .regexp, .match, .escape, .collate, .exists, .case };
+
+/// Keywords that can never be a bare table alias.
+pub const sqlite_table_alias_stop = [_]dialect.Keyword{ .where, .group, .order, .having, .limit, .offset, .union_, .intersect, .except, .join, .inner, .left, .right, .full, .cross, .natural, .on, .using, .fetch, .returning, .values, .indexed, .not, .with, .set, .from };
+
+/// Keywords that may appear inside a type name.
+pub const sqlite_type_words = [_]dialect.Keyword{ .with, .without };
+
+/// Keywords that start join syntax.
+pub const sqlite_join_keywords = [_]dialect.Keyword{ .cross, .full, .indexed, .inner, .left, .natural, .outer, .right };
+
 /// The SQLite dialect descriptor.
 pub const sqlite: dialect.Desc = .{
     .mode = .sqlite,
@@ -66,4 +86,9 @@ pub const sqlite: dialect.Desc = .{
     .max_expr_depth = 1000,
     .height_mode = .sqlite_accumulating,
     .bare_compound_arms = true,
+    .hard_reserved = &sqlite_hard_reserved,
+    .alias_stop = &sqlite_alias_stop,
+    .table_alias_stop = &sqlite_table_alias_stop,
+    .type_words = &sqlite_type_words,
+    .join_keywords = &sqlite_join_keywords,
 };

@@ -21,15 +21,14 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// Keywords that may appear inside a type name. Most type
-/// words (INT, VARCHAR, DOUBLE, INTERVAL, ...) are ordinary
-/// identifiers and continue a type name automatically; only
-/// WITH and WITHOUT (TIMESTAMP WITH TIME ZONE) are keywords.
-pub fn isTypeWord(kw: Keyword) bool {
-    return switch (kw) {
-        .with, .without => true,
-        else => false,
-    };
+/// Keywords that may appear inside a type name, from
+/// the descriptor's type-word table. Most type words
+/// (INT, VARCHAR, DOUBLE, INTERVAL, ...) are ordinary
+/// identifiers and continue a type name automatically;
+/// only WITH and WITHOUT (TIMESTAMP WITH TIME ZONE)
+/// are keywords.
+pub fn isTypeWord(self: anytype, kw: Keyword) bool {
+    return @import("dialect").keywordIn(@TypeOf(self.*).dialect_desc.type_words, kw);
 }
 
 /// Parse a type name. When `required` is false an empty type
@@ -70,11 +69,10 @@ pub fn atGeneratedClause(self: anytype) bool {
     return false;
 }
 
-pub fn isJoinKeyword(kw: lexer.Keyword) bool {
-    return switch (kw) {
-        .cross, .full, .indexed, .inner, .left, .natural, .outer, .right => true,
-        else => false,
-    };
+/// True when `kw` starts join syntax, from the
+/// descriptor's join-keyword table.
+pub fn isJoinKeyword(self: anytype, kw: lexer.Keyword) bool {
+    return @import("dialect").keywordIn(@TypeOf(self.*).dialect_desc.join_keywords, kw);
 }
 
 pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!ast.TypeName {
@@ -91,16 +89,16 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             // are never swallowed by typed-literal speculation.
             if (self.curKw()) |kw| {
                 const continues = switch (mode) {
-                    .typed_literal => isTypeWord(kw),
-                    .type_name => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(kw),
-                    .column_def => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(kw) and
+                    .typed_literal => isTypeWord(self, kw),
+                    .type_name => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
+                    .column_def => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw) and
                         (kw != .generated or !self.atGeneratedClause()),
                     // After :: the type name follows
                     // PostgreSQL rules: plain type words
                     // plus WITH, WITHOUT, and interval TO.
                     // Other keywords end the name, so
                     // "x::INT WINDOW ..." keeps its clause.
-                    .cast_operator => isTypeWord(kw) or kw == .to,
+                    .cast_operator => isTypeWord(self, kw) or kw == .to,
                 };
                 if (!continues) break;
             }

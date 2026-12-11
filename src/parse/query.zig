@@ -531,55 +531,12 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
     if (!self.atLooseNameStart()) return null;
     const kw = self.curKw();
     if (kw) |k| {
+        // Keywords that continue an expression or start a
+        // clause can never be a bare alias (the
+        // descriptor's alias-stop table), plus the
+        // position-sensitive cases below.
+        if (@import("dialect").keywordIn(@TypeOf(self.*).dialect_desc.alias_stop, k)) return null;
         switch (k) {
-            // Keywords that continue an expression or start a
-            // clause can never be a bare alias.
-            .from,
-            .where,
-            .having,
-
-            .union_,
-            .intersect,
-            .except,
-
-            .returning,
-            .values,
-            .join,
-            .inner,
-            .left,
-            .right,
-            .full,
-            .cross,
-            .natural,
-            .on,
-            .using,
-            .into,
-            .set,
-            .distinct,
-            .all,
-            .when,
-            .then,
-            .else_,
-
-            .or_,
-            .and_,
-            .not,
-            .is,
-            .isnull,
-            .notnull,
-            .between,
-            .in_,
-            .like,
-
-            .glob,
-            .regexp,
-            .match,
-
-            .escape,
-            .collate,
-            .exists,
-            .case,
-            => return null,
             .window => {
                 // WINDOW name AS (...) starts the window
                 // clause; a bare WINDOW is an alias.

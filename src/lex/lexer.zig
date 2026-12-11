@@ -19,7 +19,6 @@ pub const Token = keywords_mod.Token;
 pub const Keyword = keywords_mod.Keyword;
 pub const classifyKeyword = keywords_mod.classifyKeyword;
 pub const isKeyword = keywords_mod.isKeyword;
-pub const isHardReserved = keywords_mod.isHardReserved;
 pub const keywordText = keywords_mod.keywordText;
 
 /// Whether a comment is a `--` line comment or a

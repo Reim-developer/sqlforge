@@ -58,7 +58,7 @@ pub const printStatement = stmt_mod.printStatement;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
 
-fn isBareIdent(text: []const u8) bool {
+fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
     if (text.len == 0) return false;
     const first = text[0];
     if (!(std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80)) return false;
@@ -66,29 +66,31 @@ fn isBareIdent(text: []const u8) bool {
         if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80)) return false;
     }
     if (lexer.classifyKeyword(text)) |kw| {
-        return !isHardReserved(kw);
+        return !isHardReservedForMode(mode, kw);
     }
     return true;
 }
 
 /// Names that must be quoted to re-parse as identifiers:
-/// the parser's hard-reserved set (keywords.zig, the
-/// single source) plus construct and position-sensitive
-/// keywords (CAST, TRUE, RAISE, join kinds, collation-
-/// reserved words such as INDEXED and OUTER) whose bare
-/// form would re-parse as something else in some name
-/// position. The printer set is the base set union the
-/// extras below; the comptime assertion proves the base
-/// set is a subset, so a base-set addition can never
-/// silently lose its quoting.
-fn isHardReserved(kw: lexer.Keyword) bool {
-    return lexer.isHardReserved(kw) or isPrinterExtra(kw);
+/// the dialect descriptor's hard-reserved table (the
+/// single source, on Desc) plus construct and
+/// position-sensitive keywords (CAST, TRUE, RAISE, join
+/// kinds, collation-reserved words such as INDEXED and
+/// OUTER) whose bare form would re-parse as something
+/// else in some name position. The printer set is the
+/// base set union the extras below; the comptime
+/// assertion proves the base set is a subset, so a
+/// base-set addition can never silently lose its
+/// quoting. The base is mode-relative: `isBareIdent`
+/// checks it against the printing mode.
+fn isHardReservedForMode(mode: dialect_mod.Mode, kw: lexer.Keyword) bool {
+    return dialect_mod.hardReservedForMode(mode, kw) or isPrinterExtra(kw);
 }
 
 comptime {
     for (@typeInfo(lexer.Keyword).@"enum".field_names) |field_name| {
         const kw = @field(lexer.Keyword, field_name);
-        if (lexer.isHardReserved(kw) and !isHardReserved(kw)) {
+        if (dialect_mod.hardReservedForMode(.sqlite, kw) and !isHardReservedForMode(.sqlite, kw)) {
             @compileError("printer quoting set must contain the parser hard-reserved set: " ++ field_name);
         }
     }
@@ -172,7 +174,7 @@ fn isPrinterExtra(kw: lexer.Keyword) bool {
 /// re-parse as the same identifier.
 pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
     const text = ctx.interner.str(name.id);
-    if (isBareIdent(text)) {
+    if (isBareIdent(ctx.mode, text)) {
         try w.writeAll(text);
         return;
     }

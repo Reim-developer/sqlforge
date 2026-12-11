@@ -334,7 +334,7 @@ pub fn parseDefaultExpr(self: anytype) Error!*Expr {
                     return try self.parsePrimary();
                 },
                 else => {
-                    if (@TypeOf(self.*).isHardReserved(kw) or @import("types.zig").isJoinKeyword(kw)) {
+                    if (@TypeOf(self.*).isHardReserved(kw) or @import("types.zig").isJoinKeyword(self, kw)) {
                         return self.fail(.expected_expression, "literal or parenthesized expression");
                     }
                     const tok = self.advance();
