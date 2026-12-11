@@ -506,6 +506,7 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
             .default => col.has_default = true,
             .references => {},
             .collate => |cname| {
+                col.collation = self.nameText(cname);
                 if (!self.dialect.strict_types) {
                     const text = self.nameText(cname);
                     const known = std.ascii.eqlIgnoreCase(text, "binary") or
@@ -1051,18 +1052,30 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
     const scope = try self.tableScope(table, table.key, table.name);
     var index_columns: SmallVector([]const u8, 4) = .{};
     var expr_texts: SmallVector([]const u8, 4) = .{};
+    var expr_keys: SmallVector([]const u8, 4) = .{};
+    var collates: SmallVector([]const u8, 4) = .{};
     var all_columns = true;
     for (ci.columns.constItems()) |indexed| {
         try self.checkIndexedColumn(indexed, scope);
+        try collates.append(self.alloc, if (indexed.collate) |c| self.nameText(c) else "");
         switch (indexed.kind) {
             .column => |name| {
                 try index_columns.append(self.alloc, try self.nameKey(name));
                 try expr_texts.append(self.alloc, "");
+                try expr_keys.append(self.alloc, "");
             },
             .expr => |e| {
                 all_columns = false;
                 try index_columns.append(self.alloc, "");
                 try expr_texts.append(self.alloc, e.span.slice(self.source));
+                if (e.kind == .collate) {
+                    collates.items()[collates.len - 1] = self.nameText(e.kind.collate.name);
+                } else {
+                    collates.items()[collates.len - 1] = try self.effectiveExprCollation(e, table);
+                }
+                const inner = if (e.kind == .collate) e.kind.collate.expr else e;
+                const key = try self.encodePredicate(inner, table, table.key);
+                try expr_keys.append(self.alloc, key orelse "");
             },
         }
     }
@@ -1080,6 +1093,10 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
         try self.checkBooleanOperand(where.span, info, "index predicate");
         try self.checkDeterministic(where, "partial index WHERE clauses");
     }
+    const where_key: ?[]const u8 = if (ci.where) |where|
+        try self.encodePredicate(where, table, table.key)
+    else
+        null;
     return .{
         .name = index_name,
         .key = index_key,
@@ -1087,8 +1104,81 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
         .unique = ci.unique,
         .columns = try self.finish([]const u8, 4, &index_columns),
         .expr_texts = try self.finish([]const u8, 4, &expr_texts),
+        .expr_keys = try self.finish([]const u8, 4, &expr_keys),
+        .collates = try self.finish([]const u8, 4, &collates),
         .where_text = if (ci.where) |where| try self.normalizePredicateText(where.span.slice(self.source)) else "",
+        .where_key = where_key orelse "",
+        .where_unknown = ci.where != null and where_key == null,
     };
+}
+
+/// The effective collation of an index expression:
+/// the first explicit COLLATE in left-to-right
+/// order, a bare column's declared collation, or
+/// BINARY. CAST passes its operand's collation
+/// through, as sqlite3ExprCollSeq does.
+pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Table) CheckError![]const u8 {
+    var stack: SmallVector(*const Expr, 16) = .{};
+    try stack.append(self.alloc, expr);
+    while (stack.len > 0) {
+        const e = stack.items()[stack.len - 1];
+        stack.len -= 1;
+        switch (e.kind) {
+            .collate => |c| return self.nameText(c.name),
+            .column => |qn| {
+                const key = try self.nameKey(qn.last());
+                if (table.column(key)) |col| {
+                    if (col.collation.len > 0) return col.collation;
+                }
+                return "binary";
+            },
+            .cast => |c| try stack.append(self.alloc, c.expr),
+            .binary => |b| {
+                try stack.append(self.alloc, b.right);
+                try stack.append(self.alloc, b.left);
+            },
+            .unary => |u| try stack.append(self.alloc, u.expr),
+            .is_null => |n| try stack.append(self.alloc, n.expr),
+            .is_truth => |t| try stack.append(self.alloc, t.expr),
+            .is_distinct_from => |d| {
+                try stack.append(self.alloc, d.right);
+                try stack.append(self.alloc, d.left);
+            },
+            .between => |b| {
+                try stack.append(self.alloc, b.high);
+                try stack.append(self.alloc, b.low);
+                try stack.append(self.alloc, b.expr);
+            },
+            .in_ => |in_| try stack.append(self.alloc, in_.expr),
+            .like => |l| {
+                try stack.append(self.alloc, l.pattern);
+                try stack.append(self.alloc, l.expr);
+            },
+            .case_ => |c| {
+                if (c.else_) |else_| try stack.append(self.alloc, else_);
+                var i = c.whens.len;
+                while (i > 0) {
+                    i -= 1;
+                    const when = c.whens.constItems()[i];
+                    try stack.append(self.alloc, when.result);
+                    try stack.append(self.alloc, when.condition);
+                }
+                if (c.operand) |operand| try stack.append(self.alloc, operand);
+            },
+            .function_call => |*call| {
+                var i = call.args.len;
+                while (i > 0) {
+                    i -= 1;
+                    switch (call.args.constItems()[i]) {
+                        .expr => |arg| try stack.append(self.alloc, arg),
+                        .named => |named| try stack.append(self.alloc, named.value),
+                    }
+                }
+            },
+            else => return "binary",
+        }
+    }
+    return "binary";
 }
 
 /// Normalize a predicate's source text for UPSERT

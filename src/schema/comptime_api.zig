@@ -244,6 +244,7 @@ fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []c
                 .hidden = c.hidden,
                 .generated_expr = constStr(c.generated_expr),
                 .generated_stored = c.generated_stored,
+                .collation = constStr(c.collation),
             };
         }
         const const_cols: [t.columns.len]model.Column = cols;
@@ -287,7 +288,11 @@ fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []c
             .unique = idx.unique,
             .columns = &const_keys,
             .where_text = constStr(idx.where_text),
+            .where_key = constStr(idx.where_key),
+            .where_unknown = idx.where_unknown,
             .expr_texts = constTexts(idx.expr_texts),
+            .expr_keys = constTexts(idx.expr_keys),
+            .collates = constTexts(idx.collates),
         };
     }
     const const_indexes: [indexes.len]model.Index = idx_out;
