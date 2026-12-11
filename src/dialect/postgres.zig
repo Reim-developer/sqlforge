@@ -208,6 +208,7 @@ pub const postgres: dialect.Desc = .{
     // until the PostgreSQL round calibrates it.
     .max_expr_depth = 1000,
     .height_mode = .plain,
+    .bare_compound_arms = false,
 };
 
 // PostgreSQL is parked: selecting it returns

@@ -141,6 +141,10 @@ pub const Desc = struct {
     /// `plain` is ordinary tree depth, where a
     /// subquery contributes only its own height.
     height_mode: HeightMode,
+    /// A parenthesized compound arm carrying ORDER
+    /// BY or LIMIT prints in its source form,
+    /// without wrapping parentheses (SQLite).
+    bare_compound_arms: bool,
 
     /// Expression-height accounting mode.
     pub const HeightMode = enum { sqlite_accumulating, plain };
@@ -186,6 +190,12 @@ pub fn lexOptionsForMode(mode: Mode) lexer.Options {
 pub fn unaryMinusBpForMode(mode: Mode) u8 {
     return switch (mode) {
         inline else => |m| descForMode(m).unary_minus_bp,
+    };
+}
+
+pub fn bareCompoundArmsForMode(mode: Mode) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).bare_compound_arms,
     };
 }
 

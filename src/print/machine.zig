@@ -369,11 +369,11 @@ fn stepBody(w: *Writer, ctx: Ctx, f: *BodyFrame) Writer.Error!void {
                     f.stage = .spine_right_done;
                     f.n = 0;
                     f.i = 0;
-                    // A SQLite compound arm carrying
-                    // ORDER BY or LIMIT prints in its
-                    // source form, without the wrapping
-                    // parentheses.
-                    if (ctx.mode == .sqlite and f.ctx_prec > 0) {
+                    // In a dialect with bare compound
+                    // arms, an arm carrying ORDER BY or
+                    // LIMIT prints in its source form,
+                    // without the wrapping parentheses.
+                    if (dialect_mod.bareCompoundArmsForMode(ctx.mode) and f.ctx_prec > 0) {
                         try pushFrame(ctx, .{ .query = .{ .q = q } });
                     } else {
                         try pushFrame(ctx, .{ .query = .{ .q = q, .paren = true } });
@@ -977,12 +977,12 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         .is_distinct_from => |n| {
             try w.writeAll(if (n.negated) " IS NOT DISTINCT FROM " else " IS DISTINCT FROM ");
             f.stage = .close;
-            try pushFrame(ctx, .{ .expr = .{ .e = n.right, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = n.right, .ctx_bp = ast.bp.above_comparison } });
         },
         .between => |b| {
             try w.writeAll(if (b.negated) " NOT BETWEEN " else " BETWEEN ");
             f.stage = .third_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = b.low, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = b.low, .ctx_bp = ast.bp.above_comparison } });
         },
         .in_ => |n| {
             try w.writeAll(if (n.negated) " NOT IN " else " IN ");
@@ -1017,7 +1017,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 .similar = " SIMILAR TO ",
             }));
             f.stage = .third_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = l.pattern, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = l.pattern, .ctx_bp = ast.bp.above_comparison } });
         },
         .cast => |c| {
             try w.writeAll(" AS ");
@@ -1131,13 +1131,13 @@ fn stepExprThird(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         .between => |b| {
             try w.writeAll(" AND ");
             f.stage = .close;
-            try pushFrame(ctx, .{ .expr = .{ .e = b.high, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = b.high, .ctx_bp = ast.bp.above_comparison } });
         },
         .like => |l| {
             if (l.escape) |esc| {
                 try w.writeAll(" ESCAPE ");
                 f.stage = .close;
-                try pushFrame(ctx, .{ .expr = .{ .e = esc, .ctx_bp = 31 } });
+                try pushFrame(ctx, .{ .expr = .{ .e = esc, .ctx_bp = ast.bp.above_comparison } });
                 return;
             }
             f.stage = .close;
@@ -1291,27 +1291,27 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .is_null => |n| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
         },
         .is_truth => |n| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
         },
         .is_distinct_from => |n| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = n.left, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = n.left, .ctx_bp = ast.bp.above_comparison } });
         },
         .between => |b| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = b.expr, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = b.expr, .ctx_bp = ast.bp.above_comparison } });
         },
         .in_ => |n| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
         },
         .like => |l| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = l.expr, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = l.expr, .ctx_bp = ast.bp.above_comparison } });
         },
         .case_ => |c| {
             try w.writeAll("CASE");
@@ -1412,7 +1412,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .quantified => |q| {
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = q.left, .ctx_bp = 31 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = q.left, .ctx_bp = ast.bp.above_comparison } });
         },
     }
 }
