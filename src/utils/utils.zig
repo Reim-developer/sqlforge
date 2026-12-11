@@ -202,8 +202,10 @@ pub const Ref = struct {
 };
 
 /// Visit every identifier occurrence in `stmt` in
-/// source order. The visitor may fail with
-/// `error.OutOfMemory`, which aborts the walk.
+/// AST traversal order. The visitor may fail with
+/// `error.OutOfMemory`, which aborts the walk. The
+/// collect helpers below return occurrences in
+/// source order.
 pub fn walkNames(
     stmt: *const ast.Statement,
     ctx: anytype,
@@ -264,6 +266,15 @@ fn collect(
     var ctx: Ctx = .{ .alloc = alloc, .filter = filter };
     errdefer ctx.out.deinit(alloc);
     try walkNames(stmt, &ctx, Ctx.visit);
+    // Traversal order becomes source order: a stable
+    // sort by span start keeps the schema part of a
+    // qualified definition ahead of the definition
+    // occurrence it shares a start with.
+    std.sort.block(Ref, ctx.out.items(), {}, struct {
+        fn lessThan(_: void, a: Ref, b: Ref) bool {
+            return a.span.start < b.span.start;
+        }
+    }.lessThan);
     const out = try mem.finishSlice(alloc, Ref, ctx.out.constItems());
     ctx.out.deinit(alloc);
     return out;
