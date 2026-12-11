@@ -7,6 +7,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const check = @import("check.zig");
+const textscan = @import("textscan.zig");
 const tableSpan = check.tableSpan;
 const DdlExprRules = check.DdlExprRules;
 
@@ -46,9 +47,9 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
             if (std.mem.eql(u8, ck, dropped.key)) references = true;
         }
         for (idx.expr_texts) |et| {
-            if (et.len > 0 and textReferencesColumn(et, dropped.key)) references = true;
+            if (et.len > 0 and try textscan.referencesKey(self.alloc, self.dialect, et, dropped.key)) references = true;
         }
-        if (idx.where_text.len > 0 and textReferencesColumn(idx.where_text, dropped.key)) references = true;
+        if (idx.where_text.len > 0 and try textscan.referencesKey(self.alloc, self.dialect, idx.where_text, dropped.key)) references = true;
         if (references) {
             try self.fail(span, .constraint_violation, dropped.name, "error in index {s} after drop column: no such column: {s}", .{ idx.name, dropped.name });
             return true;
@@ -56,13 +57,13 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
     }
     for (columns, 0..) |c, i| {
         if (i == drop_index) continue;
-        if (c.generated_expr.len > 0 and textReferencesColumn(c.generated_expr, dropped.key)) {
+        if (c.generated_expr.len > 0 and try textscan.referencesKey(self.alloc, self.dialect, c.generated_expr, dropped.key)) {
             try self.fail(span, .constraint_violation, dropped.name, "error in table {s} after drop column: no such column: {s}", .{ table.name, dropped.name });
             return true;
         }
     }
     for (table.checks) |chk| {
-        if (textReferencesColumn(chk, dropped.key)) {
+        if (try textscan.referencesKey(self.alloc, self.dialect, chk, dropped.key)) {
             try self.fail(span, .constraint_violation, dropped.name, "error in table {s} after drop column: no such column: {s}", .{ table.name, dropped.name });
             return true;
         }
@@ -83,84 +84,6 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
         }
     }
     return false;
-}
-
-/// Whether SQL text references a column key as an
-/// identifier token (string literals are skipped).
-fn textReferencesColumn(text: []const u8, key: []const u8) bool {
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        if (c == '\'') {
-            i += 1;
-            while (i < text.len) {
-                if (text[i] == '\'') {
-                    if (i + 1 < text.len and text[i + 1] == '\'') {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if (std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80) {
-            const start = i;
-            while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
-            var buf: [256]u8 = undefined;
-            const token = text[start..i];
-            if (token.len <= buf.len) {
-                const lower = std.ascii.lowerString(&buf, token);
-                if (std.mem.eql(u8, lower, key)) return true;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    return false;
-}
-
-/// Replace identifier tokens equal to `from_key`
-/// (case-insensitive) with `to_name`, skipping
-/// string literals.
-fn renameInText(alloc: std.mem.Allocator, text: []const u8, from_key: []const u8, to_name: []const u8) CheckError![]const u8 {
-    var out: SmallVector(u8, 32) = .{};
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        if (c == '\'') {
-            const start = i;
-            i += 1;
-            while (i < text.len) {
-                if (text[i] == '\'') {
-                    if (i + 1 < text.len and text[i + 1] == '\'') {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            for (text[start..i]) |ch| try out.append(alloc, ch);
-            continue;
-        }
-        if (std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80) {
-            const start = i;
-            while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
-            const token = text[start..i];
-            var buf: [256]u8 = undefined;
-            const matches = token.len <= buf.len and std.mem.eql(u8, std.ascii.lowerString(&buf, token), from_key);
-            const replacement = if (matches) to_name else token;
-            for (replacement) |ch| try out.append(alloc, ch);
-            continue;
-        }
-        try out.append(alloc, c);
-        i += 1;
-    }
-    return mem.finishSlice(alloc, u8, out.constItems());
 }
 
 pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table {
@@ -443,7 +366,7 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
     for (table.checks) |chk| {
         var text = chk;
         for (renames.constItems()) |r| {
-            text = try renameInText(self.alloc, text, r.from, r.to_name);
+            text = try textscan.renameKey(self.alloc, self.dialect, text, r.from, r.to_name);
         }
         try checks.append(self.alloc, text);
     }
@@ -451,7 +374,7 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         if (c.generated_expr.len == 0) continue;
         var text = c.generated_expr;
         for (renames.constItems()) |r| {
-            text = try renameInText(self.alloc, text, r.from, r.to_name);
+            text = try textscan.renameKey(self.alloc, self.dialect, text, r.from, r.to_name);
         }
         c.generated_expr = text;
     }

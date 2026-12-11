@@ -2402,5 +2402,45 @@
  {
   "ddl": "CREATE TABLE t (a INT, b TEXT);",
   "sql": "CREATE INDEX i ON t(unistr(b))"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, \"my col\" INT, CHECK(\"my col\" > 0));",
+  "sql": "ALTER TABLE t DROP COLUMN \"my col\""
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT, CHECK(a > 0 /* b */));",
+  "sql": "ALTER TABLE t DROP COLUMN b"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT, CHECK(a > 0 -- b\n));",
+  "sql": "ALTER TABLE t DROP COLUMN b"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT, CHECK(a > 'b'));",
+  "sql": "ALTER TABLE t DROP COLUMN b"
+ },
+ {
+  "ddl": "CREATE TABLE t(\"my col\" INT, g INT GENERATED ALWAYS AS (\"my col\" + 1));",
+  "sql": "ALTER TABLE t RENAME COLUMN \"my col\" TO c"
+ },
+ {
+  "ddl": "CREATE TABLE t(\"my col\" INT, g INT GENERATED ALWAYS AS (\"my col\" + 1)); ALTER TABLE t RENAME COLUMN \"my col\" TO c;",
+  "sql": "INSERT INTO t(c) VALUES(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, \"my col\" INT); CREATE INDEX i ON t(a) WHERE \"my col\" > 0;",
+  "sql": "ALTER TABLE t DROP COLUMN \"my col\""
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT, g INT GENERATED ALWAYS AS (a + b));",
+  "sql": "ALTER TABLE t DROP COLUMN b"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT GENERATED ALWAYS AS (a + 1), c INT GENERATED ALWAYS AS (\"b\" + 1));",
+  "sql": "ALTER TABLE t DROP COLUMN b"
+ },
+ {
+  "ddl": "CREATE TABLE t(a INT, b INT, CHECK(a > 0)); CREATE INDEX i ON t(a) WHERE b > 0;",
+  "sql": "ALTER TABLE t DROP COLUMN b"
  }
 ]

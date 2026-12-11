@@ -7,6 +7,8 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const check = @import("check.zig");
+const textscan = @import("textscan.zig");
+const Dialect = model.Dialect;
 const builtins_mod = @import("builtins.zig");
 const tableSpan = check.tableSpan;
 const DdlExprRules = check.DdlExprRules;
@@ -617,7 +619,7 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
     // CREATE rejects loops made only of VIRTUAL
     // generated columns; loops through a STORED
     // column defer to INSERT/UPDATE prepare.
-    if (try generatedLoopName(self.alloc, columns, true)) |name| {
+    if (try generatedLoopName(self.alloc, self.dialect, columns, true)) |name| {
         try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
     }
 }
@@ -625,91 +627,52 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
 /// INSERT/UPDATE prepare rejects any generated
 /// column loop in the target table.
 pub fn checkGeneratedWriteLoops(self: anytype, table: *const Table, span: Span) CheckError!void {
-    if (try generatedLoopName(self.alloc, table.columns, false)) |name| {
+    if (try generatedLoopName(self.alloc, self.dialect, table.columns, false)) |name| {
         try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
     }
 }
 
-fn generatedLoopName(alloc: std.mem.Allocator, columns: []const Column, virtual_only: bool) CheckError!?[]const u8 {
+fn generatedLoopName(alloc: std.mem.Allocator, dialect: Dialect, columns: []const Column, virtual_only: bool) CheckError!?[]const u8 {
     // state: 0 unvisited, 1 in stack, 2 done.
     var state: SmallVector(u8, 8) = .{};
     for (columns) |_| try state.append(alloc, 0);
     for (columns, 0..) |c, i| {
         if (!c.generated or state.constItems()[i] != 0) continue;
         if (virtual_only and c.generated_stored) continue;
-        if (try generatedCycle(alloc, columns, state.items(), i, virtual_only)) {
+        if (try generatedCycle(alloc, dialect, columns, state.items(), i, virtual_only)) {
             return c.name;
         }
     }
     return null;
 }
 
-fn generatedCycle(alloc: std.mem.Allocator, columns: []const Column, state: []u8, index: usize, virtual_only: bool) CheckError!bool {
+fn generatedCycle(alloc: std.mem.Allocator, dialect: Dialect, columns: []const Column, state: []u8, index: usize, virtual_only: bool) CheckError!bool {
     state[index] = 1;
     const expr_text = columns[index].generated_expr;
     var edges: SmallVector([]const u8, 4) = .{};
-    try collectIdentifierKeys(alloc, expr_text, &edges);
+    try collectIdentifierKeys(alloc, dialect, expr_text, &edges);
     for (edges.constItems()) |key| {
         for (columns, 0..) |other, j| {
             if (!other.generated or !std.mem.eql(u8, other.key, key)) continue;
             if (virtual_only and other.generated_stored) continue;
             if (state[j] == 1) return true;
-            if (state[j] == 0 and try generatedCycle(alloc, columns, state, j, virtual_only)) return true;
+            if (state[j] == 0 and try generatedCycle(alloc, dialect, columns, state, j, virtual_only)) return true;
         }
     }
     state[index] = 2;
     return false;
 }
 
-/// Collect lowercased identifier keys from SQL text,
-/// skipping string literals and function names
-/// (identifiers followed by an open parenthesis).
-fn collectIdentifierKeys(alloc: std.mem.Allocator, text: []const u8, out: *SmallVector([]const u8, 4)) CheckError!void {
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        if (c == '\'') {
-            i += 1;
-            while (i < text.len) {
-                if (text[i] == '\'') {
-                    if (i + 1 < text.len and text[i + 1] == '\'') {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if (c == '"' or c == '`' or c == '[') {
-            const close: u8 = if (c == '[') ']' else c;
-            const start = i + 1;
-            i += 1;
-            while (i < text.len and text[i] != close) i += 1;
-            const token = text[start..i];
-            if (i < text.len) i += 1;
-            var buf: [256]u8 = undefined;
-            if (token.len <= buf.len) {
-                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
-            }
-            continue;
-        }
-        if (std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80) {
-            const start = i;
-            while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
-            var j = i;
-            while (j < text.len and (text[j] == ' ' or text[j] == '\t')) j += 1;
-            if (j < text.len and text[j] == '(') continue;
-            var buf: [256]u8 = undefined;
-            const token = text[start..i];
-            if (token.len <= buf.len) {
-                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
-            }
-            continue;
-        }
-        i += 1;
+/// Collect identifier match keys from SQL text via
+/// the shared lexer scanner, skipping function
+/// names (identifiers followed by an open
+/// parenthesis). String literals and comments never
+/// contribute; quoted identifiers contribute their
+/// decoded names.
+fn collectIdentifierKeys(alloc: std.mem.Allocator, dialect: Dialect, text: []const u8, out: *SmallVector([]const u8, 4)) CheckError!void {
+    for (try textscan.scanIdents(alloc, dialect, text)) |ident| {
+        if (ident.followed_by_paren) continue;
+        try out.append(alloc, try dialect.nameKeyAlloc(alloc, ident.text, ident.quoted));
     }
 }
 
@@ -1422,37 +1385,11 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
     return "binary";
 }
 
-/// Normalize a predicate's source text for UPSERT
-/// partial-index matching: whitespace is removed and
-/// ASCII case is folded outside string literals.
+/// Normalize a predicate's source text for storage
+/// via the shared lexer scanner (see
+/// textscan.normalize).
 pub fn normalizePredicateText(self: anytype, text: []const u8) CheckError![]const u8 {
-    const alloc = self.alloc;
-    var out: SmallVector(u8, 32) = .{};
-    var in_string = false;
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const c = text[i];
-        if (in_string) {
-            try out.append(alloc, c);
-            if (c == '\'') {
-                if (i + 1 < text.len and text[i + 1] == '\'') {
-                    try out.append(alloc, text[i + 1]);
-                    i += 1;
-                } else {
-                    in_string = false;
-                }
-            }
-            continue;
-        }
-        if (c == '\'') {
-            in_string = true;
-            try out.append(alloc, c);
-            continue;
-        }
-        if (c == ' ' or c == '\t' or c == '\r' or c == '\n') continue;
-        try out.append(alloc, std.ascii.toLower(c));
-    }
-    return mem.finishSlice(alloc, u8, out.constItems());
+    return textscan.normalize(self.alloc, self.dialect, text);
 }
 
 pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckError!void {
