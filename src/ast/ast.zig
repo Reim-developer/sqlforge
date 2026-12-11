@@ -39,6 +39,7 @@ const stmt_mod = @import("stmt.zig");
 pub const Literal = expr_mod.Literal;
 pub const Parameter = expr_mod.Parameter;
 pub const BinaryOp = expr_mod.BinaryOp;
+pub const bp = expr_mod.bp;
 pub const UnaryOp = expr_mod.UnaryOp;
 pub const Expr = expr_mod.Expr;
 pub const FunctionCall = expr_mod.FunctionCall;

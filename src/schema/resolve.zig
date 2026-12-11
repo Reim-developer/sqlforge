@@ -6,6 +6,7 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
+const dialect_mod = @import("dialect.zig");
 const context_mod = @import("context.zig");
 
 const Span = span_mod.Span;
@@ -77,7 +78,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
             try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
-        qualifier_temp = std.mem.eql(u8, schema_key, "temp");
+        qualifier_temp = std.mem.eql(u8, schema_key, dialect_mod.temp_schema_name);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(qn.span, "three-part table name");
     }
@@ -330,7 +331,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.noteUnchecked(qn.span, "three-part name with unmodeled schema qualifier");
         } else {
-            schema_temp = std.mem.eql(u8, schema_key, "temp");
+            schema_temp = std.mem.eql(u8, schema_key, dialect_mod.temp_schema_name);
         }
     }
     const binding_key = try self.nameKey(parts[parts.len - 2]);

@@ -16,6 +16,7 @@ pub const SmallVector = small_vector.SmallVector;
 pub const SsoString = sso_string.SsoString;
 pub const FrameStack = frame_stack.FrameStack;
 pub const FrameStackOptions = frame_stack.FrameStackOptions;
+pub const default_comptime_pool_frames = frame_stack.default_comptime_pool_frames;
 pub const max_comptime_elements = small_vector.max_comptime_elements;
 
 /// Copy `items` into an owned slice. At runtime the slice is

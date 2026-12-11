@@ -49,11 +49,18 @@ pub const postgres_mod = @import("postgres.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
 
-/// The dialect a parse or print runs in. `unified` is
-/// the historical grammar: the SQLite base with the
-/// PostgreSQL constructs that predate explicit dialect
-/// modes. `sqlite` and `postgres` are the explicit
-/// single-dialect modes.
+/// The keyword identity type the descriptor tables
+/// use (the lexer's keyword enum).
+pub const Keyword = lexer.Keyword;
+
+/// Membership test over a descriptor keyword table.
+pub fn keywordIn(table: []const Keyword, kw: Keyword) bool {
+    for (table) |entry| {
+        if (entry == kw) return true;
+    }
+    return false;
+}
+
 /// The dialect selection. SQLite is the only
 /// implemented dialect; PostgreSQL is reserved and
 /// selecting it returns error.NotImplemented (see
@@ -134,6 +141,60 @@ pub const Desc = struct {
     /// Operator table entries merged over the core
     /// (SQLite) operator table.
     extra_token_ops: []const OpPair,
+    /// Expression-height limit: the parser rejects
+    /// any node whose effective height exceeds it.
+    /// SQLite's value is SQLITE_MAX_EXPR_DEPTH (1000).
+    max_expr_depth: u32,
+    /// How expression heights accumulate. SQLite
+    /// checks inner expressions against a base raised
+    /// by each enclosing subquery node's height, so
+    /// heights accumulate quadratically through
+    /// nested subqueries (see parse/expr.zig);
+    /// `plain` is ordinary tree depth, where a
+    /// subquery contributes only its own height.
+    height_mode: HeightMode,
+    /// A parenthesized compound arm carrying ORDER
+    /// BY or LIMIT prints in its source form,
+    /// without wrapping parentheses (SQLite).
+    bare_compound_arms: bool,
+    /// Keywords that can never be a bare identifier
+    /// in this dialect (SQLite's reserved set; every
+    /// other keyword falls back to an identifier in
+    /// name positions). The printer's quoting set is
+    /// this table plus position-sensitive extras.
+    hard_reserved: []const Keyword,
+    /// Keywords that can never be a bare select-item
+    /// alias: they continue an expression or start a
+    /// clause. Position-sensitive cases (WINDOW,
+    /// ORDER/GROUP BY, LIMIT/OFFSET) are handled by
+    /// the parser alongside this table.
+    alias_stop: []const Keyword,
+    /// Keywords that can never be a bare table alias.
+    /// The WINDOW-clause case is handled alongside.
+    table_alias_stop: []const Keyword,
+    /// Keywords that may appear inside a type name
+    /// (WITH and WITHOUT in TIMESTAMP WITH TIME ZONE).
+    type_words: []const Keyword,
+    /// Keywords that start join syntax; the typename
+    /// rule rejects them as type words.
+    join_keywords: []const Keyword,
+
+    /// True when `kw` is in this descriptor's
+    /// hard-reserved table. The table compiles to a
+    /// comptime bool lookup indexed by keyword, so
+    /// name-position checks cost one array read.
+    pub fn isHardReserved(self: Desc, kw: Keyword) bool {
+        const table = comptime blk: {
+            @setEvalBranchQuota(100_000);
+            var t: [@typeInfo(Keyword).@"enum".field_names.len]bool = @splat(false);
+            for (self.hard_reserved) |entry| t[@backingInt(entry)] = true;
+            break :blk t;
+        };
+        return table[@backingInt(kw)];
+    }
+
+    /// Expression-height accounting mode.
+    pub const HeightMode = enum { sqlite_accumulating, plain };
 
     /// Pratt binding power of an operator in this
     /// dialect. The parser and printer share this
@@ -162,12 +223,34 @@ pub fn bindingPowerForMode(mode: Mode, op: ast.BinaryOp) u8 {
     };
 }
 
+/// Lexing switches for a mode, for runtime callers
+/// (the descriptor itself is comptime-only).
+pub fn lexOptionsForMode(mode: Mode) lexer.Options {
+    return switch (mode) {
+        inline else => |m| lexer.Options.fromDesc(descForMode(m)),
+    };
+}
+
 /// Runtime-safe views of descriptor fields for the
 /// printer, which selects modes at runtime. The
 /// descriptor itself is comptime-only.
 pub fn unaryMinusBpForMode(mode: Mode) u8 {
     return switch (mode) {
         inline else => |m| descForMode(m).unary_minus_bp,
+    };
+}
+
+/// True when `kw` is hard-reserved in `mode`
+/// (printer use; the descriptor is comptime-only).
+pub fn hardReservedForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).isHardReserved(kw),
+    };
+}
+
+pub fn bareCompoundArmsForMode(mode: Mode) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).bare_compound_arms,
     };
 }
 

@@ -61,8 +61,10 @@ pub const Statement = ast.Statement;
 pub const Expr = ast.Expr;
 pub const Query = ast.Query;
 
-/// Library version.
-pub const version = "0.1.0";
+/// Library version, from build.zig.zon through the
+/// generated build-options module (the single source
+/// of the version string).
+pub const version = @import("build_options").version;
 
 /// Errors returned by the parse entry points. `ParseError` covers
 /// every syntax failure; use `parseWithDiagnostic` to recover the
@@ -211,13 +213,7 @@ fn parseMode(
     const alloc = arena.allocator();
     var interner_state = Interner.init(allocator);
     errdefer interner_state.deinit();
-    const lexed = try lexer.lexWithOptions(alloc, source, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-        .pg_operator_runs = desc.pg_operator_runs,
-        .nested_comments = desc.nested_comments,
-        .bracket_names = desc.bracket_names,
-    });
+    const lexed = try lexer.lexWithOptions(alloc, source, lexer.Options.fromDesc(desc));
     // Comment texts borrow the source; copy them into
     // the arena so the parse outlives the source text.
     const comments = try alloc.alloc(lex.Comment, lexed.trivia.len);

@@ -74,11 +74,12 @@ pub fn parseRaise(self: anytype) Error!*Expr {
             break :blk p;
         },
     };
-    return try self.makeExpr(start.span.join(close.span), .{ .function_call = .{
+    const call = try self.create(ast.FunctionCall, .{
         .span = start.span.join(close.span),
         .name = name,
         .args = args,
-    } });
+    });
+    return try self.makeExpr(start.span.join(close.span), .{ .function_call = call });
 }
 
 pub fn looksLikeFunctionCall(self: anytype) bool {

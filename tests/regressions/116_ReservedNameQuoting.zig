@@ -47,7 +47,7 @@ test "regression 116: every hard-reserved keyword round-trips as a name" {
     const alloc = testing.allocator;
     inline for (@typeInfo(sqlforge.lex.Keyword).@"enum".field_names) |field_name| {
         const kw = @field(sqlforge.lex.Keyword, field_name);
-        if (sqlforge.lex.isHardReserved(kw)) {
+        if (sqlforge.dialect.hardReservedForMode(.sqlite, kw)) {
             const text = sqlforge.lex.keywordText(kw);
             const sql = try std.fmt.allocPrint(alloc, "SELECT \"{s}\" FROM t", .{text});
             defer alloc.free(sql);

@@ -145,9 +145,9 @@ pub fn binaryOpText(op: ast.BinaryOp) []const u8 {
 pub fn exprBp(ctx: Ctx, e: *const Expr) u8 {
     return switch (e.kind) {
         .binary => |b| dialect_mod.bindingPowerForMode(ctx.mode, b.op),
-        .unary => |u| if (u.op == .not_) 25 else dialect_mod.unaryMinusBpForMode(ctx.mode),
-        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified => 30,
-        else => 100,
+        .unary => |u| if (u.op == .not_) ast.bp.not_operand else dialect_mod.unaryMinusBpForMode(ctx.mode),
+        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified => ast.bp.comparison,
+        else => ast.bp.primary,
     };
 }
 

@@ -10,13 +10,8 @@
 //! `HookCtx` methods. A test in dialect.zig enforces
 //! the isolation mechanically.
 //!
-//! Two descriptors ship: `postgres` (explicit
-//! PostgreSQL mode, with SELECT INTO and
-//! data-modifying CTEs) and `unified` (the historical
-//! grammar: the SQLite base plus the PostgreSQL
-//! constructs that predate explicit modes, with SELECT
-//! INTO and data-modifying CTEs still rejected, exactly
-//! as before dialect modes existed).
+//! One descriptor ships: `postgres`, with SELECT
+//! INTO and data-modifying CTEs enabled.
 
 const ast = @import("ast");
 const dialect = @import("dialect.zig");
@@ -207,6 +202,21 @@ pub const postgres: dialect.Desc = .{
     .unary_minus_bp = 70,
     .pow_right_assoc = false,
     .extra_token_ops = &pg_token_ops,
+    // PostgreSQL has no SQLITE_MAX_EXPR_DEPTH-style
+    // accumulating check; the seam carries the same
+    // numeric bound with plain tree-depth accounting
+    // until the PostgreSQL round calibrates it.
+    .max_expr_depth = 1000,
+    .height_mode = .plain,
+    .bare_compound_arms = false,
+    // Keyword tables carried from the SQLite base
+    // until the PostgreSQL round calibrates its own
+    // reserved and alias-stop sets.
+    .hard_reserved = &@import("sqlite.zig").sqlite_hard_reserved,
+    .alias_stop = &@import("sqlite.zig").sqlite_alias_stop,
+    .table_alias_stop = &@import("sqlite.zig").sqlite_table_alias_stop,
+    .type_words = &@import("sqlite.zig").sqlite_type_words,
+    .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };
 
 // PostgreSQL is parked: selecting it returns

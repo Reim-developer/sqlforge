@@ -253,8 +253,8 @@ pub fn lookupBuiltinFolded(name: []const u8, dialect: Dialect) ?BuiltinFn {
         if (!std.ascii.eqlIgnoreCase(f.name, name)) continue;
         const avail_ok = switch (f.avail) {
             .both => true,
-            .sqlite => std.mem.eql(u8, dialect.name, "sqlite"),
-            .postgres => std.mem.eql(u8, dialect.name, "postgres"),
+            .sqlite => dialect.mode == .sqlite,
+            .postgres => dialect.mode == .postgres,
         };
         if (avail_ok) return f;
     }
@@ -266,8 +266,8 @@ pub fn lookupBuiltin(name: []const u8, dialect: Dialect) ?BuiltinFn {
         if (!std.mem.eql(u8, f.name, name)) continue;
         const avail_ok = switch (f.avail) {
             .both => true,
-            .sqlite => std.mem.eql(u8, dialect.name, "sqlite"),
-            .postgres => std.mem.eql(u8, dialect.name, "postgres"),
+            .sqlite => dialect.mode == .sqlite,
+            .postgres => dialect.mode == .postgres,
         };
         if (avail_ok) return f;
     }

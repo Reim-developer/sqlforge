@@ -25,10 +25,7 @@ pub fn parseWith(
     comptime desc: parse_dialect.Desc,
     out_diag: *?errors.Diagnostic,
 ) error{ OutOfMemory, ParseError }![]ast.Statement {
-    const lexed = try lexer.lexWithOptions(alloc, source, .{
-        .dollar_quoting = desc.dollar_quoting,
-        .e_strings = desc.e_strings,
-    });
+    const lexed = try lexer.lexWithOptions(alloc, source, lexer.Options.fromDesc(desc));
     var p = parser_mod.ParserType(InternerT, desc).init(alloc, interner, source, lexed);
     return p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;

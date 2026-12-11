@@ -222,3 +222,62 @@ test "hostile inputs fail cleanly" {
     try expectAccepts(.sqlite, deep.items);
     try expectRejects(.sqlite, deep.items[0 .. deep.items.len - 1]);
 }
+
+/// Parse `sql` with the internal PostgreSQL parser
+/// type (the public `.postgres` entry point returns
+/// error.NotImplemented; the seam fragments are
+/// exercised here at the ParserType level only) and
+/// round-trip it through the printer in PostgreSQL
+/// mode.
+fn expectPgSeamRoundTrips(sql: []const u8) !void {
+    const alloc = testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const aalloc = arena.allocator();
+
+    var interner = sqlforge.Interner.init(alloc);
+    defer interner.deinit();
+    const lexed = try sqlforge.lex.lexWithOptions(aalloc, sql, sqlforge.dialect.lexOptionsForMode(.postgres));
+    var p = sqlforge.parser.ParserFor(.postgres).init(aalloc, &interner, sql, lexed);
+    const stmts = try p.parseStatements();
+    try testing.expectEqual(@as(usize, 1), stmts.len);
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    defer aw.deinit();
+    try sqlforge.printer.printStatements(&aw.writer, .{ .interner = &interner, .mode = .postgres, .alloc = alloc }, stmts);
+    const printed = aw.written();
+
+    var interner2 = sqlforge.Interner.init(alloc);
+    defer interner2.deinit();
+    const lexed2 = try sqlforge.lex.lexWithOptions(aalloc, printed, sqlforge.dialect.lexOptionsForMode(.postgres));
+    var p2 = sqlforge.parser.ParserFor(.postgres).init(aalloc, &interner2, printed, lexed2);
+    const stmts2 = try p2.parseStatements();
+    try testing.expectEqual(@as(usize, 1), stmts2.len);
+    try testing.expect(sqlforge.ast.eqlStatement(&interner, &stmts[0], &interner2, &stmts2[0]));
+}
+
+test "pg seam fragments round-trip at the ParserType level" {
+    // Public entry point stays parked.
+    try testing.expectError(error.NotImplemented, sqlforge.parseOne(testing.allocator, "SELECT 1", .postgres));
+
+    // SELECT INTO (afterSelectList hook).
+    try expectPgSeamRoundTrips("SELECT id INTO TEMP TABLE tmp_ids FROM accounts");
+    try expectPgSeamRoundTrips("SELECT id, tags INTO accounts_copy FROM accounts");
+    // Data-modifying CTEs (parseCteBody hook).
+    try expectPgSeamRoundTrips("WITH moved AS (DELETE FROM accounts WHERE id = 1 RETURNING id) SELECT * FROM moved");
+    try expectPgSeamRoundTrips("WITH ins AS (INSERT INTO accounts (id) VALUES (1) RETURNING id) SELECT * FROM ins");
+    try expectPgSeamRoundTrips("WITH upd AS (UPDATE accounts SET tags = ARRAY['x'] WHERE id = 2 RETURNING id) SELECT * FROM upd");
+    // Grouping sets (tryParseGroupItem hook).
+    try expectPgSeamRoundTrips("SELECT a, b, count(*) FROM t GROUP BY GROUPING SETS ((a, b), (a), ())");
+    try expectPgSeamRoundTrips("SELECT a, sum(x) FROM t GROUP BY ROLLUP (a, b)");
+    try expectPgSeamRoundTrips("SELECT a, sum(x) FROM t GROUP BY CUBE (a, b)");
+    // DISTINCT ON (parseDistinct hook).
+    try expectPgSeamRoundTrips("SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b");
+    // FETCH FIRST (tryParseFetch hook).
+    try expectPgSeamRoundTrips("SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS ONLY");
+    // TABLE command (statement handler hook).
+    try expectPgSeamRoundTrips("TABLE accounts");
+    // Fragment operators and casts.
+    try expectPgSeamRoundTrips("SELECT x::INT FROM t WHERE y ILIKE 'a%'");
+    try expectPgSeamRoundTrips("SELECT a FROM t WHERE a = ANY (SELECT a FROM u)");
+}

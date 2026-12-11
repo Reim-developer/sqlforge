@@ -296,7 +296,8 @@ fn nameDiagKinds(role: utils.Role) []const schema.DiagnosticKind {
         .schema_reference => &.{.unknown_schema},
         .function_reference => &.{ .unknown_function, .unknown_table },
         .type_name => &.{.unknown_type},
-        .collation_reference, .extract_field => &.{.constraint_violation},
+        .collation_reference => &.{.unknown_collation},
+        .extract_field => &.{.constraint_violation},
         else => &.{},
     };
 }
@@ -362,12 +363,12 @@ fn expectAgreement(sql: []const u8, analysis: *const utils.Analysis) !void {
         // constraint_violation also reports non-name
         // failures (for example a subquery in a partial
         // index predicate); it is a name diagnostic
-        // only when a collation or extract occurrence
-        // is in scope of its span.
+        // only when an extract occurrence is in scope
+        // of its span.
         if (d.kind == .constraint_violation) {
             var in_scope = false;
             for (refs) |ref| {
-                if ((ref.role == .collation_reference or ref.role == .extract_field) and
+                if (ref.role == .extract_field and
                     spansRelated(d.span, ref.span))
                 {
                     in_scope = true;

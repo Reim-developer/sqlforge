@@ -240,8 +240,6 @@ pub const DiagnosticKind = enum {
     duplicate_table,
     /// A column name is defined twice.
     duplicate_column,
-    /// Reserved; no emitter in the current checker.
-    duplicate_alias,
     /// A value list, row, or subquery has the wrong number of columns.
     arity_mismatch,
     /// Operand or assigned types are incompatible. Never emitted under SQLite.
@@ -268,13 +266,19 @@ pub const DiagnosticKind = enum {
     missing_alias,
     /// A DDL or DML statement violates a structural constraint; the message names it.
     constraint_violation,
-    /// Reserved; no emitter in the current checker.
-    unsupported_ddl,
+    /// A collation name is not a collation the dialect knows.
+    unknown_collation,
+    /// Generated columns depend on each other in a cycle.
+    generated_column_loop,
+    /// An index or trigger name is already taken by an index or trigger.
+    duplicate_object,
+    /// A table definition exceeds the column-count bound.
+    too_many_columns,
     /// A clause appears where the dialect forbids it (for example ORDER BY on a compound arm).
     misplaced_clause,
-    /// The FROM clause exceeds the dialect bound (200 terms; 64 tables per join).
+    /// The FROM clause exceeds the dialect bound (`max_from_terms`; `max_join_tables` per join). One diagnostic per FROM clause.
     too_many_from_terms,
-    /// The compound query exceeds the dialect arm bound (500 under SQLite counting).
+    /// The compound query exceeds the dialect arm bound (`max_compound_arms` under SQLite counting).
     too_many_compound_terms,
 };
 

@@ -72,8 +72,10 @@ pub const Query = struct {
     order_by: SmallVector(OrderItem, 2) = .{},
     /// Trailing LIMIT, if present.
     limit: ?Limit = null,
-    /// Expression heights under SQLite's accounting,
-    /// computed by the parser at construction.
+    /// Internal height accounting, not grammar
+    /// structure: expression heights under the
+    /// dialect descriptor's height mode, computed by
+    /// the parser at construction.
     /// `qheight` is the height a subquery node over
     /// this query reports to its parent expression
     /// (the maximum expression depth among the
@@ -100,8 +102,10 @@ pub const QueryBody = struct {
     span: Span,
     /// The table expression form.
     kind: Kind,
-    /// Expression heights of this body alone, under
-    /// the same accounting as Query's fields.
+    /// Internal height accounting, not grammar
+    /// structure: expression heights of this body
+    /// alone, under the same accounting as Query's
+    /// fields.
     qheight: u32 = 0,
     wheight: u32 = 0,
     side_height: u32 = 0,

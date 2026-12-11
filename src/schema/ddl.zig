@@ -6,7 +6,9 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
+const dialect_mod = @import("dialect.zig");
 const context_mod = @import("context.zig");
+const machine_mod = @import("machine.zig");
 const textscan = @import("textscan.zig");
 const Dialect = model.Dialect;
 const builtins_mod = @import("builtins.zig");
@@ -102,7 +104,7 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
                         else => {},
                     }
                 },
-                .function_call => |*call| {
+                .function_call => |call| {
                     const parts = call.name.parts.constItems();
                     const name = v.ctx.nameText(parts[parts.len - 1]);
                     // Determinism comes from the builtin
@@ -251,7 +253,7 @@ fn resolveCreateTarget(
         try self.fail(name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
         return null;
     }
-    const temp_ns = temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
+    const temp_ns = temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), dialect_mod.temp_schema_name));
     if (self.findTableIn(key, temp_ns) != null) {
         if (if_not_exists) {
             try self.noteUnchecked(stmt_span, exists_note);
@@ -275,8 +277,8 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
 
     // SQLITE_MAX_COLUMN (2000): a table holds at most
     // 2000 columns, generated columns included.
-    if (!self.dialect.strict_types and ct.columns.len > 2000) {
-        try self.fail(ct.name.span, .constraint_violation, display, "too many columns on {s}", .{display});
+    if (!self.dialect.strict_types and ct.columns.len > machine_mod.max_columns) {
+        try self.fail(ct.name.span, .too_many_columns, display, "too many columns on {s}", .{display});
         return null;
     }
     var columns: SmallVector(Column, 8) = .{};
@@ -590,7 +592,7 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                         std.ascii.eqlIgnoreCase(text, "nocase") or
                         std.ascii.eqlIgnoreCase(text, "rtrim");
                     if (!known) {
-                        try self.fail(constraint.span, .constraint_violation, text, "no such collation sequence: {s}", .{text});
+                        try self.fail(constraint.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
                         try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
                     } else {
                         try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
@@ -687,7 +689,7 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
     // generated columns; loops through a STORED
     // column defer to INSERT/UPDATE prepare.
     if (try generatedLoopName(self.alloc, self.dialect, columns, true)) |name| {
-        try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
+        try self.fail(span, .generated_column_loop, name, "generated column loop on \"{s}\"", .{name});
     }
 }
 
@@ -695,7 +697,7 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
 /// column loop in the target table.
 pub fn checkGeneratedWriteLoops(self: anytype, table: *const Table, span: Span) CheckError!void {
     if (try generatedLoopName(self.alloc, self.dialect, table.columns, false)) |name| {
-        try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
+        try self.fail(span, .generated_column_loop, name, "generated column loop on \"{s}\"", .{name});
     }
 }
 
@@ -1131,7 +1133,7 @@ pub fn virtualTableColumns(self: anytype, vt: *const ast.CreateVirtualTable, tab
             return &.{};
         }
         if (is_fts5 and std.mem.eql(u8, key, try self.rawKey(table_display))) {
-            try self.fail(vt.span, .constraint_violation, col_name, "duplicate column name: {s}", .{col_name});
+            try self.fail(vt.span, .duplicate_column, col_name, "duplicate column name: {s}", .{col_name});
             return &.{};
         }
         for (columns.constItems()) |c| {
@@ -1254,9 +1256,9 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
             if (self.findTable(index_key) != null) {
                 try self.fail(qn.span, .duplicate_table, index_name, "there is already a table named {s}", .{index_name});
             } else if (self.findIndex(index_key) != null) {
-                try self.fail(qn.span, .constraint_violation, index_name, "index {s} already exists", .{index_name});
+                try self.fail(qn.span, .duplicate_object, index_name, "index {s} already exists", .{index_name});
             } else {
-                try self.fail(qn.span, .constraint_violation, index_name, "there is already a trigger named {s}", .{index_name});
+                try self.fail(qn.span, .duplicate_object, index_name, "there is already a trigger named {s}", .{index_name});
             }
             try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
             return null;
@@ -1394,7 +1396,7 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
                 }
                 if (c.operand) |operand| try stack.append(self.alloc, operand);
             },
-            .function_call => |*call| {
+            .function_call => |call| {
                 var i = call.args.len;
                 while (i > 0) {
                     i -= 1;
@@ -1436,11 +1438,11 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
                 return;
             }
             if (self.findTrigger(tkey) != null) {
-                try self.fail(ct.name.span, .constraint_violation, tname, "trigger {s} already exists", .{tname});
+                try self.fail(ct.name.span, .duplicate_object, tname, "trigger {s} already exists", .{tname});
             } else if (self.findTable(tkey) != null) {
                 try self.fail(ct.name.span, .duplicate_table, tname, "there is already a table named {s}", .{tname});
             } else {
-                try self.fail(ct.name.span, .constraint_violation, tname, "there is already an index named {s}", .{tname});
+                try self.fail(ct.name.span, .duplicate_object, tname, "there is already an index named {s}", .{tname});
             }
             try self.recordResolution(ct.name.span, .trigger, .unresolved, "", "", 0);
             return;
@@ -1503,7 +1505,7 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
                 const found = if (parts.len == 2)
-                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), "temp"))
+                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), dialect_mod.temp_schema_name))
                 else
                     self.findTable(key);
                 const table = found orelse {
@@ -1603,7 +1605,7 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
                 std.ascii.eqlIgnoreCase(text, "nocase") or
                 std.ascii.eqlIgnoreCase(text, "rtrim");
             if (!known) {
-                try self.fail(cname.span, .constraint_violation, text, "no such collation sequence: {s}", .{text});
+                try self.fail(cname.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
                 try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
             } else {
                 try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);

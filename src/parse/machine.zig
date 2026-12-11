@@ -148,7 +148,7 @@ pub const CteFrame = struct {
 /// nesting performs no allocation; chunks are
 /// pooled in the parser and reclaimed wholesale
 /// with the parse arena.
-pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{});
+pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{ .comptime_pool_frames = mem.default_comptime_pool_frames });
 
 pub fn pushFrame(self: anytype, frame: Frame) Error!void {
     try self.frames.push(self.arena, frame);
@@ -1049,7 +1049,7 @@ fn stepBp(self: anytype, f: *BpFrame) Error!void {
             f.pending_low = self.res_expr;
             _ = try self.expectKw(.and_, "AND");
             f.stage = .between_high;
-            try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+            try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
         },
         .between_high => {
             const high = self.res_expr.?;
@@ -1064,7 +1064,7 @@ fn stepBp(self: anytype, f: *BpFrame) Error!void {
             f.pending_pattern = self.res_expr;
             if (self.eatKw(.escape)) {
                 f.stage = .like_escape;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
                 return;
             }
             f.left = try self.makeExpr(f.left.?.span.join(f.pending_pattern.?.span), .{ .like = .{ .expr = f.left.?, .negated = f.pending_negated, .op = f.pending_like_op, .pattern = f.pending_pattern.?, .escape = null } });
@@ -1096,29 +1096,29 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     const min_bp = f.min_bp;
     // Keyword infix forms.
     if (self.atKw(.or_)) {
-        if (10 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.or_ <= min_bp) return bpFinish(self, f);
         _ = self.advance();
         f.pending_op = .or_;
         f.stage = .bin_done;
-        try pushFrame(self, .{ .bp = .{ .min_bp = 10 } });
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.or_ } });
         return;
     }
     if (self.atKw(.and_)) {
-        if (20 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.and_ <= min_bp) return bpFinish(self, f);
         _ = self.advance();
         f.pending_op = .and_;
         f.stage = .bin_done;
-        try pushFrame(self, .{ .bp = .{ .min_bp = 20 } });
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.and_ } });
         return;
     }
     if (self.atKw(.is)) {
-        if (30 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         f.stage = .is_done;
         try pushFrame(self, .{ .is_ = .{ .left = f.left.? } });
         return;
     }
     if (self.atKw(.isnull) or self.atKw(.notnull)) {
-        if (30 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         const negated = self.atKw(.notnull);
         const t = self.advance();
         f.left = try self.makeExpr(f.left.?.span.join(t.span), .{ .is_null = .{ .expr = f.left.?, .negated = negated } });
@@ -1128,7 +1128,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // IS NOT NULL. NOT before IN, LIKE, BETWEEN, and
     // the other infix forms is handled below.
     if (self.atKw(.not) and self.peekKw(1) == .null) {
-        if (30 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance(); // NOT
         const t = self.advance(); // NULL
         f.left = try self.makeExpr(f.left.?.span.join(t.span), .{ .is_null = .{ .expr = f.left.?, .negated = true } });
@@ -1139,7 +1139,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // this arm handles it after the IS, IN, BETWEEN,
     // and LIKE forms built in this loop.
     if (self.atKw(.collate)) {
-        if (31 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.above_comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance();
         const name = try self.parseCollateName();
         f.left = try self.makeExpr(f.left.?.span.join(name.span), .{ .collate = .{ .expr = f.left.?, .name = name } });
@@ -1150,7 +1150,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // "x IN (1, 2)::INT". The primary postfix chain
     // handles :: after primaries.
     if (self.at(.colon_colon) and @TypeOf(self.*).dialect_desc.pg_fragments) {
-        if (31 <= min_bp) return bpFinish(self, f);
+        if (ast.bp.above_comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance();
         const ty = try self.parseTypeName(true, .cast_operator);
         f.left = try self.makeExpr(f.left.?.span.join(ty.span), .{ .cast = .{ .expr = f.left.?, .type_name = ty } });
@@ -1174,7 +1174,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     if (form_kw) |fk| {
         switch (fk) {
             .between => {
-                if (30 <= min_bp) return bpFinish(self, f);
+                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // BETWEEN
                 // The low operand binds looser than the
@@ -1186,11 +1186,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 // SQLite's precedence resolution.
                 f.pending_negated = negated;
                 f.stage = .between_low;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 20 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.and_ } });
                 return;
             },
             .in_ => {
-                if (30 <= min_bp) return bpFinish(self, f);
+                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // IN
                 f.pending_negated = negated;
@@ -1209,7 +1209,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
                 if ((is_pg_op and !desc.pg_fragments) or
                     (is_sqlite_op and !desc.sqlite_fragments)) return bpFinish(self, f);
-                if (30 <= min_bp) return bpFinish(self, f);
+                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
                 // ILIKE and SIMILAR are PostgreSQL
                 // operators; SQLite reads them as
                 // identifiers. When no operand follows,
@@ -1238,7 +1238,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                     else => unreachable,
                 };
                 f.stage = .like_pattern;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
                 return;
             },
             else => {},
@@ -1305,12 +1305,12 @@ fn stepIs(self: anytype, f: *IsFrame) Error!void {
             if (self.eatKw(.distinct)) {
                 _ = try self.expectKw(.from, "FROM");
                 f.stage = .distinct_done;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
                 return;
             }
             // IS [NOT] expr: null-safe equality.
             f.stage = .eq_done;
-            try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+            try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
         },
         .distinct_done => {
             const right = self.res_expr.?;
@@ -1383,7 +1383,7 @@ fn stepInSource(self: anytype, f: *InSourceFrame) Error!void {
             popFrame(self);
         },
         .tvf_done => {
-            self.res_in_source = .{ .table_function = self.res_call.? };
+            self.res_in_source = .{ .table_function = try self.create(ast.FunctionCall, self.res_call.?) };
             popFrame(self);
         },
     }
@@ -1425,7 +1425,7 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 const operand_bp: u8 = if (op == .neg or op == .pos)
                     @TypeOf(self.*).dialect_desc.unary_minus_bp
                 else
-                    85;
+                    ast.bp.unary_operand;
                 f.op = op;
                 f.op_span = t.span;
                 f.stage = .wrap;
@@ -1442,7 +1442,7 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 f.chain_text = t.text;
                 f.op_span = t.span;
                 f.stage = .chain;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 85 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.unary_operand } });
                 return;
             }
             if (self.atKw(.not)) {
@@ -1450,7 +1450,7 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 f.op = .not_;
                 f.op_span = t.span;
                 f.stage = .wrap;
-                try pushFrame(self, .{ .bp = .{ .min_bp = 25 } });
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.not_operand } });
                 return;
             }
             f.stage = .primary_done;
@@ -1646,7 +1646,7 @@ fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
         },
         .call_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
             return;
         },
@@ -2041,7 +2041,7 @@ fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
         },
         .call_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
         },
     }
@@ -2437,7 +2437,7 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
         },
         .suffix_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
         },
     }
@@ -2515,7 +2515,7 @@ fn stepPosition(self: anytype, f: *PositionFrame) Error!void {
             // The first operand stops at IN (binding
             // power 30).
             f.stage = .sub_done;
-            try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+            try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
         },
         .sub_done => {
             f.sub = self.res_expr;

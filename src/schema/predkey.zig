@@ -28,6 +28,7 @@ const std = @import("std");
 const ast = @import("ast");
 const mem = @import("mem");
 const model = @import("model.zig");
+const dialect_mod = @import("dialect.zig");
 
 const SmallVector = mem.SmallVector;
 const Expr = ast.Expr;
@@ -102,8 +103,8 @@ fn encodeColumn(self: anytype, enc: *Enc, qn: ast.QualifiedName, table: *const T
     } else if (parts.len >= 3) {
         const sk = try self.nameKey(parts[parts.len - 3]);
         const qk = try self.nameKey(parts[parts.len - 2]);
-        const schema_ok = (std.mem.eql(u8, sk, "main") and !table.temp) or
-            (std.mem.eql(u8, sk, "temp") and table.temp);
+        const schema_ok = (std.mem.eql(u8, sk, dialect_mod.main_schema_name) and !table.temp) or
+            (std.mem.eql(u8, sk, dialect_mod.temp_schema_name) and table.temp);
         qualified_ok = schema_ok and (std.mem.eql(u8, qk, alias_key) or std.mem.eql(u8, qk, table.key));
     }
     if (qualified_ok) {
@@ -441,7 +442,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
             try e.push(.{ .field = c.type_name.span.slice(self.source) });
             try e.pushRaw("CAST(");
         },
-        .function_call => |*call| try encodeFunctionActions(self, e, call),
+        .function_call => |call| try encodeFunctionActions(self, e, call),
         .collate => |c| {
             try e.pushRaw(")");
             try e.pushExpr(c.expr);
@@ -536,7 +537,7 @@ fn runEncoder(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, 
                         }
                         try e.pushRaw("TAB");
                     },
-                    .table_function => |*call| try e.push(.{ .function = call }),
+                    .table_function => |call| try e.push(.{ .function = call }),
                 }
                 try e.pushRaw(";");
                 try e.pushExpr(ia.in.expr);

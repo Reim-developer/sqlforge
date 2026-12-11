@@ -104,10 +104,10 @@ pub const BinaryOp = union(enum) {
         var table: [@typeInfo(Tag).@"enum".field_names.len]u8 = undefined;
         for (@typeInfo(Tag).@"enum".field_names, 0..) |name, i| {
             table[i] = switch (@field(Tag, name)) {
-                .or_ => 10,
-                .and_ => 20,
-                .eq, .ne => 30,
-                .lt, .le, .gt, .ge => 40,
+                .or_ => bp.or_,
+                .and_ => bp.and_,
+                .eq, .ne => bp.comparison,
+                .lt, .le, .gt, .ge => bp.relational,
                 .contains,
                 .contained_by,
                 .json_path,
@@ -122,12 +122,12 @@ pub const BinaryOp = union(enum) {
                 .starts_with,
                 .at_at,
                 .custom,
-                => 45,
-                .bit_and, .bit_or, .shift_left, .shift_right => 50,
-                .add, .sub => 60,
-                .mul, .div, .mod => 70,
-                .pow => 75,
-                .concat, .json_arrow, .json_arrow_text => 80,
+                => bp.other_op,
+                .bit_and, .bit_or, .shift_left, .shift_right => bp.bitwise,
+                .add, .sub => bp.additive,
+                .mul, .div, .mod => bp.multiplicative,
+                .pow => bp.pow,
+                .concat, .json_arrow, .json_arrow_text => bp.concat,
             };
         }
         break :blk table;
@@ -153,6 +153,49 @@ pub const BinaryOp = union(enum) {
     }
 };
 
+/// Named binding powers shared by the parser's Pratt
+/// loop and the printer's parenthesization. Every
+/// precedence level the two machines use is named
+/// here exactly once; dialect descriptors override
+/// individual operator powers (`||`, `->`, unary
+/// minus) on top of these levels.
+pub const bp = struct {
+    /// `OR`.
+    pub const or_: u8 = 10;
+    /// `AND`; also the floor of a BETWEEN low operand.
+    pub const and_: u8 = 20;
+    /// `NOT` operand floor (between AND and comparison).
+    pub const not_operand: u8 = 25;
+    /// Equality and the keyword comparison forms
+    /// (IS, BETWEEN, IN, LIKE family).
+    pub const comparison: u8 = 30;
+    /// Just above comparison: postfix COLLATE and
+    /// `::`, and the operand floor for forms whose
+    /// operands must bind tighter than a comparison
+    /// (BETWEEN bounds, LIKE pattern and escape, IN
+    /// and IS right operands).
+    pub const above_comparison: u8 = 31;
+    /// `<`, `<=`, `>`, `>=`.
+    pub const relational: u8 = 40;
+    /// PostgreSQL other operators and custom operators.
+    pub const other_op: u8 = 45;
+    /// `&`, `|`, `<<`, `>>`.
+    pub const bitwise: u8 = 50;
+    /// `+`, `-`.
+    pub const additive: u8 = 60;
+    /// `*`, `/`, `%`.
+    pub const multiplicative: u8 = 70;
+    /// `^`.
+    pub const pow: u8 = 75;
+    /// `||`, `->`, `->>` at the SQLite level.
+    pub const concat: u8 = 80;
+    /// Unary operand floor for prefix operators other
+    /// than minus/plus (whose floor is dialect-resolved).
+    pub const unary_operand: u8 = 85;
+    /// Primary expressions: tighter than every operator.
+    pub const primary: u8 = 100;
+};
+
 /// Prefix operators.
 pub const UnaryOp = enum {
     neg,
@@ -168,25 +211,30 @@ pub const UnaryOp = enum {
 pub const Expr = struct {
     span: Span,
     kind: Kind,
-    /// Expression-tree depth of this node (a leaf is
-    /// 1), computed by the parser at construction.
-    /// The parser rejects trees deeper than the
-    /// dialect limit (1000). That bound alone does not
-    /// make recursion safe: a 1000-deep spine still
-    /// overflows a 1 MiB stack under fat frames, so
-    /// consumers walk spine forms iteratively (see
+    /// Internal height accounting, not grammar
+    /// structure: the expression-tree depth of this
+    /// node (a leaf is 1), computed by the parser at
+    /// construction under the dialect descriptor's
+    /// height mode. The parser rejects trees deeper
+    /// than the dialect limit. That bound alone does
+    /// not make recursion safe: a 1000-deep spine
+    /// still overflows a 1 MiB stack under fat frames,
+    /// so consumers walk spine forms iteratively (see
     /// walk.zig) rather than recursing per level.
+    /// Consumers must not read meaning into the value
+    /// beyond the parser's bound enforcement.
     depth: u32,
-    /// Effective height of this node under SQLite's
-    /// expression-height accounting: the largest
-    /// accumulated height of any expression inside
-    /// this subtree, where a subquery node adds its
-    /// own height to the base its inner expressions
-    /// are checked against. The parser rejects nodes
-    /// whose effective height exceeds the dialect
-    /// limit (1000), mirroring SQLite's
-    /// SQLITE_MAX_EXPR_DEPTH check, which accumulates
-    /// through TK_SELECT nodes the same way.
+    /// Internal height accounting, not grammar
+    /// structure: the effective height of this node
+    /// under the dialect's expression-height
+    /// accounting. Under SQLite's mode it is the
+    /// largest accumulated height of any expression
+    /// inside this subtree, where a subquery node
+    /// adds its own height to the base its inner
+    /// expressions are checked against, mirroring
+    /// SQLITE_MAX_EXPR_DEPTH. The parser rejects
+    /// nodes whose effective height exceeds the
+    /// dialect limit.
     wheight: u32 = 1,
 
     pub const Kind = union(enum) {
@@ -216,8 +264,10 @@ pub const Expr = struct {
         case_: Case,
         /// `CAST(expr AS type)`.
         cast: Cast,
-        /// A function call.
-        function_call: FunctionCall,
+        /// A function call. Boxed: FunctionCall is
+        /// far larger than every other payload, so
+        /// inline storage would size every Expr by it.
+        function_call: *FunctionCall,
         /// Superset variant; never produced by the SQLite parser.
         extract: Extract,
         /// Superset variant; never produced by the SQLite parser.
@@ -272,7 +322,8 @@ pub const Expr = struct {
         list: SmallVector(*Expr, 4),
         query: *Query,
         table: QualifiedName,
-        table_function: FunctionCall,
+        /// Boxed like `function_call`.
+        table_function: *FunctionCall,
     };
     pub const Like = struct {
         /// The ordered expression.

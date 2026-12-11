@@ -170,7 +170,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
         pub const callArgW = expr_mod.callArgW;
-        pub const max_expr_depth = expr_mod.max_expr_depth;
+        pub const max_expr_depth = dialect_desc.max_expr_depth;
         pub const parseExpr = expr_mod.parseExpr;
         pub const startsQuantifiedComparison = expr_mod.startsQuantifiedComparison;
         pub const tokenBinaryOp = expr_mod.tokenBinaryOp;
@@ -509,7 +509,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// (CASE, CAST, EXISTS, literals) keep their
         /// dispatch in expression primaries regardless.
         pub fn isHardReserved(kw: Keyword) bool {
-            return lexer.isHardReserved(kw);
+            return dialect_desc.isHardReserved(kw);
         }
 
         /// Parse a collation name. SQLite accepts fallback
@@ -766,7 +766,7 @@ test "parser runs at comptime" {
         var interner_state = interner_mod.ComptimeInterner.init();
         const src = "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); " ++
             "SELECT name FROM people WHERE id = 1 AND name <> 'x'";
-        const lexed = try lexer.lex(alloc, src);
+        const lexed = try lexer.lexWithOptions(alloc, src, lexer.Options.fromDesc(dialect_mod.descForMode(.sqlite)));
         var p = ParserType(interner_mod.ComptimeInterner, dialect_mod.descForMode(.sqlite)).init(alloc, &interner_state, src, lexed);
         const stmts = try p.parseStatements();
         const col = stmts[0].kind.create_table.columns.constItems()[1];

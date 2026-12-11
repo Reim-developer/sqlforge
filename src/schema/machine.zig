@@ -80,7 +80,7 @@ pub const Frame = union(enum) {
 /// inline buffer is sized to cover ordinary
 /// nesting (a few query levels at four frames
 /// each) without crowding a 1 MiB thread stack.
-pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{});
+pub const FrameStack = mem.FrameStack(Frame, 16, 128, .{ .comptime_pool_frames = mem.default_comptime_pool_frames });
 
 fn pushFrame(self: anytype, frame: Frame) CheckError!void {
     try self.frames.push(self.alloc, frame);
@@ -137,7 +137,7 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
     // SQLITE_MAX_COLUMN (2000) caps every result set:
     // a query producing more columns is rejected at
     // prepare time ("too many columns in result set").
-    if (!self.dialect.strict_types and outcome.cols.len > 2000) {
+    if (!self.dialect.strict_types and outcome.cols.len > max_columns) {
         try self.fail(query.span, .constraint_violation, "", "too many columns in result set", .{});
     }
     return outcome;
@@ -178,8 +178,20 @@ pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckEr
 
 // -- bounds -------------------------------------------
 
-/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: a
-/// compound query holds at most 500 counted arms.
+/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: the
+/// most counted arms in one compound query.
+pub const max_compound_arms: u32 = 500;
+/// SQLite's FROM-clause term bound.
+pub const max_from_terms: u32 = 200;
+/// SQLite's join bound (the width of its table
+/// bitmask).
+pub const max_join_tables: u32 = 64;
+/// SQLite's SQLITE_MAX_COLUMN bound: the most
+/// columns in one table.
+pub const max_columns: u32 = 2000;
+
+/// A compound query holds at most `max_compound_arms`
+/// counted arms.
 /// Oracle-verified counting (SQLite 3.46): a SELECT
 /// arm counts one; a VALUES arm counts one only
 /// when it holds more than one row - a single-row
@@ -207,7 +219,7 @@ fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
             .paren => {},
         }
     }
-    if (counted > 500) {
+    if (counted > max_compound_arms) {
         try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
     }
 }
@@ -235,11 +247,14 @@ fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
         }
     }
     const span = core.from.constItems()[0].span;
-    if (terms > 200) {
-        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: 200", .{});
-    }
-    if (terms > 64) {
-        try self.fail(span, .too_many_from_terms, "", "at most 64 tables in a join", .{});
+    // One diagnostic per FROM clause: SQLite reports
+    // a single prepare error for the clause, so the
+    // wider bound wins and the join bound applies
+    // only below it.
+    if (terms > max_from_terms) {
+        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: {d}", .{max_from_terms});
+    } else if (terms > max_join_tables) {
+        try self.fail(span, .too_many_from_terms, "", "at most {d} tables in a join", .{max_join_tables});
     }
 }
 
@@ -1331,7 +1346,7 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     f.stage = .passthrough_done;
                     try pushFrame(self, .{ .case_ = .{ .expr = f.expr, .c = c, .scope = f.scope, .ectx = f.ectx } });
                 },
-                .function_call => |*call| {
+                .function_call => |call| {
                     f.stage = .passthrough_done;
                     try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
                 },
@@ -2004,7 +2019,7 @@ fn stepIn(self: anytype, f: *InFrame) CheckError!void {
                     }
                     finishExpr(self, f.info);
                 },
-                .table_function => |*call| {
+                .table_function => |call| {
                     f.stage = .tf_done;
                     try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
                 },
