@@ -18,20 +18,14 @@
 //!   and returns a `WalkAction`; `skip` prunes the
 //!   subtree under the visited value.
 //!
-//! Join and set-operation chains build left-deep
-//! trees of unbounded length; reflective recursion
-//! over their spines overflows small stacks. The core
-//! walks those spines in chunks, preserving exact
-//! reflective pre-order, so stack use grows with
-//! spine/1024 rather than spine (chunk frames are
-//! fat in Debug builds, so chunks stay large;
-//! expression spines fit in a single chunk). Expression trees are
-//! depth-bounded by the parser (1000), but the spine
-//! forms that reach that bound (binary left operands,
-//! postfix chains, and their kin) still overflow a
-//! 1 MiB stack under plain reflective recursion, so
-//! expression spines are chunked the same way. Both
-//! visitor shapes share this spine handling: the
+//! The core is a resumable-frame trampoline, not
+//! reflective recursion: generic recursion costs
+//! several fat frames per AST level and overflows a
+//! 1 MiB thread stack on budget-bounded nesting
+//! (subqueries, EXPLAIN chains, expression spines).
+//! Frames live in a fixed array, so call-stack use
+//! is constant; spine shapes iterate through chunk
+//! buffers. Both visitor shapes share the core: the
 //! traversal shape of the AST has exactly one
 //! implementation.
 
@@ -108,173 +102,651 @@ pub fn walkNodes(
 pub fn walkCtx(root: anytype, visitor: anytype) std.meta.Child(@TypeOf(visitor)).Error!void {
     const Root = @typeInfo(@TypeOf(root)).pointer.child;
     const Visitor = std.meta.Child(@TypeOf(visitor));
-    try walkValueCtx(Visitor, Root, void, void, root, null, null, null, visitor);
+    var walker: Walker(Visitor) = .{ .visitor = visitor };
+    try walker.pushFrame(Root, void, void, null, null, root, null);
+    try walker.run();
 }
 
-fn walkValueCtx(
+/// The traversal core: a resumable-frame trampoline.
+///
+/// Reflective recursion costs several fat generic
+/// frames per AST level (about 8 KiB per frame in
+/// Debug builds), so budget-bounded nesting (32
+/// subquery levels, 200 EXPLAINs, 1000-deep
+/// expression spines) overflows a 1 MiB thread
+/// stack. The trampoline keeps one small frame per
+/// ancestor value in a fixed array instead: call
+/// stack use is constant, frame-array use is the
+/// path length. Path length for non-spine shapes is
+/// bounded by the parser's recursion budget (256
+/// units, a handful of values per unit), well under
+/// the array size; if the array ever fills, the
+/// subtree runs under a fresh walker (one array of
+/// stack per overflow level, same implementation).
+///
+/// Spine shapes (join, set-operation, and
+/// expression spines) are depth-unbounded or
+/// 1000-deep, so their frames iterate spine levels
+/// through chunk buffers claimed from a small pool:
+/// heads outermost to innermost, the innermost
+/// subtree, tails innermost to outermost. When the
+/// pool is exhausted (spine nesting deeper than the
+/// pool), a spine node falls back to generic
+/// field-by-field descent, which the frame array
+/// absorbs. Visit order and skip semantics are
+/// exactly the reflective formulation's.
+fn Walker(comptime Visitor: type) type {
+    return struct {
+        visitor: *Visitor,
+        frames: [2048]Frame = undefined,
+        len: usize = 0,
+        spine_pool: [8][1024]*const anyopaque = undefined,
+        spine_used: [8]bool = @splat(false),
+
+        const Self = @This();
+
+        const Frame = struct {
+            step: *const fn (*Self, *Frame) Visitor.Error!void,
+            value: *const anyopaque,
+            parent: *const anyopaque,
+            state: u32 = 0,
+            aux: u32 = 0,
+            aux2: u32 = 0,
+        };
+
+        fn run(self: *Self) Visitor.Error!void {
+            while (self.len > 0) {
+                const frame = &self.frames[self.len - 1];
+                try frame.step(self, frame);
+            }
+        }
+
+        fn pop(self: *Self) void {
+            self.len -= 1;
+        }
+
+        fn pushFrame(
+            self: *Self,
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+            value: *const T,
+            parent: ?*const P,
+        ) Visitor.Error!void {
+            if (self.len == self.frames.len) {
+                var sub: Self = .{ .visitor = self.visitor };
+                try sub.pushFrame(T, P, U, field, variant, value, parent);
+                try sub.run();
+                return;
+            }
+            self.frames[self.len] = .{
+                .step = stepFn(Visitor, T, P, U, field, variant),
+                .value = @ptrCast(value),
+                .parent = if (P == void) undefined else @ptrCast(parent.?),
+            };
+            self.len += 1;
+        }
+
+        fn claimSpine(self: *Self, f: *Frame, comptime kind: enum { join, set_op, expr }) bool {
+            for (&self.spine_used, 0..) |*used, i| {
+                if (!used.*) {
+                    used.* = true;
+                    f.aux = @intCast(i);
+                    f.state = 0;
+                    f.aux2 = 0;
+                    f.step = switch (kind) {
+                        .join => spineStepJoin,
+                        .set_op => spineStepSetOp,
+                        .expr => spineStepExpr,
+                    };
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        fn releaseSpine(self: *Self, slot: u32) void {
+            self.spine_used[slot] = false;
+        }
+
+        fn spineBuf(self: *Self, comptime T: type, slot: u32) *[1024]*const T {
+            return @ptrCast(@alignCast(&self.spine_pool[slot]));
+        }
+
+        // Spine frame state packing: stage in bits
+        // 0-3, sub-step in bits 4-7, spine index in
+        // bits 8+. aux holds the pool slot; aux2 the
+        // collected chunk length.
+        fn spineState(stage: u32, sub: u32, idx: u32) u32 {
+            return stage | (sub << 4) | (idx << 8);
+        }
+
+        fn spineStepJoin(self: *Self, f: *Frame) Visitor.Error!void {
+            const buf = self.spineBuf(TableExpr, f.aux);
+            const stage = f.state & 0xf;
+            const sub = (f.state >> 4) & 0xf;
+            const idx = f.state >> 8;
+            switch (stage) {
+                0 => {
+                    var n: usize = 0;
+                    var cur: *const TableExpr = @ptrCast(@alignCast(f.value));
+                    while (cur.kind == .join and n < buf.len) {
+                        buf[n] = cur;
+                        n += 1;
+                        cur = cur.kind.join.left;
+                    }
+                    f.aux2 = @intCast(n);
+                    f.state = spineState(1, 0, 0);
+                },
+                1 => {
+                    const n = f.aux2;
+                    if (idx >= n) {
+                        f.state = spineState(2, 0, 0);
+                        return;
+                    }
+                    const node = buf[idx];
+                    const join = &node.kind.join;
+                    switch (sub) {
+                        0 => {
+                            if (idx > 0) {
+                                const action = try Visitor.visit(TableExpr, Join, void, self.visitor, node, &buf[idx - 1].kind.join, "left", null);
+                                if (action == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
+                            }
+                            f.state = spineState(1, 1, idx);
+                        },
+                        1 => {
+                            f.state = spineState(1, 2, idx);
+                            try self.pushFrame(Span, TableExpr, void, "span", null, &node.span, node);
+                        },
+                        2 => {
+                            f.state = spineState(1, 3, idx);
+                            try self.pushFrame(bool, TableExpr, void, "lateral", null, &node.lateral, node);
+                        },
+                        3 => {
+                            const action = try Visitor.visit(TableExpr.Kind, TableExpr, void, self.visitor, &node.kind, node, "kind", null);
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                return;
+                            }
+                            f.state = spineState(1, 4, idx);
+                        },
+                        4 => {
+                            const action = try Visitor.visit(Join, TableExpr, TableExpr.Kind, self.visitor, join, node, "kind", "join");
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                return;
+                            }
+                            f.state = spineState(1, 5, idx);
+                        },
+                        5 => {
+                            f.state = spineState(1, 6, idx);
+                            try self.pushFrame(JoinKind, Join, void, "kind", null, &join.kind, join);
+                        },
+                        6 => {
+                            f.state = spineState(1, 0, idx + 1);
+                            try self.pushFrame(bool, Join, void, "natural", null, &join.natural, join);
+                        },
+                        else => unreachable,
+                    }
+                },
+                2 => {
+                    const n = f.aux2;
+                    f.state = spineState(3, 0, n);
+                    try self.pushFrame(TableExpr, Join, void, "left", null, buf[n - 1].kind.join.left, &buf[n - 1].kind.join);
+                },
+                3 => {
+                    if (idx == 0) {
+                        self.releaseSpine(f.aux);
+                        self.pop();
+                        return;
+                    }
+                    const join = &buf[idx - 1].kind.join;
+                    switch (sub) {
+                        0 => {
+                            f.state = spineState(3, 1, idx);
+                            try self.pushFrame(TableExpr, Join, void, "right", null, join.right, join);
+                        },
+                        1 => {
+                            f.state = spineState(3, 0, idx - 1);
+                            try self.pushFrame(?Constraint, Join, void, "constraint", null, &join.constraint, join);
+                        },
+                        else => unreachable,
+                    }
+                },
+                else => unreachable,
+            }
+        }
+
+        fn spineStepSetOp(self: *Self, f: *Frame) Visitor.Error!void {
+            const buf = self.spineBuf(QueryBody, f.aux);
+            const stage = f.state & 0xf;
+            const sub = (f.state >> 4) & 0xf;
+            const idx = f.state >> 8;
+            switch (stage) {
+                0 => {
+                    var n: usize = 0;
+                    var cur: *const QueryBody = @ptrCast(@alignCast(f.value));
+                    while (cur.kind == .set_op and n < buf.len) {
+                        buf[n] = cur;
+                        n += 1;
+                        cur = cur.kind.set_op.left;
+                    }
+                    f.aux2 = @intCast(n);
+                    f.state = spineState(1, 0, 0);
+                },
+                1 => {
+                    const n = f.aux2;
+                    if (idx >= n) {
+                        f.state = spineState(2, 0, 0);
+                        return;
+                    }
+                    const node = buf[idx];
+                    const set_op = &node.kind.set_op;
+                    switch (sub) {
+                        0 => {
+                            if (idx > 0) {
+                                const action = try Visitor.visit(QueryBody, SetOp, void, self.visitor, node, &buf[idx - 1].kind.set_op, "left", null);
+                                if (action == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
+                            }
+                            f.state = spineState(1, 1, idx);
+                        },
+                        1 => {
+                            f.state = spineState(1, 2, idx);
+                            try self.pushFrame(Span, QueryBody, void, "span", null, &node.span, node);
+                        },
+                        2 => {
+                            const action = try Visitor.visit(QueryBody.Kind, QueryBody, void, self.visitor, &node.kind, node, "kind", null);
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                return;
+                            }
+                            f.state = spineState(1, 3, idx);
+                        },
+                        3 => {
+                            const action = try Visitor.visit(SetOp, QueryBody, QueryBody.Kind, self.visitor, set_op, node, "kind", "set_op");
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                return;
+                            }
+                            f.state = spineState(1, 4, idx);
+                        },
+                        4 => {
+                            f.state = spineState(1, 5, idx);
+                            try self.pushFrame(@TypeOf(set_op.op), SetOp, void, "op", null, &set_op.op, set_op);
+                        },
+                        5 => {
+                            f.state = spineState(1, 0, idx + 1);
+                            try self.pushFrame(bool, SetOp, void, "all", null, &set_op.all, set_op);
+                        },
+                        else => unreachable,
+                    }
+                },
+                2 => {
+                    const n = f.aux2;
+                    f.state = spineState(3, 0, n);
+                    try self.pushFrame(QueryBody, SetOp, void, "left", null, buf[n - 1].kind.set_op.left, &buf[n - 1].kind.set_op);
+                },
+                3 => {
+                    if (idx == 0) {
+                        self.releaseSpine(f.aux);
+                        self.pop();
+                        return;
+                    }
+                    f.state = spineState(3, 0, idx - 1);
+                    try self.pushFrame(QueryBody, SetOp, void, "right", null, buf[idx - 1].kind.set_op.right, &buf[idx - 1].kind.set_op);
+                },
+                else => unreachable,
+            }
+        }
+
+        fn spineStepExpr(self: *Self, f: *Frame) Visitor.Error!void {
+            const buf = self.spineBuf(Expr, f.aux);
+            const stage = f.state & 0xf;
+            const sub = (f.state >> 4) & 0xf;
+            const idx = f.state >> 8;
+            switch (stage) {
+                0 => {
+                    var n: usize = 0;
+                    var cur: *const Expr = @ptrCast(@alignCast(f.value));
+                    while (spineChild(cur)) |child| {
+                        if (n == buf.len) break;
+                        buf[n] = cur;
+                        n += 1;
+                        cur = child;
+                    }
+                    f.aux2 = @intCast(n);
+                    f.state = spineState(1, 0, 0);
+                },
+                1 => {
+                    const n = f.aux2;
+                    if (idx >= n) {
+                        f.state = spineState(2, 0, 0);
+                        return;
+                    }
+                    const node = buf[idx];
+                    switch (sub) {
+                        0 => {
+                            if (idx > 0) {
+                                const action = try visitSpineExpr(self, buf[idx - 1], node);
+                                if (action == .skip) {
+                                    f.state = spineState(3, 0, idx);
+                                    return;
+                                }
+                            }
+                            f.state = spineState(1, 1, idx);
+                        },
+                        1 => {
+                            f.state = spineState(1, 2, idx);
+                            try self.pushFrame(Span, Expr, void, "span", null, &node.span, node);
+                        },
+                        2 => {
+                            const action = try Visitor.visit(Expr.Kind, Expr, void, self.visitor, &node.kind, node, "kind", null);
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                                return;
+                            }
+                            f.state = spineState(1, 3, idx);
+                        },
+                        3 => {
+                            const action = try visitSpineVariant(self, node);
+                            if (action == .skip) {
+                                f.state = spineState(3, 0, idx);
+                                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                                return;
+                            }
+                            f.state = spineState(1, 4, idx);
+                        },
+                        else => try spinePreField(self, f, node, sub - 4, idx),
+                    }
+                },
+                2 => {
+                    const n = f.aux2;
+                    f.state = spineState(3, 0, n);
+                    try pushSpineChild(self, buf[n - 1]);
+                },
+                3 => {
+                    if (idx == 0) {
+                        self.releaseSpine(f.aux);
+                        self.pop();
+                        return;
+                    }
+                    try spineTailField(self, f, buf[idx - 1], sub, idx);
+                },
+                else => unreachable,
+            }
+        }
+
+        fn visitSpineExpr(self: *Self, parent: *const Expr, child: *const Expr) Visitor.Error!WalkAction {
+            switch (parent.kind) {
+                .unary => |*v| return Visitor.visit(Expr, Expr.Unary, void, self.visitor, child, v, "expr", null),
+                .binary => |*v| return Visitor.visit(Expr, Expr.Binary, void, self.visitor, child, v, "left", null),
+                .is_null => |*v| return Visitor.visit(Expr, Expr.IsNull, void, self.visitor, child, v, "expr", null),
+                .is_truth => |*v| return Visitor.visit(Expr, Expr.IsTruth, void, self.visitor, child, v, "expr", null),
+                .is_distinct_from => |*v| return Visitor.visit(Expr, Expr.IsDistinctFrom, void, self.visitor, child, v, "left", null),
+                .between => |*v| return Visitor.visit(Expr, Expr.Between, void, self.visitor, child, v, "expr", null),
+                .in_ => |*v| return Visitor.visit(Expr, Expr.In, void, self.visitor, child, v, "expr", null),
+                .like => |*v| return Visitor.visit(Expr, Expr.Like, void, self.visitor, child, v, "expr", null),
+                .cast => |*v| return Visitor.visit(Expr, Expr.Cast, void, self.visitor, child, v, "expr", null),
+                .subscript => |*v| return Visitor.visit(Expr, Expr.Subscript, void, self.visitor, child, v, "base", null),
+                .field => |*v| return Visitor.visit(Expr, Expr.Field, void, self.visitor, child, v, "base", null),
+                .collate => |*v| return Visitor.visit(Expr, Expr.Collate, void, self.visitor, child, v, "expr", null),
+                .quantified => |*v| return Visitor.visit(Expr, Expr.Quantified, void, self.visitor, child, v, "left", null),
+                else => unreachable,
+            }
+        }
+
+        fn visitSpineVariant(self: *Self, node: *const Expr) Visitor.Error!WalkAction {
+            switch (node.kind) {
+                .unary => |*v| return Visitor.visit(Expr.Unary, Expr, Expr.Kind, self.visitor, v, node, "kind", "unary"),
+                .binary => |*v| return Visitor.visit(Expr.Binary, Expr, Expr.Kind, self.visitor, v, node, "kind", "binary"),
+                .is_null => |*v| return Visitor.visit(Expr.IsNull, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_null"),
+                .is_truth => |*v| return Visitor.visit(Expr.IsTruth, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_truth"),
+                .is_distinct_from => |*v| return Visitor.visit(Expr.IsDistinctFrom, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_distinct_from"),
+                .between => |*v| return Visitor.visit(Expr.Between, Expr, Expr.Kind, self.visitor, v, node, "kind", "between"),
+                .in_ => |*v| return Visitor.visit(Expr.In, Expr, Expr.Kind, self.visitor, v, node, "kind", "in_"),
+                .like => |*v| return Visitor.visit(Expr.Like, Expr, Expr.Kind, self.visitor, v, node, "kind", "like"),
+                .cast => |*v| return Visitor.visit(Expr.Cast, Expr, Expr.Kind, self.visitor, v, node, "kind", "cast"),
+                .subscript => |*v| return Visitor.visit(Expr.Subscript, Expr, Expr.Kind, self.visitor, v, node, "kind", "subscript"),
+                .field => |*v| return Visitor.visit(Expr.Field, Expr, Expr.Kind, self.visitor, v, node, "kind", "field"),
+                .collate => |*v| return Visitor.visit(Expr.Collate, Expr, Expr.Kind, self.visitor, v, node, "kind", "collate"),
+                .quantified => |*v| return Visitor.visit(Expr.Quantified, Expr, Expr.Kind, self.visitor, v, node, "kind", "quantified"),
+                else => unreachable,
+            }
+        }
+
+        fn pushSpineChild(self: *Self, parent: *const Expr) Visitor.Error!void {
+            switch (parent.kind) {
+                .unary => |*v| return self.pushFrame(Expr, Expr.Unary, void, "expr", null, v.expr, v),
+                .binary => |*v| return self.pushFrame(Expr, Expr.Binary, void, "left", null, v.left, v),
+                .is_null => |*v| return self.pushFrame(Expr, Expr.IsNull, void, "expr", null, v.expr, v),
+                .is_truth => |*v| return self.pushFrame(Expr, Expr.IsTruth, void, "expr", null, v.expr, v),
+                .is_distinct_from => |*v| return self.pushFrame(Expr, Expr.IsDistinctFrom, void, "left", null, v.left, v),
+                .between => |*v| return self.pushFrame(Expr, Expr.Between, void, "expr", null, v.expr, v),
+                .in_ => |*v| return self.pushFrame(Expr, Expr.In, void, "expr", null, v.expr, v),
+                .like => |*v| return self.pushFrame(Expr, Expr.Like, void, "expr", null, v.expr, v),
+                .cast => |*v| return self.pushFrame(Expr, Expr.Cast, void, "expr", null, v.expr, v),
+                .subscript => |*v| return self.pushFrame(Expr, Expr.Subscript, void, "base", null, v.base, v),
+                .field => |*v| return self.pushFrame(Expr, Expr.Field, void, "base", null, v.base, v),
+                .collate => |*v| return self.pushFrame(Expr, Expr.Collate, void, "expr", null, v.expr, v),
+                .quantified => |*v| return self.pushFrame(Expr, Expr.Quantified, void, "left", null, v.left, v),
+                else => unreachable,
+            }
+        }
+
+        fn spinePreField(self: *Self, f: *Frame, node: *const Expr, pre_idx: u32, idx: u32) Visitor.Error!void {
+            switch (node.kind) {
+                .unary => |*v| return preField(self, f, "unary", "expr", v, pre_idx, idx),
+                .binary => |*v| return preField(self, f, "binary", "left", v, pre_idx, idx),
+                .is_null => |*v| return preField(self, f, "is_null", "expr", v, pre_idx, idx),
+                .is_truth => |*v| return preField(self, f, "is_truth", "expr", v, pre_idx, idx),
+                .is_distinct_from => |*v| return preField(self, f, "is_distinct_from", "left", v, pre_idx, idx),
+                .between => |*v| return preField(self, f, "between", "expr", v, pre_idx, idx),
+                .in_ => |*v| return preField(self, f, "in_", "expr", v, pre_idx, idx),
+                .like => |*v| return preField(self, f, "like", "expr", v, pre_idx, idx),
+                .cast => |*v| return preField(self, f, "cast", "expr", v, pre_idx, idx),
+                .subscript => |*v| return preField(self, f, "subscript", "base", v, pre_idx, idx),
+                .field => |*v| return preField(self, f, "field", "base", v, pre_idx, idx),
+                .collate => |*v| return preField(self, f, "collate", "expr", v, pre_idx, idx),
+                .quantified => |*v| return preField(self, f, "quantified", "left", v, pre_idx, idx),
+                else => unreachable,
+            }
+        }
+
+        fn preField(
+            self: *Self,
+            f: *Frame,
+            comptime vname: []const u8,
+            comptime fname: []const u8,
+            v: *const @FieldType(Expr.Kind, vname),
+            pre_idx: u32,
+            idx: u32,
+        ) Visitor.Error!void {
+            const V = @FieldType(Expr.Kind, vname);
+            const spine_idx = comptime std.meta.fieldIndex(V, fname).?;
+            if (pre_idx >= spine_idx) {
+                f.state = spineState(1, 0, idx + 1);
+                return;
+            }
+            f.state = spineState(1, 4 + pre_idx + 1, idx);
+            inline for (@typeInfo(V).@"struct".field_names, 0..) |field_name, fi| {
+                if (fi == pre_idx) {
+                    try self.pushFrame(@FieldType(V, field_name), V, void, field_name, null, &@field(v, field_name), v);
+                }
+            }
+        }
+
+        fn spineTailField(self: *Self, f: *Frame, node: *const Expr, sub: u32, idx: u32) Visitor.Error!void {
+            switch (node.kind) {
+                .unary => |*v| return tailField(self, f, "unary", "expr", node, v, sub, idx),
+                .binary => |*v| return tailField(self, f, "binary", "left", node, v, sub, idx),
+                .is_null => |*v| return tailField(self, f, "is_null", "expr", node, v, sub, idx),
+                .is_truth => |*v| return tailField(self, f, "is_truth", "expr", node, v, sub, idx),
+                .is_distinct_from => |*v| return tailField(self, f, "is_distinct_from", "left", node, v, sub, idx),
+                .between => |*v| return tailField(self, f, "between", "expr", node, v, sub, idx),
+                .in_ => |*v| return tailField(self, f, "in_", "expr", node, v, sub, idx),
+                .like => |*v| return tailField(self, f, "like", "expr", node, v, sub, idx),
+                .cast => |*v| return tailField(self, f, "cast", "expr", node, v, sub, idx),
+                .subscript => |*v| return tailField(self, f, "subscript", "base", node, v, sub, idx),
+                .field => |*v| return tailField(self, f, "field", "base", node, v, sub, idx),
+                .collate => |*v| return tailField(self, f, "collate", "expr", node, v, sub, idx),
+                .quantified => |*v| return tailField(self, f, "quantified", "left", node, v, sub, idx),
+                else => unreachable,
+            }
+        }
+
+        fn tailField(
+            self: *Self,
+            f: *Frame,
+            comptime vname: []const u8,
+            comptime fname: []const u8,
+            node: *const Expr,
+            v: *const @FieldType(Expr.Kind, vname),
+            sub: u32,
+            idx: u32,
+        ) Visitor.Error!void {
+            const V = @FieldType(Expr.Kind, vname);
+            const spine_idx = comptime std.meta.fieldIndex(V, fname).?;
+            const field_count = @typeInfo(V).@"struct".field_names.len;
+            const post_count = field_count - spine_idx - 1;
+            if (sub < post_count) {
+                f.state = spineState(3, sub + 1, idx);
+                inline for (@typeInfo(V).@"struct".field_names, 0..) |field_name, fi| {
+                    if (fi == spine_idx + 1 + sub) {
+                        try self.pushFrame(@FieldType(V, field_name), V, void, field_name, null, &@field(v, field_name), v);
+                    }
+                }
+                return;
+            }
+            if (sub == post_count) {
+                f.state = spineState(3, sub + 1, idx);
+                try self.pushFrame(u32, Expr, void, "depth", null, &node.depth, node);
+                return;
+            }
+            f.state = spineState(3, 0, idx - 1);
+        }
+    };
+}
+
+fn stepFn(
     comptime Visitor: type,
     comptime T: type,
     comptime P: type,
     comptime U: type,
-    value: *const T,
-    parent: ?*const P,
     comptime field: ?[]const u8,
     comptime variant: ?[]const u8,
-    visitor: *Visitor,
-) Visitor.Error!void {
-    const action = try Visitor.visit(T, P, U, visitor, value, parent, field, variant);
-    if (action == .skip) return;
-    if (T == TableExpr and value.kind == .join) {
-        return walkJoinSpineCtx(Visitor, value, visitor);
-    }
-    if (T == QueryBody and value.kind == .set_op) {
-        return walkSetOpSpineCtx(Visitor, value, visitor);
-    }
-    if (T == Expr and spineChild(value) != null) {
-        return walkExprSpineCtx(Visitor, value, visitor);
-    }
-    switch (@typeInfo(T)) {
-        .@"struct" => |info| {
-            // SmallVector storage past `len` is uninitialized;
-            // walk the live elements only.
-            if (comptime @hasDecl(T, "is_small_vector")) {
-                for (value.constItems()) |*item| {
-                    try walkValueCtx(Visitor, T.Element, P, U, item, parent, field, variant, visitor);
+) *const fn (*Walker(Visitor), *Walker(Visitor).Frame) Visitor.Error!void {
+    const Impl = struct {
+        fn step(w: *Walker(Visitor), f: *Walker(Visitor).Frame) Visitor.Error!void {
+            const value: *const T = @ptrCast(@alignCast(f.value));
+            const parent: ?*const P = if (P == void) null else @ptrCast(@alignCast(f.parent));
+            if (f.state == 0) {
+                const action = try Visitor.visit(T, P, U, w.visitor, value, parent, field, variant);
+                if (action == .skip) {
+                    w.pop();
+                    return;
                 }
-                return;
-            }
-            inline for (info.field_names) |field_name| {
-                try walkValueCtx(Visitor, @FieldType(T, field_name), T, void, &@field(value, field_name), value, field_name, null, visitor);
-            }
-        },
-        .@"union" => |info| {
-            inline for (info.field_names) |field_name| {
-                if (std.meta.activeTag(value.*) == @field(std.meta.Tag(T), field_name)) {
-                    try walkValueCtx(Visitor, @FieldType(T, field_name), P, T, &@field(value, field_name), parent, field, field_name, visitor);
+                f.state = 1;
+                if (T == TableExpr and value.kind == .join) {
+                    if (w.claimSpine(f, .join)) return;
+                }
+                if (T == QueryBody and value.kind == .set_op) {
+                    if (w.claimSpine(f, .set_op)) return;
+                }
+                if (T == Expr and spineChild(value) != null) {
+                    if (w.claimSpine(f, .expr)) return;
                 }
             }
-        },
-        .optional => |info| {
-            if (value.*) |*inner| try walkValueCtx(Visitor, info.child, P, U, inner, parent, field, variant, visitor);
-        },
-        .pointer => |info| {
-            switch (info.size) {
-                .one => try walkValueCtx(Visitor, info.child, P, U, value.*, parent, field, variant, visitor),
-                .slice => {
-                    if (info.child != u8) {
-                        for (value.*) |*item| try walkValueCtx(Visitor, info.child, P, U, item, parent, field, variant, visitor);
+            const child_idx = f.state - 1;
+            switch (@typeInfo(T)) {
+                .@"struct" => |info| {
+                    // SmallVector storage past `len` is
+                    // uninitialized; walk live elements only.
+                    if (comptime @hasDecl(T, "is_small_vector")) {
+                        const items = value.constItems();
+                        if (child_idx >= items.len) {
+                            w.pop();
+                            return;
+                        }
+                        f.state += 1;
+                        try w.pushFrame(T.Element, P, U, field, variant, &items[child_idx], parent);
+                        return;
+                    }
+                    if (child_idx >= info.field_names.len) {
+                        w.pop();
+                        return;
+                    }
+                    f.state += 1;
+                    inline for (info.field_names, 0..) |field_name, fi| {
+                        if (fi == child_idx) {
+                            try w.pushFrame(@FieldType(T, field_name), T, void, field_name, null, &@field(value, field_name), value);
+                        }
                     }
                 },
-                else => {},
-            }
-        },
-        .array => |info| {
-            for (value) |*item| try walkValueCtx(Visitor, info.child, P, U, item, parent, field, variant, visitor);
-        },
-        else => {},
-    }
-}
-
-/// Walk a join spine in chunks. `te` itself was
-/// already visited by the caller. Reflective
-/// pre-order: spine nodes outermost to innermost
-/// (each with its span, lateral flag, and join
-/// payload head), then the leftmost non-join subtree,
-/// then right/constraint pairs innermost to
-/// outermost. A `skip` at spine level `i` prunes
-/// that node's whole subtree: deeper spine levels,
-/// the leftmost subtree, and level `i`'s own
-/// right/constraint; shallower levels still unwind.
-fn walkJoinSpineCtx(comptime Visitor: type, te: *const TableExpr, visitor: *Visitor) Visitor.Error!void {
-    var buf: [1024]*const TableExpr = undefined;
-    var n: usize = 0;
-    var cur = te;
-    while (cur.kind == .join and n < buf.len) {
-        buf[n] = cur;
-        n += 1;
-        cur = cur.kind.join.left;
-    }
-    var skip_from: ?usize = null;
-    for (buf[0..n], 0..) |node, i| {
-        if (i > 0) {
-            const action = try Visitor.visit(TableExpr, Join, void, visitor, node, &buf[i - 1].kind.join, "left", null);
-            if (action == .skip) {
-                skip_from = i;
-                break;
-            }
-        }
-        try walkValueCtx(Visitor, Span, TableExpr, void, &node.span, node, "span", null, visitor);
-        try walkValueCtx(Visitor, bool, TableExpr, void, &node.lateral, node, "lateral", null, visitor);
-        const kind_action = try Visitor.visit(TableExpr.Kind, TableExpr, void, visitor, &node.kind, node, "kind", null);
-        if (kind_action == .skip) {
-            skip_from = i;
-            break;
-        }
-        const join = &node.kind.join;
-        const join_action = try Visitor.visit(Join, TableExpr, TableExpr.Kind, visitor, join, node, "kind", "join");
-        if (join_action == .skip) {
-            skip_from = i;
-            break;
-        }
-        try walkValueCtx(Visitor, JoinKind, Join, void, &join.kind, join, "kind", null, visitor);
-        try walkValueCtx(Visitor, bool, Join, void, &join.natural, join, "natural", null, visitor);
-    }
-    if (skip_from == null) {
-        try walkValueCtx(Visitor, TableExpr, Join, void, cur, &buf[n - 1].kind.join, "left", null, visitor);
-    }
-    var i = skip_from orelse n;
-    while (i > 0) {
-        i -= 1;
-        const join = &buf[i].kind.join;
-        try walkValueCtx(Visitor, TableExpr, Join, void, join.right, join, "right", null, visitor);
-        try walkValueCtx(Visitor, ?Constraint, Join, void, &join.constraint, join, "constraint", null, visitor);
-    }
-}
-
-/// Walk a set-operation spine in chunks; see
-/// walkJoinSpineCtx for the ordering and skip rules.
-fn walkSetOpSpineCtx(comptime Visitor: type, body: *const QueryBody, visitor: *Visitor) Visitor.Error!void {
-    var buf: [1024]*const QueryBody = undefined;
-    var n: usize = 0;
-    var cur = body;
-    while (cur.kind == .set_op and n < buf.len) {
-        buf[n] = cur;
-        n += 1;
-        cur = cur.kind.set_op.left;
-    }
-    var skip_from: ?usize = null;
-    for (buf[0..n], 0..) |node, i| {
-        if (i > 0) {
-            const action = try Visitor.visit(QueryBody, SetOp, void, visitor, node, &buf[i - 1].kind.set_op, "left", null);
-            if (action == .skip) {
-                skip_from = i;
-                break;
+                .@"union" => |info| {
+                    if (child_idx >= 1) {
+                        w.pop();
+                        return;
+                    }
+                    f.state += 1;
+                    inline for (info.field_names) |field_name| {
+                        if (std.meta.activeTag(value.*) == @field(std.meta.Tag(T), field_name)) {
+                            try w.pushFrame(@FieldType(T, field_name), P, T, field, field_name, &@field(value, field_name), parent);
+                        }
+                    }
+                },
+                .optional => |info| {
+                    if (child_idx >= 1) {
+                        w.pop();
+                        return;
+                    }
+                    f.state += 1;
+                    if (value.*) |*inner| {
+                        try w.pushFrame(info.child, P, U, field, variant, inner, parent);
+                    }
+                },
+                .pointer => |info| {
+                    switch (info.size) {
+                        .one => {
+                            if (child_idx >= 1) {
+                                w.pop();
+                                return;
+                            }
+                            f.state += 1;
+                            try w.pushFrame(info.child, P, U, field, variant, value.*, parent);
+                        },
+                        .slice => {
+                            if (info.child == u8 or child_idx >= value.*.len) {
+                                w.pop();
+                                return;
+                            }
+                            f.state += 1;
+                            try w.pushFrame(info.child, P, U, field, variant, &value.*[child_idx], parent);
+                        },
+                        else => w.pop(),
+                    }
+                },
+                .array => |info| {
+                    if (child_idx >= value.len) {
+                        w.pop();
+                        return;
+                    }
+                    f.state += 1;
+                    try w.pushFrame(info.child, P, U, field, variant, &value[child_idx], parent);
+                },
+                else => w.pop(),
             }
         }
-        try walkValueCtx(Visitor, Span, QueryBody, void, &node.span, node, "span", null, visitor);
-        const kind_action = try Visitor.visit(QueryBody.Kind, QueryBody, void, visitor, &node.kind, node, "kind", null);
-        if (kind_action == .skip) {
-            skip_from = i;
-            break;
-        }
-        const set_op = &node.kind.set_op;
-        const op_action = try Visitor.visit(SetOp, QueryBody, QueryBody.Kind, visitor, set_op, node, "kind", "set_op");
-        if (op_action == .skip) {
-            skip_from = i;
-            break;
-        }
-        try walkValueCtx(Visitor, @TypeOf(set_op.op), SetOp, void, &set_op.op, set_op, "op", null, visitor);
-        try walkValueCtx(Visitor, bool, SetOp, void, &set_op.all, set_op, "all", null, visitor);
-    }
-    if (skip_from == null) {
-        try walkValueCtx(Visitor, QueryBody, SetOp, void, cur, &buf[n - 1].kind.set_op, "left", null, visitor);
-    }
-    var i = skip_from orelse n;
-    while (i > 0) {
-        i -= 1;
-        const set_op = &buf[i].kind.set_op;
-        try walkValueCtx(Visitor, QueryBody, SetOp, void, set_op.right, set_op, "right", null, visitor);
-    }
+    };
+    return Impl.step;
 }
 
 /// The spine child of an expression: the operand the
@@ -299,170 +771,6 @@ fn spineChild(e: *const Expr) ?*const Expr {
         .quantified => |*v| v.left,
         else => null,
     };
-}
-
-/// Walk an expression spine in chunks; see
-/// walkJoinSpineCtx for the ordering and skip rules.
-/// Reflective pre-order for one spine node: the Expr
-/// visit (done by the caller for the outermost node),
-/// its span, the Kind and variant visits, fields
-/// before the spine child, the spine child's subtree,
-/// fields after the spine child, then the depth
-/// field. A `skip` at the Kind or variant visit
-/// prunes the kind subtree but the depth field is
-/// still walked, as in the reflective formulation.
-fn walkExprSpineCtx(comptime Visitor: type, root: *const Expr, visitor: *Visitor) Visitor.Error!void {
-    var buf: [1024]*const Expr = undefined;
-    var n: usize = 0;
-    var cur = root;
-    while (spineChild(cur)) |child| {
-        if (n == buf.len) break;
-        buf[n] = cur;
-        n += 1;
-        cur = child;
-    }
-    var skip_from: ?usize = null;
-    for (buf[0..n], 0..) |node, i| {
-        if (i > 0) {
-            const action = try visitSpineExpr(Visitor, buf[i - 1], node, visitor);
-            if (action == .skip) {
-                skip_from = i;
-                break;
-            }
-        }
-        if (try walkSpineHead(Visitor, node, visitor) == .skip_kind) {
-            try walkValueCtx(Visitor, u32, Expr, void, &node.depth, node, "depth", null, visitor);
-            skip_from = i;
-            break;
-        }
-    }
-    if (skip_from == null) {
-        try walkSpineChildSubtree(Visitor, buf[n - 1], cur, visitor);
-    }
-    var i = skip_from orelse n;
-    while (i > 0) {
-        i -= 1;
-        try walkSpineTail(Visitor, buf[i], visitor);
-    }
-}
-
-const SpineHeadAction = enum { descend, skip_kind };
-
-fn spineHead(
-    comptime Visitor: type,
-    comptime vname: []const u8,
-    comptime fname: []const u8,
-    node: *const Expr,
-    v: *const @FieldType(Expr.Kind, vname),
-    visitor: *Visitor,
-) Visitor.Error!SpineHeadAction {
-    const V = @FieldType(Expr.Kind, vname);
-    try walkValueCtx(Visitor, Span, Expr, void, &node.span, node, "span", null, visitor);
-    const kind_action = try Visitor.visit(Expr.Kind, Expr, void, visitor, &node.kind, node, "kind", null);
-    if (kind_action == .skip) return .skip_kind;
-    const variant_action = try Visitor.visit(V, Expr, Expr.Kind, visitor, v, node, "kind", vname);
-    if (variant_action == .skip) return .skip_kind;
-    const spine_idx = comptime std.meta.fieldIndex(V, fname).?;
-    inline for (@typeInfo(V).@"struct".field_names, 0..) |field_name, idx| {
-        if (idx < spine_idx) {
-            try walkValueCtx(Visitor, @FieldType(V, field_name), V, void, &@field(v, field_name), v, field_name, null, visitor);
-        }
-    }
-    return .descend;
-}
-
-fn spineTail(
-    comptime Visitor: type,
-    comptime vname: []const u8,
-    comptime fname: []const u8,
-    node: *const Expr,
-    v: *const @FieldType(Expr.Kind, vname),
-    visitor: *Visitor,
-) Visitor.Error!void {
-    const V = @FieldType(Expr.Kind, vname);
-    const spine_idx = comptime std.meta.fieldIndex(V, fname).?;
-    inline for (@typeInfo(V).@"struct".field_names, 0..) |field_name, idx| {
-        if (idx > spine_idx) {
-            try walkValueCtx(Visitor, @FieldType(V, field_name), V, void, &@field(v, field_name), v, field_name, null, visitor);
-        }
-    }
-    try walkValueCtx(Visitor, u32, Expr, void, &node.depth, node, "depth", null, visitor);
-}
-
-fn walkSpineHead(comptime Visitor: type, node: *const Expr, visitor: *Visitor) Visitor.Error!SpineHeadAction {
-    switch (node.kind) {
-        .unary => |*v| return spineHead(Visitor, "unary", "expr", node, v, visitor),
-        .binary => |*v| return spineHead(Visitor, "binary", "left", node, v, visitor),
-        .is_null => |*v| return spineHead(Visitor, "is_null", "expr", node, v, visitor),
-        .is_truth => |*v| return spineHead(Visitor, "is_truth", "expr", node, v, visitor),
-        .is_distinct_from => |*v| return spineHead(Visitor, "is_distinct_from", "left", node, v, visitor),
-        .between => |*v| return spineHead(Visitor, "between", "expr", node, v, visitor),
-        .in_ => |*v| return spineHead(Visitor, "in_", "expr", node, v, visitor),
-        .like => |*v| return spineHead(Visitor, "like", "expr", node, v, visitor),
-        .cast => |*v| return spineHead(Visitor, "cast", "expr", node, v, visitor),
-        .subscript => |*v| return spineHead(Visitor, "subscript", "base", node, v, visitor),
-        .field => |*v| return spineHead(Visitor, "field", "base", node, v, visitor),
-        .collate => |*v| return spineHead(Visitor, "collate", "expr", node, v, visitor),
-        .quantified => |*v| return spineHead(Visitor, "quantified", "left", node, v, visitor),
-        else => unreachable,
-    }
-}
-
-fn walkSpineTail(comptime Visitor: type, node: *const Expr, visitor: *Visitor) Visitor.Error!void {
-    switch (node.kind) {
-        .unary => |*v| return spineTail(Visitor, "unary", "expr", node, v, visitor),
-        .binary => |*v| return spineTail(Visitor, "binary", "left", node, v, visitor),
-        .is_null => |*v| return spineTail(Visitor, "is_null", "expr", node, v, visitor),
-        .is_truth => |*v| return spineTail(Visitor, "is_truth", "expr", node, v, visitor),
-        .is_distinct_from => |*v| return spineTail(Visitor, "is_distinct_from", "left", node, v, visitor),
-        .between => |*v| return spineTail(Visitor, "between", "expr", node, v, visitor),
-        .in_ => |*v| return spineTail(Visitor, "in_", "expr", node, v, visitor),
-        .like => |*v| return spineTail(Visitor, "like", "expr", node, v, visitor),
-        .cast => |*v| return spineTail(Visitor, "cast", "expr", node, v, visitor),
-        .subscript => |*v| return spineTail(Visitor, "subscript", "base", node, v, visitor),
-        .field => |*v| return spineTail(Visitor, "field", "base", node, v, visitor),
-        .collate => |*v| return spineTail(Visitor, "collate", "expr", node, v, visitor),
-        .quantified => |*v| return spineTail(Visitor, "quantified", "left", node, v, visitor),
-        else => unreachable,
-    }
-}
-
-fn visitSpineExpr(comptime Visitor: type, parent: *const Expr, child: *const Expr, visitor: *Visitor) Visitor.Error!WalkAction {
-    switch (parent.kind) {
-        .unary => |*v| return Visitor.visit(Expr, Expr.Unary, void, visitor, child, v, "expr", null),
-        .binary => |*v| return Visitor.visit(Expr, Expr.Binary, void, visitor, child, v, "left", null),
-        .is_null => |*v| return Visitor.visit(Expr, Expr.IsNull, void, visitor, child, v, "expr", null),
-        .is_truth => |*v| return Visitor.visit(Expr, Expr.IsTruth, void, visitor, child, v, "expr", null),
-        .is_distinct_from => |*v| return Visitor.visit(Expr, Expr.IsDistinctFrom, void, visitor, child, v, "left", null),
-        .between => |*v| return Visitor.visit(Expr, Expr.Between, void, visitor, child, v, "expr", null),
-        .in_ => |*v| return Visitor.visit(Expr, Expr.In, void, visitor, child, v, "expr", null),
-        .like => |*v| return Visitor.visit(Expr, Expr.Like, void, visitor, child, v, "expr", null),
-        .cast => |*v| return Visitor.visit(Expr, Expr.Cast, void, visitor, child, v, "expr", null),
-        .subscript => |*v| return Visitor.visit(Expr, Expr.Subscript, void, visitor, child, v, "base", null),
-        .field => |*v| return Visitor.visit(Expr, Expr.Field, void, visitor, child, v, "base", null),
-        .collate => |*v| return Visitor.visit(Expr, Expr.Collate, void, visitor, child, v, "expr", null),
-        .quantified => |*v| return Visitor.visit(Expr, Expr.Quantified, void, visitor, child, v, "left", null),
-        else => unreachable,
-    }
-}
-
-fn walkSpineChildSubtree(comptime Visitor: type, parent: *const Expr, child: *const Expr, visitor: *Visitor) Visitor.Error!void {
-    switch (parent.kind) {
-        .unary => |*v| return walkValueCtx(Visitor, Expr, Expr.Unary, void, child, v, "expr", null, visitor),
-        .binary => |*v| return walkValueCtx(Visitor, Expr, Expr.Binary, void, child, v, "left", null, visitor),
-        .is_null => |*v| return walkValueCtx(Visitor, Expr, Expr.IsNull, void, child, v, "expr", null, visitor),
-        .is_truth => |*v| return walkValueCtx(Visitor, Expr, Expr.IsTruth, void, child, v, "expr", null, visitor),
-        .is_distinct_from => |*v| return walkValueCtx(Visitor, Expr, Expr.IsDistinctFrom, void, child, v, "left", null, visitor),
-        .between => |*v| return walkValueCtx(Visitor, Expr, Expr.Between, void, child, v, "expr", null, visitor),
-        .in_ => |*v| return walkValueCtx(Visitor, Expr, Expr.In, void, child, v, "expr", null, visitor),
-        .like => |*v| return walkValueCtx(Visitor, Expr, Expr.Like, void, child, v, "expr", null, visitor),
-        .cast => |*v| return walkValueCtx(Visitor, Expr, Expr.Cast, void, child, v, "expr", null, visitor),
-        .subscript => |*v| return walkValueCtx(Visitor, Expr, Expr.Subscript, void, child, v, "base", null, visitor),
-        .field => |*v| return walkValueCtx(Visitor, Expr, Expr.Field, void, child, v, "base", null, visitor),
-        .collate => |*v| return walkValueCtx(Visitor, Expr, Expr.Collate, void, child, v, "expr", null, visitor),
-        .quantified => |*v| return walkValueCtx(Visitor, Expr, Expr.Quantified, void, child, v, "left", null, visitor),
-        else => unreachable,
-    }
 }
 
 /// Visit every expression in a statement, pre-order.

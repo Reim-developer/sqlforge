@@ -4,19 +4,23 @@
 //
 // Bug: the reflective walker recursed through four
 // generic frames per expression level (Expr, Kind,
-// variant struct, pointer). Expression trees may
-// legitimately reach the parser's depth bound of
-// 1000 through iteratively built spine forms, so
-// walking a 999-link chain needed roughly 4000 fat
-// Debug frames and segfaulted instead of returning
-// occurrences.
+// variant struct, pointer), each frame several KiB
+// in Debug builds. Expression trees may legitimately
+// reach the parser's depth bound of 1000 through
+// iteratively built spine forms, so walking a
+// 999-link chain segfaulted instead of returning
+// occurrences. The same recursion overflowed on
+// nested subqueries (about 96 KiB of stack per
+// query level).
 //
-// Fix: walk.zig walks expression spines in chunks
-// of 1024, like the join and set-operation spines:
-// heads outermost to innermost, then the innermost
-// subtree, then tails innermost to outermost,
-// preserving exact reflective pre-order and skip
-// semantics. Stack use grows with depth/1024.
+// Fix: the walker core is a resumable-frame
+// trampoline: one small frame per ancestor value in
+// a fixed array, call-stack use constant. Spine
+// shapes (expression, join, set-operation) iterate
+// through chunk buffers: heads outermost to
+// innermost, the innermost subtree, tails innermost
+// to outermost, preserving exact reflective
+// pre-order and skip semantics.
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const utils = sqlforge.utils;
