@@ -664,98 +664,53 @@ fn Walker(comptime Visitor: type) type {
         }
 
         fn visitSpineExpr(self: *Self, parent: *const Expr, child: *const Expr) Visitor.Error!WalkAction {
-            switch (parent.kind) {
-                .unary => |*v| return Visitor.visit(Expr, Expr.Unary, void, self.visitor, child, v, "expr", null),
-                .binary => |*v| return Visitor.visit(Expr, Expr.Binary, void, self.visitor, child, v, "left", null),
-                .is_null => |*v| return Visitor.visit(Expr, Expr.IsNull, void, self.visitor, child, v, "expr", null),
-                .is_truth => |*v| return Visitor.visit(Expr, Expr.IsTruth, void, self.visitor, child, v, "expr", null),
-                .is_distinct_from => |*v| return Visitor.visit(Expr, Expr.IsDistinctFrom, void, self.visitor, child, v, "left", null),
-                .between => |*v| return Visitor.visit(Expr, Expr.Between, void, self.visitor, child, v, "expr", null),
-                .in_ => |*v| return Visitor.visit(Expr, Expr.In, void, self.visitor, child, v, "expr", null),
-                .like => |*v| return Visitor.visit(Expr, Expr.Like, void, self.visitor, child, v, "expr", null),
-                .cast => |*v| return Visitor.visit(Expr, Expr.Cast, void, self.visitor, child, v, "expr", null),
-                .subscript => |*v| return Visitor.visit(Expr, Expr.Subscript, void, self.visitor, child, v, "base", null),
-                .field => |*v| return Visitor.visit(Expr, Expr.Field, void, self.visitor, child, v, "base", null),
-                .collate => |*v| return Visitor.visit(Expr, Expr.Collate, void, self.visitor, child, v, "expr", null),
-                .quantified => |*v| return Visitor.visit(Expr, Expr.Quantified, void, self.visitor, child, v, "left", null),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(parent.kind), e.vname)) {
+                    const v = &@field(parent.kind, e.vname);
+                    return Visitor.visit(Expr, @FieldType(Expr.Kind, e.vname), void, self.visitor, child, v, e.fname, null);
+                }
             }
+            unreachable;
         }
 
         fn visitSpineVariant(self: *Self, node: *const Expr) Visitor.Error!WalkAction {
-            switch (node.kind) {
-                .unary => |*v| return Visitor.visit(Expr.Unary, Expr, Expr.Kind, self.visitor, v, node, "kind", "unary"),
-                .binary => |*v| return Visitor.visit(Expr.Binary, Expr, Expr.Kind, self.visitor, v, node, "kind", "binary"),
-                .is_null => |*v| return Visitor.visit(Expr.IsNull, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_null"),
-                .is_truth => |*v| return Visitor.visit(Expr.IsTruth, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_truth"),
-                .is_distinct_from => |*v| return Visitor.visit(Expr.IsDistinctFrom, Expr, Expr.Kind, self.visitor, v, node, "kind", "is_distinct_from"),
-                .between => |*v| return Visitor.visit(Expr.Between, Expr, Expr.Kind, self.visitor, v, node, "kind", "between"),
-                .in_ => |*v| return Visitor.visit(Expr.In, Expr, Expr.Kind, self.visitor, v, node, "kind", "in_"),
-                .like => |*v| return Visitor.visit(Expr.Like, Expr, Expr.Kind, self.visitor, v, node, "kind", "like"),
-                .cast => |*v| return Visitor.visit(Expr.Cast, Expr, Expr.Kind, self.visitor, v, node, "kind", "cast"),
-                .subscript => |*v| return Visitor.visit(Expr.Subscript, Expr, Expr.Kind, self.visitor, v, node, "kind", "subscript"),
-                .field => |*v| return Visitor.visit(Expr.Field, Expr, Expr.Kind, self.visitor, v, node, "kind", "field"),
-                .collate => |*v| return Visitor.visit(Expr.Collate, Expr, Expr.Kind, self.visitor, v, node, "kind", "collate"),
-                .quantified => |*v| return Visitor.visit(Expr.Quantified, Expr, Expr.Kind, self.visitor, v, node, "kind", "quantified"),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(node.kind), e.vname)) {
+                    const v = &@field(node.kind, e.vname);
+                    return Visitor.visit(@FieldType(Expr.Kind, e.vname), Expr, Expr.Kind, self.visitor, v, node, "kind", e.vname);
+                }
             }
+            unreachable;
         }
 
         fn visitSpinePointer(self: *Self, parent: *const Expr) Visitor.Error!WalkAction {
-            switch (parent.kind) {
-                .unary => |*v| return Visitor.visit(*Expr, Expr.Unary, void, self.visitor, &v.expr, v, "expr", null),
-                .binary => |*v| return Visitor.visit(*Expr, Expr.Binary, void, self.visitor, &v.left, v, "left", null),
-                .is_null => |*v| return Visitor.visit(*Expr, Expr.IsNull, void, self.visitor, &v.expr, v, "expr", null),
-                .is_truth => |*v| return Visitor.visit(*Expr, Expr.IsTruth, void, self.visitor, &v.expr, v, "expr", null),
-                .is_distinct_from => |*v| return Visitor.visit(*Expr, Expr.IsDistinctFrom, void, self.visitor, &v.left, v, "left", null),
-                .between => |*v| return Visitor.visit(*Expr, Expr.Between, void, self.visitor, &v.expr, v, "expr", null),
-                .in_ => |*v| return Visitor.visit(*Expr, Expr.In, void, self.visitor, &v.expr, v, "expr", null),
-                .like => |*v| return Visitor.visit(*Expr, Expr.Like, void, self.visitor, &v.expr, v, "expr", null),
-                .cast => |*v| return Visitor.visit(*Expr, Expr.Cast, void, self.visitor, &v.expr, v, "expr", null),
-                .subscript => |*v| return Visitor.visit(*Expr, Expr.Subscript, void, self.visitor, &v.base, v, "base", null),
-                .field => |*v| return Visitor.visit(*Expr, Expr.Field, void, self.visitor, &v.base, v, "base", null),
-                .collate => |*v| return Visitor.visit(*Expr, Expr.Collate, void, self.visitor, &v.expr, v, "expr", null),
-                .quantified => |*v| return Visitor.visit(*Expr, Expr.Quantified, void, self.visitor, &v.left, v, "left", null),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(parent.kind), e.vname)) {
+                    const v = &@field(parent.kind, e.vname);
+                    return Visitor.visit(*Expr, @FieldType(Expr.Kind, e.vname), void, self.visitor, &@field(v, e.fname), v, e.fname, null);
+                }
             }
+            unreachable;
         }
 
         fn pushSpineChild(self: *Self, parent: *const Expr) Visitor.Error!void {
-            switch (parent.kind) {
-                .unary => |*v| return self.pushFrame(*Expr, Expr.Unary, void, "expr", null, &v.expr, v),
-                .binary => |*v| return self.pushFrame(*Expr, Expr.Binary, void, "left", null, &v.left, v),
-                .is_null => |*v| return self.pushFrame(*Expr, Expr.IsNull, void, "expr", null, &v.expr, v),
-                .is_truth => |*v| return self.pushFrame(*Expr, Expr.IsTruth, void, "expr", null, &v.expr, v),
-                .is_distinct_from => |*v| return self.pushFrame(*Expr, Expr.IsDistinctFrom, void, "left", null, &v.left, v),
-                .between => |*v| return self.pushFrame(*Expr, Expr.Between, void, "expr", null, &v.expr, v),
-                .in_ => |*v| return self.pushFrame(*Expr, Expr.In, void, "expr", null, &v.expr, v),
-                .like => |*v| return self.pushFrame(*Expr, Expr.Like, void, "expr", null, &v.expr, v),
-                .cast => |*v| return self.pushFrame(*Expr, Expr.Cast, void, "expr", null, &v.expr, v),
-                .subscript => |*v| return self.pushFrame(*Expr, Expr.Subscript, void, "base", null, &v.base, v),
-                .field => |*v| return self.pushFrame(*Expr, Expr.Field, void, "base", null, &v.base, v),
-                .collate => |*v| return self.pushFrame(*Expr, Expr.Collate, void, "expr", null, &v.expr, v),
-                .quantified => |*v| return self.pushFrame(*Expr, Expr.Quantified, void, "left", null, &v.left, v),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(parent.kind), e.vname)) {
+                    const v = &@field(parent.kind, e.vname);
+                    return self.pushFrame(*Expr, @FieldType(Expr.Kind, e.vname), void, e.fname, null, &@field(v, e.fname), v);
+                }
             }
+            unreachable;
         }
 
         fn spinePreField(self: *Self, f: *Frame, node: *const Expr, pre_idx: u32, idx: u32) Visitor.Error!void {
-            switch (node.kind) {
-                .unary => |*v| return preField(self, f, "unary", "expr", v, pre_idx, idx),
-                .binary => |*v| return preField(self, f, "binary", "left", v, pre_idx, idx),
-                .is_null => |*v| return preField(self, f, "is_null", "expr", v, pre_idx, idx),
-                .is_truth => |*v| return preField(self, f, "is_truth", "expr", v, pre_idx, idx),
-                .is_distinct_from => |*v| return preField(self, f, "is_distinct_from", "left", v, pre_idx, idx),
-                .between => |*v| return preField(self, f, "between", "expr", v, pre_idx, idx),
-                .in_ => |*v| return preField(self, f, "in_", "expr", v, pre_idx, idx),
-                .like => |*v| return preField(self, f, "like", "expr", v, pre_idx, idx),
-                .cast => |*v| return preField(self, f, "cast", "expr", v, pre_idx, idx),
-                .subscript => |*v| return preField(self, f, "subscript", "base", v, pre_idx, idx),
-                .field => |*v| return preField(self, f, "field", "base", v, pre_idx, idx),
-                .collate => |*v| return preField(self, f, "collate", "expr", v, pre_idx, idx),
-                .quantified => |*v| return preField(self, f, "quantified", "left", v, pre_idx, idx),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(node.kind), e.vname)) {
+                    const v = &@field(node.kind, e.vname);
+                    return preField(self, f, e.vname, e.fname, v, pre_idx, idx);
+                }
             }
+            unreachable;
         }
 
         fn preField(
@@ -782,22 +737,13 @@ fn Walker(comptime Visitor: type) type {
         }
 
         fn spineTailField(self: *Self, f: *Frame, node: *const Expr, sub: u32, idx: u32) Visitor.Error!void {
-            switch (node.kind) {
-                .unary => |*v| return tailField(self, f, "unary", "expr", node, v, sub, idx),
-                .binary => |*v| return tailField(self, f, "binary", "left", node, v, sub, idx),
-                .is_null => |*v| return tailField(self, f, "is_null", "expr", node, v, sub, idx),
-                .is_truth => |*v| return tailField(self, f, "is_truth", "expr", node, v, sub, idx),
-                .is_distinct_from => |*v| return tailField(self, f, "is_distinct_from", "left", node, v, sub, idx),
-                .between => |*v| return tailField(self, f, "between", "expr", node, v, sub, idx),
-                .in_ => |*v| return tailField(self, f, "in_", "expr", node, v, sub, idx),
-                .like => |*v| return tailField(self, f, "like", "expr", node, v, sub, idx),
-                .cast => |*v| return tailField(self, f, "cast", "expr", node, v, sub, idx),
-                .subscript => |*v| return tailField(self, f, "subscript", "base", node, v, sub, idx),
-                .field => |*v| return tailField(self, f, "field", "base", node, v, sub, idx),
-                .collate => |*v| return tailField(self, f, "collate", "expr", node, v, sub, idx),
-                .quantified => |*v| return tailField(self, f, "quantified", "left", node, v, sub, idx),
-                else => unreachable,
+            inline for (spine_variants) |e| {
+                if (std.mem.eql(u8, @tagName(node.kind), e.vname)) {
+                    const v = &@field(node.kind, e.vname);
+                    return tailField(self, f, e.vname, e.fname, node, v, sub, idx);
+                }
             }
+            unreachable;
         }
 
         fn tailField(
@@ -976,28 +922,38 @@ fn stepFn(
     return Impl.step;
 }
 
+/// The expression-spine variants and the field
+/// each descends through. One comptime table
+/// drives every spine visit, pointer, push, and
+/// field step below.
+const spine_variants = [_]struct { vname: []const u8, fname: []const u8 }{
+    .{ .vname = "unary", .fname = "expr" },
+    .{ .vname = "binary", .fname = "left" },
+    .{ .vname = "is_null", .fname = "expr" },
+    .{ .vname = "is_truth", .fname = "expr" },
+    .{ .vname = "is_distinct_from", .fname = "left" },
+    .{ .vname = "between", .fname = "expr" },
+    .{ .vname = "in_", .fname = "expr" },
+    .{ .vname = "like", .fname = "expr" },
+    .{ .vname = "cast", .fname = "expr" },
+    .{ .vname = "subscript", .fname = "base" },
+    .{ .vname = "field", .fname = "base" },
+    .{ .vname = "collate", .fname = "expr" },
+    .{ .vname = "quantified", .fname = "left" },
+};
+
 /// The spine child of an expression: the operand the
 /// parser's iterative loops descend through when
 /// building deep trees (binary left operands, postfix
 /// bases, and their kin). Null for forms whose depth
 /// the parser's recursion budget bounds directly.
 fn spineChild(e: *const Expr) ?*const Expr {
-    return switch (e.kind) {
-        .unary => |*v| v.expr,
-        .binary => |*v| v.left,
-        .is_null => |*v| v.expr,
-        .is_truth => |*v| v.expr,
-        .is_distinct_from => |*v| v.left,
-        .between => |*v| v.expr,
-        .in_ => |*v| v.expr,
-        .like => |*v| v.expr,
-        .cast => |*v| v.expr,
-        .subscript => |*v| v.base,
-        .field => |*v| v.base,
-        .collate => |*v| v.expr,
-        .quantified => |*v| v.left,
-        else => null,
-    };
+    inline for (spine_variants) |v| {
+        if (std.mem.eql(u8, @tagName(e.kind), v.vname)) {
+            return @field(@field(e.kind, v.vname), v.fname);
+        }
+    }
+    return null;
 }
 
 /// Visit every expression in a statement, pre-order.
