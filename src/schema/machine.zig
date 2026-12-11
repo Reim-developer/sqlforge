@@ -697,6 +697,17 @@ pub const CoreFrame = struct {
 
 fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
     switch (f.stage) {
+        .start, .from_item, .from_done => try stepCoreFrom(self, f),
+        .windows_init, .window_item, .window_done => try stepCoreWindows(self, f),
+        .items_item, .item_expr_done => try stepCoreItems(self, f),
+        .where_start, .where_done, .distinct, .distinct_on_item, .distinct_on_done => try stepCoreWhere(self, f),
+        .group_start, .group_done, .having_start, .having_done, .validate => try stepCoreValidate(self, f),
+    }
+}
+
+/// Core entry: bind the FROM clause into the scope.
+fn stepCoreFrom(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .start => {
             // SELECT INTO creates a table; the
             // creation effect is outside the
@@ -720,6 +731,13 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             f.stage = .from_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core windows: check the named window definitions.
+fn stepCoreWindows(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .windows_init => {
             // Named window definitions register
             // before the select items so OVER
@@ -761,6 +779,13 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             f.index += 1;
             f.stage = .window_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core items: check the select items.
+fn stepCoreItems(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .items_item => {
             const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
             if (f.index >= f.core.items.len) {
@@ -788,6 +813,13 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             try f.items_state.recordExpr(self, f.cur_aliased, self.takeInfo());
             f.stage = .items_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core filtering: WHERE and DISTINCT stages.
+fn stepCoreWhere(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .where_start => {
             if (f.core.where) |where| {
                 // SQLite resolves output aliases in
@@ -862,6 +894,14 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             try self.validateCollationUse(self.takeInfo());
             f.stage = .distinct_on_item;
         },
+        else => unreachable,
+    }
+}
+
+/// Core grouping: GROUP BY, HAVING, and final
+/// grouping validation before the core completes.
+fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
         .group_start => {
             if (f.core.group_by.len > 0) {
                 f.saved_aliases = self.aliases;
@@ -959,6 +999,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
             };
             popFrame(self);
         },
+        else => unreachable,
     }
 }
 
