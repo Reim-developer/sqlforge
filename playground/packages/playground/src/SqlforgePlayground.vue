@@ -738,6 +738,7 @@ function setAllDetails(open: boolean): void {
   justify-content: center;
   height: 1.9rem;
   min-width: 6.75rem;
+  margin: 0;
   padding: 0 0.6rem;
   white-space: nowrap;
   font: inherit;
