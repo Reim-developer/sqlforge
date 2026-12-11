@@ -355,12 +355,16 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
                 const field = self.nameText(e.field);
                 if (!knownExtractField(field)) {
                     try self.fail(expr.span, .constraint_violation, field, "unknown EXTRACT field: {s}", .{field});
+                    try self.recordResolution(e.field.span, .extract_field, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(e.field.span, .extract_field, .resolved, field, "", 0);
                 }
                 if (info.class != .datetime and info.class != .any and !info.is_param and !isNullLiteral(info)) {
                     try self.fail(expr.span, .type_mismatch, "", "EXTRACT source must be datetime, found {s}", .{className(info.class)});
                 }
             } else {
                 try self.noteUnchecked(expr.span, "EXTRACT");
+                try self.recordResolution(e.field.span, .extract_field, .unchecked, "", "", 0);
             }
             info.reclassify(.numeric);
             return info;
@@ -448,6 +452,7 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
         .field => |f| {
             var info = try self.checkExpr(f.base, scope, ectx);
             try self.noteUnchecked(expr.span, "composite field access");
+            try self.recordResolution(f.name.span, .field, .unchecked, "", "", 0);
             info.reclassify(.any);
             return info;
         },
@@ -460,9 +465,13 @@ pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx)
                     std.ascii.eqlIgnoreCase(cname, "rtrim");
                 if (!known) {
                     try self.fail(expr.span, .constraint_violation, cname, "no such collation sequence: {s}", .{cname});
+                    try self.recordResolution(c.name.span, .collation, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(c.name.span, .collation, .resolved, cname, "", 0);
                 }
             } else {
                 try self.noteUnchecked(expr.span, "collation name");
+                try self.recordResolution(c.name.span, .collation, .unchecked, "", "", 0);
             }
             info.clearValue();
             return info;
@@ -877,6 +886,7 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
     }
 
     if (builtin) |f| {
+        try self.recordResolution(call.name.span, .function, .resolved, name_text, "", 0);
         if (!call.star) {
             if (arg_count < f.min_args or (f.max_args != null and arg_count > f.max_args.?)) {
                 try self.fail(span, .function_arity, name_text, "wrong number of arguments to function {s}: {d}", .{ name_text, arg_count });
@@ -891,8 +901,14 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
         info.nullable = self.fnNullable(f, arg_infos.constItems());
     } else {
         switch (self.options.unknown_functions) {
-            .unchecked => try self.noteUnchecked(span, "unknown function"),
-            .@"error" => try self.fail(span, .unknown_function, name_text, "no such function: {s}", .{name_text}),
+            .unchecked => {
+                try self.noteUnchecked(span, "unknown function");
+                try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+            },
+            .@"error" => {
+                try self.fail(span, .unknown_function, name_text, "no such function: {s}", .{name_text});
+                try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
+            },
         }
         info.class = .any;
         info.nullable = true;
@@ -933,6 +949,11 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
 }
 
 pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
+    if (window.name) |wname| {
+        // Window names are not resolved against WINDOW
+        // clause definitions by the checker.
+        try self.recordResolution(wname.span, .window, .unchecked, "", "", 0);
+    }
     if (window.name != null and window.partition_by.len == 0 and
         window.order_by.len == 0 and window.frame == null)
     {

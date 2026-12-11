@@ -372,8 +372,10 @@ pub fn checkSelectItems(
                 const binding = findBinding(scope, try self.nameKey(parts[parts.len - 1])) orelse {
                     const display = try self.qualifiedText(qn);
                     try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
+                    try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
                     continue;
                 };
+                try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
                 try self.expandStar(&result, &col_refs, &col_info, scope, binding, item.span);
             },
             .expr => |aliased| {

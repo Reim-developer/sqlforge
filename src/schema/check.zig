@@ -181,13 +181,84 @@ pub fn runCheck(
     stmt: *const Statement,
     options: Options,
 ) CheckError!Outcome {
+    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, null);
+}
+
+/// `runCheck` with a resolution log attached: every name
+/// resolution the core performs appends a `Resolution`
+/// to `log`. Verdicts are identical to `runCheck`.
+pub fn runCheckWithResolutions(
+    comptime InternerT: type,
+    alloc: std.mem.Allocator,
+    dialect: Dialect,
+    tables: []const Table,
+    interner: *const InternerT,
+    source: []const u8,
+    stmt: *const Statement,
+    options: Options,
+    log: *SmallVector(Resolution, 8),
+) CheckError!Outcome {
+    return runCheckInner(InternerT, alloc, dialect, tables, interner, source, stmt, options, log);
+}
+
+fn runCheckInner(
+    comptime InternerT: type,
+    alloc: std.mem.Allocator,
+    dialect: Dialect,
+    tables: []const Table,
+    interner: *const InternerT,
+    source: []const u8,
+    stmt: *const Statement,
+    options: Options,
+    log: ?*SmallVector(Resolution, 8),
+) CheckError!Outcome {
     var ctx = Ctx(InternerT).init(alloc, dialect, tables, interner, source, options);
+    ctx.resolution_log = log;
     const result_columns = try ctx.checkStatementKind(stmt);
     return .{
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
         .result_columns = result_columns,
         .statement_kind = ctx.statement_kind,
+    };
+}
+
+/// `checkStatement` with a resolution log attached.
+/// The report and the log describe the same check:
+/// every name the checker resolved, failed to resolve,
+/// or left unchecked appears in the log.
+pub fn checkStatementWithResolutions(
+    alloc: std.mem.Allocator,
+    schema: *const Schema,
+    interner: *const interner_mod.Interner,
+    source: []const u8,
+    stmt: *const Statement,
+    options: Options,
+    log: *SmallVector(Resolution, 8),
+) CheckError!Report {
+    if (schema.dialect.mode == .postgres) return error.NotImplemented;
+    const arena = try alloc.create(std.heap.ArenaAllocator);
+    errdefer alloc.destroy(arena);
+    arena.* = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const outcome = try runCheckWithResolutions(
+        interner_mod.Interner,
+        arena.allocator(),
+        schema.dialect,
+        schema.tables,
+        interner,
+        source,
+        stmt,
+        options,
+        log,
+    );
+    return .{
+        .status = outcome.status(),
+        .diagnostics = @constCast(outcome.diagnostics),
+        .unchecked = @constCast(outcome.unchecked),
+        .result_columns = @constCast(outcome.result_columns),
+        .statement_kind = outcome.statement_kind,
+        .arena = arena,
     };
 }
 
@@ -282,6 +353,7 @@ pub const Binding = context_mod.Binding;
 pub const CteBinding = context_mod.CteBinding;
 pub const Scope = context_mod.Scope;
 pub const Resolved = context_mod.Resolved;
+pub const Resolution = context_mod.Resolution;
 pub const RefUse = context_mod.RefUse;
 pub const ExprInfo = context_mod.ExprInfo;
 pub const AliasMode = context_mod.AliasMode;

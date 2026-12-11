@@ -106,6 +106,7 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             if (parts.len == 1) {
                 const key = try self.nameKey(parts[0]);
                 if (findCte(scope, key)) |cte| {
+                    try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
                     try scope.bindings.append(self.alloc, try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null));
                     return;
                 }
@@ -231,6 +232,9 @@ pub fn mergeUsingColumn(self: anytype, scope: *Scope, col: Name, left_start: usi
     }
     if (!found_left or !found_right) {
         try self.fail(col.span, .unknown_column, self.nameText(col), "USING column not present on both sides: {s}", .{self.nameText(col)});
+        try self.recordResolution(col.span, .column, .unresolved, "", "", 0);
+    } else {
+        try self.recordResolution(col.span, .column, .resolved, "", self.nameText(col), 0);
     }
 }
 

@@ -62,6 +62,9 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         // assignability are unchecked, while source
         // expressions and the query shape still validate.
         try self.noteUnchecked(ins.span, "INSERT into virtual table");
+        for (ins.columns.constItems()) |col_name| {
+            try self.recordResolution(col_name.span, .column, .unchecked, table.name, "", 0);
+        }
         const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
         switch (ins.source) {
             .values => |rows| {
@@ -97,8 +100,10 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
             }
             if (found == null) {
                 try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
                 continue;
             }
+            try self.recordResolution(col_name.span, .column, .resolved, table.name, cols[found.?].name, 0);
             // PostgreSQL rejects a column specified
             // more than once; SQLite accepts it (the
             // later value wins).
@@ -235,6 +240,9 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
         // unchecked, while the assigned expressions still
         // validate against the scope.
         try self.noteUnchecked(assignment.span, "assignment to virtual table column");
+        for (assignment.columns.constItems()) |col_name| {
+            try self.recordResolution(col_name.span, .column, .unchecked, table.name, "", 0);
+        }
         switch (assignment.value) {
             .default => {},
             .expr => |expr| {
@@ -255,8 +263,10 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
         }
         if (found == null) {
             try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+            try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
             continue;
         }
+        try self.recordResolution(col_name.span, .column, .resolved, table.name, cols[found.?].name, 0);
         if (cols[found.?].generated) {
             try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot write generated column: {s}", .{cols[found.?].name});
         }

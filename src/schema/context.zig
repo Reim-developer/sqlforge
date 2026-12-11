@@ -208,6 +208,28 @@ pub const Resolved = struct {
     generated: bool,
     primary_key: bool,
     display: []const u8,
+    /// Display name of the binding the column was
+    /// resolved through (table name or alias).
+    binding_display: []const u8 = "",
+};
+
+/// One recorded name resolution, appended to the
+/// context's resolution log when one is attached.
+/// The utils layer consumes the log to report the
+/// resolution state of each identifier occurrence;
+/// recording never changes checker verdicts.
+pub const Resolution = struct {
+    pub const Kind = enum { column, table, cte, alias, function, collation, type_name, extract_field, field, window };
+    pub const State = enum { resolved, unresolved, ambiguous, unchecked };
+
+    span: Span,
+    kind: Kind,
+    state: State,
+    /// Identity displays when resolved; borrowed from
+    /// the schema or the parse interner.
+    binding_display: []const u8 = "",
+    column_display: []const u8 = "",
+    binding_id: u32 = 0,
 };
 
 pub const RefUse = struct {
@@ -359,6 +381,7 @@ pub fn bindingCol(binding: *const Binding, col_index: usize) Resolved {
         .generated = c.generated,
         .primary_key = c.primary_key,
         .display = c.name,
+        .binding_display = binding.display,
     };
 }
 
@@ -383,6 +406,10 @@ pub fn Ctx(comptime InternerT: type) type {
         unchecked: SmallVector(Unchecked, 4) = .{},
         statement_kind: model.StatementKind = .other,
         next_binding_id: u32 = 1,
+        /// Optional resolution log. When set, every name
+        /// resolution appends a `Resolution`; when null,
+        /// recording is a no-op and checking is unchanged.
+        resolution_log: ?*SmallVector(Resolution, 8) = null,
         /// Output aliases visible to the expression currently
         /// being checked (set per clause, restored after).
         aliases: []const AliasEntry = &.{},
@@ -476,14 +503,21 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn typeNameClass(self: *Self, ty: ast.TypeName) CheckError!TypeClass {
             if (ty.array_dims.len > 0) {
                 try self.noteUnchecked(ty.span, "array type");
+                try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
                 return .any;
             }
             const text = try self.typeNameText(ty);
-            if (self.dialect.class_of_declared(text)) |class| return class;
+            if (self.dialect.class_of_declared(text)) |class| {
+                try self.recordResolution(ty.span, .type_name, .resolved, text, "", 0);
+                return class;
+            }
             if (self.dialect.strict_types) {
                 try self.fail(ty.span, .unknown_type, text, "unknown type: {s}", .{text});
+                try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
                 return .any;
             }
+            // Affinity dialects classify every type name.
+            try self.recordResolution(ty.span, .type_name, .resolved, text, "", 0);
             return .numeric;
         }
 
@@ -501,6 +535,29 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub fn noteUnchecked(self: *Self, span: Span, construct: []const u8) CheckError!void {
             try self.unchecked.append(self.alloc, .{ .span = span, .construct = construct });
+        }
+
+        /// Append one resolution to the log, when a log
+        /// is attached. Recording never changes verdicts.
+        pub fn recordResolution(
+            self: *Self,
+            span: Span,
+            kind: @FieldType(Resolution, "kind"),
+            state: @FieldType(Resolution, "state"),
+            binding_display: []const u8,
+            column_display: []const u8,
+            binding_id: u32,
+        ) CheckError!void {
+            if (self.resolution_log) |log| {
+                try log.append(self.alloc, .{
+                    .span = span,
+                    .kind = kind,
+                    .state = state,
+                    .binding_display = binding_display,
+                    .column_display = column_display,
+                    .binding_id = binding_id,
+                });
+            }
         }
 
         // -- tables and resolution (resolve.zig) ----------------------

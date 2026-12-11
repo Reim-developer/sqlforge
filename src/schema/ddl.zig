@@ -39,9 +39,11 @@ pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlE
         // and report the violation once.
         var saw_ref = info.refs.len > 0;
         var kept: SmallVector(Diagnostic, 4) = .{};
+        var dropped: SmallVector(Span, 4) = .{};
         for (self.diags.constItems()[before..]) |d| {
             if (d.kind == .unknown_column) {
                 saw_ref = true;
+                try dropped.append(self.alloc, d.span);
             } else {
                 try kept.append(self.alloc, d);
             }
@@ -49,6 +51,21 @@ pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlE
         if (saw_ref) {
             self.diags.len = before;
             for (kept.constItems()) |d| try self.diags.append(self.alloc, d);
+            // Resolution records for dropped diagnostics
+            // drop with them, so the log stays in
+            // agreement with the reported diagnostics.
+            if (self.resolution_log) |log| {
+                var kept_res: SmallVector(@TypeOf(log.constItems()[0]), 8) = .{};
+                for (log.constItems()) |r| {
+                    var is_dropped = false;
+                    for (dropped.constItems()) |ds| {
+                        if (r.span.start == ds.start and r.span.len == ds.len) is_dropped = true;
+                    }
+                    if (!is_dropped) try kept_res.append(self.alloc, r);
+                }
+                log.len = 0;
+                for (kept_res.constItems()) |r| try log.append(self.alloc, r);
+            }
             try self.fail(expr.span, .constraint_violation, "", "column reference not allowed in {s}", .{rules.what});
         }
     }
@@ -84,20 +101,26 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local_count: usize,
     if (target == null) {
         if (self.dialect.strict_types) {
             try self.fail(span, .unknown_table, display, "no such table: {s}", .{display});
+            try self.recordResolution(fk.table.span, .table, .unresolved, "", "", 0);
         } else {
             try self.noteUnchecked(span, "foreign key target table");
+            try self.recordResolution(fk.table.span, .table, .unchecked, "", "", 0);
         }
         return;
     }
     const t = target.?;
+    try self.recordResolution(fk.table.span, .table, .resolved, t.name, "", 0);
     if (fk.columns.len > 0) {
         if (fk.columns.len != local_count) {
             try self.fail(span, .arity_mismatch, display, "foreign key has {d} local columns but references {d}", .{ local_count, fk.columns.len });
         }
         for (fk.columns.constItems()) |col_name| {
             const ckey = try self.nameKey(col_name);
-            if (t.column(ckey) == null) {
+            if (t.column(ckey)) |col| {
+                try self.recordResolution(col_name.span, .column, .resolved, t.name, col.name, 0);
+            } else {
                 try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                try self.recordResolution(col_name.span, .column, .unresolved, t.name, "", 0);
             }
         }
     } else {
@@ -199,6 +222,9 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
                             }
                             if (!found) {
                                 try self.fail(name.span, .unknown_column, self.nameText(name), "no such column: {s}", .{self.nameText(name)});
+                                try self.recordResolution(name.span, .column, .unresolved, display, "", 0);
+                            } else {
+                                try self.recordResolution(name.span, .column, .resolved, display, self.nameText(name), 0);
                             }
                         },
                         .expr => |e| {
@@ -263,6 +289,9 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
                     }
                     if (!found) {
                         try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                        try self.recordResolution(col_name.span, .column, .unresolved, display, "", 0);
+                    } else {
+                        try self.recordResolution(col_name.span, .column, .resolved, display, self.nameText(col_name), 0);
                     }
                 }
                 try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
@@ -496,8 +525,11 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!vo
     }
     for (ci.include.constItems()) |col_name| {
         const key = try self.nameKey(col_name);
-        if (table.column(key) == null) {
+        if (table.column(key)) |col| {
+            try self.recordResolution(col_name.span, .column, .resolved, table.name, col.name, 0);
+        } else {
             try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+            try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
         }
     }
     if (ci.where) |where| {
@@ -517,8 +549,11 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
             .update => |cols| {
                 for (cols.constItems()) |col_name| {
                     const key = try self.nameKey(col_name);
-                    if (table.column(key) == null) {
+                    if (table.column(key)) |col| {
+                        try self.recordResolution(col_name.span, .column, .resolved, table.name, col.name, 0);
+                    } else {
                         try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                        try self.recordResolution(col_name.span, .column, .unresolved, table.name, "", 0);
                     }
                 }
             },
@@ -550,9 +585,13 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 const table = self.findTable(key) orelse {
                     if (!drop.if_exists) {
                         try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
+                        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+                    } else {
+                        try self.recordResolution(qn.span, .table, .unchecked, "", "", 0);
                     }
                     continue;
                 };
+                try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
                 if (drop.kind == .table and table.is_view) {
                     try self.fail(qn.span, .constraint_violation, display, "cannot DROP TABLE a view (use DROP VIEW): {s}", .{display});
                 }
@@ -691,9 +730,15 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
         .column => |name| {
             const key = try self.nameKey(name);
             switch (try self.lookupUnqualified(scope, key)) {
-                .found => {},
-                .ambiguous => try self.fail(name.span, .ambiguous_column, self.nameText(name), "ambiguous column name: {s}", .{self.nameText(name)}),
-                else => try self.fail(name.span, .unknown_column, self.nameText(name), "no such column: {s}", .{self.nameText(name)}),
+                .found => |r| try self.recordResolution(name.span, .column, .resolved, r.binding_display, r.display, r.binding_id),
+                .ambiguous => {
+                    try self.fail(name.span, .ambiguous_column, self.nameText(name), "ambiguous column name: {s}", .{self.nameText(name)});
+                    try self.recordResolution(name.span, .column, .ambiguous, "", "", 0);
+                },
+                .unknown_binding, .not_found => {
+                    try self.fail(name.span, .unknown_column, self.nameText(name), "no such column: {s}", .{self.nameText(name)});
+                    try self.recordResolution(name.span, .column, .unresolved, "", "", 0);
+                },
             }
         },
         .expr => |e| {

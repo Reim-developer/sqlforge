@@ -49,6 +49,8 @@ pub const DeriveError = derive.DeriveError;
 /// Check one SQL statement against a schema. See check.zig.
 pub const check = checker.check;
 pub const checkStatement = checker.checkStatement;
+pub const checkStatementWithResolutions = checker.checkStatementWithResolutions;
+pub const Resolution = checker.Resolution;
 
 /// Comptime schema derivation and checking. See
 /// comptime_api.zig.

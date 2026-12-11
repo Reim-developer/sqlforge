@@ -50,16 +50,20 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.fail(qn.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
             return null;
         }
     } else if (parts.len >= 3) {
         try self.noteUnchecked(qn.span, "three-part table name");
     }
     const key = try self.nameKey(parts[parts.len - 1]);
-    return self.findTable(key) orelse {
+    const table = self.findTable(key) orelse {
         try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
+        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
         return null;
     };
+    try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
+    return table;
 }
 
 // -- scopes and bindings --------------------------------------
@@ -167,6 +171,7 @@ pub fn rowidCol(self: anytype, binding: *const Binding, key: []const u8) ?Resolv
         .generated = false,
         .primary_key = false,
         .display = "rowid",
+        .binding_display = binding.display,
     };
 }
 
@@ -185,10 +190,14 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     if (parts.len == 1) {
         const key = try self.nameKey(parts[0]);
         if (alias_mode == .first) {
-            if (self.findAlias(key)) |entry| return aliasInfo(entry);
+            if (self.findAlias(key)) |entry| {
+                try self.recordResolution(qn.span, .alias, .resolved, "", self.nameText(parts[0]), 0);
+                return aliasInfo(entry);
+            }
         }
         switch (try self.lookupUnqualified(scope, key)) {
             .found => |r| {
+                try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
                 var info: ExprInfo = .{
                     .class = r.class,
                     .nullable = r.nullable,
@@ -199,17 +208,23 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
             },
             .ambiguous => {
                 try self.fail(qn.span, .ambiguous_column, display, "ambiguous column name: {s}", .{display});
+                try self.recordResolution(qn.span, .column, .ambiguous, "", "", 0);
                 return null;
             },
             .unknown_binding => {
                 try self.noteUnchecked(qn.span, "column reference into a relation with unknown columns");
+                try self.recordResolution(qn.span, .column, .unchecked, "", "", 0);
                 return .{ .class = .any, .nullable = true };
             },
             .not_found => {
                 if (alias_mode == .fallback) {
-                    if (self.findAlias(key)) |entry| return aliasInfo(entry);
+                    if (self.findAlias(key)) |entry| {
+                        try self.recordResolution(qn.span, .alias, .resolved, "", self.nameText(parts[0]), 0);
+                        return aliasInfo(entry);
+                    }
                 }
                 try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
+                try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
                 return null;
             },
         }
@@ -226,15 +241,18 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     const col_key = try self.nameKey(parts[parts.len - 1]);
     const binding = findBinding(scope, binding_key) orelse {
         try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
+        try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
         return null;
     };
     if (binding.unknown_columns) {
         try self.noteUnchecked(qn.span, "column reference into a relation with unknown columns");
+        try self.recordResolution(qn.span, .column, .unchecked, binding.display, "", binding.id);
         return .{ .class = .any, .nullable = true };
     }
     for (binding.cols, 0..) |c, ci| {
         if (std.mem.eql(u8, c.key, col_key)) {
             const r = bindingCol(binding, ci);
+            try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
             var info: ExprInfo = .{
                 .class = r.class,
                 .nullable = r.nullable,
@@ -246,6 +264,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     }
     if (self.dialect.rowid_columns) {
         if (self.rowidCol(binding, col_key)) |r| {
+            try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
             var info: ExprInfo = .{
                 .class = r.class,
                 .nullable = r.nullable,
@@ -256,6 +275,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
         }
     }
     try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
+    try self.recordResolution(qn.span, .column, .unresolved, binding.display, "", binding.id);
     return null;
 }
 
