@@ -268,6 +268,7 @@ fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []c
             .uniques = &const_uniques,
             .unknown_columns = t.unknown_columns,
             .view_error = t.view_error,
+            .view_error_diag = t.view_error_diag,
             .temp = t.temp,
             .checks = constTexts(t.checks),
             .view_refs = constTexts(t.view_refs),

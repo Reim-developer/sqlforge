@@ -203,143 +203,381 @@ fn encodeLiteral(self: anytype, enc: *Enc, expr: *const Expr) EncodeError!void {
     }
 }
 
-fn encodeFunction(self: anytype, enc: *Enc, call: *const ast.FunctionCall, table: *const Table, alias_key: []const u8) EncodeError!void {
-    try raw(enc, "FN");
-    for (call.name.parts.constItems(), 0..) |part, i| {
-        if (i > 0) try raw(enc, ".");
-        try lowerField(enc, self.nameText(part));
+/// One unit of encoder work. The encoder runs on an
+/// explicit action stack instead of recursing per
+/// expression level: expression spines reach the
+/// parser's 1000-deep bound, and recursive encoding
+/// overflowed a 1 MiB stack on deep predicates.
+/// Compound forms push their continuation actions
+/// (in reverse) and then their children, so the
+/// emitted byte order is exactly the recursive
+/// formulation's.
+const Action = union(enum) {
+    expr: *const Expr,
+    raw: []const u8,
+    /// A length-prefixed field.
+    field: []const u8,
+    /// A length-prefixed lowercased field.
+    lower_field: []const u8,
+    /// A BETWEEN with its effective negation.
+    between: struct { b: Expr.Between, negated: bool },
+    /// An IN with its effective negation.
+    in_: struct { in: Expr.In, negated: bool },
+    /// A LIKE-family form with effective negation.
+    like: struct { like: Expr.Like, negated: bool },
+    /// A function call.
+    function: *const ast.FunctionCall,
+    /// A window frame bound.
+    bound: ast.Window.Bound,
+};
+
+const Encoder = struct {
+    enc: *Enc,
+    table: *const Table,
+    alias_key: []const u8,
+    stack: SmallVector(Action, 16) = .{},
+
+    fn push(self: *Encoder, action: Action) EncodeError!void {
+        try self.stack.append(self.enc.alloc, action);
     }
-    if (call.distinct) try raw(enc, "D");
-    if (call.star) try raw(enc, "*");
-    try raw(enc, "(");
-    for (call.args.constItems()) |arg| {
-        switch (arg) {
-            .expr => |e| try encodeExpr(self, enc, e, table, alias_key),
+
+    fn pushRaw(self: *Encoder, text: []const u8) EncodeError!void {
+        try self.push(.{ .raw = text });
+    }
+
+    fn pushExpr(self: *Encoder, e: *const Expr) EncodeError!void {
+        try self.push(.{ .expr = e });
+    }
+};
+
+fn encodeFunctionActions(self: anytype, e: *Encoder, call: *const ast.FunctionCall) EncodeError!void {
+    // Pushed in reverse emission order.
+    if (call.over) |window| {
+        try e.pushRaw(")");
+        if (window.frame) |frame| {
+            if (frame.exclude) |ex| try e.pushRaw(@tagName(ex));
+            if (frame.end) |end| try e.push(.{ .bound = end });
+            try e.push(.{ .bound = frame.start });
+            try e.pushRaw(@tagName(frame.unit));
+        }
+        var oi = window.order_by.len;
+        while (oi > 0) {
+            oi -= 1;
+            try e.pushRaw(";");
+            try e.pushExpr(window.order_by.constItems()[oi].expr);
+        }
+        var pi = window.partition_by.len;
+        while (pi > 0) {
+            pi -= 1;
+            try e.pushRaw(";");
+            try e.pushExpr(window.partition_by.constItems()[pi]);
+        }
+        if (window.name) |name| try e.push(.{ .lower_field = self.nameText(name) });
+        try e.pushRaw("OVER(");
+    }
+    if (call.within_group) |group| {
+        try e.pushRaw(")");
+        var gi = group.len;
+        while (gi > 0) {
+            gi -= 1;
+            try e.pushRaw(";");
+            try e.pushExpr(group.constItems()[gi].expr);
+        }
+        try e.pushRaw("WG(");
+    }
+    var oi = call.order_by.len;
+    while (oi > 0) {
+        oi -= 1;
+        const item = call.order_by.constItems()[oi];
+        try e.pushRaw(";");
+        try e.pushExpr(item.expr);
+        if (item.nulls) |n| try e.pushRaw(@tagName(n));
+        if (item.order) |o| try e.pushRaw(@tagName(o));
+        try e.pushRaw("ORD");
+    }
+    if (call.filter) |f| {
+        try e.pushRaw(")");
+        try e.pushExpr(f);
+        try e.pushRaw("FILTER(");
+    }
+    try e.pushRaw(")");
+    var ai = call.args.len;
+    while (ai > 0) {
+        ai -= 1;
+        switch (call.args.constItems()[ai]) {
+            .expr => |arg| {
+                try e.pushRaw(";");
+                try e.pushExpr(arg);
+            },
             .named => {
-                enc.unknown = true;
+                e.enc.unknown = true;
                 return;
             },
         }
-        try raw(enc, ";");
     }
-    try raw(enc, ")");
-    if (call.filter) |f| {
-        try raw(enc, "FILTER(");
-        try encodeExpr(self, enc, f, table, alias_key);
-        try raw(enc, ")");
+    try e.pushRaw("(");
+    if (call.star) try e.pushRaw("*");
+    if (call.distinct) try e.pushRaw("D");
+    var ni = call.name.parts.len;
+    while (ni > 0) {
+        ni -= 1;
+        try e.push(.{ .lower_field = self.nameText(call.name.parts.constItems()[ni]) });
+        if (ni > 0) try e.pushRaw(".");
     }
-    for (call.order_by.constItems()) |item| {
-        try raw(enc, "ORD");
-        if (item.order) |o| try raw(enc, @tagName(o));
-        if (item.nulls) |n| try raw(enc, @tagName(n));
-        try encodeExpr(self, enc, item.expr, table, alias_key);
-        try raw(enc, ";");
-    }
-    if (call.within_group) |group| {
-        try raw(enc, "WG(");
-        for (group.constItems()) |item| {
-            try encodeExpr(self, enc, item.expr, table, alias_key);
-            try raw(enc, ";");
-        }
-        try raw(enc, ")");
-    }
-    if (call.over) |window| {
-        try raw(enc, "OVER(");
-        if (window.name) |name| try lowerField(enc, self.nameText(name));
-        for (window.partition_by.constItems()) |e| {
-            try encodeExpr(self, enc, e, table, alias_key);
-            try raw(enc, ";");
-        }
-        for (window.order_by.constItems()) |item| {
-            try encodeExpr(self, enc, item.expr, table, alias_key);
-            try raw(enc, ";");
-        }
-        if (window.frame) |frame| {
-            try raw(enc, @tagName(frame.unit));
-            try encodeBound(self, enc, frame.start, table, alias_key);
-            if (frame.end) |end| try encodeBound(self, enc, end, table, alias_key);
-            if (frame.exclude) |ex| try raw(enc, @tagName(ex));
-        }
-        try raw(enc, ")");
-    }
+    try e.pushRaw("FN");
 }
 
-fn encodeBound(self: anytype, enc: *Enc, bound: ast.Window.Bound, table: *const Table, alias_key: []const u8) EncodeError!void {
-    switch (bound) {
-        .unbounded_preceding => try raw(enc, "UP"),
-        .unbounded_following => try raw(enc, "UF"),
-        .current_row => try raw(enc, "CR"),
-        .preceding => |e| {
-            try raw(enc, "PR");
-            try encodeExpr(self, enc, e, table, alias_key);
+fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!void {
+    const enc = e.enc;
+    switch (expr.kind) {
+        .literal => try encodeLiteral(self, enc, expr),
+        .column => |qn| try encodeColumn(self, enc, qn, e.table, e.alias_key),
+        .parameter => {
+            try raw(enc, "P");
+            try field(enc, expr.span.slice(self.source));
         },
-        .following => |e| {
-            try raw(enc, "FO");
-            try encodeExpr(self, enc, e, table, alias_key);
-        },
-    }
-}
-
-fn encodeBetween(self: anytype, enc: *Enc, b: Expr.Between, negated: bool, table: *const Table, alias_key: []const u8) EncodeError!void {
-    if (negated) try raw(enc, "NOT(");
-    try raw(enc, "BETWEEN(");
-    try encodeExpr(self, enc, b.expr, table, alias_key);
-    try raw(enc, ";");
-    try encodeExpr(self, enc, b.low, table, alias_key);
-    try raw(enc, ";");
-    try encodeExpr(self, enc, b.high, table, alias_key);
-    try raw(enc, ")");
-    if (negated) try raw(enc, ")");
-}
-
-fn encodeIn(self: anytype, enc: *Enc, in_: Expr.In, negated: bool, table: *const Table, alias_key: []const u8) EncodeError!void {
-    if (negated) try raw(enc, "NOT(");
-    try raw(enc, "IN(");
-    try encodeExpr(self, enc, in_.expr, table, alias_key);
-    try raw(enc, ";");
-    switch (in_.source) {
-        .list => |list| {
-            for (list.constItems()) |e| {
-                try encodeExpr(self, enc, e, table, alias_key);
-                try raw(enc, ";");
+        .unary => |u| {
+            switch (u.op) {
+                .neg => {
+                    try e.pushRaw(")");
+                    try e.pushExpr(u.expr);
+                    try e.pushRaw("U-(");
+                },
+                .pos => {
+                    try e.pushRaw(")");
+                    try e.pushExpr(u.expr);
+                    try e.pushRaw("U+(");
+                },
+                .bit_not => {
+                    try e.pushRaw(")");
+                    try e.pushExpr(u.expr);
+                    try e.pushRaw("U~(");
+                },
+                .not_ => {
+                    // SQLite represents NOT IN, NOT
+                    // LIKE, and NOT BETWEEN as a NOT
+                    // node over the positive form, so
+                    // `x NOT IN (...)` and
+                    // `NOT (x IN (...))` are one tree.
+                    switch (u.expr.kind) {
+                        .in_ => |in_| try e.push(.{ .in_ = .{ .in = in_, .negated = !in_.negated } }),
+                        .like => |like| try e.push(.{ .like = .{ .like = like, .negated = !like.negated } }),
+                        .between => |b| try e.push(.{ .between = .{ .b = b, .negated = !b.negated } }),
+                        else => {
+                            try e.pushRaw(")");
+                            try e.pushExpr(u.expr);
+                            try e.pushRaw("NOT(");
+                        },
+                    }
+                },
+                .abs, .sqrt, .cbrt => {
+                    enc.unknown = true;
+                },
             }
         },
-        .query => |q| {
-            var buf: [32]u8 = undefined;
-            try raw(enc, std.fmt.bufPrint(&buf, "SUBQ{d}", .{q.span.start}) catch unreachable);
+        .binary => |b| {
+            try e.pushRaw(")");
+            try e.pushExpr(b.right);
+            try e.pushRaw(";");
+            try e.pushExpr(b.left);
+            try e.pushRaw("(");
+            switch (b.op) {
+                .custom => |text| try e.push(.{ .field = text }),
+                else => try e.pushRaw(@tagName(std.meta.activeTag(b.op))),
+            }
+            try e.pushRaw("B");
         },
-        .table => |qn| {
-            try raw(enc, "TAB");
-            for (qn.parts.constItems()) |part| try field(enc, try self.nameKey(part));
+        .is_null => |n| {
+            try e.pushRaw(")");
+            try e.pushExpr(n.expr);
+            try e.pushRaw(if (n.negated) "NOTNULL(" else "ISNULL(");
         },
-        .table_function => |call| try encodeFunction(self, enc, &call, table, alias_key),
+        .is_truth => |t| {
+            if (t.value == .unknown) {
+                enc.unknown = true;
+                return;
+            }
+            try e.pushRaw(")");
+            try e.push(.{ .field = truthWord(self.source, expr.span.end()) });
+            try e.pushRaw(";T");
+            try e.pushExpr(t.expr);
+            try e.pushRaw(if (t.negated) "ISNOT(" else "IS(");
+        },
+        .is_distinct_from => |d| {
+            // IS DISTINCT FROM is IS NOT and IS NOT
+            // DISTINCT FROM is IS in SQLite's tree.
+            try e.pushRaw(")");
+            try e.pushExpr(d.right);
+            try e.pushRaw(";");
+            try e.pushExpr(d.left);
+            try e.pushRaw(if (d.negated) "IS(" else "ISNOT(");
+        },
+        .between => |b| try e.push(.{ .between = .{ .b = b, .negated = b.negated } }),
+        .in_ => |in_| try e.push(.{ .in_ = .{ .in = in_, .negated = in_.negated } }),
+        .like => |like| try e.push(.{ .like = .{ .like = like, .negated = like.negated } }),
+        .case_ => |c| {
+            try e.pushRaw(")");
+            if (c.else_) |else_| try e.pushExpr(else_);
+            var wi = c.whens.len;
+            while (wi > 0) {
+                wi -= 1;
+                const when = c.whens.constItems()[wi];
+                try e.pushRaw(";");
+                try e.pushExpr(when.result);
+                try e.pushRaw(":");
+                try e.pushExpr(when.condition);
+            }
+            try e.pushRaw(";");
+            if (c.operand) |operand| try e.pushExpr(operand);
+            try e.pushRaw("CASE(");
+        },
+        .cast => |c| {
+            // The CAST type token compares verbatim:
+            // INTEGER and Integer differ, as do
+            // VARCHAR(10) and VARCHAR (10).
+            try e.pushRaw(")");
+            try e.pushExpr(c.expr);
+            try e.pushRaw(";");
+            try e.push(.{ .field = c.type_name.span.slice(self.source) });
+            try e.pushRaw("CAST(");
+        },
+        .function_call => |*call| try encodeFunctionActions(self, e, call),
+        .collate => |c| {
+            try e.pushRaw(")");
+            try e.pushExpr(c.expr);
+            try e.pushRaw(";");
+            try e.push(.{ .lower_field = self.nameText(c.name) });
+            try e.pushRaw("COLL(");
+        },
+        .subquery, .exists => {
+            // sqlite3ExprCompare never equates a
+            // subquery expression (EP_xIsSelect
+            // returns "different"), and index
+            // predicates and expressions prohibit
+            // subqueries, so no index-side key can
+            // contain this token: a subquery-bearing
+            // key is a definite non-match, encoded
+            // with a constant token - never a
+            // span-derived one, which two different
+            // subqueries could collide on or one
+            // subquery could match itself through at
+            // different positions, and never unknown,
+            // which would defer a verdict SQLite
+            // decides.
+            try raw(enc, "\x01SUBQ");
+        },
+        .row => |list| {
+            try e.pushRaw(")");
+            var ri = list.len;
+            while (ri > 0) {
+                ri -= 1;
+                try e.pushRaw(";");
+                try e.pushExpr(list.constItems()[ri]);
+            }
+            try e.pushRaw("ROW(");
+        },
+        .default => try raw(enc, "DEF"),
+        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified => {
+            // Constructs outside SQLite's expression
+            // semantics: no verdict is guessed.
+            enc.unknown = true;
+        },
     }
-    try raw(enc, ")");
-    if (negated) try raw(enc, ")");
 }
 
-fn encodeLike(self: anytype, enc: *Enc, like: Expr.Like, negated: bool, table: *const Table, alias_key: []const u8) EncodeError!void {
-    if (negated) try raw(enc, "NOT(");
-    try raw(enc, "LIKE");
-    try raw(enc, @tagName(like.op));
-    try raw(enc, "(");
-    try encodeExpr(self, enc, like.expr, table, alias_key);
-    try raw(enc, ";");
-    try encodeExpr(self, enc, like.pattern, table, alias_key);
-    if (like.escape) |esc| {
-        try raw(enc, ";");
-        try encodeExpr(self, enc, esc, table, alias_key);
+fn runEncoder(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, alias_key: []const u8) EncodeError!void {
+    var e: Encoder = .{ .enc = enc, .table = table, .alias_key = alias_key };
+    defer e.stack.deinit(enc.alloc);
+    try e.pushExpr(expr);
+    while (e.stack.len > 0) {
+        if (enc.unknown) return;
+        const action = e.stack.items()[e.stack.len - 1];
+        e.stack.len -= 1;
+        switch (action) {
+            .expr => |x| try encodeExprActions(self, &e, x),
+            .raw => |text| try raw(enc, text),
+            .field => |text| try field(enc, text),
+            .lower_field => |text| try lowerField(enc, text),
+            .between => |bt| {
+                if (bt.negated) try e.pushRaw(")");
+                try e.pushRaw(")");
+                try e.pushExpr(bt.b.high);
+                try e.pushRaw(";");
+                try e.pushExpr(bt.b.low);
+                try e.pushRaw(";");
+                try e.pushExpr(bt.b.expr);
+                try e.pushRaw("BETWEEN(");
+                if (bt.negated) try e.pushRaw("NOT(");
+            },
+            .in_ => |ia| {
+                if (ia.negated) try e.pushRaw(")");
+                try e.pushRaw(")");
+                switch (ia.in.source) {
+                    .list => |list| {
+                        var li = list.len;
+                        while (li > 0) {
+                            li -= 1;
+                            try e.pushRaw(";");
+                            try e.pushExpr(list.constItems()[li]);
+                        }
+                    },
+                    .query => {
+                        // A subquery source never compares
+                        // equal under sqlite3ExprCompare;
+                        // constant token, as for scalar
+                        // subqueries above.
+                        try e.pushRaw("\x01SUBQ");
+                    },
+                    .table => |qn| {
+                        var pi = qn.parts.len;
+                        while (pi > 0) {
+                            pi -= 1;
+                            try e.push(.{ .field = try self.nameKey(qn.parts.constItems()[pi]) });
+                        }
+                        try e.pushRaw("TAB");
+                    },
+                    .table_function => |*call| try e.push(.{ .function = call }),
+                }
+                try e.pushRaw(";");
+                try e.pushExpr(ia.in.expr);
+                try e.pushRaw("IN(");
+                if (ia.negated) try e.pushRaw("NOT(");
+            },
+            .like => |la| {
+                if (la.negated) try e.pushRaw(")");
+                try e.pushRaw(")");
+                if (la.like.escape) |esc| {
+                    try e.pushExpr(esc);
+                    try e.pushRaw(";");
+                }
+                try e.pushExpr(la.like.pattern);
+                try e.pushRaw(";");
+                try e.pushExpr(la.like.expr);
+                try e.pushRaw("(");
+                try e.pushRaw(@tagName(la.like.op));
+                try e.pushRaw("LIKE");
+                if (la.negated) try e.pushRaw("NOT(");
+            },
+            .function => |call| try encodeFunctionActions(self, &e, call),
+            .bound => |bound| {
+                switch (bound) {
+                    .unbounded_preceding => try raw(enc, "UP"),
+                    .unbounded_following => try raw(enc, "UF"),
+                    .current_row => try raw(enc, "CR"),
+                    .preceding => |x| {
+                        try e.pushExpr(x);
+                        try e.pushRaw("PR");
+                    },
+                    .following => |x| {
+                        try e.pushExpr(x);
+                        try e.pushRaw("FO");
+                    },
+                }
+            },
+        }
     }
-    try raw(enc, ")");
-    if (negated) try raw(enc, ")");
 }
 
-/// The trailing alphabetic run of a span's text:
-/// the TRUE/FALSE token of an IS [NOT] TRUE/FALSE
-/// expression, verbatim (SQLite compares it
-/// case-sensitively).
-/// Recover the TRUE/FALSE token following an
-/// IS [NOT] operand whose span ends at `from`.
 fn truthWord(source: []const u8, from: usize) []const u8 {
     var i = from;
     while (true) {
@@ -364,161 +602,13 @@ fn truthWord(source: []const u8, from: usize) []const u8 {
     return word;
 }
 
-fn encodeExpr(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, alias_key: []const u8) EncodeError!void {
-    if (enc.unknown) return;
-    switch (expr.kind) {
-        .literal => try encodeLiteral(self, enc, expr),
-        .column => |qn| try encodeColumn(self, enc, qn, table, alias_key),
-        .parameter => {
-            try raw(enc, "P");
-            try field(enc, expr.span.slice(self.source));
-        },
-        .unary => |u| {
-            switch (u.op) {
-                .neg => {
-                    try raw(enc, "U-(");
-                    try encodeExpr(self, enc, u.expr, table, alias_key);
-                    try raw(enc, ")");
-                },
-                .pos => {
-                    try raw(enc, "U+(");
-                    try encodeExpr(self, enc, u.expr, table, alias_key);
-                    try raw(enc, ")");
-                },
-                .bit_not => {
-                    try raw(enc, "U~(");
-                    try encodeExpr(self, enc, u.expr, table, alias_key);
-                    try raw(enc, ")");
-                },
-                .not_ => {
-                    // SQLite represents NOT IN, NOT
-                    // LIKE, and NOT BETWEEN as a NOT
-                    // node over the positive form, so
-                    // `x NOT IN (...)` and
-                    // `NOT (x IN (...))` are one tree.
-                    switch (u.expr.kind) {
-                        .in_ => |in_| try encodeIn(self, enc, in_, !in_.negated, table, alias_key),
-                        .like => |like| try encodeLike(self, enc, like, !like.negated, table, alias_key),
-                        .between => |b| try encodeBetween(self, enc, b, !b.negated, table, alias_key),
-                        else => {
-                            try raw(enc, "NOT(");
-                            try encodeExpr(self, enc, u.expr, table, alias_key);
-                            try raw(enc, ")");
-                        },
-                    }
-                },
-                .abs, .sqrt, .cbrt => {
-                    enc.unknown = true;
-                },
-            }
-        },
-        .binary => |b| {
-            try raw(enc, "B");
-            switch (b.op) {
-                .custom => |text| try field(enc, text),
-                else => try raw(enc, @tagName(std.meta.activeTag(b.op))),
-            }
-            try raw(enc, "(");
-            try encodeExpr(self, enc, b.left, table, alias_key);
-            try raw(enc, ";");
-            try encodeExpr(self, enc, b.right, table, alias_key);
-            try raw(enc, ")");
-        },
-        .is_null => |n| {
-            try raw(enc, if (n.negated) "NOTNULL(" else "ISNULL(");
-            try encodeExpr(self, enc, n.expr, table, alias_key);
-            try raw(enc, ")");
-        },
-        .is_truth => |t| {
-            if (t.value == .unknown) {
-                enc.unknown = true;
-                return;
-            }
-            try raw(enc, if (t.negated) "ISNOT(" else "IS(");
-            try encodeExpr(self, enc, t.expr, table, alias_key);
-            try raw(enc, ";T");
-            // The TRUE/FALSE token compares verbatim
-            // (case-sensitive) in SQLite. The node
-            // span covers only the operand, so recover
-            // the token by scanning past IS [NOT].
-            try field(enc, truthWord(self.source, expr.span.end()));
-            try raw(enc, ")");
-        },
-        .is_distinct_from => |d| {
-            // IS DISTINCT FROM is IS NOT and IS NOT
-            // DISTINCT FROM is IS in SQLite's tree.
-            try raw(enc, if (d.negated) "IS(" else "ISNOT(");
-            try encodeExpr(self, enc, d.left, table, alias_key);
-            try raw(enc, ";");
-            try encodeExpr(self, enc, d.right, table, alias_key);
-            try raw(enc, ")");
-        },
-        .between => |b| try encodeBetween(self, enc, b, b.negated, table, alias_key),
-        .in_ => |in_| try encodeIn(self, enc, in_, in_.negated, table, alias_key),
-        .like => |like| try encodeLike(self, enc, like, like.negated, table, alias_key),
-        .case_ => |c| {
-            try raw(enc, "CASE(");
-            if (c.operand) |operand| try encodeExpr(self, enc, operand, table, alias_key);
-            try raw(enc, ";");
-            for (c.whens.constItems()) |when| {
-                try encodeExpr(self, enc, when.condition, table, alias_key);
-                try raw(enc, ":");
-                try encodeExpr(self, enc, when.result, table, alias_key);
-                try raw(enc, ";");
-            }
-            if (c.else_) |else_| try encodeExpr(self, enc, else_, table, alias_key);
-            try raw(enc, ")");
-        },
-        .cast => |c| {
-            // The CAST type token compares verbatim:
-            // INTEGER and Integer differ, as do
-            // VARCHAR(10) and VARCHAR (10).
-            try raw(enc, "CAST(");
-            try field(enc, c.type_name.span.slice(self.source));
-            try raw(enc, ";");
-            try encodeExpr(self, enc, c.expr, table, alias_key);
-            try raw(enc, ")");
-        },
-        .function_call => |*call| try encodeFunction(self, enc, call, table, alias_key),
-        .collate => |c| {
-            try raw(enc, "COLL(");
-            try lowerField(enc, self.nameText(c.name));
-            try raw(enc, ";");
-            try encodeExpr(self, enc, c.expr, table, alias_key);
-            try raw(enc, ")");
-        },
-        .subquery, .exists => {
-            // sqlite3ExprCompare never equates a
-            // subquery expression (EP_xIsSelect
-            // returns "different"), and partial
-            // indexes prohibit subqueries anyway.
-            var buf: [32]u8 = undefined;
-            try raw(enc, std.fmt.bufPrint(&buf, "SUBQ{d}", .{expr.span.start}) catch unreachable);
-        },
-        .row => |list| {
-            try raw(enc, "ROW(");
-            for (list.constItems()) |e| {
-                try encodeExpr(self, enc, e, table, alias_key);
-                try raw(enc, ";");
-            }
-            try raw(enc, ")");
-        },
-        .default => try raw(enc, "DEF"),
-        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified => {
-            // Constructs outside SQLite's expression
-            // semantics: no verdict is guessed.
-            enc.unknown = true;
-        },
-    }
-}
-
 /// Encode `expr` into its structural comparison
 /// key against `table`, or null when the encoder
 /// cannot map the expression onto SQLite's
 /// comparison semantics.
 pub fn encodePredicate(self: anytype, expr: *const Expr, table: *const Table, alias_key: []const u8) EncodeError!?[]const u8 {
     var enc: Enc = .{ .alloc = self.alloc };
-    try encodeExpr(self, &enc, expr, table, alias_key);
+    try runEncoder(self, &enc, expr, table, alias_key);
     if (enc.unknown) {
         enc.out.deinit(self.alloc);
         return null;

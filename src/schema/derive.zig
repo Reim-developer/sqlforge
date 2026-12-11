@@ -484,6 +484,7 @@ pub fn deriveCore(
             .uniques = try mem.finishSlice(alloc, []const []const u8, uniques.constItems()),
             .unknown_columns = t.unknown_columns,
             .view_error = t.view_error,
+            .view_error_diag = t.view_error_diag,
             .temp = t.temp,
             .checks = try dupeTexts(alloc, t.checks),
             .view_refs = try dupeTexts(alloc, t.view_refs),

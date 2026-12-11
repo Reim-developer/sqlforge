@@ -75,6 +75,11 @@ pub const Table = struct {
     /// the CREATE VIEW and reports the error when the
     /// view is used, so uses of this relation fail.
     view_error: bool = false,
+    /// The root diagnostic the view body failed with,
+    /// kept so a use of the view reports the actual
+    /// body error (SQLite: "error in view v: no such
+    /// table: x"), not a generic placeholder.
+    view_error_diag: ?Diagnostic = null,
     /// The relation lives in the temp schema and
     /// shadows a main-schema relation of the same name.
     temp: bool = false,
@@ -371,6 +376,15 @@ pub const Builder = struct {
         return .{ .alloc = alloc, .dialect = dialect };
     }
 
+    /// An owned match key for `text` (unquoted), folded
+    /// with no length cap so builder keys agree with
+    /// checker keys at every name length.
+    fn ownedKey(self: *Builder, alloc: std.mem.Allocator, text: []const u8) Error![]const u8 {
+        const key = try self.dialect.nameKeyAlloc(alloc, text, false);
+        if (key.ptr == text.ptr) return alloc.dupe(u8, key);
+        return key;
+    }
+
     pub fn deinit(self: *Builder) void {
         for (self.tables.items()) |*t| {
             for (t.columns.constItems()) |c| self.alloc.free(c.key);
@@ -385,14 +399,11 @@ pub const Builder = struct {
     /// `columns` are column names; a unique index also
     /// registers a unique set for UPSERT validation.
     pub fn addIndex(self: *Builder, name: []const u8, table: []const u8, unique: bool, columns: []const []const u8) Error!void {
-        var nbuf: [256]u8 = undefined;
-        const nkey = try self.alloc.dupe(u8, self.dialect.nameKey(name, false, &nbuf));
-        var tbuf: [256]u8 = undefined;
-        const tkey = try self.alloc.dupe(u8, self.dialect.nameKey(table, false, &tbuf));
+        const nkey = try self.ownedKey(self.alloc, name);
+        const tkey = try self.ownedKey(self.alloc, table);
         var cols: SmallVector([]const u8, 4) = .{};
         for (columns) |c| {
-            var cbuf: [256]u8 = undefined;
-            try cols.append(self.alloc, try self.alloc.dupe(u8, self.dialect.nameKey(c, false, &cbuf)));
+            try cols.append(self.alloc, try self.ownedKey(self.alloc, c));
         }
         try self.indexes.append(self.alloc, .{
             .name = name,
@@ -412,10 +423,8 @@ pub const Builder = struct {
 
     /// Record a modeled trigger on a table.
     pub fn addTrigger(self: *Builder, name: []const u8, table: []const u8, spec: TriggerSpec) Error!void {
-        var buf: [256]u8 = undefined;
-        const key = try self.alloc.dupe(u8, self.dialect.nameKey(name, false, &buf));
-        var tbuf: [256]u8 = undefined;
-        const tkey = try self.alloc.dupe(u8, self.dialect.nameKey(table, false, &tbuf));
+        const key = try self.ownedKey(self.alloc, name);
+        const tkey = try self.ownedKey(self.alloc, table);
         try self.triggers.append(self.alloc, .{
             .name = name,
             .key = key,
@@ -430,11 +439,8 @@ pub const Builder = struct {
     /// Add a table. Names are treated as unquoted
     /// identifiers for match-key purposes.
     pub fn addTable(self: *Builder, name: []const u8, columns: []const ColumnSpec) Error!void {
-        var key_buf: [256]u8 = undefined;
-        const key = self.dialect.nameKey(name, false, &key_buf);
         for (self.tables.constItems()) |t| {
-            var tbuf: [256]u8 = undefined;
-            if (std.mem.eql(u8, self.dialect.nameKey(t.name, false, &tbuf), key)) {
+            if (self.dialect.foldedEql(t.name, false, name, false)) {
                 return error.DuplicateTable;
             }
         }
@@ -442,8 +448,7 @@ pub const Builder = struct {
         errdefer tb.columns.deinit(self.alloc);
         var unique_sets: SmallVector([]const []const u8, 2) = .{};
         for (columns) |spec| {
-            var cbuf: [256]u8 = undefined;
-            const ckey = self.dialect.nameKey(spec.name, false, &cbuf);
+            const ckey = try self.ownedKey(self.alloc, spec.name);
             for (tb.columns.constItems()) |c| {
                 if (std.mem.eql(u8, c.key, ckey)) return error.DuplicateColumn;
             }
@@ -451,7 +456,7 @@ pub const Builder = struct {
                 self.dialect.class_of_declared(spec.declared) orelse .any;
             try tb.columns.append(self.alloc, .{
                 .name = spec.name,
-                .key = try self.alloc.dupe(u8, ckey),
+                .key = ckey,
                 .declared = spec.declared,
                 .class = class,
                 .nullable = spec.nullable,
@@ -474,11 +479,8 @@ pub const Builder = struct {
     /// the module and are not modeled; column references
     /// against it resolve as unchecked.
     pub fn addVirtualTable(self: *Builder, name: []const u8, module: []const u8) Error!void {
-        var key_buf: [256]u8 = undefined;
-        const key = self.dialect.nameKey(name, false, &key_buf);
         for (self.tables.constItems()) |t| {
-            var tbuf: [256]u8 = undefined;
-            if (std.mem.eql(u8, self.dialect.nameKey(t.name, false, &tbuf), key)) {
+            if (self.dialect.foldedEql(t.name, false, name, false)) {
                 return error.DuplicateTable;
             }
         }
@@ -500,8 +502,7 @@ pub const Builder = struct {
         const alloc = arena.allocator();
         var tables: SmallVector(Table, 4) = .{};
         for (self.tables.items()) |*tb| {
-            var key_buf: [256]u8 = undefined;
-            const key = try alloc.dupe(u8, self.dialect.nameKey(tb.name, false, &key_buf));
+            const key = try self.ownedKey(alloc, tb.name);
             const cols = try alloc.dupe(Column, tb.columns.constItems());
             for (cols) |*c| c.key = try alloc.dupe(u8, c.key);
             var uniques: SmallVector([]const []const u8, 2) = .{};

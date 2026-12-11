@@ -116,4 +116,12 @@ comptime {
     _ = @import("regressions/111_UpsertStructuralPredicateMatch.zig");
     _ = @import("regressions/112_DeepQueryNesting.zig");
     _ = @import("regressions/113_FromSubqueryHeightBoundary.zig");
+    _ = @import("regressions/114_WalkSpineReflectiveOrder.zig");
+    _ = @import("regressions/115_WalkDeepJoinHeapStack.zig");
+    _ = @import("regressions/116_ReservedNameQuoting.zig");
+    _ = @import("regressions/117_LongNamesAndLogAllocator.zig");
+    _ = @import("regressions/118_SchemaCapsAndModules.zig");
+    _ = @import("regressions/119_PredkeyAndMatching.zig");
+    _ = @import("regressions/120_TextScanReferences.zig");
+    _ = @import("regressions/121_InTableFunctionPrint.zig");
 }

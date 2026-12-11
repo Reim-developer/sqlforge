@@ -370,3 +370,85 @@ pub fn isKeyword(tok: Token, kw: Keyword) bool {
     const found = classifyKeyword(tok.text) orelse return false;
     return found == kw;
 }
+
+/// Keywords that can never be a bare identifier: the
+/// SQLite reserved set. Every other keyword falls
+/// back to an identifier in name positions (SQLite's
+/// %fallback mechanism), so "SELECT end FROM t" names
+/// a column while "SELECT select FROM t" is a syntax
+/// error. This is the single source of the set: the
+/// parser consults it directly, and the printer's
+/// quoting set is this set plus position-sensitive
+/// extras, asserted a superset at comptime.
+pub fn isHardReserved(kw: Keyword) bool {
+    return switch (kw) {
+        .add,
+        .all,
+        .alter,
+        .and_,
+        .as,
+        .autoincrement,
+        .between,
+        .case,
+        .check,
+        .collate,
+        .commit,
+        .constraint,
+        .create,
+        .default,
+        .deferrable,
+        .delete,
+        .distinct,
+        .drop,
+        .else_,
+        .escape,
+        .except,
+        .exists,
+        .foreign,
+        .from,
+        .group,
+        .having,
+        .in_,
+        .index,
+        .insert,
+        .intersect,
+        .into,
+        .is,
+        .isnull,
+        .join,
+        .limit,
+        .not,
+        .notnull,
+        .nothing,
+        .null,
+        .on,
+        .or_,
+        .order,
+        .primary,
+        .references,
+        .returning,
+        .select,
+        .set,
+        .table,
+        .then,
+        .to,
+        .transaction,
+        .union_,
+        .unique,
+        .update,
+        .using,
+        .values,
+        .when,
+        .where,
+        => true,
+        else => false,
+    };
+}
+
+/// The SQL text of a keyword (the enum field name
+/// with any trailing underscore removed).
+pub fn keywordText(kw: Keyword) []const u8 {
+    const name = @tagName(kw);
+    if (std.mem.endsWith(u8, name, "_")) return name[0 .. name.len - 1];
+    return name;
+}

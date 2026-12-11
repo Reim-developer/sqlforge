@@ -23,10 +23,7 @@ const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
 pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .table_list = .{} });
-    try self.runMachine(target);
-    return self.res_table_list;
+    return try self.runEntry(.{ .table_list = .{} }, "res_table_list");
 }
 
 /// The join operator ahead, if any: its kind, its
@@ -123,17 +120,11 @@ pub fn scanJoinOp(self: anytype) ?struct { kind: ast.TableExpr.JoinKind, natural
 }
 
 pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .table_expr = .{} });
-    try self.runMachine(target);
-    return self.res_table.?;
+    return try self.runEntry(.{ .table_expr = .{} }, "res_table");
 }
 
 pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .table_primary = .{} });
-    try self.runMachine(target);
-    return self.res_table.?;
+    return try self.runEntry(.{ .table_primary = .{} }, "res_table");
 }
 
 pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {

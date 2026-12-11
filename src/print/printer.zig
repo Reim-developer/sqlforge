@@ -73,61 +73,53 @@ fn isBareIdent(text: []const u8) bool {
 }
 
 /// Names that must be quoted to re-parse as identifiers:
-/// the parser's hard-reserved set plus construct and
-/// position-sensitive keywords (CAST, TRUE, RAISE, join
-/// kinds, collation-reserved words) whose bare form would
-/// re-parse as something else in some name position.
+/// the parser's hard-reserved set (keywords.zig, the
+/// single source) plus construct and position-sensitive
+/// keywords (CAST, TRUE, RAISE, join kinds, collation-
+/// reserved words such as INDEXED and OUTER) whose bare
+/// form would re-parse as something else in some name
+/// position. The printer set is the base set union the
+/// extras below; the comptime assertion proves the base
+/// set is a subset, so a base-set addition can never
+/// silently lose its quoting.
 fn isHardReserved(kw: lexer.Keyword) bool {
+    return lexer.isHardReserved(kw) or isPrinterExtra(kw);
+}
+
+comptime {
+    for (@typeInfo(lexer.Keyword).@"enum".field_names) |field_name| {
+        const kw = @field(lexer.Keyword, field_name);
+        if (lexer.isHardReserved(kw) and !isHardReserved(kw)) {
+            @compileError("printer quoting set must contain the parser hard-reserved set: " ++ field_name);
+        }
+    }
+}
+
+/// Position-sensitive keywords beyond the parser's
+/// hard-reserved set whose bare form does not re-parse
+/// as an identifier in every name position.
+fn isPrinterExtra(kw: lexer.Keyword) bool {
     return switch (kw) {
-        .select,
-        .from,
-        .where,
-        .having,
-        .and_,
-        .or_,
-        .not,
-        .as,
-        .on,
-        .using,
-        .join,
         .inner,
         .left,
         .right,
         .full,
         .cross,
         .natural,
-        .case,
-        .when,
-        .then,
-        .else_,
-        .end,
-        .between,
-        .in_,
-        .is,
+        .outer,
         .like,
         .ilike,
         .glob,
         .regexp,
         .match,
         .similar,
-        .exists,
-        .distinct,
-        .all,
-        .union_,
-        .intersect,
-        .except,
         .with,
         .recursive,
-        .values,
-        .into,
-        .returning,
         .fetch,
         .window,
         .over,
         .partition,
         .filter,
-        .collate,
-        .escape,
         .asc,
         .desc,
         .nulls,
@@ -146,11 +138,8 @@ fn isHardReserved(kw: lexer.Keyword) bool {
         .rows,
         .within,
         .materialized,
-        .isnull,
-        .notnull,
         .true_,
         .false_,
-        .null,
         .unknown,
         .current_date,
         .current_time,
@@ -158,14 +147,7 @@ fn isHardReserved(kw: lexer.Keyword) bool {
         .current_user,
         .session_user,
         .cast,
-        .insert,
-        .update,
-        .delete,
-        .create,
-        .drop,
-        .alter,
         .begin,
-        .commit,
         .rollback,
         .savepoint,
         .release,
@@ -178,26 +160,10 @@ fn isHardReserved(kw: lexer.Keyword) bool {
         .detach,
         .replace,
         .do,
-        .nothing,
-        .conflict,
-        .add,
-        .autoincrement,
-        .check,
-        .constraint,
-        .deferrable,
-        .foreign,
-        .group,
-        .index,
-        .limit,
-        .order,
-        .primary,
         .raise,
-        .references,
-        .set,
-        .table,
-        .to,
-        .transaction,
-        .unique,
+        .indexed,
+        .conflict,
+        .end,
         => true,
         else => false,
     };

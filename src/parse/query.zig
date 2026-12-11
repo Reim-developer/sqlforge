@@ -66,10 +66,7 @@ pub fn atQueryStart(self: anytype) bool {
 }
 
 pub fn parseOrderBy(self: anytype) Error!SmallVector(ast.OrderItem, 2) {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .order = .{} });
-    try self.runMachine(target);
-    return self.res_order_list;
+    return try self.runEntry(.{ .order = .{} }, "res_order_list");
 }
 
 pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
@@ -80,17 +77,11 @@ pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
 }
 
 pub fn parseWith(self: anytype) Error!ast.With {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .with = .{} });
-    try self.runMachine(target);
-    return self.res_with.?;
+    return try self.runEntry(.{ .with = .{} }, "res_with");
 }
 
 pub fn parseCte(self: anytype) Error!ast.Cte {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .cte = .{} });
-    try self.runMachine(target);
-    return self.res_cte.?;
+    return try self.runEntry(.{ .cte = .{} }, "res_cte");
 }
 
 pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
@@ -104,17 +95,11 @@ pub fn parseNameListOrString(self: anytype, comptime N: usize) Error!SmallVector
 }
 
 pub fn parseQuery(self: anytype) Error!*Query {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .query = .{} });
-    try self.runMachine(target);
-    return self.res_query.?;
+    return try self.runEntry(.{ .query = .{} }, "res_query");
 }
 
 pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .query = .{ .stage = .body, .with = with } });
-    try self.runMachine(target);
-    return self.res_query.?;
+    return try self.runEntry(.{ .query = .{ .stage = .body, .with = with } }, "res_query");
 }
 
 fn maxU(a: u32, b: u32) u32 {
@@ -455,10 +440,7 @@ pub fn bodyEndsInValues(self: anytype, body: *const QueryBody) bool {
 }
 
 pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .limit = .{} });
-    try self.runMachine(target);
-    return self.res_limit;
+    return try self.runEntryOptional(.{ .limit = .{} }, "res_limit");
 }
 
 pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"), prec: u8 } {
@@ -472,24 +454,15 @@ pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"),
 }
 
 pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .body_set = .{ .min_prec = min_prec } });
-    try self.runMachine(target);
-    return self.res_body.?;
+    return try self.runEntry(.{ .body_set = .{ .min_prec = min_prec } }, "res_body");
 }
 
 pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .body_primary = .{} });
-    try self.runMachine(target);
-    return self.res_body.?;
+    return try self.runEntry(.{ .body_primary = .{} }, "res_body");
 }
 
 pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .values_rows = .{} });
-    try self.runMachine(target);
-    return self.res_values_rows;
+    return try self.runEntry(.{ .values_rows = .{} }, "res_values_rows");
 }
 
 pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
@@ -505,24 +478,15 @@ pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
 }
 
 pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .select_core = .{} });
-    try self.runMachine(target);
-    return self.res_core.?;
+    return try self.runEntry(.{ .select_core = .{} }, "res_core");
 }
 
 pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .window_def = .{} });
-    try self.runMachine(target);
-    return self.res_window_def.?;
+    return try self.runEntry(.{ .window_def = .{} }, "res_window_def");
 }
 
 pub fn parseGroupItem(self: anytype) Error!ast.GroupItem {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .group_item = .{} });
-    try self.runMachine(target);
-    return self.res_group_item.?;
+    return try self.runEntry(.{ .group_item = .{} }, "res_group_item");
 }
 
 pub fn parseSelectList(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
@@ -535,10 +499,7 @@ pub fn parseSelectList(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
 }
 
 pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .select_item = .{} });
-    try self.runMachine(target);
-    return self.res_select_item.?;
+    return try self.runEntry(.{ .select_item = .{} }, "res_select_item");
 }
 
 pub fn parseOptionalAlias(self: anytype) Error!?Name {
@@ -626,10 +587,7 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
 }
 
 pub fn parseWindow(self: anytype) Error!ast.Window {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .window = .{} });
-    try self.runMachine(target);
-    return self.res_window.?;
+    return try self.runEntry(.{ .window = .{} }, "res_window");
 }
 
 pub fn parseFrame(self: anytype) Error!ast.Window.Frame {

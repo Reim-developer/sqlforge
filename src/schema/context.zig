@@ -157,6 +157,7 @@ pub const FnAvail = builtins_mod.FnAvail;
 pub const BuiltinFn = builtins_mod.BuiltinFn;
 pub const builtin_fns = builtins_mod.builtin_fns;
 pub const lookupBuiltin = builtins_mod.lookupBuiltin;
+pub const lookupBuiltinFolded = builtins_mod.lookupBuiltinFolded;
 
 pub const ColInfo = struct {
     name: []const u8,
@@ -480,13 +481,35 @@ pub fn Ctx(comptime InternerT: type) type {
         /// a completed query, body, core, or
         /// first-branch frame leaves its outcome here
         /// for its parent frame.
-        res_outcome: QueryOutcome = undefined,
+        res_outcome: ?QueryOutcome = null,
         /// Expression-info register of the checker
         /// machine: a completed expression frame
         /// leaves its info here for its parent frame.
-        res_info: ExprInfo = .{},
+        res_info: ?ExprInfo = null,
 
         const Self = @This();
+
+        /// Take the outcome register: asserts a
+        /// completed frame left an outcome and clears
+        /// the register, so a frame that completes
+        /// without writing fails here instead of
+        /// handing its parent a stale outcome.
+        pub fn takeOutcome(self: *Self) QueryOutcome {
+            std.debug.assert(self.res_outcome != null);
+            const value = self.res_outcome.?;
+            self.res_outcome = null;
+            return value;
+        }
+
+        /// Take the expression-info register, with
+        /// the same assert-and-clear contract as
+        /// takeOutcome.
+        pub fn takeInfo(self: *Self) ExprInfo {
+            std.debug.assert(self.res_info != null);
+            const value = self.res_info.?;
+            self.res_info = null;
+            return value;
+        }
 
         pub fn init(
             alloc: std.mem.Allocator,
@@ -535,21 +558,15 @@ pub fn Ctx(comptime InternerT: type) type {
             return c == '"' or c == '`' or c == '[';
         }
 
-        /// Match key for an AST name, allocated.
+        /// Match key for an AST name, allocated when
+        /// folding changes the text. No length cap.
         pub fn nameKey(self: *Self, name: Name) CheckError![]const u8 {
-            const text = self.nameText(name);
-            var buf: [512]u8 = undefined;
-            const key = self.dialect.nameKey(text, self.nameQuoted(name), &buf);
-            if (key.ptr == text.ptr) return text;
-            return self.alloc.dupe(u8, key);
+            return self.dialect.nameKeyAlloc(self.alloc, self.nameText(name), self.nameQuoted(name));
         }
 
         /// Match key for raw text treated as unquoted.
         pub fn rawKey(self: *Self, text: []const u8) CheckError![]const u8 {
-            var buf: [512]u8 = undefined;
-            const key = self.dialect.nameKey(text, false, &buf);
-            if (key.ptr == text.ptr) return text;
-            return self.alloc.dupe(u8, key);
+            return self.dialect.nameKeyAlloc(self.alloc, text, false);
         }
 
         pub fn qualifiedText(self: *Self, qn: QualifiedName) CheckError![]const u8 {
@@ -630,6 +647,29 @@ pub fn Ctx(comptime InternerT: type) type {
                     .binding_id = binding_id,
                 });
             }
+        }
+
+        /// Drop resolution-log entries at `dropped`
+        /// spans, keeping the log in agreement with
+        /// diagnostics a caller suppressed. Compaction
+        /// is in place, so the log's storage stays
+        /// owned by `resolution_log_alloc` (the
+        /// allocator its owner frees it with) and no
+        /// checker-arena allocation enters the log.
+        pub fn rewriteResolutionLog(self: *Self, dropped: []const Span) void {
+            const log = self.resolution_log orelse return;
+            var write: usize = 0;
+            for (log.constItems()) |entry| {
+                var is_dropped = false;
+                for (dropped) |ds| {
+                    if (entry.span.start == ds.start and entry.span.len == ds.len) is_dropped = true;
+                }
+                if (!is_dropped) {
+                    log.items()[write] = entry;
+                    write += 1;
+                }
+            }
+            log.len = write;
         }
 
         // -- tables and resolution (resolve.zig) ----------------------

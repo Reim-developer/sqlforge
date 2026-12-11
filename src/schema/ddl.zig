@@ -7,6 +7,9 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const check = @import("check.zig");
+const textscan = @import("textscan.zig");
+const Dialect = model.Dialect;
+const builtins_mod = @import("builtins.zig");
 const tableSpan = check.tableSpan;
 const DdlExprRules = check.DdlExprRules;
 
@@ -54,18 +57,7 @@ pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlE
             // Resolution records for dropped diagnostics
             // drop with them, so the log stays in
             // agreement with the reported diagnostics.
-            if (self.resolution_log) |log| {
-                var kept_res: SmallVector(@TypeOf(log.constItems()[0]), 8) = .{};
-                for (log.constItems()) |r| {
-                    var is_dropped = false;
-                    for (dropped.constItems()) |ds| {
-                        if (r.span.start == ds.start and r.span.len == ds.len) is_dropped = true;
-                    }
-                    if (!is_dropped) try kept_res.append(self.alloc, r);
-                }
-                log.len = 0;
-                for (kept_res.constItems()) |r| try log.append(self.alloc, r);
-            }
+            self.rewriteResolutionLog(dropped.constItems());
             try self.fail(expr.span, .constraint_violation, "", "column reference not allowed in {s}", .{rules.what});
         }
     }
@@ -83,16 +75,29 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
     const Visitor = struct {
         ctx: *CtxT,
         what: []const u8,
-        failed: bool = false,
 
-        fn visit(v: *@This(), node: *const Expr) void {
-            if (v.failed) return;
+        pub const Error = CheckError;
+
+        pub fn visit(
+            comptime T: type,
+            comptime P: type,
+            comptime U: type,
+            v: *@This(),
+            node: *const T,
+            parent: ?*const P,
+            comptime field: ?[]const u8,
+            comptime variant: ?[]const u8,
+        ) Error!ast.walk.WalkAction {
+            _ = U;
+            _ = parent;
+            _ = field;
+            _ = variant;
+            if (T != Expr) return .descend;
             switch (node.kind) {
                 .literal => |lit| {
                     switch (lit) {
                         .current_date, .current_time, .current_timestamp => {
-                            v.ctx.fail(node.span, .constraint_violation, "", "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
-                            v.failed = true;
+                            try v.ctx.fail(node.span, .constraint_violation, "", "non-deterministic functions prohibited in {s}", .{v.what});
                         },
                         else => {},
                     }
@@ -100,30 +105,29 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
                 .function_call => |*call| {
                     const parts = call.name.parts.constItems();
                     const name = v.ctx.nameText(parts[parts.len - 1]);
-                    var buf: [64]u8 = undefined;
-                    const lower = std.ascii.lowerString(&buf, name);
-                    const nondet = std.mem.eql(u8, lower, "random") or
-                        std.mem.eql(u8, lower, "randomblob") or
-                        std.mem.eql(u8, lower, "changes") or
-                        std.mem.eql(u8, lower, "last_insert_rowid") or
-                        std.mem.eql(u8, lower, "total_changes") or
-                        std.mem.eql(u8, lower, "load_extension");
+                    // Determinism comes from the builtin
+                    // table (builtins.zig): one source,
+                    // consulted for every call. Unknown
+                    // functions are rejected elsewhere
+                    // as unknown, never guessed here.
+                    const nondet = if (builtins_mod.lookupBuiltinFolded(name, v.ctx.dialect)) |b| !b.deterministic else false;
                     // Date/time functions are deterministic
                     // for this rule in SQLite (date('now')
                     // is accepted in generated columns);
-                    // only the CURRENT_* literals and the
-                    // functions above are prohibited.
+                    // only the CURRENT_* literals and
+                    // nondeterministic builtins are
+                    // prohibited.
                     if (nondet) {
-                        v.ctx.fail(node.span, .constraint_violation, name, "non-deterministic functions prohibited in {s}", .{v.what}) catch {};
-                        v.failed = true;
+                        try v.ctx.fail(node.span, .constraint_violation, name, "non-deterministic functions prohibited in {s}", .{v.what});
                     }
                 },
                 else => {},
             }
+            return .descend;
         }
     };
     var visitor = Visitor{ .ctx = self, .what = what };
-    ast.walk.walkNodes(Expr, Expr, expr, &visitor, Visitor.visit);
+    try ast.walk.walkCtx(expr, &visitor);
 }
 
 pub fn scopeFromColumns(self: anytype, table_name: []const u8, table_key: []const u8, columns: []const Column) CheckError!*Scope {
@@ -286,6 +290,12 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         };
     }
 
+    // SQLITE_MAX_COLUMN (2000): a table holds at most
+    // 2000 columns, generated columns included.
+    if (!self.dialect.strict_types and ct.columns.len > 2000) {
+        try self.fail(ct.name.span, .constraint_violation, display, "too many columns on {s}", .{display});
+        return null;
+    }
     var columns: SmallVector(Column, 8) = .{};
     var pk_defined = false;
     // Pass 1: names, types, simple constraint flags.
@@ -609,7 +619,7 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
     // CREATE rejects loops made only of VIRTUAL
     // generated columns; loops through a STORED
     // column defer to INSERT/UPDATE prepare.
-    if (try generatedLoopName(self.alloc, columns, true)) |name| {
+    if (try generatedLoopName(self.alloc, self.dialect, columns, true)) |name| {
         try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
     }
 }
@@ -617,91 +627,52 @@ pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) C
 /// INSERT/UPDATE prepare rejects any generated
 /// column loop in the target table.
 pub fn checkGeneratedWriteLoops(self: anytype, table: *const Table, span: Span) CheckError!void {
-    if (try generatedLoopName(self.alloc, table.columns, false)) |name| {
+    if (try generatedLoopName(self.alloc, self.dialect, table.columns, false)) |name| {
         try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
     }
 }
 
-fn generatedLoopName(alloc: std.mem.Allocator, columns: []const Column, virtual_only: bool) CheckError!?[]const u8 {
+fn generatedLoopName(alloc: std.mem.Allocator, dialect: Dialect, columns: []const Column, virtual_only: bool) CheckError!?[]const u8 {
     // state: 0 unvisited, 1 in stack, 2 done.
     var state: SmallVector(u8, 8) = .{};
     for (columns) |_| try state.append(alloc, 0);
     for (columns, 0..) |c, i| {
         if (!c.generated or state.constItems()[i] != 0) continue;
         if (virtual_only and c.generated_stored) continue;
-        if (try generatedCycle(alloc, columns, state.items(), i, virtual_only)) {
+        if (try generatedCycle(alloc, dialect, columns, state.items(), i, virtual_only)) {
             return c.name;
         }
     }
     return null;
 }
 
-fn generatedCycle(alloc: std.mem.Allocator, columns: []const Column, state: []u8, index: usize, virtual_only: bool) CheckError!bool {
+fn generatedCycle(alloc: std.mem.Allocator, dialect: Dialect, columns: []const Column, state: []u8, index: usize, virtual_only: bool) CheckError!bool {
     state[index] = 1;
     const expr_text = columns[index].generated_expr;
     var edges: SmallVector([]const u8, 4) = .{};
-    try collectIdentifierKeys(alloc, expr_text, &edges);
+    try collectIdentifierKeys(alloc, dialect, expr_text, &edges);
     for (edges.constItems()) |key| {
         for (columns, 0..) |other, j| {
             if (!other.generated or !std.mem.eql(u8, other.key, key)) continue;
             if (virtual_only and other.generated_stored) continue;
             if (state[j] == 1) return true;
-            if (state[j] == 0 and try generatedCycle(alloc, columns, state, j, virtual_only)) return true;
+            if (state[j] == 0 and try generatedCycle(alloc, dialect, columns, state, j, virtual_only)) return true;
         }
     }
     state[index] = 2;
     return false;
 }
 
-/// Collect lowercased identifier keys from SQL text,
-/// skipping string literals and function names
-/// (identifiers followed by an open parenthesis).
-fn collectIdentifierKeys(alloc: std.mem.Allocator, text: []const u8, out: *SmallVector([]const u8, 4)) CheckError!void {
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        if (c == '\'') {
-            i += 1;
-            while (i < text.len) {
-                if (text[i] == '\'') {
-                    if (i + 1 < text.len and text[i + 1] == '\'') {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if (c == '"' or c == '`' or c == '[') {
-            const close: u8 = if (c == '[') ']' else c;
-            const start = i + 1;
-            i += 1;
-            while (i < text.len and text[i] != close) i += 1;
-            const token = text[start..i];
-            if (i < text.len) i += 1;
-            var buf: [256]u8 = undefined;
-            if (token.len <= buf.len) {
-                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
-            }
-            continue;
-        }
-        if (std.ascii.isAlphabetic(c) or c == '_' or c >= 0x80) {
-            const start = i;
-            while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '_' or text[i] == '$' or text[i] >= 0x80)) i += 1;
-            var j = i;
-            while (j < text.len and (text[j] == ' ' or text[j] == '\t')) j += 1;
-            if (j < text.len and text[j] == '(') continue;
-            var buf: [256]u8 = undefined;
-            const token = text[start..i];
-            if (token.len <= buf.len) {
-                try out.append(alloc, try alloc.dupe(u8, std.ascii.lowerString(&buf, token)));
-            }
-            continue;
-        }
-        i += 1;
+/// Collect identifier match keys from SQL text via
+/// the shared lexer scanner, skipping function
+/// names (identifiers followed by an open
+/// parenthesis). String literals and comments never
+/// contribute; quoted identifiers contribute their
+/// decoded names.
+fn collectIdentifierKeys(alloc: std.mem.Allocator, dialect: Dialect, text: []const u8, out: *SmallVector([]const u8, 4)) CheckError!void {
+    for (try textscan.scanIdents(alloc, dialect, text)) |ident| {
+        if (ident.followed_by_paren) continue;
+        try out.append(alloc, try dialect.nameKeyAlloc(alloc, ident.text, ident.quoted));
     }
 }
 
@@ -709,6 +680,18 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const parts = cv.name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
+    if (parts.len == 2) {
+        const schema_key = try self.nameKey(parts[0]);
+        if (!self.dialect.isKnownSchema(schema_key)) {
+            try self.fail(cv.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
+            return null;
+        }
+        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
+    } else if (parts.len >= 3) {
+        try self.noteUnchecked(cv.name.span, "three-part table name");
+        try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
+    }
     if (cv.temp and parts.len == 2) {
         try self.fail(cv.name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
         return null;
@@ -739,8 +722,12 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const outcome = try self.checkQuery(cv.query, null);
     self.ref_collector = saved_collector;
     var view_error = false;
+    var view_error_diag: ?Diagnostic = null;
     if (defer_body and self.diags.len > diags_before) {
         view_error = true;
+        // Keep the root diagnostic: a use of the view
+        // reports the actual body error.
+        view_error_diag = self.diags.constItems()[diags_before];
         self.diags.len = diags_before;
         if (self.resolution_log) |log| {
             for (log.items()[log_before..]) |*entry| {
@@ -808,6 +795,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .is_view = true,
         .unknown_columns = col_count == 0,
         .view_error = view_error,
+        .view_error_diag = view_error_diag,
         .temp = temp_ns,
         .view_refs = try self.finish([]const u8, 8, &refs),
     };
@@ -834,7 +822,8 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
         try self.noteUnchecked(vt.name.span, "three-part table name");
         try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
     }
-    if (self.findTable(key) != null) {
+    const temp_ns = parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp");
+    if (self.findTableIn(key, temp_ns) != null) {
         if (vt.if_not_exists) {
             try self.noteUnchecked(vt.span, "CREATE VIRTUAL TABLE IF NOT EXISTS on an existing relation");
             return null;
@@ -843,6 +832,14 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
         return null;
     }
     const module_name = self.nameText(vt.module);
+    // The module namespace is closed, like the
+    // function namespace: an unknown module is a
+    // prepare-time rejection ("no such module"), not
+    // an unchecked construct.
+    if (!isKnownModule(module_name)) {
+        try self.fail(vt.module.span, .constraint_violation, module_name, "no such module: {s}", .{module_name});
+        return null;
+    }
     const columns = try self.virtualTableColumns(vt, display);
     if (columns.len == 0) {
         try self.noteUnchecked(vt.span, "virtual table columns are defined by the module");
@@ -858,22 +855,88 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
     };
 }
 
+/// The virtual-table modules of a default SQLite
+/// build. The namespace is closed: anything else is
+/// "no such module" at prepare time.
+fn isKnownModule(module_name: []const u8) bool {
+    const known = [_][]const u8{ "fts3", "fts4", "fts5", "fts5vocab", "rtree", "rtree_i32", "dbstat" };
+    for (known) |k| {
+        if (std.ascii.eqlIgnoreCase(module_name, k)) return true;
+    }
+    return false;
+}
+
+/// Trim whitespace and one layer of SQL quoting from
+/// a raw module-argument value.
+fn trimModuleValue(value: []const u8) []const u8 {
+    var v = std.mem.trim(u8, value, " \t\r\n");
+    if (v.len >= 2 and ((v[0] == '\'' and v[v.len - 1] == '\'') or (v[0] == '"' and v[v.len - 1] == '"'))) {
+        v = v[1 .. v.len - 1];
+    }
+    return v;
+}
+
+/// Validate an FTS5 tokenize= value: a tokenizer name
+/// (porter may wrap unicode61/ascii) plus tokenizer
+/// options. Returns the offending word on failure.
+fn fts5TokenizerError(value: []const u8) ?[]const u8 {
+    var words: SmallVector([]const u8, 8) = .{};
+    var it = std.mem.tokenizeAny(u8, value, " \t");
+    while (it.next()) |w| words.append(std.heap.page_allocator, w) catch return value;
+    defer words.deinit(std.heap.page_allocator);
+    if (words.len == 0) return value;
+    var i: usize = 0;
+    const first = words.constItems()[0];
+    if (std.ascii.eqlIgnoreCase(first, "porter")) {
+        i = 1;
+        if (words.len == 1) return null;
+    }
+    if (i >= words.len) return value;
+    const tok = words.constItems()[i];
+    const base_ok = std.ascii.eqlIgnoreCase(tok, "unicode61") or
+        std.ascii.eqlIgnoreCase(tok, "ascii") or
+        std.ascii.eqlIgnoreCase(tok, "trigram");
+    if (!base_ok) return tok;
+    if (std.ascii.eqlIgnoreCase(tok, "unicode61")) {
+        var j = i + 1;
+        while (j < words.len) : (j += 2) {
+            const opt = words.constItems()[j];
+            const ok = std.ascii.eqlIgnoreCase(opt, "remove_diacritics") or
+                std.ascii.eqlIgnoreCase(opt, "categories") or
+                std.ascii.eqlIgnoreCase(opt, "tokenchars") or
+                std.ascii.eqlIgnoreCase(opt, "separators");
+            if (!ok) return opt;
+            if (j + 1 >= words.len) return opt;
+        }
+    }
+    return null;
+}
+
 /// Derive the modeled columns of a virtual table from
-/// its module arguments. The FTS and RTREE families
-/// and dbstat have documented column shapes; other
-/// modules return no columns and stay unchecked.
+/// its module arguments, validating the arguments
+/// against the module's documented grammar: FTS
+/// duplicate columns and unknown options, RTREE
+/// arity and auxiliary-column placement, the dbstat
+/// schema argument, and the fts5vocab argument pair.
+/// Every rejection mirrors the SQLite constructor's
+/// prepare-time verdict.
 pub fn virtualTableColumns(self: anytype, vt: *const ast.CreateVirtualTable, table_display: []const u8) CheckError![]const Column {
     const module_name = self.nameText(vt.module);
     const is_fts5 = std.ascii.eqlIgnoreCase(module_name, "fts5");
-    const is_fts34 = std.ascii.eqlIgnoreCase(module_name, "fts3") or std.ascii.eqlIgnoreCase(module_name, "fts4");
     const is_rtree = std.ascii.eqlIgnoreCase(module_name, "rtree");
     const is_rtree_i32 = std.ascii.eqlIgnoreCase(module_name, "rtree_i32");
     const is_dbstat = std.ascii.eqlIgnoreCase(module_name, "dbstat");
-    if (!is_fts5 and !is_fts34 and !is_rtree and !is_rtree_i32 and !is_dbstat) {
-        return &.{};
-    }
+    const is_vocab = std.ascii.eqlIgnoreCase(module_name, "fts5vocab");
     var columns: SmallVector(Column, 8) = .{};
     if (is_dbstat) {
+        if (vt.args.len > 0) {
+            const schema_name = trimModuleValue(vt.args.constItems()[0].text);
+            const schema_key = try self.rawKey(schema_name);
+            if (!self.dialect.isKnownSchema(schema_key)) {
+                try self.fail(vt.span, .constraint_violation, schema_name, "no such database: {s}", .{schema_name});
+                return &.{};
+            }
+        }
         const dbstat_cols = [_]struct { name: []const u8, class: TypeClass, hidden: bool }{
             .{ .name = "name", .class = .text, .hidden = false },
             .{ .name = "path", .class = .text, .hidden = false },
@@ -897,67 +960,205 @@ pub fn virtualTableColumns(self: anytype, vt: *const ast.CreateVirtualTable, tab
         }
         return self.finish(Column, 8, &columns);
     }
+    if (is_vocab) {
+        if (vt.args.len != 2) {
+            try self.fail(vt.span, .constraint_violation, module_name, "wrong number of vtable arguments", .{});
+            return &.{};
+        }
+        const vocab_type = trimModuleValue(vt.args.constItems()[1].text);
+        const vocab_cols: []const struct { name: []const u8, class: TypeClass } = if (std.ascii.eqlIgnoreCase(vocab_type, "row"))
+            &.{ .{ .name = "term", .class = .text }, .{ .name = "doc", .class = .integer }, .{ .name = "cnt", .class = .integer } }
+        else if (std.ascii.eqlIgnoreCase(vocab_type, "instance"))
+            &.{ .{ .name = "term", .class = .text }, .{ .name = "doc", .class = .integer }, .{ .name = "col", .class = .text }, .{ .name = "offset", .class = .integer } }
+        else {
+            try self.fail(vt.span, .constraint_violation, vocab_type, "fts5vocab: unknown table type: '{s}'", .{vocab_type});
+            return &.{};
+        };
+        for (vocab_cols) |c| {
+            try columns.append(self.alloc, .{
+                .name = c.name,
+                .key = try self.rawKey(c.name),
+                .class = c.class,
+            });
+        }
+        return self.finish(Column, 8, &columns);
+    }
+    if (is_rtree or is_rtree_i32) {
+        var non_aux: usize = 0;
+        var saw_aux = false;
+        for (vt.args.constItems()) |arg| {
+            const parsed = parseModuleArg(arg.text) orelse continue;
+            var col_name = parsed.name;
+            const aux = col_name.len > 0 and col_name[0] == '+';
+            if (aux) {
+                col_name = col_name[1..];
+                saw_aux = true;
+            } else {
+                if (saw_aux) {
+                    try self.fail(vt.span, .constraint_violation, col_name, "auxiliary rtree columns must be last", .{});
+                    return &.{};
+                }
+                non_aux += 1;
+            }
+            if (col_name.len == 0) continue;
+            const key = try self.rawKey(col_name);
+            for (columns.constItems()) |c| {
+                if (std.mem.eql(u8, c.key, key)) {
+                    try self.fail(vt.span, .duplicate_column, col_name, "duplicate column name: {s}", .{col_name});
+                    return &.{};
+                }
+            }
+            const class: TypeClass = if (aux)
+                .any
+            else if (is_rtree_i32 or non_aux == 1)
+                .integer
+            else
+                .real;
+            try columns.append(self.alloc, .{
+                .name = col_name,
+                .key = key,
+                .class = class,
+            });
+        }
+        if (non_aux < 3) {
+            try self.fail(vt.span, .constraint_violation, module_name, "too few columns for an rtree table", .{});
+            return &.{};
+        }
+        if (non_aux > 11 or non_aux % 2 == 0) {
+            try self.fail(vt.span, .constraint_violation, module_name, "wrong number of columns for an rtree table", .{});
+            return &.{};
+        }
+        return self.finish(Column, 8, &columns);
+    }
+    // FTS5 and FTS3/4: column arguments and options.
+    var notindexed: SmallVector([]const u8, 4) = .{};
     for (vt.args.constItems()) |arg| {
         const parsed = parseModuleArg(arg.text) orelse continue;
         if (parsed.is_option) {
-            // fts3/fts4 notindexed=<column> declares a
-            // column that is not indexed.
-            if (is_fts34 and std.ascii.eqlIgnoreCase(parsed.name, "notindexed")) {
-                const col_name = std.mem.trim(u8, parsed.value, " \t\r\n'\"");
-                if (col_name.len == 0) continue;
-                try columns.append(self.alloc, .{
-                    .name = col_name,
-                    .key = try self.rawKey(col_name),
-                    .class = .text,
-                });
+            const value = trimModuleValue(parsed.value);
+            if (is_fts5) {
+                if (std.ascii.eqlIgnoreCase(parsed.name, "tokenize")) {
+                    if (fts5TokenizerError(value)) |bad| {
+                        try self.fail(vt.span, .constraint_violation, bad, "no such tokenizer: {s}", .{bad});
+                        return &.{};
+                    }
+                } else if (std.ascii.eqlIgnoreCase(parsed.name, "prefix")) {
+                    var it = std.mem.tokenizeAny(u8, value, " \t");
+                    var any = false;
+                    var bad = false;
+                    while (it.next()) |w| {
+                        any = true;
+                        _ = std.fmt.parseInt(u32, w, 10) catch {
+                            bad = true;
+                        };
+                    }
+                    if (!any or bad) {
+                        try self.fail(vt.span, .constraint_violation, value, "malformed prefix=... directive", .{});
+                        return &.{};
+                    }
+                } else if (std.ascii.eqlIgnoreCase(parsed.name, "detail")) {
+                    const ok = std.ascii.eqlIgnoreCase(value, "full") or std.ascii.eqlIgnoreCase(value, "column") or std.ascii.eqlIgnoreCase(value, "none");
+                    if (!ok) {
+                        try self.fail(vt.span, .constraint_violation, value, "malformed detail=... directive", .{});
+                        return &.{};
+                    }
+                } else if (std.ascii.eqlIgnoreCase(parsed.name, "columnsize")) {
+                    if (!std.mem.eql(u8, value, "0") and !std.mem.eql(u8, value, "1")) {
+                        try self.fail(vt.span, .constraint_violation, value, "malformed columnsize=... directive", .{});
+                        return &.{};
+                    }
+                } else if (std.ascii.eqlIgnoreCase(parsed.name, "content") or std.ascii.eqlIgnoreCase(parsed.name, "content_rowid")) {
+                    // Any value is accepted at prepare time.
+                } else {
+                    try self.fail(vt.span, .constraint_violation, parsed.name, "unrecognized option: \"{s}\"", .{parsed.name});
+                    return &.{};
+                }
+            } else {
+                const known_options = [_][]const u8{ "tokenize", "prefix", "content", "matchinfo", "order", "compress", "uncompress", "notindexed", "languageid" };
+                var known = false;
+                for (known_options) |k| {
+                    if (std.ascii.eqlIgnoreCase(parsed.name, k)) known = true;
+                }
+                if (!known) {
+                    try self.fail(vt.span, .constraint_violation, parsed.name, "unrecognized parameter: {s}", .{parsed.name});
+                    return &.{};
+                }
+                if (std.ascii.eqlIgnoreCase(parsed.name, "tokenize")) {
+                    var it = std.mem.tokenizeAny(u8, value, " \t");
+                    const first = it.next() orelse "";
+                    const ok = std.ascii.eqlIgnoreCase(first, "simple") or std.ascii.eqlIgnoreCase(first, "porter") or std.ascii.eqlIgnoreCase(first, "icu");
+                    if (!ok) {
+                        try self.fail(vt.span, .constraint_violation, first, "unknown tokenizer: {s}", .{first});
+                        return &.{};
+                    }
+                }
+                if (std.ascii.eqlIgnoreCase(parsed.name, "notindexed")) {
+                    try notindexed.append(self.alloc, value);
+                }
             }
             continue;
         }
-        var col_name = parsed.name;
-        const hidden = false;
-        if ((is_rtree or is_rtree_i32) and col_name.len > 0 and col_name[0] == '+') {
-            // RTREE auxiliary columns are ordinary
-            // columns for resolution, star expansion,
-            // and INSERT arity.
-            col_name = col_name[1..];
-        }
+        const col_name = parsed.name;
         if (col_name.len == 0) continue;
-        const class: TypeClass = if (is_rtree or is_rtree_i32)
-            (if (is_rtree_i32 or columns.len == 0) .integer else .real)
-        else
-            .text;
+        const key = try self.rawKey(col_name);
+        if (is_fts5 and std.mem.eql(u8, key, "rank")) {
+            try self.fail(vt.span, .constraint_violation, col_name, "reserved fts5 column name: rank", .{});
+            return &.{};
+        }
+        if (is_fts5 and std.mem.eql(u8, key, try self.rawKey(table_display))) {
+            try self.fail(vt.span, .constraint_violation, col_name, "duplicate column name: {s}", .{col_name});
+            return &.{};
+        }
+        for (columns.constItems()) |c| {
+            if (std.mem.eql(u8, c.key, key)) {
+                try self.fail(vt.span, .duplicate_column, col_name, "duplicate column name: {s}", .{col_name});
+                return &.{};
+            }
+        }
         try columns.append(self.alloc, .{
             .name = col_name,
-            .key = try self.rawKey(col_name),
-            .class = class,
-            .hidden = hidden,
+            .key = key,
+            .class = .text,
         });
     }
-    if (is_fts5 or is_fts34) {
-        // The table-name column and the rank/docid
-        // columns are hidden: selectable by name,
-        // absent from star expansion.
+    if (columns.len == 0) {
+        try self.fail(vt.span, .constraint_violation, module_name, "vtable constructor failed: {s}", .{table_display});
+        return &.{};
+    }
+    for (notindexed.constItems()) |col_name| {
+        const key = try self.rawKey(col_name);
+        var found = false;
+        for (columns.constItems()) |c| {
+            if (std.mem.eql(u8, c.key, key)) found = true;
+        }
+        if (!found) {
+            try self.fail(vt.span, .constraint_violation, col_name, "no such column: {s}", .{col_name});
+            return &.{};
+        }
+    }
+    // The table-name column and the rank/docid
+    // columns are hidden: selectable by name,
+    // absent from star expansion.
+    try columns.append(self.alloc, .{
+        .name = table_display,
+        .key = try self.rawKey(table_display),
+        .class = .any,
+        .hidden = true,
+    });
+    if (is_fts5) {
         try columns.append(self.alloc, .{
-            .name = table_display,
-            .key = try self.rawKey(table_display),
-            .class = .any,
+            .name = "rank",
+            .key = try self.rawKey("rank"),
+            .class = .real,
             .hidden = true,
         });
-        if (is_fts5) {
-            try columns.append(self.alloc, .{
-                .name = "rank",
-                .key = try self.rawKey("rank"),
-                .class = .real,
-                .hidden = true,
-            });
-        } else {
-            try columns.append(self.alloc, .{
-                .name = "docid",
-                .key = try self.rawKey("docid"),
-                .class = .integer,
-                .hidden = true,
-            });
-        }
+    } else {
+        try columns.append(self.alloc, .{
+            .name = "docid",
+            .key = try self.rawKey("docid"),
+            .class = .integer,
+            .hidden = true,
+        });
     }
     return self.finish(Column, 8, &columns);
 }
@@ -1184,37 +1385,11 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
     return "binary";
 }
 
-/// Normalize a predicate's source text for UPSERT
-/// partial-index matching: whitespace is removed and
-/// ASCII case is folded outside string literals.
+/// Normalize a predicate's source text for storage
+/// via the shared lexer scanner (see
+/// textscan.normalize).
 pub fn normalizePredicateText(self: anytype, text: []const u8) CheckError![]const u8 {
-    const alloc = self.alloc;
-    var out: SmallVector(u8, 32) = .{};
-    var in_string = false;
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        const c = text[i];
-        if (in_string) {
-            try out.append(alloc, c);
-            if (c == '\'') {
-                if (i + 1 < text.len and text[i + 1] == '\'') {
-                    try out.append(alloc, text[i + 1]);
-                    i += 1;
-                } else {
-                    in_string = false;
-                }
-            }
-            continue;
-        }
-        if (c == '\'') {
-            in_string = true;
-            try out.append(alloc, c);
-            continue;
-        }
-        if (c == ' ' or c == '\t' or c == '\r' or c == '\n') continue;
-        try out.append(alloc, std.ascii.toLower(c));
-    }
-    return mem.finishSlice(alloc, u8, out.constItems());
+    return textscan.normalize(self.alloc, self.dialect, text);
 }
 
 pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckError!void {
@@ -1509,6 +1684,13 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
         .expr => |e| {
             const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
             try self.validateCollationUse(info);
+            // Index expressions must be deterministic
+            // and subquery-free (SQLite rejects both at
+            // prepare time).
+            if (info.has_subquery) {
+                try self.fail(e.span, .constraint_violation, "", "subqueries prohibited in index expressions", .{});
+            }
+            try self.checkDeterministic(e, "index expressions");
         },
     }
     if (indexed.collate) |cname| {
