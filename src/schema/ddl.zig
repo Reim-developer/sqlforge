@@ -6,12 +6,12 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
+const context_mod = @import("context.zig");
 const textscan = @import("textscan.zig");
 const Dialect = model.Dialect;
 const builtins_mod = @import("builtins.zig");
-const tableSpan = check.tableSpan;
-const DdlExprRules = check.DdlExprRules;
+const tableSpan = context_mod.tableSpan;
+const DdlExprRules = context_mod.DdlExprRules;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -23,10 +23,10 @@ const ResultColumn = model.ResultColumn;
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 
-const ColInfo = check.ColInfo;
-const Scope = check.Scope;
-const ExprInfo = check.ExprInfo;
-const CheckError = check.CheckError;
+const ColInfo = context_mod.ColInfo;
+const Scope = context_mod.Scope;
+const ExprInfo = context_mod.ExprInfo;
+const CheckError = context_mod.CheckError;
 
 pub fn checkDdlExpr(self: anytype, expr: *const Expr, scope: *Scope, rules: DdlExprRules) CheckError!ExprInfo {
     const before = self.diags.len;

@@ -6,25 +6,25 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
-const className = check.className;
-const isNullLiteral = check.isNullLiteral;
+const context_mod = @import("context.zig");
+const className = context_mod.className;
+const isNullLiteral = context_mod.isNullLiteral;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
 const TypeClass = model.TypeClass;
 const Expr = ast.Expr;
 
-const validDateLiteral = check.validDateLiteral;
-const joinClasses = check.joinClasses;
-const numericJoin = check.numericJoin;
-const BuiltinFn = check.BuiltinFn;
-const lookupBuiltin = check.lookupBuiltin;
-const Scope = check.Scope;
-const Binding = check.Binding;
-const ExprInfo = check.ExprInfo;
-const ExprCtx = check.ExprCtx;
-const CheckError = check.CheckError;
+const validDateLiteral = context_mod.validDateLiteral;
+const joinClasses = context_mod.joinClasses;
+const numericJoin = context_mod.numericJoin;
+const BuiltinFn = context_mod.BuiltinFn;
+const lookupBuiltin = context_mod.lookupBuiltin;
+const Scope = context_mod.Scope;
+const Binding = context_mod.Binding;
+const ExprInfo = context_mod.ExprInfo;
+const ExprCtx = context_mod.ExprCtx;
+const CheckError = context_mod.CheckError;
 
 pub fn checkDateLiteral(self: anytype, span: Span, info: ExprInfo) CheckError!void {
     if (!self.dialect.strict_types) return;

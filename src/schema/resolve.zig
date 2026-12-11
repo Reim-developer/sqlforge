@@ -6,7 +6,7 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
+const context_mod = @import("context.zig");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -17,19 +17,19 @@ const Column = model.Column;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-const ColInfo = check.ColInfo;
-const Binding = check.Binding;
-const CteBinding = check.CteBinding;
-const Scope = check.Scope;
-const Resolved = check.Resolved;
-const ExprInfo = check.ExprInfo;
-const AliasMode = check.AliasMode;
-const AliasEntry = check.AliasEntry;
-const CheckError = check.CheckError;
-const findBinding = check.findBinding;
-const findCte = check.findCte;
-const bindingCol = check.bindingCol;
-const aliasInfo = check.aliasInfo;
+const ColInfo = context_mod.ColInfo;
+const Binding = context_mod.Binding;
+const CteBinding = context_mod.CteBinding;
+const Scope = context_mod.Scope;
+const Resolved = context_mod.Resolved;
+const ExprInfo = context_mod.ExprInfo;
+const AliasMode = context_mod.AliasMode;
+const AliasEntry = context_mod.AliasEntry;
+const CheckError = context_mod.CheckError;
+const findBinding = context_mod.findBinding;
+const findCte = context_mod.findCte;
+const bindingCol = context_mod.bindingCol;
+const aliasInfo = context_mod.aliasInfo;
 
 // -- tables ----------------------------------------------------
 
@@ -56,12 +56,12 @@ pub fn findTableIn(self: anytype, key: []const u8, temp: bool) ?*const Table {
 
 /// Find a modeled index by match key.
 pub fn findIndex(self: anytype, key: []const u8) ?*const model.Index {
-    return check.findByKey(model.Index, self.indexes, key);
+    return context_mod.findByKey(model.Index, self.indexes, key);
 }
 
 /// Find a modeled trigger by match key.
 pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
-    return check.findByKey(model.Trigger, self.triggers, key);
+    return context_mod.findByKey(model.Trigger, self.triggers, key);
 }
 
 /// Resolve a table reference to a schema table,

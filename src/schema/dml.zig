@@ -6,8 +6,8 @@ const ast = @import("ast");
 const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
-const check = @import("check.zig");
-const tableSpan = check.tableSpan;
+const context_mod = @import("context.zig");
+const tableSpan = context_mod.tableSpan;
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -16,10 +16,10 @@ const ResultColumn = model.ResultColumn;
 const Expr = ast.Expr;
 const QualifiedName = ast.QualifiedName;
 
-const ColInfo = check.ColInfo;
-const Scope = check.Scope;
-const ExprCtx = check.ExprCtx;
-const CheckError = check.CheckError;
+const ColInfo = context_mod.ColInfo;
+const Scope = context_mod.Scope;
+const ExprCtx = context_mod.ExprCtx;
+const CheckError = context_mod.CheckError;
 
 pub fn cteScope(self: anytype, with: ?ast.With) CheckError!*Scope {
     const scope = try self.newScope(null);
