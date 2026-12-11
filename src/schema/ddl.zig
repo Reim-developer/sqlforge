@@ -211,35 +211,64 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local_count: usize,
     }
 }
 
-pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?Table {
-    const parts = ct.name.parts.constItems();
+/// The resolved target of a CREATE TABLE, VIEW, or
+/// VIRTUAL TABLE: display name, match key, and temp
+/// namespace, after the shared prologue (schema
+/// qualification, temp-name qualification, duplicate
+/// detection) has passed. Null when the prologue
+/// already reported the failure.
+const CreateTarget = struct {
+    display: []const u8,
+    key: []const u8,
+    temp_ns: bool,
+};
+
+fn resolveCreateTarget(
+    self: anytype,
+    name: ast.QualifiedName,
+    stmt_span: Span,
+    temp: bool,
+    if_not_exists: bool,
+    exists_note: []const u8,
+    duplicate_message: []const u8,
+) CheckError!?CreateTarget {
+    const parts = name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (!self.dialect.isKnownSchema(schema_key)) {
-            try self.fail(ct.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
+            try self.fail(name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
             try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
             return null;
         }
         try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
     } else if (parts.len >= 3) {
-        try self.noteUnchecked(ct.name.span, "three-part table name");
+        try self.noteUnchecked(name.span, "three-part table name");
         try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
     }
-    if (ct.temp and parts.len == 2) {
-        try self.fail(ct.name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
+    if (temp and parts.len == 2) {
+        try self.fail(name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
         return null;
     }
-    const temp_ns = ct.temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
+    const temp_ns = temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
     if (self.findTableIn(key, temp_ns) != null) {
-        if (ct.if_not_exists) {
-            try self.noteUnchecked(ct.span, "CREATE TABLE IF NOT EXISTS on an existing table");
+        if (if_not_exists) {
+            try self.noteUnchecked(stmt_span, exists_note);
             return null;
         }
-        try self.fail(ct.name.span, .duplicate_table, display, "table already exists: {s}", .{display});
+        try self.fail(name.span, .duplicate_table, display, "{s}", .{duplicate_message});
         return null;
     }
+    return .{ .display = display, .key = key, .temp_ns = temp_ns };
+}
+
+pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?Table {
+    const dup_msg = try std.fmt.allocPrint(self.alloc, "table already exists: {s}", .{self.nameText(ct.name.parts.constItems()[ct.name.parts.len - 1])});
+    const target = (try resolveCreateTarget(self, ct.name, ct.span, ct.temp, ct.if_not_exists, "CREATE TABLE IF NOT EXISTS on an existing table", dup_msg)) orelse return null;
+    const display = target.display;
+    const key = target.key;
+    const temp_ns = target.temp_ns;
     if (ct.as_query) |query| {
         const outcome = try self.checkQuery(query, null);
         var columns: SmallVector(Column, 8) = .{};
@@ -677,34 +706,11 @@ fn collectIdentifierKeys(alloc: std.mem.Allocator, dialect: Dialect, text: []con
 }
 
 pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Table {
-    const parts = cv.name.parts.constItems();
-    const display = self.nameText(parts[parts.len - 1]);
-    const key = try self.nameKey(parts[parts.len - 1]);
-    if (parts.len == 2) {
-        const schema_key = try self.nameKey(parts[0]);
-        if (!self.dialect.isKnownSchema(schema_key)) {
-            try self.fail(cv.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
-            try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
-            return null;
-        }
-        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
-    } else if (parts.len >= 3) {
-        try self.noteUnchecked(cv.name.span, "three-part table name");
-        try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
-    }
-    if (cv.temp and parts.len == 2) {
-        try self.fail(cv.name.span, .constraint_violation, display, "temporary table name must be unqualified", .{});
-        return null;
-    }
-    const temp_ns = cv.temp or (parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"));
-    if (self.findTableIn(key, temp_ns) != null) {
-        if (cv.if_not_exists) {
-            try self.noteUnchecked(cv.span, "CREATE VIEW IF NOT EXISTS on an existing relation");
-            return null;
-        }
-        try self.fail(cv.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
-        return null;
-    }
+    const dup_msg = try std.fmt.allocPrint(self.alloc, "relation already exists: {s}", .{self.nameText(cv.name.parts.constItems()[cv.name.parts.len - 1])});
+    const target = (try resolveCreateTarget(self, cv.name, cv.span, cv.temp, cv.if_not_exists, "CREATE VIEW IF NOT EXISTS on an existing relation", dup_msg)) orelse return null;
+    const display = target.display;
+    const key = target.key;
+    const temp_ns = target.temp_ns;
     // SQLite defers view-body validation to use: the
     // CREATE succeeds even when the body does not
     // resolve, and the error surfaces when the view is
@@ -807,30 +813,11 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
 /// with no modeled columns and `virtual` set; column
 /// references against it resolve as unchecked.
 pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable) CheckError!?Table {
-    const parts = vt.name.parts.constItems();
-    const display = self.nameText(parts[parts.len - 1]);
-    const key = try self.nameKey(parts[parts.len - 1]);
-    if (parts.len == 2) {
-        const schema_key = try self.nameKey(parts[0]);
-        if (!self.dialect.isKnownSchema(schema_key)) {
-            try self.fail(vt.name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
-            try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
-            return null;
-        }
-        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
-    } else if (parts.len >= 3) {
-        try self.noteUnchecked(vt.name.span, "three-part table name");
-        try self.recordResolution(parts[0].span, .schema, .unchecked, "", "", 0);
-    }
-    const temp_ns = parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp");
-    if (self.findTableIn(key, temp_ns) != null) {
-        if (vt.if_not_exists) {
-            try self.noteUnchecked(vt.span, "CREATE VIRTUAL TABLE IF NOT EXISTS on an existing relation");
-            return null;
-        }
-        try self.fail(vt.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
-        return null;
-    }
+    const dup_msg = try std.fmt.allocPrint(self.alloc, "relation already exists: {s}", .{self.nameText(vt.name.parts.constItems()[vt.name.parts.len - 1])});
+    const target = (try resolveCreateTarget(self, vt.name, vt.span, false, vt.if_not_exists, "CREATE VIRTUAL TABLE IF NOT EXISTS on an existing relation", dup_msg)) orelse return null;
+    const display = target.display;
+    const key = target.key;
+    const temp_ns = target.temp_ns;
     const module_name = self.nameText(vt.module);
     // The module namespace is closed, like the
     // function namespace: an unknown module is a
@@ -850,7 +837,7 @@ pub fn deriveCreateVirtualTable(self: anytype, vt: *const ast.CreateVirtualTable
         .columns = columns,
         .virtual = true,
         .module = module_name,
-        .temp = parts.len == 2 and std.mem.eql(u8, try self.nameKey(parts[0]), "temp"),
+        .temp = temp_ns,
         .read_only = std.ascii.eqlIgnoreCase(module_name, "dbstat"),
     };
 }
