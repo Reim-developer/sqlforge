@@ -116,7 +116,7 @@ pub const Parsed = struct {
     pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
+        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect, .alloc = allocator }, self.statements);
         return try aw.toOwnedSlice();
     }
 
@@ -133,6 +133,7 @@ pub const Parsed = struct {
         try printer.printStatements(&aw.writer, .{
             .interner = &self.interner,
             .mode = self.dialect,
+            .alloc = allocator,
             .comments = self.comments,
             .line_starts = self.line_starts,
         }, self.statements);
@@ -290,7 +291,7 @@ pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, dialec
 pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, dialect_: Dialect, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
-    try printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_ }, stmts);
+    try printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_, .alloc = allocator }, stmts);
     return try aw.toOwnedSlice();
 }
 
