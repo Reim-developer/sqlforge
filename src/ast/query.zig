@@ -23,7 +23,9 @@ const Delete = ast.Delete;
 /// A WITH clause.
 pub const With = struct {
     span: Span,
+    /// True for WITH RECURSIVE.
     recursive: bool,
+    /// Common table expressions in order.
     ctes: SmallVector(Cte, 2),
 };
 
@@ -34,8 +36,11 @@ pub const With = struct {
 pub const Cte = struct {
     span: Span,
     name: Name,
+    /// Explicit column list; empty when unwritten.
     columns: SmallVector(Name, 4) = .{},
+    /// MATERIALIZED hint; null when unwritten.
     materialized: ?bool = null,
+    /// The CTE body.
     body: Body,
 
     // DML variants are pointers: Insert/Update/Delete
@@ -60,9 +65,12 @@ pub const Cte = struct {
 /// A query: optional WITH, a body, and trailing ORDER BY / LIMIT.
 pub const Query = struct {
     span: Span,
+    /// WITH clause, if present.
     with: ?With,
+    /// The query body.
     body: *QueryBody,
     order_by: SmallVector(OrderItem, 2) = .{},
+    /// Trailing LIMIT, if present.
     limit: ?Limit = null,
     /// Expression heights under SQLite's accounting,
     /// computed by the parser at construction.
@@ -90,6 +98,7 @@ pub const Query = struct {
 /// The body of a query.
 pub const QueryBody = struct {
     span: Span,
+    /// The table expression form.
     kind: Kind,
     /// Expression heights of this body alone, under
     /// the same accounting as Query's fields.
@@ -98,9 +107,13 @@ pub const QueryBody = struct {
     side_height: u32 = 0,
 
     pub const Kind = union(enum) {
+        /// A SELECT core.
         select: SelectCore,
+        /// VALUES rows; one entry per row.
         values: []SmallVector(*Expr, 4),
+        /// A set operation (`UNION`, `INTERSECT`, `EXCEPT`).
         set_op: SetOp,
+        /// A parenthesized query.
         paren: *Query,
     };
 
@@ -115,15 +128,22 @@ pub const QueryBody = struct {
 /// A SELECT core without trailing ORDER BY / LIMIT.
 pub const SelectCore = struct {
     span: Span,
+    /// ALL, DISTINCT, or DISTINCT ON (superset).
     distinct: Distinct,
+    /// Select list.
     items: SmallVector(SelectItem, 4),
     /// SELECT INTO target (PostgreSQL). Null in dialects
     /// without the construct.
     into: ?IntoTarget = null,
+    /// FROM table expressions.
     from: SmallVector(TableExpr, 2) = .{},
+    /// WHERE predicate, if present.
     where: ?*Expr = null,
+    /// GROUP BY items.
     group_by: SmallVector(GroupItem, 2) = .{},
+    /// HAVING predicate, if present.
     having: ?*Expr = null,
+    /// Named window definitions.
     windows: SmallVector(WindowDef, 1) = .{},
 
     pub const Distinct = union(enum) {
@@ -155,11 +175,15 @@ pub const GroupItem = union(enum) {
 /// One item of a select list.
 pub const SelectItem = struct {
     span: Span,
+    /// The table expression form.
     kind: Kind,
 
     pub const Kind = union(enum) {
+        /// `*`.
         star,
+        /// `table.*`.
         qualified_star: QualifiedName,
+        /// An expression with an optional alias.
         expr: AliasedExpr,
     };
 
@@ -173,21 +197,30 @@ pub const SelectItem = struct {
 pub const TableAlias = struct {
     span: Span,
     name: Name,
+    /// Explicit column list; empty when unwritten.
     columns: SmallVector(Name, 4) = .{},
 };
 
 /// One FROM-clause table expression.
 pub const TableExpr = struct {
     span: Span,
+    /// True for LATERAL table expressions.
     lateral: bool = false,
+    /// The table expression form.
     kind: Kind,
 
     pub const Kind = union(enum) {
+        /// A named table or view.
         table: TableRef,
+        /// A subquery in FROM.
         subquery: Subquery,
+        /// A table-valued function call.
         function: Function,
+        /// A VALUES list in FROM.
         values: Values,
+        /// A join of two table expressions.
         join: Join,
+        /// A parenthesized table expression.
         paren: Paren,
     };
 
@@ -198,35 +231,44 @@ pub const TableExpr = struct {
 
     pub const TableRef = struct {
         name: QualifiedName,
+        /// Table alias, if present.
         alias: ?TableAlias,
+        /// INDEXED BY index name, if present.
         indexed_by: ?Name = null,
+        /// True for NOT INDEXED.
         not_indexed: bool = false,
     };
 
     pub const Subquery = struct {
         query: *Query,
+        /// Table alias, if present.
         alias: ?TableAlias,
     };
 
     pub const Function = struct {
         call: FunctionCall,
+        /// Table alias, if present.
         alias: ?TableAlias,
         with_ordinality: bool = false,
     };
 
     pub const Values = struct {
         rows: []SmallVector(*Expr, 4),
+        /// Table alias, if present.
         alias: ?TableAlias,
     };
 
     pub const Join = struct {
         left: *TableExpr,
         kind: JoinKind,
+        /// True for NATURAL joins.
         natural: bool,
         right: *TableExpr,
+        /// ON or USING constraint, if present.
         constraint: ?Constraint,
     };
 
+    /// Join kind. `NATURAL` is recorded separately on `Join`.
     pub const JoinKind = enum { cross, inner, left, right, full };
 
     pub const Constraint = union(enum) {

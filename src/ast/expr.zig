@@ -190,48 +190,83 @@ pub const Expr = struct {
     wheight: u32 = 1,
 
     pub const Kind = union(enum) {
+        /// A literal value.
         literal: Literal,
+        /// A column reference.
         column: QualifiedName,
+        /// A parameter placeholder.
         parameter: Parameter,
+        /// Prefix operation.
         unary: Unary,
+        /// Binary operation.
         binary: Binary,
+        /// `IS [NOT] NULL`, `ISNULL`, `NOTNULL`.
         is_null: IsNull,
+        /// `IS [NOT] TRUE / FALSE / UNKNOWN`.
         is_truth: IsTruth,
+        /// `IS [NOT] DISTINCT FROM`.
         is_distinct_from: IsDistinctFrom,
+        /// `BETWEEN`.
         between: Between,
+        /// `IN`.
         in_: In,
+        /// `LIKE` family: LIKE, GLOB, REGEXP, MATCH.
         like: Like,
+        /// `CASE`.
         case_: Case,
+        /// `CAST(expr AS type)`.
         cast: Cast,
+        /// A function call.
         function_call: FunctionCall,
+        /// Superset variant; never produced by the SQLite parser.
         extract: Extract,
+        /// Superset variant; never produced by the SQLite parser.
         substring: Substring,
+        /// Superset variant; never produced by the SQLite parser.
         trim: Trim,
+        /// Superset variant; never produced by the SQLite parser.
         position: Position,
+        /// Superset variant; never produced by the SQLite parser.
         overlay: Overlay,
+        /// Scalar subquery.
         subquery: *Query,
+        /// `EXISTS (query)`.
         exists: *Query,
+        /// Row value `(a, b, ...)`.
         row: SmallVector(*Expr, 4),
+        /// Superset variant; never produced by the SQLite parser.
         array: Array,
+        /// Superset variant; never produced by the SQLite parser.
         subscript: Subscript,
+        /// Superset variant; never produced by the SQLite parser.
         field: Field,
+        /// `expr COLLATE name`.
         collate: Collate,
+        /// Superset variant; never produced by the SQLite parser.
         typed_literal: TypedLiteral,
+        /// Superset variant; never produced by the SQLite parser.
         quantified: Quantified,
         /// The DEFAULT keyword in VALUES rows and SET assignments.
         default,
     };
 
+    /// Payload of `unary`.
     pub const Unary = struct { op: UnaryOp, expr: *Expr };
+    /// Payload of `binary`.
     pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
+    /// Payload of `is_null`; `negated` is true for `IS NOT NULL` and `NOTNULL`.
     pub const IsNull = struct { expr: *Expr, negated: bool };
     pub const IsTruth = struct {
+        /// The ordered expression.
         expr: *Expr,
         negated: bool,
         value: enum { true_, false_, unknown },
     };
+    /// Payload of `is_distinct_from`.
     pub const IsDistinctFrom = struct { left: *Expr, right: *Expr, negated: bool };
+    /// Payload of `between`.
     pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
+    /// Payload of `in_`.
     pub const In = struct { expr: *Expr, negated: bool, source: InSource };
     pub const InSource = union(enum) {
         list: SmallVector(*Expr, 4),
@@ -240,6 +275,7 @@ pub const Expr = struct {
         table_function: FunctionCall,
     };
     pub const Like = struct {
+        /// The ordered expression.
         expr: *Expr,
         negated: bool,
         op: enum { like, ilike, glob, regexp, match, similar },
@@ -251,15 +287,20 @@ pub const Expr = struct {
         whens: SmallVector(When, 4),
         else_: ?*Expr,
     };
+    /// One `WHEN ... THEN ...` arm of a `Case`.
     pub const When = struct { condition: *Expr, result: *Expr };
+    /// Payload of `cast`.
     pub const Cast = struct { expr: *Expr, type_name: TypeName };
+    /// Payload of `extract`.
     pub const Extract = struct { field: Name, source: *Expr };
+    /// Payload of `substring`.
     pub const Substring = struct { string: *Expr, from: ?*Expr, for_: ?*Expr };
     pub const Trim = struct {
         mode: enum { both, leading, trailing },
         chars: ?*Expr,
         source: *Expr,
     };
+    /// Payload of `position`.
     pub const Position = struct { substring: *Expr, string: *Expr };
     pub const Overlay = struct {
         string: *Expr,
@@ -276,9 +317,13 @@ pub const Expr = struct {
         index: ?*Expr,
         slice: ?Slice,
     };
+    /// Array slice bounds of a `Subscript`.
     pub const Slice = struct { lower: ?*Expr, upper: ?*Expr };
+    /// Payload of `field`.
     pub const Field = struct { base: *Expr, name: Name };
+    /// Payload of `collate`.
     pub const Collate = struct { expr: *Expr, name: Name };
+    /// Payload of `typed_literal`; `value` is the decoded string.
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
     /// `left op ANY|ALL|SOME (right)` quantified comparison.
     pub const Quantified = struct {
@@ -292,16 +337,25 @@ pub const Expr = struct {
 /// A function call.
 pub const FunctionCall = struct {
     span: Span,
+    /// Function name.
     name: QualifiedName,
+    /// Arguments.
     args: SmallVector(Arg, 4),
+    /// True for the `count(*)` form.
     star: bool = false,
+    /// True for the DISTINCT argument mode.
     distinct: bool = false,
+    /// Aggregate ORDER BY items.
     order_by: SmallVector(OrderItem, 2) = .{},
+    /// FILTER (WHERE ...) predicate, if present.
     filter: ?*Expr = null,
+    /// Window specification, if present.
     over: ?Window = null,
+    /// WITHIN GROUP ordering; superset, always null in SQLite mode.
     within_group: ?SmallVector(OrderItem, 2) = null,
 
     pub const Arg = union(enum) {
+        /// The ordered expression.
         expr: *Expr,
         named: Named,
 
@@ -318,8 +372,11 @@ pub const FunctionCall = struct {
 pub const Window = struct {
     span: Span,
     name: ?Name,
+    /// PARTITION BY expressions.
     partition_by: SmallVector(*Expr, 2) = .{},
+    /// Aggregate ORDER BY items.
     order_by: SmallVector(OrderItem, 2) = .{},
+    /// Frame specification, if present.
     frame: ?Frame = null,
 
     pub const Frame = struct {
@@ -348,14 +405,19 @@ pub const WindowDef = struct {
 /// One ORDER BY item.
 pub const OrderItem = struct {
     span: Span,
+    /// The ordered expression.
     expr: *Expr,
+    /// Sort direction; null when unwritten.
     order: ?enum { asc, desc } = null,
+    /// NULLS ordering; null when unwritten.
     nulls: ?enum { first, last } = null,
 };
 
 /// A LIMIT/OFFSET pair. A null count means ALL (or OFFSET only).
 pub const Limit = struct {
     span: Span,
+    /// Row count; null means ALL or offset-only. The SQLite parser never produces null.
     count: ?*Expr,
+    /// Offset expression, if present.
     offset: ?*Expr,
 };

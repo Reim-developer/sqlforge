@@ -241,9 +241,18 @@ produce the stated kind.
 Every node carries a `span: Span` (byte offset and length in
 the source). Node types are tagged unions and structs in
 `sqlforge.ast`. The field-level reference for every public
-AST type - fields, types, variants, and which variants the
-SQLite parser never produces - is specified in
-[ast.md](ast.md).
+type is generated from the doc comments in the source, so
+it cannot drift from the declarations:
+
+```sh
+zig build docs   # writes zig-out/docs/index.html
+```
+
+The generated reference is also published with the
+documentation site under `api/`. Variants for constructs
+outside the SQLite grammar exist in the unions and are
+never produced by the SQLite parser; the generated
+reference marks them as superset variants.
 
 `BinaryOp` exposes `bindingPower()` and `isComparison()`,
 backed by comptime tables shared by the parser and the
