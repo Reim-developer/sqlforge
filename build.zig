@@ -83,6 +83,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "span", .module = span_mod },
             .{ .name = "ast", .module = ast_mod },
             .{ .name = "lex", .module = lex_mod },
             .{ .name = "interner", .module = interner_mod },
@@ -165,6 +166,7 @@ pub fn build(b: *std.Build) void {
         "walk_ast",
         "schema_check",
         "schema_runtime",
+        "comment_trivia",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

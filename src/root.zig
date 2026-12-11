@@ -50,6 +50,9 @@ pub const parser = parse_mod;
 pub const printer = print_mod;
 
 pub const Span = span.Span;
+pub const Comment = lex.Comment;
+pub const CommentKind = lex.CommentKind;
+pub const CommentSide = lex.CommentSide;
 pub const Diagnostic = errors.Diagnostic;
 pub const Interner = interner.Interner;
 pub const InternedId = interner.InternedId;
@@ -77,6 +80,12 @@ pub const Parsed = struct {
     /// lexer under the shared line-break definition
     /// (CRLF, LF, and CR each count as one break).
     line_starts: []u32,
+    /// Comment trivia from the source, in source
+    /// order, with texts owned by the arena. Comments
+    /// attach to token indices of the lexed token
+    /// stream; statement-level retrieval is through
+    /// the span-based helpers below.
+    comments: []lex.Comment,
     /// The dialect this parse ran in. Printing uses
     /// the same dialect, so round-trips stay stable.
     dialect: Dialect,
@@ -107,6 +116,25 @@ pub const Parsed = struct {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
         try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
+        return try aw.toOwnedSlice();
+    }
+
+    /// Print all statements with comment trivia
+    /// emitted at statement boundaries: comments
+    /// before or inside a statement print ahead of it
+    /// in source order, and a comment trailing a
+    /// statement on its last line prints after the
+    /// semicolon. Re-parsing the output yields equal
+    /// statements and the same comments.
+    pub fn printStatementsAllocWithComments(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        try printer.printStatements(&aw.writer, .{
+            .interner = &self.interner,
+            .mode = self.dialect,
+            .comments = self.comments,
+            .line_starts = self.line_starts,
+        }, self.statements);
         return try aw.toOwnedSlice();
     }
 
@@ -189,12 +217,19 @@ fn parseMode(
         .nested_comments = desc.nested_comments,
         .bracket_names = desc.bracket_names,
     });
+    // Comment texts borrow the source; copy them into
+    // the arena so the parse outlives the source text.
+    const comments = try alloc.alloc(lex.Comment, lexed.trivia.len);
+    for (lexed.trivia, 0..) |c, i| {
+        comments[i] = c;
+        comments[i].text = try alloc.dupe(u8, c.text);
+    }
     var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements, .line_starts = lexed.line_starts, .dialect = mode };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements, .line_starts = lexed.line_starts, .comments = comments, .dialect = mode };
 }
 
 /// Parse exactly one statement in the given dialect.

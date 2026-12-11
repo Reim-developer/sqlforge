@@ -20,19 +20,74 @@ pub const Keyword = keywords_mod.Keyword;
 pub const classifyKeyword = keywords_mod.classifyKeyword;
 pub const isKeyword = keywords_mod.isKeyword;
 
+/// Whether a comment is a `--` line comment or a
+/// `/* */` block comment.
+pub const CommentKind = enum { line, block };
+
+/// How a comment attaches to a token: `trailing` when
+/// it follows the token on the same line, `leading`
+/// when it precedes the token (on an earlier line, or
+/// before the first token).
+pub const CommentSide = enum { leading, trailing };
+
+/// One comment, recorded as trivia. Comments never
+/// enter the token stream; they attach to the token
+/// at `token_index` (an index into `Result.tokens`)
+/// on the given side. A leading comment before end of
+/// input attaches to the `eof` token. `text` is the
+/// exact source text, delimiters included; a line
+/// comment's text excludes its terminating break.
+pub const Comment = struct {
+    kind: CommentKind,
+    side: CommentSide,
+    token_index: u32,
+    span: Span,
+    text: []const u8,
+};
+
 /// Result of lexing: the token array (always ending in `eof`, or in
-/// `invalid` followed by `eof`), the first lexing diagnostic, and
-/// the line-start index tracked during lexing. The caller owns
-/// `tokens` and `line_starts`.
+/// `invalid` followed by `eof`), the first lexing diagnostic, the
+/// line-start index tracked during lexing, and the comment trivia
+/// in source order. The caller owns `tokens`, `line_starts`, and
+/// `trivia`.
 pub const Result = struct {
     tokens: []Token,
     diag: ?Diagnostic,
     line_starts: []u32,
+    trivia: []Comment,
 
     /// Line and column of a byte offset, from the
     /// lexer's line index.
     pub fn lineCol(self: Result, offset: u32) span_mod.LineCol {
         return span_mod.linebreak.lineColFromIndex(self.line_starts, offset);
+    }
+
+    /// Iterator over the comments attached to one
+    /// token on one side, in source order.
+    pub const CommentIterator = struct {
+        comments: []const Comment,
+        pos: usize = 0,
+        token_index: u32,
+        side: CommentSide,
+
+        pub fn next(self: *CommentIterator) ?Comment {
+            while (self.pos < self.comments.len) {
+                const c = self.comments[self.pos];
+                self.pos += 1;
+                if (c.token_index == self.token_index and c.side == self.side) return c;
+            }
+            return null;
+        }
+    };
+
+    /// Comments leading the token at `token_index`.
+    pub fn leadingComments(self: Result, token_index: u32) CommentIterator {
+        return .{ .comments = self.trivia, .token_index = token_index, .side = .leading };
+    }
+
+    /// Comments trailing the token at `token_index`.
+    pub fn trailingComments(self: Result, token_index: u32) CommentIterator {
+        return .{ .comments = self.trivia, .token_index = token_index, .side = .trailing };
     }
 };
 
@@ -196,7 +251,32 @@ const Lexer = struct {
     cursor: Cursor,
     options: Options = .{},
     tokens: mem.SmallVector(Token, 64) = .{},
+    comments: mem.SmallVector(Comment, 8) = .{},
     diag: ?Diagnostic = null,
+
+    /// Record a comment spanning `start..end` as
+    /// trivia. It trails the previous token when no
+    /// line break separates them; otherwise it leads
+    /// the next token.
+    fn recordComment(self: *Lexer, alloc: std.mem.Allocator, kind: CommentKind, start: usize, end: usize) !void {
+        const items = self.tokens.constItems();
+        var side: CommentSide = .leading;
+        var token_index: u32 = @intCast(items.len);
+        if (items.len > 0) {
+            const prev_end = items[items.len - 1].span.end();
+            if (!span_mod.linebreak.hasBreakBetween(self.cursor.source, prev_end, start)) {
+                side = .trailing;
+                token_index = @intCast(items.len - 1);
+            }
+        }
+        try self.comments.append(alloc, .{
+            .kind = kind,
+            .side = side,
+            .token_index = token_index,
+            .span = self.span(start, end),
+            .text = self.cursor.source[start..end],
+        });
+    }
 
     fn span(self: *const Lexer, start: usize, end: usize) Span {
         _ = self;
@@ -230,6 +310,7 @@ const Lexer = struct {
                 continue;
             }
             if (c == '-' and self.cursor.peek(1) == '-') {
+                const start = self.cursor.startToken();
                 try self.cursor.bump(2);
                 // A line comment ends at the next line
                 // break (CRLF, LF, or CR).
@@ -237,6 +318,7 @@ const Lexer = struct {
                     if (self.cursor.atEnd()) break;
                     try self.cursor.bump(1);
                 }
+                try self.recordComment(alloc, .line, start, self.cursor.position());
                 continue;
             }
             if (c == '/' and self.cursor.peek(1) == '*') {
@@ -249,7 +331,10 @@ const Lexer = struct {
                         // comment with at least one byte of
                         // body; a bare /* at end of input
                         // is an error.
-                        if (!self.options.nested_comments and self.cursor.position() > start + 2) return true;
+                        if (!self.options.nested_comments and self.cursor.position() > start + 2) {
+                            try self.recordComment(alloc, .block, start, self.cursor.source.len);
+                            return true;
+                        }
                         try self.fail(alloc, .unterminated_comment, start, self.cursor.source.len);
                         return false;
                     };
@@ -263,6 +348,7 @@ const Lexer = struct {
                         try self.cursor.bump(1);
                     }
                 }
+                try self.recordComment(alloc, .block, start, self.cursor.position());
                 continue;
             }
             return true;
@@ -810,6 +896,7 @@ pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
 pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options: Options) !Result {
     var lexer: Lexer = .{ .cursor = .{ .source = source, .alloc = allocator }, .options = options };
     errdefer lexer.tokens.deinit(allocator);
+    errdefer lexer.comments.deinit(allocator);
     errdefer lexer.cursor.line_starts.deinit(allocator);
     try lexer.cursor.line_starts.append(allocator, 0);
     while (true) {
@@ -829,10 +916,13 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
     lexer.tokens.deinit(allocator);
     const line_starts = try mem.finishSlice(allocator, u32, lexer.cursor.line_starts.constItems());
     lexer.cursor.line_starts.deinit(allocator);
+    const trivia = try mem.finishSlice(allocator, Comment, lexer.comments.constItems());
+    lexer.comments.deinit(allocator);
     return .{
         .tokens = tokens,
         .diag = lexer.diag,
         .line_starts = line_starts,
+        .trivia = trivia,
     };
 }
 
@@ -843,6 +933,7 @@ fn kindsOf(source: []const u8) ![]Kind {
     const res = try lex(alloc, source);
     defer alloc.free(res.tokens);
     defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
     var out = try alloc.alloc(Kind, res.tokens.len);
     for (res.tokens, 0..) |t, i| out[i] = t.kind;
     return out;
@@ -869,6 +960,7 @@ test "lexer line index tracks all break forms" {
     const res = try lex(alloc, src);
     defer alloc.free(res.tokens);
     defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
     try testing.expectEqualSlices(u32, &.{ 0, 10, 17, 25 }, res.line_starts);
     var off: u32 = 0;
     while (off <= src.len) : (off += 1) {
@@ -894,6 +986,34 @@ test "lexer prefixed literals and dollar quoting" {
     }, ks);
 }
 
+test "lexer comment trivia" {
+    const alloc = testing.allocator;
+    const src = "-- lead\nSELECT a /* mid */ FROM t -- trail\n/* own */ WHERE a > 1";
+    const res = try lex(alloc, src);
+    defer alloc.free(res.tokens);
+    defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
+    try testing.expectEqual(@as(usize, 4), res.trivia.len);
+    // -- lead leads token 0 (SELECT).
+    try testing.expectEqual(CommentKind.line, res.trivia[0].kind);
+    try testing.expectEqual(CommentSide.leading, res.trivia[0].side);
+    try testing.expectEqual(@as(u32, 0), res.trivia[0].token_index);
+    try testing.expectEqualStrings("-- lead", res.trivia[0].text);
+    // /* mid */ trails token 1 (a) on the same line.
+    try testing.expectEqual(CommentKind.block, res.trivia[1].kind);
+    try testing.expectEqual(CommentSide.trailing, res.trivia[1].side);
+    try testing.expectEqual(@as(u32, 1), res.trivia[1].token_index);
+    // -- trail trails token 3 (t).
+    try testing.expectEqual(CommentSide.trailing, res.trivia[2].side);
+    try testing.expectEqual(@as(u32, 3), res.trivia[2].token_index);
+    // /* own */ leads token 4 (WHERE) across a break.
+    try testing.expectEqual(CommentSide.leading, res.trivia[3].side);
+    try testing.expectEqual(@as(u32, 4), res.trivia[3].token_index);
+    var it = res.trailingComments(1);
+    try testing.expectEqualStrings("/* mid */", it.next().?.text);
+    try testing.expect(it.next() == null);
+}
+
 test "lexer nested comment" {
     const ks = try kindsOf("a /* outer /* inner */ still */ b");
     defer testing.allocator.free(ks);
@@ -905,6 +1025,7 @@ test "lexer errors are values" {
     const res = try lex(alloc, "SELECT 'oops");
     defer alloc.free(res.tokens);
     defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
     try testing.expect(res.diag != null);
     try testing.expectEqual(errors.Kind.unterminated_string, res.diag.?.kind);
     try testing.expectEqual(Kind.invalid, res.tokens[res.tokens.len - 2].kind);

@@ -746,7 +746,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             while (true) {
                 while (self.eat(.semicolon)) {}
                 if (self.atEof()) break;
-                try stmts.append(self.arena, try self.parseStatement());
+                var stmt = try self.parseStatement();
+                // A statement's span covers its full
+                // extent: first token through last
+                // consumed token.
+                if (self.pos > 0) {
+                    stmt.span = stmt.span.join(self.tokens[self.pos - 1].span);
+                }
+                try stmts.append(self.arena, stmt);
                 if (!self.at(.semicolon) and !self.atEof()) {
                     return self.fail(.unexpected_token, "';' or end of input");
                 }

@@ -20,6 +20,16 @@ const Interner = interner_mod.Interner;
 pub const Ctx = struct {
     interner: *const Interner,
     mode: dialect_mod.Mode,
+    /// Comment trivia to emit at statement
+    /// boundaries, in source order. Null (the
+    /// default) prints canonical SQL without
+    /// comments.
+    comments: ?[]const lexer.Comment = null,
+    /// Line-start index of the parsed source, used
+    /// to tell whether a comment trails a statement
+    /// on its last line. Required when `comments`
+    /// is set.
+    line_starts: []const u32 = &.{},
 };
 
 pub const expr_mod = @import("expr.zig");
@@ -418,9 +428,53 @@ pub fn printTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error
 }
 
 /// Print all statements separated by semicolons.
+/// When the context carries comment trivia, comments
+/// print at statement boundaries: a comment before or
+/// inside a statement prints ahead of it in source
+/// order (one per line), and a comment on the same
+/// line as the end of a statement prints after its
+/// semicolon. Comments after the last statement print
+/// after it, one per line.
 pub fn printStatements(w: *Writer, ctx: Ctx, stmts: []const ast.Statement) Writer.Error!void {
-    for (stmts) |*stmt| {
+    const comments = ctx.comments orelse {
+        for (stmts) |*stmt| {
+            try printStatement(w, ctx, stmt);
+            try w.writeAll(";\n");
+        }
+        return;
+    };
+    var ci: usize = 0;
+    for (stmts, 0..) |*stmt, si| {
+        // Leading and interior comments of this
+        // statement, in source order.
+        while (ci < comments.len and comments[ci].span.start < stmt.span.end()) {
+            try w.writeAll(comments[ci].text);
+            try w.writeByte('\n');
+            ci += 1;
+        }
         try printStatement(w, ctx, stmt);
-        try w.writeAll(";\n");
+        try w.writeByte(';');
+        // Trailing comments on the statement's last
+        // line.
+        const stmt_line = lineOf(ctx, stmt.span.end());
+        while (ci < comments.len and lineOf(ctx, comments[ci].span.start) == stmt_line and
+            (si + 1 >= stmts.len or comments[ci].span.start < stmts[si + 1].span.start))
+        {
+            try w.writeByte(' ');
+            try w.writeAll(comments[ci].text);
+            ci += 1;
+            if (comments[ci - 1].kind == .line) break;
+        }
+        try w.writeByte('\n');
     }
+    while (ci < comments.len) {
+        try w.writeAll(comments[ci].text);
+        try w.writeByte('\n');
+        ci += 1;
+    }
+}
+
+fn lineOf(ctx: Ctx, offset: u32) u32 {
+    if (ctx.line_starts.len == 0) return 1;
+    return @import("span").linebreak.lineColFromIndex(ctx.line_starts, offset).line;
 }
