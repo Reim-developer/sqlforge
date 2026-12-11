@@ -89,7 +89,7 @@ fn buildInner(
             const fields = try arena.alloc(model.Field, field_count);
             var i: usize = 0;
             inline for (info.field_names) |field_name| {
-                if (!comptime std.mem.eql(u8, field_name, "span")) {
+                if (!comptime isModelOmittedField(T, field_name)) {
                     fields[i] = .{
                         .name = field_name,
                         .value = try buildInner(arena, interner, @field(value, field_name), depth + 1),
@@ -152,10 +152,36 @@ fn buildInner(
     }
 }
 
+/// Whether a struct field stays out of the wire model.
+/// Two classes: `span`, which the node carries as its
+/// span member instead of a field, and the parser's
+/// height-accounting fields (`Expr.depth`,
+/// `Expr.wheight`, and the `qheight`/`wheight`/
+/// `side_height` triples on `Query` and `QueryBody`).
+/// The accounting fields record SQLite expression-height
+/// bookkeeping computed at construction; they are not
+/// grammar structure, so the public AST surface omits
+/// them. The rule keys on (type, field) pairs, so a
+/// grammar field that happens to share a name on
+/// another type still serializes.
+fn isModelOmittedField(comptime T: type, comptime field_name: []const u8) bool {
+    if (std.mem.eql(u8, field_name, "span")) return true;
+    if (T == ast.Expr) {
+        return std.mem.eql(u8, field_name, "depth") or
+            std.mem.eql(u8, field_name, "wheight");
+    }
+    if (T == ast.Query or T == ast.QueryBody) {
+        return std.mem.eql(u8, field_name, "qheight") or
+            std.mem.eql(u8, field_name, "wheight") or
+            std.mem.eql(u8, field_name, "side_height");
+    }
+    return false;
+}
+
 fn countModelFields(comptime T: type) usize {
     var count: usize = 0;
     for (@typeInfo(T).@"struct".field_names) |field_name| {
-        if (!std.mem.eql(u8, field_name, "span")) count += 1;
+        if (!isModelOmittedField(T, field_name)) count += 1;
     }
     return count;
 }
@@ -214,6 +240,12 @@ test "parsed statement builds a serializable model" {
     // Literal text borrows from the parse; it must reach
     // the document intact.
     try std.testing.expect(std.mem.indexOf(u8, out, "\"kind\":\"number\",\"value\":\"18\"") != null);
+    // Height-accounting fields are parser bookkeeping,
+    // not grammar structure; the wire model omits them.
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"qheight\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"wheight\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"side_height\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"depth\"") == null);
 }
 
 test "invalid utf-8 becomes replacement characters" {
