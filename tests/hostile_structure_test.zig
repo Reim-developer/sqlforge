@@ -62,16 +62,21 @@ fn joinAlloc(parts: []const []const u8) ![]u8 {
     return buf;
 }
 
-test "hostile: paren nesting beyond the expression budget" {
-    // 10,000 open parens: the depth budget (256) must
-    // reject with a diagnostic, not overflow the stack.
+test "hostile: paren nesting on heap frames" {
+    // 10,000 open parens: parentheses add no
+    // expression height, and parsing runs on heap
+    // frames, so the input parses and round-trips
+    // instead of overflowing the stack. SQLite's
+    // documented bound is expression height (1000);
+    // its default-build parser stack rejects deep
+    // parens as a build-parameter resource limit.
     const opens = try repeatAlloc("(", 10_000);
     defer testing.allocator.free(opens);
     const closes = try repeatAlloc(")", 10_000);
     defer testing.allocator.free(closes);
     const sql = try joinAlloc(&.{ "SELECT ", opens, "1", closes });
     defer testing.allocator.free(sql);
-    try expectOutcome(sql, .reject);
+    try expectOutcome(sql, .accept);
 }
 
 test "hostile: paren nesting inside the budget" {
@@ -84,9 +89,10 @@ test "hostile: paren nesting inside the budget" {
     try expectOutcome(sql, .accept);
 }
 
-test "hostile: subquery nesting beyond the query budget" {
-    // 200 nested subqueries: the query budget (32
-    // levels) must reject.
+test "hostile: deep subquery nesting parses on heap frames" {
+    // 200 nested subqueries: query nesting is bounded
+    // by SQLite's documented limits, not a parser
+    // budget, so the input parses and round-trips.
     var parts: std.ArrayList([]const u8) = .empty;
     defer parts.deinit(testing.allocator);
     try parts.append(testing.allocator, "SELECT * FROM ");
@@ -95,7 +101,7 @@ test "hostile: subquery nesting beyond the query budget" {
     for (0..200) |_| try parts.append(testing.allocator, ")");
     const sql = try joinAlloc(parts.items);
     defer testing.allocator.free(sql);
-    try expectOutcome(sql, .reject);
+    try expectOutcome(sql, .accept);
 }
 
 test "hostile: unary operator chains" {
@@ -257,6 +263,9 @@ test "hostile: unbalanced brackets in expressions" {
 }
 
 test "hostile: CASE and CAST nesting" {
+    // CASE nesting adds one height unit per level:
+    // 300 levels parse on heap frames, 1000 levels
+    // exceed SQLite's height bound (1000) and reject.
     var parts: std.ArrayList([]const u8) = .empty;
     defer parts.deinit(testing.allocator);
     try parts.append(testing.allocator, "SELECT ");
@@ -265,7 +274,17 @@ test "hostile: CASE and CAST nesting" {
     for (0..300) |_| try parts.append(testing.allocator, " END");
     const sql = try joinAlloc(parts.items);
     defer testing.allocator.free(sql);
-    try expectOutcome(sql, .reject);
+    try expectOutcome(sql, .accept);
+
+    var deep: std.ArrayList([]const u8) = .empty;
+    defer deep.deinit(testing.allocator);
+    try deep.append(testing.allocator, "SELECT ");
+    for (0..1000) |_| try deep.append(testing.allocator, "CASE WHEN x THEN ");
+    try deep.append(testing.allocator, "1");
+    for (0..1000) |_| try deep.append(testing.allocator, " END");
+    const sql_deep = try joinAlloc(deep.items);
+    defer testing.allocator.free(sql_deep);
+    try expectOutcome(sql_deep, .reject);
 }
 
 test "hostile: deeply chained binary operators" {

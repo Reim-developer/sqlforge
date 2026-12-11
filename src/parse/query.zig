@@ -81,50 +81,17 @@ pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
 // -- type names -------------------------------------------------------
 
 pub fn parseWith(self: anytype) Error!ast.With {
-    const start = try self.expectKw(.with, "WITH");
-    const recursive = self.eatKw(.recursive);
-    const owned = try self.parseCommaList(ast.Cte, 2, @TypeOf(self.*).parseCte);
-    return .{
-        .span = start.span.join(owned.constItems()[owned.len - 1].span),
-        .recursive = recursive,
-        .ctes = owned,
-    };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .with = .{} });
+    try self.runMachine(target);
+    return self.res_with.?;
 }
 
 pub fn parseCte(self: anytype) Error!ast.Cte {
-    const name = try self.parseNameOrString();
-    var columns: SmallVector(Name, 4) = .{};
-    if (self.eat(.lparen)) {
-        columns = try self.parseNameListOrString(4);
-        _ = try self.expect(.rparen, "')'");
-    }
-    _ = try self.expectKw(.as, "AS");
-    var materialized: ?bool = null;
-    if (self.curKw()) |mat_kw| switch (mat_kw) {
-        .materialized => {
-            _ = self.advance();
-            materialized = true;
-        },
-        .not => {
-            _ = self.advance();
-            _ = try self.expectKw(.materialized, "MATERIALIZED");
-            materialized = false;
-        },
-        else => {},
-    };
-    _ = try self.expect(.lparen, "'('");
-    // The CTE body kind is a dialect hook: PostgreSQL
-    // admits data-modifying bodies.
-    var ctx = self.hookCtx();
-    const body = try @TypeOf(self.*).Hooks.parseCteBody(&ctx);
-    const close = try self.expect(.rparen, "')'");
-    return .{
-        .span = name.span.join(close.span),
-        .name = name,
-        .columns = columns,
-        .materialized = materialized,
-        .body = body,
-    };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .cte = .{} });
+    try self.runMachine(target);
+    return self.res_cte.?;
 }
 
 pub fn parseNameList(self: anytype, comptime N: usize) Error!SmallVector(Name, N) {
@@ -138,42 +105,17 @@ pub fn parseNameListOrString(self: anytype, comptime N: usize) Error!SmallVector
 }
 
 pub fn parseQuery(self: anytype) Error!*Query {
-    try self.enterQuery();
-    defer self.leaveQuery();
-    var with: ?ast.With = null;
-    if (self.atKw(.with)) with = try self.parseWith();
-    return try self.parseQueryWith(with);
+    const target = self.frames.len;
+    try self.pushFrame(.{ .query = .{} });
+    try self.runMachine(target);
+    return self.res_query.?;
 }
 
 pub fn parseQueryWith(self: anytype, with: ?ast.With) Error!*Query {
-    const body = try self.parseQueryBodySet(0);
-    var q: Query = .{
-        .span = body.span,
-        .with = with,
-        .body = body,
-    };
-    if (with) |w| q.span = w.span.join(body.span);
-    // SQLite attaches ORDER BY and LIMIT to a compound
-    // only when its last arm is a SELECT core; a VALUES
-    // tail takes neither. A parenthesized body takes
-    // neither either.
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and bodyEndsInValues(body)) {
-        try finishQueryHeights(self, &q);
-        return try self.create(Query, q);
-    }
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and body.kind == .paren and
-        (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
-    {
-        return self.fail(.unexpected_token, "')'");
-    }
-    if (self.atKw(.order)) {
-        q.order_by = try self.parseOrderBy();
-        q.span = q.span.join(q.order_by.constItems()[q.order_by.len - 1].span);
-    }
-    q.limit = try self.parseLimitClause();
-    if (q.limit) |l| q.span = q.span.join(l.span);
-    try finishQueryHeights(self, &q);
-    return try self.create(Query, q);
+    const target = self.frames.len;
+    try self.pushFrame(.{ .query = .{ .stage = .body, .with = with } });
+    try self.runMachine(target);
+    return self.res_query.?;
 }
 
 fn maxU(a: u32, b: u32) u32 {
@@ -194,7 +136,7 @@ const QHeights = struct { q: u32 = 0, e: u32 = 0, s: u32 = 0 };
 /// relative to an enclosing subquery node only
 /// through the node's own height), but their
 /// effective heights join `e`.
-fn finishQueryHeights(self: anytype, q: *Query) Error!void {
+pub fn finishQueryHeights(self: anytype, q: *Query) Error!void {
     var h = QHeights{
         .q = q.body.qheight,
         .e = q.body.wheight,
@@ -239,7 +181,7 @@ fn finishQueryHeights(self: anytype, q: *Query) Error!void {
 
 /// Compute a body's heights from its kind. Child
 /// queries and arms already carry theirs.
-fn finishBodyHeights(self: anytype, body: *QueryBody) Error!void {
+pub fn finishBodyHeights(self: anytype, body: *QueryBody) Error!void {
     const h: QHeights = switch (body.kind) {
         .select => |*core| try coreHeights(self, core),
         .values => |rows| blk: {
@@ -498,13 +440,17 @@ fn inSourceSide(self: anytype, source: Expr.InSource) u32 {
     };
 }
 
-fn bodyEndsInValues(body: *const QueryBody) bool {
-    return switch (body.kind) {
-        .values => true,
-        .set_op => |so| bodyEndsInValues(so.right),
-        .paren => |q| bodyEndsInValues(q.body),
-        .select => false,
-    };
+pub fn bodyEndsInValues(self: anytype, body: *const QueryBody) bool {
+    _ = self;
+    var cur = body;
+    while (true) {
+        switch (cur.kind) {
+            .values => return true,
+            .set_op => |so| cur = so.right,
+            .paren => |q| cur = q.body,
+            .select => return false,
+        }
+    }
 }
 
 pub fn parseLimitClause(self: anytype) Error!?ast.Limit {
@@ -566,96 +512,17 @@ pub fn setOpPrec(self: anytype) ?struct { op: @FieldType(QueryBody.SetOp, "op"),
 }
 
 pub fn parseQueryBodySet(self: anytype, min_prec: u8) Error!*QueryBody {
-    var left = try self.parseQueryBodyPrimary();
-    // SQLite parses ORDER BY and LIMIT on a compound
-    // arm and rejects the combination semantically;
-    // the clauses ride on a parenthesized arm and the
-    // schema checker reports them. A genuinely
-    // parenthesized arm is a syntax error.
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
-        if (left.kind == .paren and self.setOpPrec() != null) {
-            return self.fail(.unexpected_token, "SELECT");
-        }
-        if (left.kind != .paren and
-            (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
-        {
-            const save = self.pos;
-            var arm: Query = .{ .span = left.span, .with = null, .body = left };
-            if (self.atKw(.order)) {
-                arm.order_by = try self.parseOrderBy();
-            }
-            arm.limit = try self.parseLimitClause();
-            if (self.setOpPrec() != null) {
-                try finishQueryHeights(self, &arm);
-                const q = try self.create(Query, arm);
-                left = try self.create(QueryBody, .{
-                    .span = left.span,
-                    .kind = .{ .paren = q },
-                });
-                try finishBodyHeights(self, left);
-            } else {
-                self.pos = save;
-            }
-        }
-    }
-    while (self.setOpPrec()) |so| {
-        if (so.prec <= min_prec) break;
-        _ = self.advance();
-        var all = false;
-        if (self.eatKw(.all)) {
-            all = true;
-        } else {
-            _ = self.eatKw(.distinct);
-        }
-        const right = try self.parseQueryBodySet(so.prec);
-        left = try self.create(QueryBody, .{
-            .span = left.span.join(right.span),
-            .kind = .{ .set_op = .{ .op = so.op, .all = all, .left = left, .right = right } },
-        });
-        try finishBodyHeights(self, left);
-    }
-    return left;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .body_set = .{ .min_prec = min_prec } });
+    try self.runMachine(target);
+    return self.res_body.?;
 }
 
 pub fn parseQueryBodyPrimary(self: anytype) Error!*QueryBody {
-    if (self.at(.lparen)) {
-        if (@TypeOf(self.*).dialect_desc.sqlite_fragments and !self.paren_query_ok) {
-            return self.fail(.unexpected_token, "SELECT");
-        }
-        const open = self.advance();
-        const q = try self.parseQuery();
-        const close = try self.expect(.rparen, "')'");
-        const body = try self.create(QueryBody, .{
-            .span = open.span.join(close.span),
-            .kind = .{ .paren = q },
-        });
-        try finishBodyHeights(self, body);
-        return body;
-    }
-    if (self.atKw(.values)) {
-        const rows = try self.parseValuesRows();
-        const body = try self.create(QueryBody, .{
-            .span = self.cur().span,
-            .kind = .{ .values = rows },
-        });
-        try finishBodyHeights(self, body);
-        return body;
-    }
-    // The TABLE command is a dialect hook (PostgreSQL).
-    {
-        var ctx = self.hookCtx();
-        if (try @TypeOf(self.*).Hooks.tryParseTableCommand(&ctx)) |body| {
-            try finishBodyHeights(self, body);
-            return body;
-        }
-    }
-    const core = try self.parseSelectCore();
-    const body = try self.create(QueryBody, .{
-        .span = core.span,
-        .kind = .{ .select = core },
-    });
-    try finishBodyHeights(self, body);
-    return body;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .body_primary = .{} });
+    try self.runMachine(target);
+    return self.res_body.?;
 }
 
 pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {
@@ -676,45 +543,10 @@ pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
 }
 
 pub fn parseSelectCore(self: anytype) Error!ast.SelectCore {
-    const start = try self.expectKw(.select, "SELECT");
-    var core: ast.SelectCore = .{
-        .span = start.span,
-        .distinct = .all,
-        .items = .{},
-    };
-    // DISTINCT forms are a dialect hook (PostgreSQL
-    // adds DISTINCT ON).
-    {
-        var ctx = self.hookCtx();
-        core.distinct = try @TypeOf(self.*).Hooks.parseDistinct(&ctx);
-    }
-    core.items = try self.parseSelectList();
-    // Clause extension point after the select list
-    // (PostgreSQL SELECT INTO).
-    {
-        var ctx = self.hookCtx();
-        try @TypeOf(self.*).Hooks.afterSelectList(&ctx, &core);
-    }
-    if (core.into) |into| core.span = start.span.join(into.span);
-    core.span = start.span.join(core.items.constItems()[core.items.len - 1].span);
-    if (self.eatKw(.from)) {
-        core.from = try self.parseTableExprList();
-    }
-    if (self.eatKw(.where)) {
-        core.where = try self.parseExpr();
-    }
-    if (self.atKw(.group)) {
-        _ = self.advance();
-        _ = try self.expectKw(.by, "BY");
-        core.group_by = try self.parseCommaList(ast.GroupItem, 2, @TypeOf(self.*).parseGroupItem);
-    }
-    if (self.eatKw(.having)) {
-        core.having = try self.parseExpr();
-    }
-    if (self.eatKw(.window)) {
-        core.windows = try self.parseCommaList(ast.WindowDef, 1, @TypeOf(self.*).parseWindowDef);
-    }
-    return core;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .select_core = .{} });
+    try self.runMachine(target);
+    return self.res_core.?;
 }
 
 pub fn parseWindowDef(self: anytype) Error!ast.WindowDef {
