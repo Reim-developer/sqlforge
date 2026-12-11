@@ -338,12 +338,30 @@ fn encodeLike(self: anytype, enc: *Enc, like: Expr.Like, negated: bool, table: *
 /// the TRUE/FALSE token of an IS [NOT] TRUE/FALSE
 /// expression, verbatim (SQLite compares it
 /// case-sensitively).
-fn trailingWord(text: []const u8) []const u8 {
-    var end = text.len;
-    while (end > 0 and !std.ascii.isAlphabetic(text[end - 1])) end -= 1;
-    var start = end;
-    while (start > 0 and std.ascii.isAlphabetic(text[start - 1])) start -= 1;
-    return text[start..end];
+/// Recover the TRUE/FALSE token following an
+/// IS [NOT] operand whose span ends at `from`.
+fn truthWord(source: []const u8, from: usize) []const u8 {
+    var i = from;
+    while (true) {
+        while (i < source.len and std.ascii.isWhitespace(source[i])) i += 1;
+        if (i + 1 < source.len and source[i] == '-' and source[i + 1] == '-') {
+            while (i < source.len and source[i] != '\n') i += 1;
+            continue;
+        }
+        if (i + 1 < source.len and source[i] == '/' and source[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < source.len and !(source[i] == '*' and source[i + 1] == '/')) i += 1;
+            i = @min(i + 2, source.len);
+            continue;
+        }
+        break;
+    }
+    const start = i;
+    while (i < source.len and (std.ascii.isAlphanumeric(source[i]) or source[i] == '_')) i += 1;
+    const word = source[start..i];
+    if (std.ascii.eqlIgnoreCase(word, "is")) return truthWord(source, i);
+    if (std.ascii.eqlIgnoreCase(word, "not")) return truthWord(source, i);
+    return word;
 }
 
 fn encodeExpr(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, alias_key: []const u8) EncodeError!void {
@@ -419,7 +437,11 @@ fn encodeExpr(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, 
             try raw(enc, if (t.negated) "ISNOT(" else "IS(");
             try encodeExpr(self, enc, t.expr, table, alias_key);
             try raw(enc, ";T");
-            try field(enc, trailingWord(expr.span.slice(self.source)));
+            // The TRUE/FALSE token compares verbatim
+            // (case-sensitive) in SQLite. The node
+            // span covers only the operand, so recover
+            // the token by scanning past IS [NOT].
+            try field(enc, truthWord(self.source, expr.span.end()));
             try raw(enc, ")");
         },
         .is_distinct_from => |d| {

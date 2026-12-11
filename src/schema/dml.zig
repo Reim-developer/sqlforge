@@ -445,7 +445,14 @@ pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *con
         }
         if (std.mem.eql(u8, inference_key.?, idx.where_key)) return;
     }
-    const span = if (target.columns.len > 0) target.columns.constItems()[0].span else tableSpan(table);
+    // Point at the target name itself, not at an
+    // attached COLLATE clause: the failure is about
+    // the target matching no constraint, not about
+    // the collation name.
+    const span = if (target.columns.len > 0) switch (target.columns.constItems()[0].kind) {
+        .column => |name| name.span,
+        .expr => |e| if (e.kind == .collate) e.kind.collate.expr.span else e.span,
+    } else tableSpan(table);
     if (defer_match) {
         const defer_span = if (target.where) |where| where.span else span;
         try self.noteUnchecked(defer_span, "partial-index inference predicate");

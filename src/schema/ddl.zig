@@ -1115,7 +1115,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
 /// The effective collation of an index expression:
 /// the first explicit COLLATE in left-to-right
 /// order, a bare column's declared collation, or
-/// BINARY. CAST passes its operand's collation
+/// BINARY. CAST resets collation to BINARY.
 /// through, as sqlite3ExprCollSeq does.
 pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Table) CheckError![]const u8 {
     var stack: SmallVector(*const Expr, 16) = .{};
@@ -1132,7 +1132,10 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
                 }
                 return "binary";
             },
-            .cast => |c| try stack.append(self.alloc, c.expr),
+            // CAST resets collation: sqlite3ExprCollSeq
+            // gives a CAST result no collation sequence,
+            // so the effective collation is BINARY.
+            .cast => return "binary",
             .binary => |b| {
                 try stack.append(self.alloc, b.right);
                 try stack.append(self.alloc, b.left);
