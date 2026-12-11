@@ -133,149 +133,57 @@ pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
     return try self.makeExpr(ty.span.join(t.span), .{ .typed_literal = .{ .type_name = ty, .value = value } });
 }
 
+// -- frame-machine entry points -----------------------
+// The special forms parse on the frame machine
+// (machine.zig), like the rest of expression
+// parsing: nesting spends heap frames, not
+// call-stack frames.
+
 pub fn parseCase(self: anytype) Error!*Expr {
-    const start = self.advance(); // CASE
-    var operand: ?*Expr = null;
-    if (!self.atKw(.when)) operand = try self.parseExpr();
-    var whens: SmallVector(Expr.When, 4) = .{};
-    while (self.eatKw(.when)) {
-        const cond = try self.parseExpr();
-        _ = try self.expectKw(.then, "THEN");
-        const result = try self.parseExpr();
-        try whens.append(self.arena, .{ .condition = cond, .result = result });
-    }
-    if (whens.len == 0) return self.fail(.unexpected_token, "WHEN");
-    var else_: ?*Expr = null;
-    if (self.eatKw(.else_)) else_ = try self.parseExpr();
-    const end_tok = try self.expectKw(.end, "END");
-    return try self.makeExpr(start.span.join(end_tok.span), .{ .case_ = .{
-        .operand = operand,
-        .whens = whens,
-        .else_ = else_,
-    } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .case_ = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parseCast(self: anytype) Error!*Expr {
-    const start = self.advance(); // CAST
-    _ = try self.expect(.lparen, "'('");
-    const expr = try self.parseExpr();
-    _ = try self.expectKw(.as, "AS");
-    // SQLite permits an empty type name in CAST; PostgreSQL
-    // requires one. Accept empty to match SQLite.
-    const ty = try self.parseTypeName(false, .type_name);
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .cast = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parseExtract(self: anytype) Error!*Expr {
-    const start = self.advance(); // EXTRACT
-    _ = try self.expect(.lparen, "'('");
-    const field = blk: {
-        if (self.at(.string)) {
-            const t = self.advance();
-            break :blk try self.internName(t.span, try self.decodeString(t));
-        }
-        break :blk try self.parseName();
-    };
-    _ = try self.expectKw(.from, "FROM");
-    const source = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .extract = .{ .field = field, .source = source } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .extract = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parseSubstring(self: anytype) Error!*Expr {
-    const start = self.advance(); // SUBSTRING
-    _ = try self.expect(.lparen, "'('");
-    const string = try self.parseExpr();
-    if (self.eatKw(.from)) {
-        const from = try self.parseExpr();
-        var for_: ?*Expr = null;
-        if (self.eatKw(.for_)) for_ = try self.parseExpr();
-        const close = try self.expect(.rparen, "')'");
-        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = from, .for_ = for_ } });
-    }
-    if (self.eatKw(.for_)) {
-        const for_ = try self.parseExpr();
-        const close = try self.expect(.rparen, "')'");
-        return try self.makeExpr(start.span.join(close.span), .{ .substring = .{ .string = string, .from = null, .for_ = for_ } });
-    }
-    // Comma form: an ordinary function call.
-    var args: SmallVector(ast.FunctionCall.Arg, 4) = .{};
-    try args.append(self.arena, .{ .expr = string });
-    if (self.eat(.comma)) {
-        try self.parseCommaListRest(ast.FunctionCall.Arg, 4, @TypeOf(self.*).parseExprAsArg, &args);
-    }
-    const close = try self.expect(.rparen, "')'");
-    const name: QualifiedName = .{
-        .span = start.span,
-        .parts = blk: {
-            var p: SmallVector(Name, 2) = .{};
-            try p.append(self.arena, try self.internName(start.span, "substring"));
-            break :blk p;
-        },
-    };
-    var call: ast.FunctionCall = .{
-        .span = start.span.join(close.span),
-        .name = name,
-        .args = args,
-    };
-    try self.parseCallSuffixes(&call);
-    return try self.makeExpr(call.span, .{ .function_call = call });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .substring = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parseTrim(self: anytype) Error!*Expr {
-    const start = self.advance(); // TRIM
-    _ = try self.expect(.lparen, "'('");
-    var mode: @FieldType(Expr.Trim, "mode") = .both;
-    var has_mode = false;
-    if (self.atKw(.both) or self.atKw(.leading) or self.atKw(.trailing)) {
-        const kw = self.curKw().?;
-        _ = self.advance();
-        mode = switch (kw) {
-            .leading => .leading,
-            .trailing => .trailing,
-            else => .both,
-        };
-        has_mode = true;
-    }
-    var chars: ?*Expr = null;
-    var source: *Expr = undefined;
-    if (has_mode and self.eatKw(.from)) {
-        source = try self.parseExpr();
-    } else {
-        const first = try self.parseExpr();
-        if (self.eatKw(.from)) {
-            chars = first;
-            source = try self.parseExpr();
-        } else {
-            source = first;
-        }
-    }
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .trim = .{ .mode = mode, .chars = chars, .source = source } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .trim = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parsePosition(self: anytype) Error!*Expr {
-    const start = self.advance(); // POSITION
-    _ = try self.expect(.lparen, "'('");
-    // The first operand stops at IN (binding power 30).
-    const sub = try self.parseExprBp(31);
-    _ = try self.expectKw(.in_, "IN");
-    const string = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .position = .{ .substring = sub, .string = string } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .position = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }
 
 pub fn parseOverlay(self: anytype) Error!*Expr {
-    const start = self.advance(); // OVERLAY
-    _ = try self.expect(.lparen, "'('");
-    const string = try self.parseExpr();
-    _ = try self.expectKw(.placing, "PLACING");
-    const placing = try self.parseExpr();
-    _ = try self.expectKw(.from, "FROM");
-    const from = try self.parseExpr();
-    var for_: ?*Expr = null;
-    if (self.eatKw(.for_)) for_ = try self.parseExpr();
-    const close = try self.expect(.rparen, "')'");
-    return try self.makeExpr(start.span.join(close.span), .{ .overlay = .{ .string = string, .placing = placing, .from = from, .for_ = for_ } });
+    const target = self.frames.len;
+    try self.pushFrame(.{ .overlay = .{} });
+    try self.runMachine(target);
+    return self.res_expr.?;
 }

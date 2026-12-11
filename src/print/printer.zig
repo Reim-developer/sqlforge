@@ -20,6 +20,16 @@ const Interner = interner_mod.Interner;
 pub const Ctx = struct {
     interner: *const Interner,
     mode: dialect_mod.Mode,
+    /// Allocator for printer frame-stack spill
+    /// chunks (machine.zig). The allocating print
+    /// APIs pass their allocator; writer-only entry
+    /// points use the page allocator. Chunks are
+    /// freed when the outermost print entry returns.
+    alloc: std.mem.Allocator = std.heap.page_allocator,
+    /// The printer frame stack, set by the outermost
+    /// machine entry point. Null outside a machine
+    /// run.
+    frames: ?*machine_mod.FrameStack = null,
     /// Comment trivia to emit at statement
     /// boundaries, in source order. Null (the
     /// default) prints canonical SQL without
@@ -33,6 +43,7 @@ pub const Ctx = struct {
 };
 
 pub const expr_mod = @import("expr.zig");
+pub const machine_mod = @import("machine.zig");
 pub const query_mod = @import("query.zig");
 pub const stmt_mod = @import("stmt.zig");
 
@@ -333,9 +344,7 @@ pub fn printParenExpr(w: *Writer, ctx: Ctx, e: *const Expr) Writer.Error!void {
 
 /// Print a parenthesized query.
 pub fn printParenQuery(w: *Writer, ctx: Ctx, q: *const ast.Query) Writer.Error!void {
-    try w.writeByte('(');
-    try query_mod.printQuery(w, ctx, q);
-    try w.writeByte(')');
+    try machine_mod.printParenQuery(w, ctx, q);
 }
 
 /// Print the sort-order and nulls-order suffixes shared

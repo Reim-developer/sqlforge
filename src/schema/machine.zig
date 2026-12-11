@@ -1,0 +1,2736 @@
+//! The checker frame machine. Query, body, core,
+//! table, and CTE checking run on an explicit frame
+//! stack instead of C recursion, so call-stack use
+//! is constant in query nesting depth: a 500-level
+//! FROM nesting checks on heap frames, never on
+//! the thread stack.
+//!
+//! The frame stack is owned by the checker context:
+//! its inline buffer covers ordinary nesting with
+//! no allocation, and spill chunks allocate from
+//! the checker's allocator (the report arena at
+//! runtime), reclaimed with it. Entry points push
+//! a frame and run the machine back to the entry
+//! stack length, so nested entries from expression
+//! checking (subqueries) compose. Diagnostic order
+//! matches the recursive formulation exactly: each
+//! frame replicates its construct's checking order,
+//! including alias and window-definition save and
+//! restore at clause boundaries.
+
+const std = @import("std");
+const ast = @import("ast");
+const mem = @import("mem");
+const model = @import("model.zig");
+const context_mod = @import("context.zig");
+const expr_mod = @import("expr.zig");
+
+const SmallVector = mem.SmallVector;
+const CheckError = context_mod.CheckError;
+const Scope = context_mod.Scope;
+const QueryOutcome = context_mod.QueryOutcome;
+const ExprInfo = context_mod.ExprInfo;
+const AliasEntry = context_mod.AliasEntry;
+const GroupCtx = context_mod.GroupCtx;
+const WindowDefEntry = context_mod.WindowDefEntry;
+const ColInfo = context_mod.ColInfo;
+const ExprCtx = context_mod.ExprCtx;
+const AliasMode = context_mod.AliasMode;
+const ResultColumn = model.ResultColumn;
+const Expr = ast.Expr;
+const Query = ast.Query;
+const Span = ast.Span;
+
+const findBinding = context_mod.findBinding;
+const findCte = context_mod.findCte;
+const joinClasses = context_mod.joinClasses;
+const parseOrdinal = context_mod.parseOrdinal;
+const className = context_mod.className;
+const isNullLiteral = context_mod.isNullLiteral;
+const BuiltinFn = context_mod.BuiltinFn;
+const lookupBuiltin = context_mod.lookupBuiltin;
+const TypeClass = model.TypeClass;
+const mergedInfo = expr_mod.mergedInfo;
+const combineBinary = expr_mod.combineBinary;
+
+pub const Frame = union(enum) {
+    query: QueryFrame,
+    body: BodyFrame,
+    core: CoreFrame,
+    table: TableFrame,
+    cte: CteFrame,
+    first_branch: FirstBranchFrame,
+    expr: ExprFrame,
+    case_: CaseFrame,
+    in_: InFrame,
+    func: FuncFrame,
+    window: WindowFrame,
+    comparison: ComparisonFrame,
+    group: GroupFrame,
+    values: ValuesFrame,
+};
+
+/// Chunked frame stack: inline frames first, then
+/// fixed-size chunks from the checker's allocator.
+/// Frame addresses never move once pushed. The
+/// inline capacity is smaller than the parser's:
+/// checker frames carry select-item vectors and
+/// are several KiB each, and the context holding
+/// the stack lives on the call stack, so the
+/// inline buffer is sized to cover ordinary
+/// nesting (a few query levels at four frames
+/// each) without crowding a 1 MiB thread stack.
+pub const FrameStack = struct {
+    pub const inline_capacity = 16;
+    pub const chunk_len = 128;
+
+    inline_buf: [inline_capacity]Frame = undefined,
+    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
+    len: usize = 0,
+
+    fn slot(self: *FrameStack, index: usize) *Frame {
+        if (index < inline_capacity) return &self.inline_buf[index];
+        const rel = index - inline_capacity;
+        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
+    }
+
+    pub fn top(self: *FrameStack) *Frame {
+        return self.slot(self.len - 1);
+    }
+
+    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) CheckError!void {
+        if (self.len >= inline_capacity) {
+            const rel = self.len - inline_capacity;
+            if (rel / chunk_len == self.chunks.len) {
+                const chunk = try allocChunk(alloc);
+                try self.chunks.append(alloc, chunk);
+            }
+        }
+        self.slot(self.len).* = frame;
+        self.len += 1;
+    }
+
+    fn allocChunk(alloc: std.mem.Allocator) CheckError!*[chunk_len]Frame {
+        if (@inComptime()) {
+            // Comptime chunks carve from a typed pool,
+            // as in SmallVector growth.
+            comptime var pool: [8192]Frame = undefined;
+            comptime var used: usize = 0;
+            if (used + chunk_len > pool.len) return error.OutOfMemory;
+            const chunk: *[chunk_len]Frame = @ptrCast(&pool[used]);
+            used += chunk_len;
+            return chunk;
+        }
+        return try alloc.create([chunk_len]Frame);
+    }
+
+    pub fn spilled(self: *const FrameStack) bool {
+        return self.chunks.len > 0;
+    }
+};
+
+fn pushFrame(self: anytype, frame: Frame) CheckError!void {
+    try self.frames.push(self.alloc, frame);
+}
+
+fn popFrame(self: anytype) void {
+    self.frames.len -= 1;
+}
+
+fn runMachine(self: anytype, target: usize) CheckError!void {
+    while (self.frames.len > target) {
+        try stepFrame(self);
+    }
+}
+
+fn stepFrame(self: anytype) CheckError!void {
+    const top = self.frames.top();
+    switch (top.*) {
+        .query => |*f| try stepQuery(self, f),
+        .body => |*f| try stepBody(self, f),
+        .core => |*f| try stepCore(self, f),
+        .table => |*f| try stepTable(self, f),
+        .cte => |*f| try stepCte(self, f),
+        .first_branch => |*f| try stepFirstBranch(self, f),
+        .expr => |*f| try stepExpr(self, f),
+        .case_ => |*f| try stepCase(self, f),
+        .in_ => |*f| try stepIn(self, f),
+        .func => |*f| try stepFunc(self, f),
+        .window => |*f| try stepWindow(self, f),
+        .comparison => |*f| try stepComparison(self, f),
+        .group => |*f| try stepGroup(self, f),
+        .values => |*f| try stepValues(self, f),
+    }
+}
+
+// -- entry points -------------------------------------
+
+pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError!QueryOutcome {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .query = .{ .query = query, .outer = outer } });
+    try runMachine(self, target);
+    return self.res_outcome;
+}
+
+pub fn checkQueryBody(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .body = .{ .body = body, .scope = scope } });
+    try runMachine(self, target);
+    return self.res_outcome;
+}
+
+pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: *Scope) CheckError!QueryOutcome {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .core = .{ .core = core, .query_scope = query_scope } });
+    try runMachine(self, target);
+    return self.res_outcome;
+}
+
+pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableExpr, query_scope: *Scope) CheckError!void {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .table = .{ .scope = scope, .te = table_expr, .query_scope = query_scope } });
+    try runMachine(self, target);
+}
+
+pub fn registerCte(self: anytype, scope: *Scope, cte: ast.Cte, recursive: bool) CheckError!void {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .cte = .{ .scope = scope, .cte = cte, .recursive = recursive } });
+    try runMachine(self, target);
+}
+
+pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scope: *Scope) CheckError!QueryOutcome {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .first_branch = .{ .body = body, .scope = scope } });
+    try runMachine(self, target);
+    return self.res_outcome;
+}
+
+pub fn checkExpr(self: anytype, expr: *const Expr, scope: *Scope, ectx: ExprCtx) CheckError!ExprInfo {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .expr = .{ .expr = expr, .scope = scope, .ectx = ectx } });
+    try runMachine(self, target);
+    return self.res_info;
+}
+
+pub fn checkWindowSpec(self: anytype, window: ast.Window, scope: *Scope) CheckError!ExprInfo {
+    const target = self.frames.len;
+    try pushFrame(self, .{ .window = .{ .window = window, .scope = scope } });
+    try runMachine(self, target);
+    return self.res_info;
+}
+
+// -- bounds -------------------------------------------
+
+/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: a
+/// compound query holds at most 500 counted arms.
+/// Oracle-verified counting (SQLite 3.46): a SELECT
+/// arm counts one; a VALUES arm counts one only
+/// when it holds more than one row - a single-row
+/// VALUES arm does not count, so a compound of
+/// single-row VALUES arms is unbounded. Arms are
+/// counted per query; a parenthesized arm is its
+/// own query and counts separately when checked.
+fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
+    var counted: u32 = 0;
+    var stack: SmallVector(*const ast.QueryBody, 8) = .{};
+    defer stack.deinit(self.alloc);
+    try stack.append(self.alloc, query.body);
+    while (stack.len > 0) {
+        const body = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        switch (body.kind) {
+            .set_op => |so| {
+                try stack.append(self.alloc, so.left);
+                try stack.append(self.alloc, so.right);
+            },
+            .select => counted += 1,
+            .values => |rows| {
+                if (rows.len != 1) counted += 1;
+            },
+            .paren => {},
+        }
+    }
+    if (counted > 500) {
+        try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
+    }
+}
+
+/// SQLite bounds a FROM clause at 200 terms and a
+/// join at 64 tables (the width of its table
+/// bitmask). Terms are the leaf table expressions
+/// of the FROM list, parenthesized joins flattened.
+fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
+    if (core.from.len == 0) return;
+    var terms: u32 = 0;
+    var stack: SmallVector(*const ast.TableExpr, 8) = .{};
+    defer stack.deinit(self.alloc);
+    for (core.from.constItems()) |*te| try stack.append(self.alloc, te);
+    while (stack.len > 0) {
+        const te = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        switch (te.kind) {
+            .join => |join| {
+                try stack.append(self.alloc, join.left);
+                try stack.append(self.alloc, join.right);
+            },
+            .paren => |p| try stack.append(self.alloc, p.inner),
+            else => terms += 1,
+        }
+    }
+    const span = core.from.constItems()[0].span;
+    if (terms > 200) {
+        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: 200", .{});
+    }
+    if (terms > 64) {
+        try self.fail(span, .too_many_from_terms, "", "at most 64 tables in a join", .{});
+    }
+}
+
+/// ORDER BY and LIMIT on a compound arm are a
+/// semantic error in SQLite: the clauses belong
+/// after the set operation.
+fn checkArmClauses(self: anytype, body: *const ast.QueryBody) CheckError!void {
+    if (body.kind != .paren) return;
+    const inner = body.kind.paren;
+    if (inner.order_by.len > 0) {
+        try self.fail(body.span, .misplaced_clause, "", "ORDER BY clause should come after the set operation not before", .{});
+    }
+    if (inner.limit != null) {
+        try self.fail(body.span, .misplaced_clause, "", "LIMIT clause should come after the set operation not before", .{});
+    }
+}
+
+/// The LIMIT/OFFSET tail: the expression must not
+/// reference columns, and strict dialects require
+/// an integer-typed expression.
+fn limitTail(self: anytype, expr: *const Expr, info: ExprInfo, what: []const u8) CheckError!void {
+    if (info.refs.len > 0) {
+        try self.fail(expr.span, .type_mismatch, "", "{s} must not reference columns", .{what});
+        return;
+    }
+    if (self.dialect.strict_types and info.class != .integer and info.class != .any and !info.is_param) {
+        try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
+    }
+}
+
+// -- query frame --------------------------------------
+
+pub const QueryFrame = struct {
+    stage: enum { start, cte_item, cte_done, body_done, order_init, order_item, order_expr_done, limit_count, limit_count_done, limit_offset, limit_offset_done } = .start,
+    query: *const Query,
+    outer: ?*Scope,
+    scope: *Scope = undefined,
+    index: usize = 0,
+    outcome: QueryOutcome = undefined,
+    saved_aliases: []const AliasEntry = &.{},
+    order_scope: *Scope = undefined,
+    cur_expr: *const Expr = undefined,
+};
+
+fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            f.scope = try self.newScope(f.outer);
+            if (f.query.with != null) {
+                f.stage = .cte_item;
+                return;
+            }
+            try checkCompoundLimit(self, f.query);
+            f.stage = .body_done;
+            try pushFrame(self, .{ .body = .{ .body = f.query.body, .scope = f.scope } });
+        },
+        .cte_item => {
+            const with = f.query.with.?;
+            if (f.index >= with.ctes.len) {
+                try checkCompoundLimit(self, f.query);
+                f.stage = .body_done;
+                try pushFrame(self, .{ .body = .{ .body = f.query.body, .scope = f.scope } });
+                return;
+            }
+            f.stage = .cte_done;
+            try pushFrame(self, .{ .cte = .{ .scope = f.scope, .cte = with.ctes.constItems()[f.index], .recursive = with.recursive } });
+        },
+        .cte_done => {
+            f.index += 1;
+            f.stage = .cte_item;
+        },
+        .body_done => {
+            f.outcome = self.res_outcome;
+            f.stage = .order_init;
+        },
+        .order_init => {
+            if (f.query.order_by.len == 0) {
+                f.stage = .limit_count;
+                return;
+            }
+            f.saved_aliases = self.aliases;
+            self.aliases = try self.resultAliases(f.outcome.cols);
+            const empty_scope = try self.newScope(null);
+            f.order_scope = f.outcome.order_scope orelse empty_scope;
+            f.index = 0;
+            f.stage = .order_item;
+        },
+        .order_item => {
+            const terms = f.query.order_by.constItems();
+            if (f.index >= terms.len) {
+                self.aliases = f.saved_aliases;
+                f.stage = .limit_count;
+                return;
+            }
+            const term = terms[f.index];
+            f.index += 1;
+            if (term.expr.kind == .literal and term.expr.kind.literal == .number) {
+                if (parseOrdinal(term.expr.kind.literal.number)) |ordinal| {
+                    if (ordinal < 1 or ordinal > f.outcome.cols.len) {
+                        try self.fail(term.expr.span, .ordinal_out_of_range, term.expr.kind.literal.number, "ORDER BY position {d} is out of range (1..{d})", .{ ordinal, f.outcome.cols.len });
+                    } else {
+                        const rc = f.outcome.cols[ordinal - 1];
+                        try self.validateCollationUse(.{
+                            .collation = rc.collation,
+                            .collation_span = rc.collation_span,
+                        });
+                    }
+                    return;
+                }
+            }
+            f.cur_expr = term.expr;
+            f.stage = .order_expr_done;
+            try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.order_scope, .ectx = .{ .allow_agg = true, .allow_window = true, .alias_mode = .first } } });
+        },
+        .order_expr_done => {
+            const info = self.res_info;
+            try self.validateCollationUse(info);
+            if (f.outcome.group) |group| {
+                try self.checkGrouped(f.cur_expr, info, group, "ORDER BY");
+            } else if (f.outcome.has_agg and self.dialect.strict_types) {
+                for (info.refs.constItems()) |ref| {
+                    if (!ref.in_agg) {
+                        try self.fail(f.cur_expr.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (ORDER BY)", .{ref.resolved.display});
+                        break;
+                    }
+                }
+            }
+            f.stage = .order_item;
+        },
+        .limit_count => {
+            if (f.query.limit) |limit| {
+                if (limit.count) |count| {
+                    f.cur_expr = count;
+                    f.stage = .limit_count_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = count, .scope = f.outcome.order_scope orelse f.scope, .ectx = .{ .allow_agg = false, .allow_window = false } } });
+                    return;
+                }
+            }
+            f.stage = .limit_offset;
+        },
+        .limit_count_done => {
+            try limitTail(self, f.cur_expr, self.res_info, "LIMIT");
+            f.stage = .limit_offset;
+        },
+        .limit_offset => {
+            if (f.query.limit) |limit| {
+                if (limit.offset) |offset| {
+                    f.cur_expr = offset;
+                    f.stage = .limit_offset_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = offset, .scope = f.outcome.order_scope orelse f.scope, .ectx = .{ .allow_agg = false, .allow_window = false } } });
+                    return;
+                }
+            }
+            self.res_outcome = f.outcome;
+            popFrame(self);
+        },
+        .limit_offset_done => {
+            try limitTail(self, f.cur_expr, self.res_info, "OFFSET");
+            self.res_outcome = f.outcome;
+            popFrame(self);
+        },
+    }
+}
+
+// -- body frame ---------------------------------------
+
+pub const BodyFrame = struct {
+    stage: enum { start, done, left_done, right, right_done } = .start,
+    body: *const ast.QueryBody,
+    scope: *Scope,
+    spine: SmallVector(*const ast.QueryBody, 8) = .{},
+    left: QueryOutcome = undefined,
+    i: usize = 0,
+};
+
+fn stepBody(self: anytype, f: *BodyFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            switch (f.body.kind) {
+                .select => |*core| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .core = .{ .core = core, .query_scope = f.scope } });
+                },
+                .values => |rows| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .values = .{ .rows = rows, .scope = f.scope } });
+                },
+                .paren => |inner| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .query = .{ .query = inner, .outer = f.scope } });
+                },
+                .set_op => {
+                    // Set-operation chains build
+                    // left-deep trees of unbounded
+                    // length; fold the spine
+                    // iteratively so a hostile chain
+                    // cannot overflow the stack.
+                    // Diagnostic order matches the
+                    // recursive formulation: arm
+                    // clause checks run
+                    // outermost-first, then arms check
+                    // and join innermost-first.
+                    var cur = f.body;
+                    while (cur.kind == .set_op) {
+                        try f.spine.append(self.alloc, cur);
+                        cur = cur.kind.set_op.left;
+                    }
+                    const nodes = f.spine.constItems();
+                    for (nodes[0 .. nodes.len - 1]) |node| {
+                        try checkArmClauses(self, node.kind.set_op.right);
+                    }
+                    try checkArmClauses(self, cur);
+                    try checkArmClauses(self, nodes[nodes.len - 1].kind.set_op.right);
+                    f.stage = .left_done;
+                    try pushFrame(self, .{ .body = .{ .body = cur, .scope = f.scope } });
+                },
+            }
+        },
+        .done => popFrame(self),
+        .left_done => {
+            f.left = self.res_outcome;
+            // Compound deduplication and ordering use
+            // the left arm's collations.
+            for (f.left.cols) |rc| {
+                try self.validateCollationUse(.{
+                    .collation = rc.collation,
+                    .collation_span = rc.collation_span,
+                });
+            }
+            f.i = f.spine.len;
+            f.stage = .right;
+        },
+        .right => {
+            if (f.i == 0) {
+                f.spine.deinit(self.alloc);
+                self.res_outcome = f.left;
+                popFrame(self);
+                return;
+            }
+            f.i -= 1;
+            const node = f.spine.constItems()[f.i];
+            f.stage = .right_done;
+            try pushFrame(self, .{ .body = .{ .body = node.kind.set_op.right, .scope = f.scope } });
+        },
+        .right_done => {
+            const right = self.res_outcome;
+            const node = f.spine.constItems()[f.i];
+            if (f.left.cols.len != right.cols.len) {
+                try self.fail(node.span, .arity_mismatch, "", "set operation column count mismatch: {d} vs {d}", .{ f.left.cols.len, right.cols.len });
+                f.stage = .right;
+                return;
+            }
+            var joined: SmallVector(ResultColumn, 8) = .{};
+            for (f.left.cols, right.cols) |l, r| {
+                const class = joinClasses(self.dialect, l.class, r.class) orelse blk: {
+                    try self.fail(node.span, .type_mismatch, "", "set operation column types are incompatible: {s} and {s}", .{ className(l.class), className(r.class) });
+                    break :blk .any;
+                };
+                try joined.append(self.alloc, .{
+                    .name = l.name,
+                    .class = class,
+                    .nullable = l.nullable or r.nullable,
+                    .collation = l.collation,
+                    .collation_span = l.collation_span,
+                });
+            }
+            f.left = .{ .cols = try self.finish(ResultColumn, 8, &joined) };
+            f.stage = .right;
+        },
+    }
+}
+
+// -- first-branch frame -------------------------------
+
+pub const FirstBranchFrame = struct {
+    stage: enum { start, done } = .start,
+    body: *const ast.QueryBody,
+    scope: *Scope,
+};
+
+fn stepFirstBranch(self: anytype, f: *FirstBranchFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            var cur = f.body;
+            while (cur.kind == .set_op) cur = cur.kind.set_op.left;
+            switch (cur.kind) {
+                .select => |*core| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .core = .{ .core = core, .query_scope = f.scope } });
+                },
+                .values => |rows| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .values = .{ .rows = rows, .scope = f.scope } });
+                },
+                .set_op => unreachable,
+                .paren => |inner| {
+                    f.stage = .done;
+                    try pushFrame(self, .{ .query = .{ .query = inner, .outer = f.scope } });
+                },
+            }
+        },
+        .done => popFrame(self),
+    }
+}
+
+// -- CTE frame ----------------------------------------
+
+pub const CteFrame = struct {
+    stage: enum { start, anchor_done, query_done } = .start,
+    scope: *Scope,
+    cte: ast.Cte,
+    recursive: bool,
+    key: []const u8 = "",
+    cols_len: usize = 0,
+};
+
+fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            f.key = try self.nameKey(f.cte.name);
+            // Data-modifying CTE bodies
+            // (PostgreSQL): validate the DML
+            // statement and expose its RETURNING
+            // columns. The data-modifying effect
+            // itself is outside the checker's model
+            // and is reported unchecked.
+            switch (f.cte.body) {
+                .query => {},
+                .insert => |ins| {
+                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
+                    const cols = try self.checkInsert(ins);
+                    try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    popFrame(self);
+                    return;
+                },
+                .update => |upd| {
+                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
+                    const cols = try self.checkUpdate(upd);
+                    try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    popFrame(self);
+                    return;
+                },
+                .delete => |del| {
+                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
+                    const cols = try self.checkDelete(del);
+                    try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    popFrame(self);
+                    return;
+                },
+            }
+            const cte_query = f.cte.body.query;
+            if (f.recursive) {
+                // Pre-register so the body can
+                // reference the CTE itself; columns
+                // come from the explicit list or the
+                // anchor branch.
+                if (f.cte.columns.len > 0) {
+                    var cols: SmallVector(ColInfo, 8) = .{};
+                    for (f.cte.columns.constItems()) |col| {
+                        try cols.append(self.alloc, .{
+                            .name = self.nameText(col),
+                            .key = try self.nameKey(col),
+                            .class = .any,
+                            .nullable = true,
+                        });
+                    }
+                    f.cols_len = cols.len;
+                    try f.scope.ctes.append(self.alloc, .{
+                        .key = f.key,
+                        .display = self.nameText(f.cte.name),
+                        .cols = try self.finish(ColInfo, 8, &cols),
+                    });
+                    f.stage = .query_done;
+                    try pushFrame(self, .{ .query = .{ .query = cte_query, .outer = f.scope } });
+                    return;
+                }
+                f.stage = .anchor_done;
+                try pushFrame(self, .{ .first_branch = .{ .body = cte_query.body, .scope = f.scope } });
+                return;
+            }
+            f.stage = .query_done;
+            try pushFrame(self, .{ .query = .{ .query = cte_query, .outer = f.scope } });
+        },
+        .anchor_done => {
+            const anchor = self.res_outcome;
+            var cols: SmallVector(ColInfo, 8) = .{};
+            for (anchor.cols) |rc| {
+                try cols.append(self.alloc, .{
+                    .name = rc.name,
+                    .key = try self.rawKey(rc.name),
+                    .class = rc.class,
+                    .nullable = rc.nullable,
+                });
+            }
+            f.cols_len = cols.len;
+            try f.scope.ctes.append(self.alloc, .{
+                .key = f.key,
+                .display = self.nameText(f.cte.name),
+                .cols = try self.finish(ColInfo, 8, &cols),
+            });
+            f.stage = .query_done;
+            try pushFrame(self, .{ .query = .{ .query = f.cte.body.query, .outer = f.scope } });
+        },
+        .query_done => {
+            const outcome = self.res_outcome;
+            if (f.recursive) {
+                if (outcome.cols.len != f.cols_len) {
+                    try self.fail(f.cte.span, .arity_mismatch, self.nameText(f.cte.name), "recursive CTE column count mismatch: {d} vs {d}", .{ f.cols_len, outcome.cols.len });
+                }
+                popFrame(self);
+                return;
+            }
+            try self.registerCteCols(f.scope, f.cte, f.key, outcome.cols);
+            popFrame(self);
+        },
+    }
+}
+
+// -- core frame ---------------------------------------
+
+const WindowInfo = struct { span: Span, info: ExprInfo };
+
+const ItemsResult = struct {
+    cols: []const ResultColumn,
+    infos: []const ExprInfo,
+    item_exprs: []const *const Expr,
+    aliases: []const AliasEntry,
+    col_info: []const ?usize,
+    col_refs: []const ?context_mod.Resolved,
+    has_agg: bool,
+};
+
+pub const CoreFrame = struct {
+    stage: enum { start, from_item, from_done, windows_init, window_item, window_done, items_item, item_expr_done, where_start, where_done, distinct, distinct_on_item, distinct_on_done, group_start, group_done, having_start, having_done, validate } = .start,
+    core: *const ast.SelectCore,
+    query_scope: *Scope,
+    scope: *Scope = undefined,
+    index: usize = 0,
+    saved_window_defs: []const WindowDefEntry = &.{},
+    defs: SmallVector(WindowDefEntry, 2) = .{},
+    window_infos: SmallVector(WindowInfo, 2) = .{},
+    windows_have_agg: bool = false,
+    result: SmallVector(ResultColumn, 8) = .{},
+    infos: SmallVector(ExprInfo, 8) = .{},
+    item_exprs: SmallVector(*const Expr, 8) = .{},
+    aliases: SmallVector(AliasEntry, 8) = .{},
+    col_info: SmallVector(?usize, 8) = .{},
+    col_refs: SmallVector(?context_mod.Resolved, 8) = .{},
+    has_agg: bool = false,
+    items: ItemsResult = undefined,
+    group: GroupCtx = .{},
+    having_info: ?ExprInfo = null,
+    cur_window: ast.WindowDef = undefined,
+    cur_aliased: ast.SelectItem.AliasedExpr = undefined,
+    saved_aliases: []const AliasEntry = &.{},
+    diags_before: usize = 0,
+    distinct_index: usize = 0,
+};
+
+fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            // SELECT INTO creates a table; the
+            // creation effect is outside the
+            // checker's model. The select itself is
+            // validated normally below.
+            if (f.core.into != null) try self.noteUnchecked(f.core.span, "SELECT INTO");
+            try checkFromLimits(self, f.core);
+            f.scope = try self.newScope(f.query_scope);
+            f.index = 0;
+            f.stage = .from_item;
+        },
+        .from_item => {
+            if (f.index >= f.core.from.len) {
+                f.stage = .windows_init;
+                return;
+            }
+            f.stage = .from_done;
+            try pushFrame(self, .{ .table = .{ .scope = f.scope, .te = &f.core.from.constItems()[f.index], .query_scope = f.query_scope } });
+        },
+        .from_done => {
+            f.index += 1;
+            f.stage = .from_item;
+        },
+        .windows_init => {
+            // Named window definitions register
+            // before the select items so OVER
+            // references resolve. Their expressions
+            // are evaluated after grouping, so their
+            // references take part in grouping
+            // validation like select items do.
+            f.saved_window_defs = self.window_defs;
+            for (f.saved_window_defs) |entry| try f.defs.append(self.alloc, entry);
+            f.index = 0;
+            f.stage = .window_item;
+        },
+        .window_item => {
+            if (f.index >= f.core.windows.len) {
+                self.window_defs = try self.finish(WindowDefEntry, 2, &f.defs);
+                f.index = 0;
+                f.stage = .items_item;
+                return;
+            }
+            const w = f.core.windows.constItems()[f.index];
+            self.window_defs = f.defs.constItems();
+            f.cur_window = w;
+            f.stage = .window_done;
+            try pushFrame(self, .{ .window = .{ .window = w.window, .scope = f.scope } });
+        },
+        .window_done => {
+            const w = f.cur_window;
+            const wi = self.res_info;
+            if (wi.has_agg) f.windows_have_agg = true;
+            try f.window_infos.append(self.alloc, .{ .span = w.window.span, .info = wi });
+            try f.defs.append(self.alloc, .{
+                .key = try self.nameKey(w.name),
+                .name = self.nameText(w.name),
+                .info = wi,
+                .has_partition = w.window.partition_by.len > 0,
+                .has_order = w.window.order_by.len > 0,
+                .has_frame = w.window.frame != null,
+            });
+            f.index += 1;
+            f.stage = .window_item;
+        },
+        .items_item => {
+            const with_agg: ExprCtx = .{ .allow_agg = true, .allow_window = true };
+            if (f.index >= f.core.items.len) {
+                f.items = .{
+                    .cols = try self.finish(ResultColumn, 8, &f.result),
+                    .infos = try self.finish(ExprInfo, 8, &f.infos),
+                    .item_exprs = try self.finish(*const Expr, 8, &f.item_exprs),
+                    .aliases = try self.finish(AliasEntry, 8, &f.aliases),
+                    .col_info = try self.finish(?usize, 8, &f.col_info),
+                    .col_refs = try self.finish(?context_mod.Resolved, 8, &f.col_refs),
+                    .has_agg = f.has_agg,
+                };
+                f.stage = .where_start;
+                return;
+            }
+            const item = f.core.items.constItems()[f.index];
+            f.index += 1;
+            switch (item.kind) {
+                .star => {
+                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, null, item.span);
+                },
+                .qualified_star => |qn| {
+                    const parts = qn.parts.constItems();
+                    const binding = findBinding(f.scope, try self.nameKey(parts[parts.len - 1])) orelse {
+                        const display = try self.qualifiedText(qn);
+                        try self.fail(item.span, .unknown_table, display, "no such table: {s}", .{display});
+                        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+                        return;
+                    };
+                    try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
+                    try self.expandStar(&f.result, &f.col_refs, &f.col_info, f.scope, binding, item.span);
+                },
+                .expr => |aliased| {
+                    f.cur_aliased = aliased;
+                    f.stage = .item_expr_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = aliased.expr, .scope = f.scope, .ectx = with_agg } });
+                },
+            }
+        },
+        .item_expr_done => {
+            const aliased = f.cur_aliased;
+            const info = self.res_info;
+            if (info.has_agg) f.has_agg = true;
+            const index = f.result.len;
+            try f.result.append(self.alloc, .{
+                .name = self.resultColumnName(aliased, info),
+                .class = info.class,
+                .nullable = info.nullable,
+                .collation = info.collation,
+                .collation_span = info.collation_span,
+            });
+            try f.col_info.append(self.alloc, f.infos.len);
+            try f.col_refs.append(self.alloc, info.col_ref);
+            try f.infos.append(self.alloc, info);
+            try f.item_exprs.append(self.alloc, aliased.expr);
+            if (aliased.alias) |alias| {
+                try f.aliases.append(self.alloc, .{
+                    .key = try self.nameKey(alias),
+                    .index = index,
+                    .class = info.class,
+                    .nullable = info.nullable,
+                    .info = info,
+                });
+            }
+            f.stage = .items_item;
+        },
+        .where_start => {
+            if (f.core.where) |where| {
+                // SQLite resolves output aliases in
+                // WHERE as a fallback when no input
+                // column matches.
+                f.saved_aliases = self.aliases;
+                self.aliases = f.items.aliases;
+                const mode: AliasMode = if (self.dialect.aliases_in_where) .fallback else .none;
+                f.diags_before = self.diags.len;
+                f.stage = .where_done;
+                try pushFrame(self, .{ .expr = .{ .expr = where, .scope = f.scope, .ectx = .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .alias_mode = mode,
+                } } });
+                return;
+            }
+            f.stage = .distinct;
+        },
+        .where_done => {
+            const where = f.core.where.?;
+            const info = self.res_info;
+            // An alias can carry an aggregate or
+            // window function into WHERE; direct
+            // uses already failed inside the
+            // function-call frame.
+            if (info.has_agg or info.has_window) {
+                var already_reported = false;
+                for (self.diags.constItems()[f.diags_before..]) |d| {
+                    if (d.kind == .aggregate_misuse) already_reported = true;
+                }
+                if (!already_reported) {
+                    try self.checkNoAggWindow(where.span, info, "WHERE");
+                }
+            }
+            try self.checkBooleanOperand(where.span, info, "WHERE");
+            self.aliases = f.saved_aliases;
+            f.stage = .distinct;
+        },
+        .distinct => {
+            switch (f.core.distinct) {
+                .distinct => {
+                    // DISTINCT compares result values,
+                    // so explicit collations on select
+                    // items are used here.
+                    for (f.items.infos) |info| {
+                        try self.validateCollationUse(info);
+                    }
+                    f.stage = .group_start;
+                },
+                .distinct_on => {
+                    f.distinct_index = 0;
+                    f.stage = .distinct_on_item;
+                },
+                else => f.stage = .group_start,
+            }
+        },
+        .distinct_on_item => {
+            const exprs = f.core.distinct.distinct_on.constItems();
+            if (f.distinct_index >= exprs.len) {
+                try self.noteUnchecked(f.core.span, "DISTINCT ON ordering rule");
+                f.stage = .group_start;
+                return;
+            }
+            const e = exprs[f.distinct_index];
+            f.distinct_index += 1;
+            f.stage = .distinct_on_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = .{ .allow_agg = false, .allow_window = false } } });
+        },
+        .distinct_on_done => {
+            try self.validateCollationUse(self.res_info);
+            f.stage = .distinct_on_item;
+        },
+        .group_start => {
+            if (f.core.group_by.len > 0) {
+                f.saved_aliases = self.aliases;
+                self.aliases = f.items.aliases;
+                f.stage = .group_done;
+                try pushFrame(self, .{ .group = .{ .group = &f.group, .scope = f.scope, .items = f.items, .group_items = f.core.group_by.constItems() } });
+                return;
+            }
+            f.stage = .having_start;
+        },
+        .group_done => {
+            try self.computePkGrouped(&f.group, f.scope);
+            self.aliases = f.saved_aliases;
+            f.stage = .having_start;
+        },
+        .having_start => {
+            if (f.core.having) |having| {
+                f.saved_aliases = self.aliases;
+                self.aliases = f.items.aliases;
+                const mode: AliasMode = if (self.dialect.aliases_in_having) .fallback else .none;
+                f.stage = .having_done;
+                try pushFrame(self, .{ .expr = .{ .expr = having, .scope = f.scope, .ectx = .{
+                    .allow_agg = true,
+                    .allow_window = false,
+                    .alias_mode = mode,
+                } } });
+                return;
+            }
+            f.stage = .validate;
+        },
+        .having_done => {
+            const having = f.core.having.?;
+            const info = self.res_info;
+            try self.checkBooleanOperand(having.span, info, "HAVING");
+            f.having_info = info;
+            self.aliases = f.saved_aliases;
+            f.stage = .validate;
+        },
+        .validate => {
+            const has_group_by = f.core.group_by.len > 0;
+            // SQLite rejects HAVING on a query that
+            // is not an aggregate query: no GROUP BY
+            // and no aggregate in the select list.
+            // Aggregates inside HAVING itself do not
+            // make the query aggregate.
+            if (f.core.having) |having| {
+                if (!has_group_by and !f.items.has_agg) {
+                    try self.fail(having.span, .constraint_violation, "", "HAVING clause on a non-aggregate query", .{});
+                }
+            }
+            // Grouping validation.
+            if (has_group_by) {
+                for (f.items.infos, f.items.item_exprs) |info, expr| {
+                    try self.checkGrouped(expr, info, &f.group, "select list");
+                }
+                if (f.core.having) |having| {
+                    if (f.having_info) |info| {
+                        try self.checkGrouped(having, info, &f.group, "HAVING");
+                    }
+                }
+                for (f.window_infos.constItems()) |wi| {
+                    try self.checkGroupedRefs(wi.span, wi.info, &f.group, "window specification");
+                }
+            } else if ((f.items.has_agg or f.windows_have_agg) and self.dialect.strict_types) {
+                for (f.items.infos, f.items.item_exprs) |info, expr| {
+                    for (info.refs.constItems()) |ref| {
+                        if (!ref.in_agg) {
+                            try self.fail(expr.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (select list)", .{ref.resolved.display});
+                            break;
+                        }
+                    }
+                }
+                for (f.window_infos.constItems()) |wi| {
+                    for (wi.info.refs.constItems()) |ref| {
+                        if (!ref.in_agg) {
+                            try self.fail(wi.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (window specification)", .{ref.resolved.display});
+                            break;
+                        }
+                    }
+                }
+            }
+            const group_ptr: ?*const GroupCtx = if (has_group_by)
+                try self.create(GroupCtx, f.group)
+            else
+                null;
+            self.window_defs = f.saved_window_defs;
+            self.res_outcome = .{
+                .cols = f.items.cols,
+                .order_scope = f.scope,
+                .group = group_ptr,
+                .has_agg = f.items.has_agg or f.windows_have_agg,
+            };
+            popFrame(self);
+        },
+    }
+}
+
+// -- table frame --------------------------------------
+
+pub const TableFrame = struct {
+    stage: enum { start, subq_done, left_done, right, right_done, on_done, paren_done, values_done } = .start,
+    scope: *Scope,
+    te: *const ast.TableExpr,
+    query_scope: *Scope,
+    spine: SmallVector(*const ast.TableExpr, 8) = .{},
+    i: usize = 0,
+    left_start: usize = 0,
+    right_start: usize = 0,
+    paren_start: usize = 0,
+};
+
+fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            switch (f.te.kind) {
+                .table => |t| {
+                    if (t.indexed_by) |idx_name| {
+                        const idx_key = try self.nameKey(idx_name);
+                        const name_parts = t.name.parts.constItems();
+                        const table_key = try self.nameKey(name_parts[name_parts.len - 1]);
+                        if (self.findIndex(idx_key)) |idx| {
+                            if (std.mem.eql(u8, idx.table_key, table_key)) {
+                                try self.recordResolution(idx_name.span, .index, .resolved, idx.name, "", 0);
+                            } else {
+                                try self.fail(idx_name.span, .unknown_index, self.nameText(idx_name), "no such index: {s}", .{self.nameText(idx_name)});
+                                try self.recordResolution(idx_name.span, .index, .unresolved, "", "", 0);
+                            }
+                        } else {
+                            try self.fail(idx_name.span, .unknown_index, self.nameText(idx_name), "no such index: {s}", .{self.nameText(idx_name)});
+                            try self.recordResolution(idx_name.span, .index, .unresolved, "", "", 0);
+                        }
+                    }
+                    const parts = t.name.parts.constItems();
+                    // A CTE with this name shadows the
+                    // schema table.
+                    if (parts.len == 1) {
+                        const key = try self.nameKey(parts[0]);
+                        if (findCte(f.scope, key)) |cte| {
+                            try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
+                            var binding = try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null);
+                            if (t.alias == null) binding.name_span = t.name.span;
+                            try f.scope.bindings.append(self.alloc, binding);
+                            popFrame(self);
+                            return;
+                        }
+                    }
+                    // Eponymous table-valued functions
+                    // may be named without parentheses
+                    // when no table or CTE shadows the
+                    // name.
+                    if (parts.len <= 2) {
+                        const tkey = try self.nameKey(parts[parts.len - 1]);
+                        if (self.findTable(tkey) == null and try self.bindEponymousTvf(tkey, t.name, t.alias, f.te.span, f.scope)) {
+                            popFrame(self);
+                            return;
+                        }
+                    }
+                    const table = try self.resolveTable(t.name) orelse {
+                        popFrame(self);
+                        return;
+                    };
+                    const cols = try self.tableCols(table);
+                    const display = self.nameText(parts[parts.len - 1]);
+                    var binding = try self.bindingFromCols(cols, t.alias, table.key, display, table);
+                    if (t.alias == null) binding.name_span = t.name.span;
+                    try f.scope.bindings.append(self.alloc, binding);
+                    popFrame(self);
+                },
+                .subquery => |s| {
+                    const outer = if (f.te.lateral) f.scope else f.query_scope;
+                    f.stage = .subq_done;
+                    try pushFrame(self, .{ .query = .{ .query = s.query, .outer = outer } });
+                },
+                .function => |fn_| {
+                    try self.bindTableFunction(f.te, &fn_.call, fn_.alias, f.scope);
+                    popFrame(self);
+                },
+                .join => {
+                    // Join chains build left-deep
+                    // trees of unbounded length; walk
+                    // the spine iteratively so a
+                    // hostile chain cannot overflow
+                    // the stack. The order of binding,
+                    // nullable marking, and constraint
+                    // checks matches the recursive
+                    // formulation: the leftmost
+                    // operand binds first, then each
+                    // join from innermost to outermost
+                    // binds its right operand and
+                    // applies its marking and
+                    // constraint over the bindings in
+                    // scope.
+                    f.left_start = f.scope.bindings.len;
+                    var cur = f.te;
+                    while (cur.kind == .join) {
+                        try f.spine.append(self.alloc, cur);
+                        cur = cur.kind.join.left;
+                    }
+                    f.stage = .left_done;
+                    try pushFrame(self, .{ .table = .{ .scope = f.scope, .te = cur, .query_scope = f.query_scope } });
+                },
+                .values => |v| {
+                    f.stage = .values_done;
+                    try pushFrame(self, .{ .values = .{ .rows = v.rows, .scope = f.scope } });
+                },
+                .paren => |*p| {
+                    f.paren_start = f.scope.bindings.len;
+                    f.stage = .paren_done;
+                    try pushFrame(self, .{ .table = .{ .scope = f.scope, .te = p.inner, .query_scope = f.query_scope } });
+                },
+            }
+        },
+        .subq_done => {
+            const outcome = self.res_outcome;
+            const s = f.te.kind.subquery;
+            if (s.alias == null and self.dialect.strict_types) {
+                try self.fail(f.te.span, .missing_alias, "", "subquery in FROM must have an alias", .{});
+            }
+            const cols = try self.colsFromResult(outcome.cols);
+            try f.scope.bindings.append(self.alloc, try self.bindingFromCols(cols, s.alias, "", "", null));
+            popFrame(self);
+        },
+        .left_done => {
+            f.i = f.spine.len;
+            f.stage = .right;
+        },
+        .right => {
+            if (f.i == 0) {
+                f.spine.deinit(self.alloc);
+                popFrame(self);
+                return;
+            }
+            f.i -= 1;
+            const j = &f.spine.constItems()[f.i].kind.join;
+            f.right_start = f.scope.bindings.len;
+            f.stage = .right_done;
+            try pushFrame(self, .{ .table = .{ .scope = f.scope, .te = j.right, .query_scope = f.query_scope } });
+        },
+        .right_done => {
+            const right_end = f.scope.bindings.len;
+            const j = &f.spine.constItems()[f.i].kind.join;
+            switch (j.kind) {
+                .left => for (f.scope.bindings.items()[f.right_start..right_end]) |*b| {
+                    b.nullable_side = true;
+                },
+                .right => for (f.scope.bindings.items()[f.left_start..f.right_start]) |*b| {
+                    b.nullable_side = true;
+                },
+                .full => for (f.scope.bindings.items()[f.left_start..right_end]) |*b| {
+                    b.nullable_side = true;
+                },
+                .inner, .cross => {},
+            }
+            if (j.natural) {
+                try self.mergeNaturalColumns(f.scope, f.left_start, f.right_start, right_end);
+            }
+            if (j.constraint) |constraint| {
+                switch (constraint) {
+                    .on => |on_expr| {
+                        f.stage = .on_done;
+                        try pushFrame(self, .{ .expr = .{ .expr = on_expr, .scope = f.scope, .ectx = .{ .allow_agg = false, .allow_window = false } } });
+                        return;
+                    },
+                    .using => |cols| {
+                        for (cols.constItems()) |col| {
+                            try self.mergeUsingColumn(f.scope, col, f.left_start, f.right_start, right_end);
+                        }
+                    },
+                }
+            }
+            f.stage = .right;
+        },
+        .on_done => {
+            const j = &f.spine.constItems()[f.i].kind.join;
+            const on_expr = j.constraint.?.on;
+            try self.checkBooleanOperand(on_expr.span, self.res_info, "ON");
+            f.stage = .right;
+        },
+        .values_done => {
+            const v = f.te.kind.values;
+            const col_infos = try self.colsFromResult(self.res_outcome.cols);
+            try f.scope.bindings.append(self.alloc, try self.bindingFromCols(col_infos, v.alias, "", "", null));
+            popFrame(self);
+        },
+        .paren_done => {
+            const p = f.te.kind.paren;
+            if (p.alias) |alias| {
+                // The alias renames the merged
+                // columns of the parenthesized
+                // expression.
+                var cols: SmallVector(ColInfo, 8) = .{};
+                for (f.scope.bindings.items()[f.paren_start..]) |b| {
+                    for (b.cols) |c| try cols.append(self.alloc, c);
+                }
+                f.scope.bindings.len = f.paren_start;
+                const merged = try self.finish(ColInfo, 8, &cols);
+                try f.scope.bindings.append(self.alloc, try self.bindingFromCols(merged, alias, "", "", null));
+            }
+            popFrame(self);
+        },
+    }
+}
+
+// -- expression frame ---------------------------------
+
+/// The child a left-spine form evaluates first, or
+/// null for forms whose children are all bounded
+/// by expression height. Spine forms build
+/// left-deep trees through the parser's infix and
+/// postfix loops; the frame collects the spine and
+/// unwinds it, pushing expression frames for the
+/// remaining operands.
+fn spineChild(expr: *const Expr) ?*const Expr {
+    return switch (expr.kind) {
+        .binary => |b| b.left,
+        .is_null => |n| n.expr,
+        .is_truth => |n| n.expr,
+        .is_distinct_from => |n| n.left,
+        .between => |b| b.expr,
+        .in_ => |n| n.expr,
+        .like => |l| l.expr,
+        .cast => |c| c.expr,
+        .collate => |c| c.expr,
+        .subscript => |s| s.base,
+        .field => |f| f.base,
+        .quantified => |q| q.left,
+        else => null,
+    };
+}
+
+pub const ExprFrame = struct {
+    stage: enum {
+        start,
+        spine_left_done,
+        spine_next,
+        spine_bin_right_done,
+        spine_cmp_right_done,
+        spine_cmp_row_right_done,
+        spine_distinct_done,
+        spine_between_lo_done,
+        spine_between_hi_done,
+        spine_like_pat_done,
+        spine_like_esc_done,
+        spine_sub_next,
+        spine_sub_done,
+        spine_quant_right_done,
+        spine_quant_subq_done,
+        spine_passthrough_done,
+        unary_done,
+        extract_done,
+        seq_next,
+        seq_done,
+        subq_done,
+        exists_done,
+        array_q_done,
+        passthrough_done,
+    } = .start,
+    expr: *const Expr,
+    scope: *Scope,
+    ectx: ExprCtx,
+    info: ExprInfo = .{},
+    a: ExprInfo = .{},
+    b: ExprInfo = .{},
+    spine: SmallVector(*const Expr, 16) = .{},
+    spine_i: usize = 0,
+    sub_i: usize = 0,
+    seq_i: usize = 0,
+    seq_first: bool = true,
+};
+
+fn curSpine(f: *ExprFrame) *const Expr {
+    return f.spine.constItems()[f.spine_i];
+}
+
+fn finishExpr(self: anytype, info: ExprInfo) void {
+    self.res_info = info;
+    popFrame(self);
+}
+
+fn pushChild(self: anytype, f: *ExprFrame, child: *const Expr, stage: @TypeOf(f.stage)) CheckError!void {
+    f.stage = stage;
+    try pushFrame(self, .{ .expr = .{ .expr = child, .scope = f.scope, .ectx = f.ectx } });
+}
+
+fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            if (spineChild(f.expr) != null) {
+                var cur: *const Expr = f.expr;
+                while (spineChild(cur)) |child| {
+                    try f.spine.append(self.alloc, cur);
+                    cur = child;
+                }
+                try pushChild(self, f, cur, .spine_left_done);
+                return;
+            }
+            switch (f.expr.kind) {
+                .literal => |lit| finishExpr(self, self.literalInfo(lit)),
+                .parameter => finishExpr(self, .{ .class = .any, .nullable = true, .is_param = true }),
+                .default => finishExpr(self, .{ .class = .any, .nullable = true }),
+                .column => |qn| {
+                    var info = try self.resolveColumn(f.scope, qn, f.ectx.alias_mode) orelse {
+                        finishExpr(self, .{ .class = .any, .nullable = true });
+                        return;
+                    };
+                    if (f.ectx.in_agg_arg) {
+                        for (info.refs.items()) |*r| r.in_agg = true;
+                    }
+                    finishExpr(self, info);
+                },
+                .unary => |u| try pushChild(self, f, u.expr, .unary_done),
+                .case_ => |c| {
+                    f.stage = .passthrough_done;
+                    try pushFrame(self, .{ .case_ = .{ .expr = f.expr, .c = c, .scope = f.scope, .ectx = f.ectx } });
+                },
+                .function_call => |*call| {
+                    f.stage = .passthrough_done;
+                    try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
+                },
+                .extract => |e| try pushChild(self, f, e.source, .extract_done),
+                .substring, .trim, .position, .overlay, .row => {
+                    f.info = .{ .class = .any, .nullable = false };
+                    f.seq_i = 0;
+                    f.seq_first = true;
+                    f.stage = .seq_next;
+                },
+                .subquery => |q| {
+                    f.stage = .subq_done;
+                    try pushFrame(self, .{ .query = .{ .query = q, .outer = f.scope } });
+                },
+                .exists => |q| {
+                    f.stage = .exists_done;
+                    try pushFrame(self, .{ .query = .{ .query = q, .outer = f.scope } });
+                },
+                .array => |a| {
+                    switch (a) {
+                        .elements => {
+                            f.info = .{ .class = .any, .nullable = false };
+                            f.seq_i = 0;
+                            f.seq_first = false;
+                            f.stage = .seq_next;
+                        },
+                        .query => |q| {
+                            f.stage = .array_q_done;
+                            try pushFrame(self, .{ .query = .{ .query = q, .outer = f.scope } });
+                        },
+                    }
+                },
+                .typed_literal => |t| {
+                    const class = try self.typeNameClass(t.type_name);
+                    if (class == .datetime) {
+                        try self.checkDateLiteral(f.expr.span, .{
+                            .class = .text,
+                            .literal = .{ .class = .text, .text = t.value, .is_string = true },
+                        });
+                    }
+                    finishExpr(self, .{
+                        .class = class,
+                        .nullable = false,
+                        .literal = .{ .class = class, .text = t.value, .is_string = class == .text },
+                    });
+                },
+                else => unreachable,
+            }
+        },
+        .passthrough_done => popFrame(self),
+        .unary_done => {
+            var info = self.res_info;
+            info.clearValue();
+            switch (f.expr.kind.unary.op) {
+                .neg, .pos => {
+                    info.class = try self.numericOperand(f.expr.span, info);
+                },
+                .not_ => {
+                    try self.checkBooleanOperand(f.expr.span, info, "NOT");
+                    info.class = .boolean;
+                },
+                .bit_not => {
+                    info.class = .integer;
+                },
+                .abs => {
+                    info.class = try self.numericOperand(f.expr.span, info);
+                },
+                .sqrt, .cbrt => {
+                    _ = try self.numericOperand(f.expr.span, info);
+                    info.class = .real;
+                },
+            }
+            finishExpr(self, info);
+        },
+        .extract_done => {
+            var info = self.res_info;
+            const e = f.expr.kind.extract;
+            if (self.dialect.strict_types) {
+                const field = self.nameText(e.field);
+                if (!expr_mod.knownExtractField(field)) {
+                    try self.fail(f.expr.span, .constraint_violation, field, "unknown EXTRACT field: {s}", .{field});
+                    try self.recordResolution(e.field.span, .extract_field, .unresolved, "", "", 0);
+                } else {
+                    try self.recordResolution(e.field.span, .extract_field, .resolved, field, "", 0);
+                }
+                if (info.class != .datetime and info.class != .any and !info.is_param and !isNullLiteral(info)) {
+                    try self.fail(f.expr.span, .type_mismatch, "", "EXTRACT source must be datetime, found {s}", .{className(info.class)});
+                }
+            } else {
+                try self.noteUnchecked(f.expr.span, "EXTRACT");
+                try self.recordResolution(e.field.span, .extract_field, .unchecked, "", "", 0);
+            }
+            info.reclassify(.numeric);
+            finishExpr(self, info);
+        },
+        .seq_next => {
+            const total = seqTotal(f.expr);
+            while (f.seq_i < total) {
+                const child = seqChild(f.expr, f.seq_i);
+                f.seq_i += 1;
+                if (child) |c| {
+                    try pushChild(self, f, c, .seq_done);
+                    return;
+                }
+            }
+            switch (f.expr.kind) {
+                .substring, .trim, .overlay => f.info.reclassify(.text),
+                .position => f.info.reclassify(.integer),
+                .array => try self.noteUnchecked(f.expr.span, "array value type"),
+                else => {},
+            }
+            finishExpr(self, f.info);
+        },
+        .seq_done => {
+            if (f.seq_first) {
+                f.info = self.res_info;
+                f.seq_first = false;
+            } else {
+                try f.info.mergeRefs(self.alloc, self.res_info);
+            }
+            f.stage = .seq_next;
+        },
+        .subq_done => {
+            const outcome = self.res_outcome;
+            var info: ExprInfo = .{ .has_subquery = true };
+            if (outcome.cols.len != 1) {
+                if (self.dialect.scalar_subquery_multi_col_error) {
+                    try self.fail(f.expr.span, .subquery_arity, "", "scalar subquery returns {d} columns, expected 1", .{outcome.cols.len});
+                } else {
+                    try self.noteUnchecked(f.expr.span, "multi-column scalar subquery");
+                }
+            }
+            if (outcome.cols.len > 0) {
+                info.class = outcome.cols[0].class;
+                info.nullable = true;
+            }
+            finishExpr(self, info);
+        },
+        .exists_done => finishExpr(self, .{ .class = .boolean, .nullable = false, .has_subquery = true }),
+        .array_q_done => {
+            try self.noteUnchecked(f.expr.span, "array value type");
+            finishExpr(self, .{ .class = .any, .nullable = false, .has_subquery = true });
+        },
+        .spine_left_done => {
+            f.a = self.res_info;
+            f.spine_i = f.spine.len;
+            f.stage = .spine_next;
+        },
+        .spine_passthrough_done => {
+            f.a = self.res_info;
+            f.stage = .spine_next;
+        },
+        .spine_next => {
+            if (f.spine_i == 0) {
+                f.spine.deinit(self.alloc);
+                finishExpr(self, f.a);
+                return;
+            }
+            f.spine_i -= 1;
+            const frame = curSpine(f);
+            switch (frame.kind) {
+                .binary => |b| {
+                    switch (b.op) {
+                        .eq, .ne, .lt, .le, .gt, .ge => {
+                            if (b.left.kind == .row) {
+                                f.stage = .spine_passthrough_done;
+                                try pushFrame(self, .{ .comparison = .{ .expr = frame, .b = b, .scope = f.scope, .ectx = f.ectx } });
+                                return;
+                            }
+                            f.info = .{ .class = .boolean, .nullable = false };
+                            try f.info.mergeRefs(self.alloc, f.a);
+                            if (b.right.kind == .row) {
+                                try pushChild(self, f, b.right, .spine_cmp_row_right_done);
+                            } else {
+                                try pushChild(self, f, b.right, .spine_cmp_right_done);
+                            }
+                            return;
+                        },
+                        else => {},
+                    }
+                    try pushChild(self, f, b.right, .spine_bin_right_done);
+                },
+                .is_null => {
+                    f.a.reclassify(.boolean);
+                    f.a.nullable = false;
+                    f.stage = .spine_next;
+                },
+                .is_truth => {
+                    try self.checkBooleanOperand(frame.span, f.a, "IS TRUE/FALSE");
+                    f.a.reclassify(.boolean);
+                    f.a.nullable = false;
+                    f.stage = .spine_next;
+                },
+                .is_distinct_from => |d| try pushChild(self, f, d.right, .spine_distinct_done),
+                .between => |b| try pushChild(self, f, b.low, .spine_between_lo_done),
+                .in_ => |in| {
+                    f.stage = .spine_passthrough_done;
+                    if (in.expr.kind == .row) {
+                        try pushFrame(self, .{ .in_ = .{ .expr = frame, .in = in, .scope = f.scope, .ectx = f.ectx } });
+                    } else {
+                        try pushFrame(self, .{ .in_ = .{ .expr = frame, .in = in, .scope = f.scope, .ectx = f.ectx, .lhs_override = f.a } });
+                    }
+                },
+                .like => |like| {
+                    try self.checkLikeOperator(frame.span, like.op, f.a, f.scope);
+                    try pushChild(self, f, like.pattern, .spine_like_pat_done);
+                },
+                .cast => |c| {
+                    f.a.reclassify(try self.typeNameClass(c.type_name));
+                    f.stage = .spine_next;
+                },
+                .collate => |c| {
+                    // The collation name is validated
+                    // only where the collation is used
+                    // (see validateCollationUse); a
+                    // bare COLLATE expression accepts
+                    // any name.
+                    f.a.clearValue();
+                    f.a.collation = self.nameText(c.name);
+                    f.a.collation_span = c.name.span;
+                    f.stage = .spine_next;
+                },
+                .subscript => {
+                    f.sub_i = 0;
+                    f.stage = .spine_sub_next;
+                },
+                .field => {
+                    try self.noteUnchecked(frame.span, "composite field access");
+                    f.a.reclassify(.any);
+                    f.stage = .spine_next;
+                },
+                .quantified => |q| {
+                    f.info = try mergedInfo(self, .boolean, f.a.nullable, .{f.a});
+                    if (q.right.kind == .subquery) {
+                        f.stage = .spine_quant_subq_done;
+                        try pushFrame(self, .{ .query = .{ .query = q.right.kind.subquery, .outer = f.scope } });
+                    } else {
+                        try pushChild(self, f, q.right, .spine_quant_right_done);
+                    }
+                },
+                else => unreachable,
+            }
+        },
+        .spine_bin_right_done => {
+            const frame = curSpine(f);
+            f.a = try combineBinary(self, frame, frame.kind.binary, f.a, self.res_info);
+            f.stage = .spine_next;
+        },
+        .spine_cmp_right_done => {
+            const frame = curSpine(f);
+            const r = self.res_info;
+            try f.info.mergeRefs(self.alloc, r);
+            f.info.nullable = f.a.nullable or r.nullable;
+            try self.checkComparison(frame.span, f.a, r);
+            f.a = f.info;
+            f.stage = .spine_next;
+        },
+        .spine_cmp_row_right_done => {
+            const frame = curSpine(f);
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            try self.fail(frame.span, .arity_mismatch, "", "row value compared with scalar value", .{});
+            f.a = f.info;
+            f.stage = .spine_next;
+        },
+        .spine_distinct_done => {
+            const frame = curSpine(f);
+            const b = self.res_info;
+            try self.checkComparison(frame.span, f.a, b);
+            f.a = try mergedInfo(self, .boolean, false, .{ f.a, b });
+            f.stage = .spine_next;
+        },
+        .spine_between_lo_done => {
+            f.b = self.res_info;
+            try pushChild(self, f, curSpine(f).kind.between.high, .spine_between_hi_done);
+        },
+        .spine_between_hi_done => {
+            const frame = curSpine(f);
+            const hi = self.res_info;
+            try self.checkComparison(frame.span, f.a, f.b);
+            try self.checkComparison(frame.span, f.a, hi);
+            f.a = try mergedInfo(self, .boolean, f.a.nullable or f.b.nullable or hi.nullable, .{ f.a, f.b, hi });
+            f.stage = .spine_next;
+        },
+        .spine_like_pat_done => {
+            f.b = self.res_info;
+            f.info = try mergedInfo(self, .boolean, f.a.nullable or f.b.nullable, .{ f.a, f.b });
+            const like = curSpine(f).kind.like;
+            if (like.escape) |escape| {
+                try pushChild(self, f, escape, .spine_like_esc_done);
+            } else {
+                try likeStrict(self, curSpine(f).span, f.a, f.b);
+                f.a = f.info;
+                f.stage = .spine_next;
+            }
+        },
+        .spine_like_esc_done => {
+            const e = self.res_info;
+            try f.info.mergeRefs(self.alloc, e);
+            f.info.nullable = f.info.nullable or e.nullable;
+            try likeStrict(self, curSpine(f).span, f.a, f.b);
+            f.a = f.info;
+            f.stage = .spine_next;
+        },
+        .spine_sub_next => {
+            const s = curSpine(f).kind.subscript;
+            const children = [3]?*Expr{
+                s.index,
+                if (s.slice) |sl| sl.lower else null,
+                if (s.slice) |sl| sl.upper else null,
+            };
+            while (f.sub_i < children.len) {
+                const child = children[f.sub_i];
+                f.sub_i += 1;
+                if (child) |c| {
+                    try pushChild(self, f, c, .spine_sub_done);
+                    return;
+                }
+            }
+            f.a.reclassify(.any);
+            f.stage = .spine_next;
+        },
+        .spine_sub_done => {
+            try f.a.mergeRefs(self.alloc, self.res_info);
+            f.stage = .spine_sub_next;
+        },
+        .spine_quant_right_done => {
+            const frame = curSpine(f);
+            const b = self.res_info;
+            try f.info.mergeRefs(self.alloc, b);
+            f.info.nullable = f.info.nullable or b.nullable;
+            try self.checkComparison(frame.span, f.a, b);
+            f.a = f.info;
+            f.stage = .spine_next;
+        },
+        .spine_quant_subq_done => {
+            const frame = curSpine(f);
+            const outcome = self.res_outcome;
+            f.info.has_subquery = true;
+            if (outcome.cols.len != 1) {
+                try self.fail(frame.span, .subquery_arity, "", "quantified subquery returns {d} columns, expected 1", .{outcome.cols.len});
+            } else {
+                try self.checkComparison(frame.span, f.a, .{ .class = outcome.cols[0].class, .nullable = outcome.cols[0].nullable });
+            }
+            f.a = f.info;
+            f.stage = .spine_next;
+        },
+    }
+}
+
+fn likeStrict(self: anytype, span: Span, a: ExprInfo, pat: ExprInfo) CheckError!void {
+    if (!self.dialect.strict_types) return;
+    if (pat.class != .text and pat.class != .any and !pat.is_param and !isNullLiteral(pat)) {
+        try self.fail(span, .type_mismatch, "", "LIKE pattern must be text, found {s}", .{className(pat.class)});
+    }
+    if (a.class != .text and a.class != .any and !a.is_param and !isNullLiteral(a)) {
+        try self.fail(span, .type_mismatch, "", "LIKE operand must be text, found {s}", .{className(a.class)});
+    }
+}
+
+/// Sequential-child forms (substring, trim,
+/// position, overlay, row, array elements): the
+/// first child of the string forms becomes the
+/// info, the rest merge into it; row and array
+/// elements all merge.
+fn seqTotal(expr: *const Expr) usize {
+    return switch (expr.kind) {
+        .substring => 3,
+        .trim => 2,
+        .position => 2,
+        .overlay => 4,
+        .row => |elems| elems.len,
+        .array => |a| a.elements.len,
+        else => unreachable,
+    };
+}
+
+fn seqChild(expr: *const Expr, index: usize) ?*Expr {
+    return switch (expr.kind) {
+        .substring => |s| switch (index) {
+            0 => s.string,
+            1 => s.from,
+            else => s.for_,
+        },
+        .trim => |t| switch (index) {
+            0 => t.source,
+            else => t.chars,
+        },
+        .position => |p| switch (index) {
+            0 => p.substring,
+            else => p.string,
+        },
+        .overlay => |o| switch (index) {
+            0 => o.string,
+            1 => o.placing,
+            2 => o.from,
+            else => o.for_,
+        },
+        .row => |elems| elems.constItems()[index],
+        .array => |a| a.elements.constItems()[index],
+        else => unreachable,
+    };
+}
+
+// -- comparison frame ---------------------------------
+
+pub const ComparisonFrame = struct {
+    stage: enum { start, pair_next, pair_left_done, pair_right_done, extra_left_next, extra_left_done, extra_right_next, extra_right_done, subq_done, subq_elem_next, subq_elem_done, row_done, other_done, scalar_left_done, scalar_right_done } = .start,
+    expr: *const Expr,
+    b: Expr.Binary,
+    scope: *Scope,
+    ectx: ExprCtx,
+    info: ExprInfo = .{ .class = .boolean, .nullable = false },
+    index: usize = 0,
+    n: usize = 0,
+    xi: ExprInfo = .{},
+    outcome: QueryOutcome = undefined,
+};
+
+fn stepComparison(self: anytype, f: *ComparisonFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            const left_row = f.b.left.kind == .row;
+            const right_row = f.b.right.kind == .row;
+            if (left_row and right_row) {
+                const le = f.b.left.kind.row.constItems();
+                const re = f.b.right.kind.row.constItems();
+                if (le.len != re.len) {
+                    try self.fail(f.expr.span, .arity_mismatch, "", "row comparison arity mismatch: {d} vs {d}", .{ le.len, re.len });
+                }
+                f.n = @min(le.len, re.len);
+                f.index = 0;
+                f.stage = .pair_next;
+                return;
+            }
+            if (left_row != right_row) {
+                const other_expr = if (left_row) f.b.right else f.b.left;
+                if (other_expr.kind == .subquery) {
+                    f.stage = .subq_done;
+                    try pushFrame(self, .{ .query = .{ .query = other_expr.kind.subquery, .outer = f.scope } });
+                    return;
+                }
+                const row_expr = if (left_row) f.b.left else f.b.right;
+                f.stage = .row_done;
+                try pushFrame(self, .{ .expr = .{ .expr = row_expr, .scope = f.scope, .ectx = f.ectx } });
+                return;
+            }
+            f.stage = .scalar_left_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.b.left, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .pair_next => {
+            if (f.index >= f.n) {
+                f.index = f.n;
+                f.stage = .extra_left_next;
+                return;
+            }
+            f.stage = .pair_left_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.b.left.kind.row.constItems()[f.index], .scope = f.scope, .ectx = f.ectx } });
+        },
+        .pair_left_done => {
+            f.xi = self.res_info;
+            try f.info.mergeRefs(self.alloc, f.xi);
+            f.stage = .pair_right_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.b.right.kind.row.constItems()[f.index], .scope = f.scope, .ectx = f.ectx } });
+        },
+        .pair_right_done => {
+            const yi = self.res_info;
+            try f.info.mergeRefs(self.alloc, yi);
+            f.info.nullable = f.info.nullable or f.xi.nullable or yi.nullable;
+            try self.checkComparison(f.expr.span, f.xi, yi);
+            f.index += 1;
+            f.stage = .pair_next;
+        },
+        .extra_left_next => {
+            const le = f.b.left.kind.row.constItems();
+            if (f.index >= le.len) {
+                f.index = f.n;
+                f.stage = .extra_right_next;
+                return;
+            }
+            const e = le[f.index];
+            f.index += 1;
+            f.stage = .extra_left_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .extra_left_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.stage = .extra_left_next;
+        },
+        .extra_right_next => {
+            const re = f.b.right.kind.row.constItems();
+            if (f.index >= re.len) {
+                finishExpr(self, f.info);
+                return;
+            }
+            const e = re[f.index];
+            f.index += 1;
+            f.stage = .extra_right_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .extra_right_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.stage = .extra_right_next;
+        },
+        .subq_done => {
+            f.outcome = self.res_outcome;
+            f.info.has_subquery = true;
+            const row_expr = if (f.b.left.kind == .row) f.b.left else f.b.right;
+            const row_len = row_expr.kind.row.len;
+            if (f.outcome.cols.len != row_len) {
+                try self.fail(f.expr.span, .arity_mismatch, "", "row comparison arity mismatch: {d} vs {d}", .{ row_len, f.outcome.cols.len });
+            }
+            f.n = @min(row_len, f.outcome.cols.len);
+            f.index = 0;
+            f.stage = .subq_elem_next;
+        },
+        .subq_elem_next => {
+            if (f.index >= f.n) {
+                f.info.nullable = true;
+                finishExpr(self, f.info);
+                return;
+            }
+            const row_expr = if (f.b.left.kind == .row) f.b.left else f.b.right;
+            f.stage = .subq_elem_done;
+            try pushFrame(self, .{ .expr = .{ .expr = row_expr.kind.row.constItems()[f.index], .scope = f.scope, .ectx = f.ectx } });
+        },
+        .subq_elem_done => {
+            const xi = self.res_info;
+            try f.info.mergeRefs(self.alloc, xi);
+            const col = f.outcome.cols[f.index];
+            try self.checkComparison(f.expr.span, xi, .{ .class = col.class, .nullable = col.nullable });
+            f.index += 1;
+            f.stage = .subq_elem_next;
+        },
+        .row_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            const other_expr = if (f.b.left.kind == .row) f.b.right else f.b.left;
+            f.stage = .other_done;
+            try pushFrame(self, .{ .expr = .{ .expr = other_expr, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .other_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            try self.fail(f.expr.span, .arity_mismatch, "", "row value compared with scalar value", .{});
+            finishExpr(self, f.info);
+        },
+        .scalar_left_done => {
+            f.xi = self.res_info;
+            try f.info.mergeRefs(self.alloc, f.xi);
+            f.stage = .scalar_right_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.b.right, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .scalar_right_done => {
+            const r = self.res_info;
+            try f.info.mergeRefs(self.alloc, r);
+            f.info.nullable = f.xi.nullable or r.nullable;
+            try self.checkComparison(f.expr.span, f.xi, r);
+            finishExpr(self, f.info);
+        },
+    }
+}
+
+// -- IN frame -----------------------------------------
+
+pub const InFrame = struct {
+    stage: enum { start, lhs_next, lhs_elem_done, lhs_scalar_done, source, list_next, list_elem_done, list_row_next, list_row_elem_done, list_bad_done, query_done, tf_done } = .start,
+    expr: *const Expr,
+    in: Expr.In,
+    scope: *Scope,
+    ectx: ExprCtx,
+    lhs_override: ?ExprInfo = null,
+    info: ExprInfo = .{ .class = .boolean, .nullable = false },
+    lhs_infos: SmallVector(ExprInfo, 4) = .{},
+    lhs_is_row: bool = false,
+    lhs_arity: usize = 1,
+    index: usize = 0,
+    sub_index: usize = 0,
+};
+
+fn stepIn(self: anytype, f: *InFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            f.lhs_is_row = f.lhs_override == null and f.in.expr.kind == .row;
+            f.lhs_arity = if (f.lhs_is_row) f.in.expr.kind.row.len else 1;
+            if (f.lhs_override) |li| {
+                try f.info.mergeRefs(self.alloc, li);
+                f.info.nullable = li.nullable;
+                try f.lhs_infos.append(self.alloc, li);
+                f.stage = .source;
+                return;
+            }
+            if (f.lhs_is_row) {
+                f.index = 0;
+                f.stage = .lhs_next;
+                return;
+            }
+            f.stage = .lhs_scalar_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.in.expr, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .lhs_next => {
+            const elems = f.in.expr.kind.row.constItems();
+            if (f.index >= elems.len) {
+                f.stage = .source;
+                return;
+            }
+            const e = elems[f.index];
+            f.index += 1;
+            f.stage = .lhs_elem_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .lhs_elem_done => {
+            const ei = self.res_info;
+            try f.info.mergeRefs(self.alloc, ei);
+            f.info.nullable = f.info.nullable or ei.nullable;
+            try f.lhs_infos.append(self.alloc, ei);
+            f.stage = .lhs_next;
+        },
+        .lhs_scalar_done => {
+            const li = self.res_info;
+            try f.info.mergeRefs(self.alloc, li);
+            f.info.nullable = li.nullable;
+            try f.lhs_infos.append(self.alloc, li);
+            f.stage = .source;
+        },
+        .source => {
+            switch (f.in.source) {
+                .list => {
+                    f.index = 0;
+                    f.stage = .list_next;
+                },
+                .query => |q| {
+                    f.stage = .query_done;
+                    try pushFrame(self, .{ .query = .{ .query = q, .outer = f.scope } });
+                },
+                .table => |qn| {
+                    if (try self.resolveTable(qn)) |table| {
+                        if (table.columns.len != f.lhs_arity) {
+                            try self.fail(f.expr.span, .arity_mismatch, "", "IN table has {d} columns, expected {d}", .{ table.columns.len, f.lhs_arity });
+                        } else {
+                            for (table.columns, f.lhs_infos.constItems()) |col, li| {
+                                try self.checkComparison(f.expr.span, li, .{ .class = col.class, .nullable = col.nullable });
+                            }
+                        }
+                    }
+                    finishExpr(self, f.info);
+                },
+                .table_function => |*call| {
+                    f.stage = .tf_done;
+                    try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
+                },
+            }
+        },
+        .list_next => {
+            const elems = f.in.source.list.constItems();
+            if (f.index >= elems.len) {
+                finishExpr(self, f.info);
+                return;
+            }
+            const e = elems[f.index];
+            if (f.lhs_is_row) {
+                if (e.kind != .row or e.kind.row.len != f.lhs_arity) {
+                    try self.fail(e.span, .arity_mismatch, "", "IN list element arity mismatch", .{});
+                    f.stage = .list_bad_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = f.ectx } });
+                    return;
+                }
+                f.sub_index = 0;
+                f.stage = .list_row_next;
+                return;
+            }
+            f.stage = .list_elem_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .list_elem_done => {
+            const ei = self.res_info;
+            try f.info.mergeRefs(self.alloc, ei);
+            f.info.nullable = f.info.nullable or ei.nullable;
+            try self.checkComparison(f.expr.span, f.lhs_infos.constItems()[0], ei);
+            f.index += 1;
+            f.stage = .list_next;
+        },
+        .list_bad_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.index += 1;
+            f.stage = .list_next;
+        },
+        .list_row_next => {
+            const e = f.in.source.list.constItems()[f.index];
+            const row_elems = e.kind.row.constItems();
+            if (f.sub_index >= row_elems.len) {
+                f.index += 1;
+                f.stage = .list_next;
+                return;
+            }
+            const x = row_elems[f.sub_index];
+            f.stage = .list_row_elem_done;
+            try pushFrame(self, .{ .expr = .{ .expr = x, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .list_row_elem_done => {
+            const xi = self.res_info;
+            try f.info.mergeRefs(self.alloc, xi);
+            f.info.nullable = f.info.nullable or xi.nullable;
+            try self.checkComparison(f.expr.span, f.lhs_infos.constItems()[f.sub_index], xi);
+            f.sub_index += 1;
+            f.stage = .list_row_next;
+        },
+        .query_done => {
+            const outcome = self.res_outcome;
+            f.info.has_subquery = true;
+            if (outcome.cols.len != f.lhs_arity) {
+                try self.fail(f.expr.span, .arity_mismatch, "", "IN subquery returns {d} columns, expected {d}", .{ outcome.cols.len, f.lhs_arity });
+            } else {
+                for (outcome.cols, f.lhs_infos.constItems()) |col, li| {
+                    try self.checkComparison(f.expr.span, li, .{ .class = col.class, .nullable = col.nullable });
+                }
+            }
+            finishExpr(self, f.info);
+        },
+        .tf_done => {
+            try self.noteUnchecked(f.expr.span, "IN table function");
+            finishExpr(self, f.info);
+        },
+    }
+}
+
+// -- CASE frame ---------------------------------------
+
+pub const CaseFrame = struct {
+    stage: enum { start, operand_done, when_next, cond_done, result_done, else_done } = .start,
+    expr: *const Expr,
+    c: Expr.Case,
+    scope: *Scope,
+    ectx: ExprCtx,
+    info: ExprInfo = .{ .class = .any, .nullable = true },
+    operand: ?ExprInfo = null,
+    result_class: ?TypeClass = null,
+    index: usize = 0,
+};
+
+fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            f.info = .{ .class = .any, .nullable = f.c.else_ == null };
+            if (f.c.operand) |operand| {
+                f.stage = .operand_done;
+                try pushFrame(self, .{ .expr = .{ .expr = operand, .scope = f.scope, .ectx = f.ectx } });
+                return;
+            }
+            f.stage = .when_next;
+        },
+        .operand_done => {
+            const op = self.res_info;
+            try f.info.mergeRefs(self.alloc, op);
+            f.operand = op;
+            f.info.nullable = f.info.nullable or op.nullable;
+            f.stage = .when_next;
+        },
+        .when_next => {
+            if (f.index >= f.c.whens.len) {
+                if (f.c.else_) |else_expr| {
+                    f.stage = .else_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = else_expr, .scope = f.scope, .ectx = f.ectx } });
+                    return;
+                }
+                f.info.class = f.result_class orelse .any;
+                finishExpr(self, f.info);
+                return;
+            }
+            f.stage = .cond_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.c.whens.constItems()[f.index].condition, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .cond_done => {
+            const cond = self.res_info;
+            try f.info.mergeRefs(self.alloc, cond);
+            if (f.operand) |op| {
+                try self.checkComparison(f.expr.span, op, cond);
+            } else {
+                try self.checkBooleanOperand(f.expr.span, cond, "WHEN");
+            }
+            f.stage = .result_done;
+            try pushFrame(self, .{ .expr = .{ .expr = f.c.whens.constItems()[f.index].result, .scope = f.scope, .ectx = f.ectx } });
+        },
+        .result_done => {
+            const res = self.res_info;
+            try f.info.mergeRefs(self.alloc, res);
+            f.info.nullable = f.info.nullable or res.nullable;
+            f.result_class = try self.joinCaseResult(f.expr.span, f.result_class, res);
+            f.index += 1;
+            f.stage = .when_next;
+        },
+        .else_done => {
+            const res = self.res_info;
+            try f.info.mergeRefs(self.alloc, res);
+            f.info.nullable = f.info.nullable or res.nullable;
+            f.result_class = try self.joinCaseResult(f.expr.span, f.result_class, res);
+            f.info.class = f.result_class orelse .any;
+            finishExpr(self, f.info);
+        },
+    }
+}
+
+// -- function-call frame ------------------------------
+
+pub const FuncFrame = struct {
+    stage: enum { start, arg_next, arg_done, order_next, order_done, filter_start, filter_done, wg_next, wg_done, tail, over_done } = .start,
+    span: Span,
+    call: *const ast.FunctionCall,
+    scope: *Scope,
+    ectx: ExprCtx,
+    info: ExprInfo = .{ .class = .any, .nullable = true },
+    arg_infos: SmallVector(ExprInfo, 4) = .{},
+    index: usize = 0,
+    fn_name: []const u8 = "",
+    name_text: []const u8 = "",
+    builtin: ?BuiltinFn = null,
+    is_aggregate: bool = false,
+    arg_ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false },
+    row_ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false },
+};
+
+fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            const name_parts = f.call.name.parts.constItems();
+            f.name_text = self.nameText(name_parts[name_parts.len - 1]);
+            var lower_buf: [128]u8 = undefined;
+            const lower = std.ascii.lowerString(&lower_buf, f.name_text);
+            f.fn_name = try self.alloc.dupe(u8, lower);
+
+            var qualified_known = true;
+            if (name_parts.len > 1) {
+                const schema_key = try self.nameKey(name_parts[name_parts.len - 2]);
+                qualified_known = self.dialect.isKnownSchema(schema_key) or
+                    std.mem.eql(u8, schema_key, "pg_catalog");
+                if (!qualified_known) {
+                    try self.noteUnchecked(f.span, "schema-qualified function");
+                }
+            }
+            f.builtin = if (qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
+
+            const arg_count = f.call.args.len;
+            f.is_aggregate = if (f.builtin) |b|
+                b.aggregate and (!b.minmax or arg_count == 1 or self.dialect.strict_types)
+            else
+                false;
+
+            // Argument contexts follow SQL
+            // evaluation order. A plain aggregate's
+            // arguments are row-level inputs:
+            // aggregates and window functions are
+            // forbidden inside them. A window call's
+            // arguments are evaluated after grouping,
+            // so aggregates are permitted but window
+            // functions are not. A scalar call's
+            // arguments inherit the surrounding
+            // context, so `coalesce(max(x), 0)` is
+            // legal wherever `max(x)` is.
+            f.arg_ectx = if (f.call.over != null) .{
+                .allow_agg = f.ectx.allow_agg,
+                .allow_window = false,
+                .in_agg_arg = f.ectx.in_agg_arg,
+                .alias_mode = f.ectx.alias_mode,
+            } else if (f.is_aggregate) .{
+                .allow_agg = false,
+                .allow_window = false,
+                .in_agg_arg = true,
+                .alias_mode = f.ectx.alias_mode,
+            } else .{
+                .allow_agg = f.ectx.allow_agg,
+                .allow_window = f.ectx.allow_window,
+                .in_agg_arg = f.ectx.in_agg_arg,
+                .alias_mode = f.ectx.alias_mode,
+            };
+            // FILTER and WITHIN GROUP expressions
+            // are row-level inputs even on window
+            // aggregates.
+            f.row_ectx = .{
+                .allow_agg = false,
+                .allow_window = false,
+                .in_agg_arg = true,
+                .alias_mode = f.ectx.alias_mode,
+            };
+            if (f.call.star) {
+                if (!std.mem.eql(u8, f.fn_name, "count")) {
+                    try self.fail(f.span, .function_arity, f.name_text, "star argument is only valid for count: {s}", .{f.name_text});
+                }
+            }
+            f.index = 0;
+            f.stage = .arg_next;
+        },
+        .arg_next => {
+            if (f.index >= f.call.args.len) {
+                f.index = 0;
+                f.stage = .order_next;
+                return;
+            }
+            const arg = f.call.args.constItems()[f.index];
+            const arg_expr = switch (arg) {
+                .expr => |e| e,
+                .named => |n| blk: {
+                    try self.noteUnchecked(f.span, "named function argument");
+                    break :blk n.value;
+                },
+            };
+            f.stage = .arg_done;
+            try pushFrame(self, .{ .expr = .{ .expr = arg_expr, .scope = f.scope, .ectx = f.arg_ectx } });
+        },
+        .arg_done => {
+            const ai = self.res_info;
+            try f.info.mergeRefs(self.alloc, ai);
+            try f.arg_infos.append(self.alloc, ai);
+            f.index += 1;
+            f.stage = .arg_next;
+        },
+        .order_next => {
+            if (f.index >= f.call.order_by.len) {
+                f.stage = .filter_start;
+                return;
+            }
+            const term = f.call.order_by.constItems()[f.index];
+            f.stage = .order_done;
+            try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.scope, .ectx = f.arg_ectx } });
+        },
+        .order_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.index += 1;
+            f.stage = .order_next;
+        },
+        .filter_start => {
+            if (f.call.filter) |filter_expr| {
+                f.stage = .filter_done;
+                try pushFrame(self, .{ .expr = .{ .expr = filter_expr, .scope = f.scope, .ectx = f.row_ectx } });
+                return;
+            }
+            f.index = 0;
+            f.stage = .wg_next;
+        },
+        .filter_done => {
+            const fi = self.res_info;
+            try f.info.mergeRefs(self.alloc, fi);
+            try self.checkBooleanOperand(f.span, fi, "FILTER");
+            if (!f.is_aggregate) {
+                try self.fail(f.span, .aggregate_misuse, f.name_text, "FILTER requires an aggregate function: {s}", .{f.name_text});
+            }
+            f.index = 0;
+            f.stage = .wg_next;
+        },
+        .wg_next => {
+            if (f.call.within_group) |wg| {
+                if (f.index < wg.len) {
+                    const term = wg.constItems()[f.index];
+                    f.stage = .wg_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.scope, .ectx = f.row_ectx } });
+                    return;
+                }
+                if (!f.is_aggregate) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "WITHIN GROUP requires an aggregate function: {s}", .{f.name_text});
+                }
+            }
+            f.stage = .tail;
+        },
+        .wg_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.index += 1;
+            f.stage = .wg_next;
+        },
+        .tail => {
+            const arg_count = f.call.args.len;
+            if (f.builtin) |b| {
+                try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
+                if (!f.call.star) {
+                    if (arg_count < b.min_args or (b.max_args != null and arg_count > b.max_args.?)) {
+                        try self.fail(f.span, .function_arity, f.name_text, "wrong number of arguments to function {s}: {d}", .{ f.name_text, arg_count });
+                    }
+                }
+                if (f.call.distinct and !f.is_aggregate and self.dialect.strict_types) {
+                    // SQLite accepts DISTINCT in any
+                    // function call (a no-op for
+                    // scalar functions).
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "DISTINCT requires an aggregate function: {s}", .{f.name_text});
+                }
+                f.info.class = self.fnReturnClass(b, f.arg_infos.constItems());
+                f.info.nullable = self.fnNullable(b, f.arg_infos.constItems());
+                // min/max compare their arguments,
+                // and DISTINCT aggregates deduplicate
+                // them: argument collations are used
+                // at those points.
+                if (b.minmax or (f.call.distinct and f.is_aggregate)) {
+                    for (f.arg_infos.constItems()) |ai| {
+                        try self.validateCollationUse(ai);
+                    }
+                }
+            } else {
+                switch (self.options.unknown_functions) {
+                    .unchecked => {
+                        try self.noteUnchecked(f.span, "unknown function");
+                        try self.recordResolution(f.call.name.span, .function, .unchecked, "", "", 0);
+                    },
+                    .@"error" => {
+                        try self.fail(f.call.name.span, .unknown_function, f.name_text, "no such function: {s}", .{f.name_text});
+                        try self.recordResolution(f.call.name.span, .function, .unresolved, "", "", 0);
+                    },
+                }
+                f.info.class = .any;
+                f.info.nullable = true;
+            }
+
+            if (f.call.over) |window| {
+                f.stage = .over_done;
+                try pushFrame(self, .{ .window = .{ .window = window, .scope = f.scope } });
+                return;
+            }
+            if (f.builtin) |b| {
+                if (b.window_only) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "window function requires OVER: {s}", .{f.name_text});
+                }
+                if (f.is_aggregate) {
+                    f.info.has_agg = true;
+                    if (!f.ectx.allow_agg) {
+                        if (f.ectx.in_agg_arg) {
+                            try self.fail(f.span, .aggregate_misuse, f.name_text, "nested aggregate function: {s}", .{f.name_text});
+                        } else {
+                            try self.fail(f.span, .aggregate_misuse, f.name_text, "aggregate function not allowed here: {s}", .{f.name_text});
+                        }
+                    }
+                }
+            }
+            if (f.info.has_window and !f.ectx.allow_window) {
+                try self.fail(f.span, .aggregate_misuse, f.name_text, "window function not allowed here: {s}", .{f.name_text});
+            }
+            finishExpr(self, f.info);
+        },
+        .over_done => {
+            const wi = self.res_info;
+            try f.info.mergeRefs(self.alloc, wi);
+            f.info.has_window = true;
+            // A window aggregate does not itself
+            // make the query an aggregate query,
+            // but aggregates inside its arguments
+            // or window specification do; mergeRefs
+            // has already propagated those.
+            if (f.builtin) |b| {
+                if (!b.aggregate and !b.window_only) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "OVER requires an aggregate or window function: {s}", .{f.name_text});
+                }
+            }
+            if (f.info.has_window and !f.ectx.allow_window) {
+                try self.fail(f.span, .aggregate_misuse, f.name_text, "window function not allowed here: {s}", .{f.name_text});
+            }
+            finishExpr(self, f.info);
+        },
+    }
+}
+
+// -- window frame -------------------------------------
+
+pub const WindowFrame = struct {
+    stage: enum { start, part_next, part_done, order_next, order_done, frame_start, bound_start_done, frame_end, bound_end_done, frame_finish } = .start,
+    window: ast.Window,
+    scope: *Scope,
+    info: ExprInfo = .{ .class = .any, .nullable = true },
+    index: usize = 0,
+};
+
+const window_ectx: ExprCtx = .{ .allow_agg = true, .allow_window = false };
+
+fn stepWindow(self: anytype, f: *WindowFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            var def_info: ?ExprInfo = null;
+            if (f.window.name) |wname| {
+                const wkey = try self.nameKey(wname);
+                var found: ?*const WindowDefEntry = null;
+                for (self.window_defs) |*entry| {
+                    if (std.mem.eql(u8, entry.key, wkey)) found = entry;
+                }
+                if (found) |entry| {
+                    try self.recordResolution(wname.span, .window, .resolved, entry.name, "", 0);
+                    def_info = entry.info;
+                    if (f.window.partition_by.len > 0 and entry.has_partition) {
+                        try self.fail(f.window.span, .constraint_violation, entry.name, "cannot override PARTITION BY clause of window: {s}", .{entry.name});
+                    }
+                    if (f.window.order_by.len > 0 and entry.has_order) {
+                        try self.fail(f.window.span, .constraint_violation, entry.name, "cannot override ORDER BY clause of window: {s}", .{entry.name});
+                    }
+                    if (f.window.frame != null and entry.has_frame) {
+                        try self.fail(f.window.span, .constraint_violation, entry.name, "cannot override frame specification of window: {s}", .{entry.name});
+                    }
+                } else {
+                    try self.fail(wname.span, .constraint_violation, self.nameText(wname), "no such window: {s}", .{self.nameText(wname)});
+                    try self.recordResolution(wname.span, .window, .unresolved, "", "", 0);
+                }
+            }
+            // Window specification expressions are
+            // evaluated after grouping: aggregates
+            // are permitted, window functions are
+            // not. Their column references and
+            // aggregate presence feed the enclosing
+            // query's grouping checks.
+            if (def_info) |di| {
+                try f.info.mergeRefs(self.alloc, di);
+            }
+            f.index = 0;
+            f.stage = .part_next;
+        },
+        .part_next => {
+            if (f.index >= f.window.partition_by.len) {
+                f.index = 0;
+                f.stage = .order_next;
+                return;
+            }
+            const e = f.window.partition_by.constItems()[f.index];
+            f.stage = .part_done;
+            try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = window_ectx } });
+        },
+        .part_done => {
+            const ei = self.res_info;
+            try self.validateCollationUse(ei);
+            try f.info.mergeRefs(self.alloc, ei);
+            f.index += 1;
+            f.stage = .part_next;
+        },
+        .order_next => {
+            if (f.index >= f.window.order_by.len) {
+                f.stage = .frame_start;
+                return;
+            }
+            const term = f.window.order_by.constItems()[f.index];
+            f.stage = .order_done;
+            try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.scope, .ectx = window_ectx } });
+        },
+        .order_done => {
+            const ei = self.res_info;
+            try self.validateCollationUse(ei);
+            try f.info.mergeRefs(self.alloc, ei);
+            f.index += 1;
+            f.stage = .order_next;
+        },
+        .frame_start => {
+            const frame = f.window.frame orelse {
+                finishExpr(self, f.info);
+                return;
+            };
+            // RANGE with an offset bound requires
+            // exactly one ORDER BY expression in
+            // SQLite.
+            if (frame.unit == .range and f.window.order_by.len != 1) {
+                const has_offset = switch (frame.start) {
+                    .preceding, .following => true,
+                    else => if (frame.end) |end| switch (end) {
+                        .preceding, .following => true,
+                        else => false,
+                    } else false,
+                };
+                if (has_offset) {
+                    try self.fail(f.window.span, .constraint_violation, "", "RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression", .{});
+                }
+            }
+            switch (frame.start) {
+                .preceding, .following => |e| {
+                    f.stage = .bound_start_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = window_ectx } });
+                },
+                else => {
+                    try f.info.mergeRefs(self.alloc, .{ .class = .any, .nullable = true });
+                    f.stage = .frame_end;
+                },
+            }
+        },
+        .bound_start_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.stage = .frame_end;
+        },
+        .frame_end => {
+            const frame = f.window.frame.?;
+            if (frame.end) |end| {
+                switch (end) {
+                    .preceding, .following => |e| {
+                        f.stage = .bound_end_done;
+                        try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = window_ectx } });
+                        return;
+                    },
+                    else => try f.info.mergeRefs(self.alloc, .{ .class = .any, .nullable = true }),
+                }
+            }
+            f.stage = .frame_finish;
+        },
+        .bound_end_done => {
+            try f.info.mergeRefs(self.alloc, self.res_info);
+            f.stage = .frame_finish;
+        },
+        .frame_finish => {
+            if (f.window.frame.?.exclude != null) {
+                try self.noteUnchecked(f.window.span, "window frame exclusion");
+            }
+            finishExpr(self, f.info);
+        },
+    }
+}
+
+// -- group frame --------------------------------------
+
+pub const GroupFrame = struct {
+    stage: enum { start, next, expr_done } = .start,
+    group: *GroupCtx,
+    scope: *Scope,
+    items: ItemsResult,
+    group_items: []const ast.GroupItem,
+    stack: SmallVector(ast.GroupItem, 8) = .{},
+    cur_expr: *const Expr = undefined,
+};
+
+fn stepGroup(self: anytype, f: *GroupFrame) CheckError!void {
+    switch (f.stage) {
+        .start => {
+            var i = f.group_items.len;
+            while (i > 0) {
+                i -= 1;
+                try f.stack.append(self.alloc, f.group_items[i]);
+            }
+            f.stage = .next;
+        },
+        .next => {
+            if (f.stack.len == 0) {
+                f.stack.deinit(self.alloc);
+                popFrame(self);
+                return;
+            }
+            const item = f.stack.constItems()[f.stack.len - 1];
+            f.stack.len -= 1;
+            switch (item) {
+                .expr => |e| {
+                    // Ordinals (dialect-gated).
+                    if (e.kind == .literal and e.kind.literal == .number and self.dialect.group_by_ordinals) {
+                        if (parseOrdinal(e.kind.literal.number)) |ordinal| {
+                            if (ordinal < 1 or ordinal > f.items.cols.len) {
+                                try self.fail(e.span, .ordinal_out_of_range, e.kind.literal.number, "GROUP BY position {d} is out of range (1..{d})", .{ ordinal, f.items.cols.len });
+                                return;
+                            }
+                            // The ordinal groups by the
+                            // referenced select item:
+                            // its refs and structural
+                            // key.
+                            const col_index = ordinal - 1;
+                            try self.validateCollationUse(.{
+                                .collation = f.items.cols[col_index].collation,
+                                .collation_span = f.items.cols[col_index].collation_span,
+                            });
+                            if (f.items.col_info[col_index]) |info_index| {
+                                for (f.items.infos[info_index].refs.constItems()) |ref| {
+                                    try f.group.cols.append(self.alloc, ref);
+                                }
+                                try f.group.expr_keys.append(self.alloc, try self.exprKey(f.items.item_exprs[info_index]));
+                            } else if (f.items.col_refs[col_index]) |ref| {
+                                try f.group.cols.append(self.alloc, .{ .resolved = ref, .in_agg = false });
+                            }
+                            return;
+                        }
+                    }
+                    const mode: AliasMode = if (self.dialect.group_by_prefers_input) .fallback else .first;
+                    f.cur_expr = e;
+                    f.stage = .expr_done;
+                    try pushFrame(self, .{ .expr = .{ .expr = e, .scope = f.scope, .ectx = .{
+                        .allow_agg = false,
+                        .allow_window = false,
+                        .alias_mode = mode,
+                    } } });
+                },
+                .rollup => |exprs| {
+                    var i = exprs.len;
+                    while (i > 0) {
+                        i -= 1;
+                        try f.stack.append(self.alloc, .{ .expr = exprs.constItems()[i] });
+                    }
+                },
+                .cube => |exprs| {
+                    var i = exprs.len;
+                    while (i > 0) {
+                        i -= 1;
+                        try f.stack.append(self.alloc, .{ .expr = exprs.constItems()[i] });
+                    }
+                },
+                .grouping_sets => |sets| {
+                    var i = sets.len;
+                    while (i > 0) {
+                        i -= 1;
+                        try f.stack.append(self.alloc, sets[i]);
+                    }
+                },
+                .empty => {},
+            }
+        },
+        .expr_done => {
+            const group_info = self.res_info;
+            try self.validateCollationUse(group_info);
+            for (group_info.refs.constItems()) |ref| {
+                try f.group.cols.append(self.alloc, ref);
+            }
+            try f.group.expr_keys.append(self.alloc, try self.exprKey(f.cur_expr));
+            // When the term resolved through an
+            // alias, the aliased item's structural
+            // key also counts.
+            if (f.cur_expr.kind == .column and f.cur_expr.kind.column.parts.len == 1) {
+                const key = try self.nameKey(f.cur_expr.kind.column.parts.constItems()[0]);
+                if (self.findAlias(key)) |entry| {
+                    if (f.items.col_info[entry.index]) |info_index| {
+                        try f.group.expr_keys.append(self.alloc, try self.exprKey(f.items.item_exprs[info_index]));
+                    }
+                }
+            }
+            f.stage = .next;
+        },
+    }
+}
+
+// -- values frame -------------------------------------
+
+pub const ValuesFrame = struct {
+    stage: enum { row_next, cell_next, cell_done } = .row_next,
+    rows: []const SmallVector(*Expr, 4),
+    scope: *Scope,
+    result: SmallVector(ResultColumn, 8) = .{},
+    width: ?usize = null,
+    row_i: usize = 0,
+    col_i: usize = 0,
+};
+
+fn stepValues(self: anytype, f: *ValuesFrame) CheckError!void {
+    switch (f.stage) {
+        .row_next => {
+            if (f.row_i >= f.rows.len) {
+                self.res_outcome = .{ .cols = try self.finish(ResultColumn, 8, &f.result) };
+                popFrame(self);
+                return;
+            }
+            const row = f.rows[f.row_i];
+            if (f.width) |w| {
+                if (row.len != w) {
+                    const span = if (row.len > 0) row.constItems()[0].span else Span{ .start = 0, .len = 0 };
+                    try self.fail(span, .arity_mismatch, "", "VALUES row has {d} expressions, expected {d}", .{ row.len, w });
+                }
+            } else {
+                f.width = row.len;
+                for (0..row.len) |i| {
+                    const name = try std.fmt.allocPrint(self.alloc, "column{d}", .{i + 1});
+                    try f.result.append(self.alloc, .{ .name = name, .class = .any, .nullable = true });
+                }
+            }
+            f.col_i = 0;
+            f.stage = .cell_next;
+        },
+        .cell_next => {
+            const row = f.rows[f.row_i];
+            if (f.col_i >= row.len) {
+                f.row_i += 1;
+                f.stage = .row_next;
+                return;
+            }
+            f.stage = .cell_done;
+            try pushFrame(self, .{ .expr = .{ .expr = row.constItems()[f.col_i], .scope = f.scope, .ectx = .{ .allow_agg = false, .allow_window = false } } });
+        },
+        .cell_done => {
+            const info = self.res_info;
+            if (f.col_i < f.result.len) {
+                var slot = &f.result.items()[f.col_i];
+                slot.class = joinClasses(self.dialect, slot.class, info.class) orelse .any;
+                slot.nullable = slot.nullable or info.nullable;
+            }
+            f.col_i += 1;
+            f.stage = .cell_next;
+        },
+    }
+}

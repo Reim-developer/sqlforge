@@ -25,13 +25,30 @@ test "regression 089: checker survives a 50000-arm UNION chain" {
     , sqlforge.schema.sqlite);
     defer s.deinit();
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(alloc);
-    try buf.appendSlice(alloc, "SELECT id FROM people");
-    for (0..50_000) |_| try buf.appendSlice(alloc, " UNION ALL SELECT id FROM people");
+    // SQLite bounds a compound at 500 arms
+    // (SQLITE_MAX_COMPOUND_SELECT): the longest
+    // accepted chain checks cleanly, and a
+    // 50,000-arm chain fails at the bound without
+    // overflowing the stack.
+    {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(alloc);
+        try buf.appendSlice(alloc, "SELECT id FROM people");
+        for (0..499) |_| try buf.appendSlice(alloc, " UNION ALL SELECT id FROM people");
 
-    var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
-    defer report.deinit();
-    try testing.expectEqual(sqlforge.schema.Status.ok, report.status);
-    try testing.expectEqual(@as(usize, 1), report.result_columns.len);
+        var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
+        defer report.deinit();
+        try testing.expectEqual(sqlforge.schema.Status.ok, report.status);
+        try testing.expectEqual(@as(usize, 1), report.result_columns.len);
+    }
+    {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(alloc);
+        try buf.appendSlice(alloc, "SELECT id FROM people");
+        for (0..50_000) |_| try buf.appendSlice(alloc, " UNION ALL SELECT id FROM people");
+
+        var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
+        defer report.deinit();
+        try testing.expectEqual(sqlforge.schema.Status.failed, report.status);
+    }
 }

@@ -1,0 +1,3133 @@
+//! The query parser frame machine. Query parsing
+//! (queries, bodies, select cores, table expressions,
+//! WITH clauses) runs on an explicit frame stack
+//! instead of C recursion, so call-stack use is
+//! constant in query nesting depth: nesting is
+//! bounded by SQLite's documented limits (expression
+//! height, compound arms), never by the thread stack.
+//!
+//! The frame stack is a SmallVector owned by the
+//! parser: its inline buffer covers ordinary nesting
+//! with no allocation, and spills grow through the
+//! parse arena (bump allocation, reclaimed wholesale
+//! with the parse). Frames are pooled in the parser
+//! across statements; no frame is allocated or freed
+//! per nesting level.
+//!
+//! Entry points (parseQuery, parseTableExpr, and
+//! friends) push a frame and run the machine until
+//! the stack returns to its entry length, so nested
+//! entries from expression parsing or dialect hooks
+//! compose. Completed values pass through result
+//! registers on the parser; a frame consumes its
+//! child's register on resume before pushing another
+//! child.
+
+const std = @import("std");
+const ast = @import("ast");
+const lexer = @import("lex");
+const mem = @import("mem");
+const parser_mod = @import("parser.zig");
+const expr_mod = @import("expr.zig");
+const SmallVector = mem.SmallVector;
+const Span = ast.Span;
+const Error = parser_mod.Error;
+const Expr = ast.Expr;
+const Query = ast.Query;
+const QueryBody = ast.QueryBody;
+const Name = ast.Name;
+const QualifiedName = ast.QualifiedName;
+
+pub const Frame = union(enum) {
+    query: QueryFrame,
+    body_set: BodySetFrame,
+    body_primary: BodyPrimaryFrame,
+    select_core: SelectCoreFrame,
+    table_list: TableListFrame,
+    table_expr: TableExprFrame,
+    table_primary: TablePrimaryFrame,
+    with: WithFrame,
+    cte: CteFrame,
+    bp: BpFrame,
+    unary: UnaryFrame,
+    primary: PrimaryFrame,
+    postfix: PostfixFrame,
+    is_: IsFrame,
+    in_source: InSourceFrame,
+    call: CallFrame,
+    suffix: SuffixFrame,
+    arg: ArgFrame,
+    name_rest: NameRestFrame,
+    case_: CaseFrame,
+    cast: CastFrame,
+    extract: ExtractFrame,
+    substring: SubstringFrame,
+    trim: TrimFrame,
+    position: PositionFrame,
+    overlay: OverlayFrame,
+    select_item: SelectItemFrame,
+    group_item: GroupItemFrame,
+    window_def: WindowDefFrame,
+    window: WindowFrame,
+    order: OrderFrame,
+    limit: LimitFrame,
+    values_rows: ValuesRowsFrame,
+};
+
+pub const QueryFrame = struct {
+    stage: enum { start, with_done, body, body_done, order, order_done, limit, limit_done } = .start,
+    with: ?ast.With = null,
+    q: Query = undefined,
+};
+
+pub const BodySetFrame = struct {
+    stage: enum { start, primary_done, arm_order, arm_order_done, arm_limit_done, loop, right_done } = .start,
+    min_prec: u8,
+    left: ?*QueryBody = null,
+    save_pos: usize = 0,
+    arm: Query = undefined,
+    pending_op: @FieldType(QueryBody.SetOp, "op") = .union_,
+    pending_all: bool = false,
+};
+
+pub const BodyPrimaryFrame = struct {
+    stage: enum { start, paren_done, core_done, values_done } = .start,
+    open_span: Span = undefined,
+};
+
+pub const SelectCoreFrame = struct {
+    stage: enum { start, items_item, items_item_done, from, from_done, where, where_done, group_item, group_item_done, having, having_done, window_item, window_item_done } = .start,
+    core: ast.SelectCore = undefined,
+    start_span: Span = undefined,
+};
+
+pub const TableListFrame = struct {
+    stage: enum { item, item_done, drop_done, proceed, join_constraint_done, finish } = .item,
+    list: SmallVector(ast.TableExpr, 2) = .{},
+    join_left: ast.TableExpr = undefined,
+    join_right: ast.TableExpr = undefined,
+};
+
+pub const TableExprFrame = struct {
+    stage: enum { start, primary_done, loop, right_done, constraint_done } = .start,
+    left: ?ast.TableExpr = null,
+    pending_kind: ast.TableExpr.JoinKind = .inner,
+    pending_natural: bool = false,
+    pending_right: ast.TableExpr = undefined,
+};
+
+pub const TablePrimaryFrame = struct {
+    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, alias_close } = .start,
+    lateral: bool = false,
+    open_span: Span = undefined,
+    saved_paren: bool = false,
+    inner: ?ast.TableExpr = null,
+    pending_right: ast.TableExpr = undefined,
+};
+
+pub const WithFrame = struct {
+    stage: enum { start, item, item_done } = .start,
+    start_span: Span = undefined,
+    recursive: bool = false,
+    ctes: SmallVector(ast.Cte, 2) = .{},
+};
+
+pub const CteFrame = struct {
+    stage: enum { start, body, body_done, close } = .start,
+    name: Name = undefined,
+    columns: SmallVector(Name, 4) = .{},
+    materialized: ?bool = null,
+    body: ast.Cte.Body = undefined,
+};
+
+/// The frame stack: inline frames first, then
+/// fixed-size chunks carved from the parse arena.
+/// Frame addresses never move once pushed, so a
+/// step may hold its frame pointer across nested
+/// machine runs and entry-point calls. Ordinary
+/// nesting performs no allocation; chunks are
+/// pooled in the parser and reclaimed wholesale
+/// with the parse arena.
+pub const FrameStack = struct {
+    pub const inline_capacity = 64;
+    pub const chunk_len = 256;
+
+    inline_buf: [inline_capacity]Frame = undefined,
+    chunks: SmallVector(*[chunk_len]Frame, 4) = .{},
+    len: usize = 0,
+
+    fn slot(self: *FrameStack, index: usize) *Frame {
+        if (index < inline_capacity) return &self.inline_buf[index];
+        const rel = index - inline_capacity;
+        return &self.chunks.items()[rel / chunk_len][rel % chunk_len];
+    }
+
+    pub fn top(self: *FrameStack) *Frame {
+        return self.slot(self.len - 1);
+    }
+
+    pub fn push(self: *FrameStack, alloc: std.mem.Allocator, frame: Frame) std.mem.Allocator.Error!void {
+        if (self.len >= inline_capacity) {
+            const rel = self.len - inline_capacity;
+            if (rel / chunk_len == self.chunks.len) {
+                const chunk = try allocChunk(alloc);
+                try self.chunks.append(alloc, chunk);
+            }
+        }
+        self.slot(self.len).* = frame;
+        self.len += 1;
+    }
+
+    fn allocChunk(alloc: std.mem.Allocator) std.mem.Allocator.Error!*[chunk_len]Frame {
+        if (@inComptime()) {
+            // Comptime chunks carve from a typed pool,
+            // as in SmallVector growth.
+            comptime var pool: [8192]Frame = undefined;
+            comptime var used: usize = 0;
+            if (used + chunk_len > pool.len) return error.OutOfMemory;
+            const chunk: *[chunk_len]Frame = @ptrCast(&pool[used]);
+            used += chunk_len;
+            return chunk;
+        }
+        return try alloc.create([chunk_len]Frame);
+    }
+
+    /// True when the stack has spilled past its
+    /// inline buffer into arena chunks.
+    pub fn spilled(self: *const FrameStack) bool {
+        return self.chunks.len > 0;
+    }
+
+    /// Frames that fit without another chunk.
+    pub fn capacity(self: *const FrameStack) usize {
+        return inline_capacity + self.chunks.len * chunk_len;
+    }
+};
+
+pub fn pushFrame(self: anytype, frame: Frame) Error!void {
+    try self.frames.push(self.arena, frame);
+}
+
+/// Run the machine until the frame stack returns to
+/// `target` frames.
+pub fn runMachine(self: anytype, target: usize) Error!void {
+    while (self.frames.len > target) {
+        try stepFrame(self);
+    }
+}
+
+fn stepFrame(self: anytype) Error!void {
+    const top = self.frames.top();
+    switch (top.*) {
+        .query => |*f| try stepQuery(self, f),
+        .body_set => |*f| try stepBodySet(self, f),
+        .body_primary => |*f| try stepBodyPrimary(self, f),
+        .select_core => |*f| try stepSelectCore(self, f),
+        .table_list => |*f| try stepTableList(self, f),
+        .table_expr => |*f| try stepTableExpr(self, f),
+        .table_primary => |*f| try stepTablePrimary(self, f),
+        .with => |*f| try stepWith(self, f),
+        .cte => |*f| try stepCte(self, f),
+        .bp => |*f| try stepBp(self, f),
+        .unary => |*f| try stepUnary(self, f),
+        .primary => |*f| try stepPrimary(self, f),
+        .postfix => |*f| try stepPostfix(self, f),
+        .is_ => |*f| try stepIs(self, f),
+        .in_source => |*f| try stepInSource(self, f),
+        .call => |*f| try stepCall(self, f),
+        .suffix => |*f| try stepSuffix(self, f),
+        .arg => |*f| try stepArg(self, f),
+        .name_rest => |*f| try stepNameRest(self, f),
+        .case_ => |*f| try stepCase(self, f),
+        .cast => |*f| try stepCast(self, f),
+        .extract => |*f| try stepExtract(self, f),
+        .substring => |*f| try stepSubstring(self, f),
+        .trim => |*f| try stepTrim(self, f),
+        .position => |*f| try stepPosition(self, f),
+        .overlay => |*f| try stepOverlay(self, f),
+        .select_item => |*f| try stepSelectItem(self, f),
+        .group_item => |*f| try stepGroupItem(self, f),
+        .window_def => |*f| try stepWindowDef(self, f),
+        .window => |*f| try stepWindow(self, f),
+        .order => |*f| try stepOrder(self, f),
+        .limit => |*f| try stepLimit(self, f),
+        .values_rows => |*f| try stepValuesRows(self, f),
+    }
+}
+
+fn popFrame(self: anytype) void {
+    self.frames.len -= 1;
+}
+
+fn stepQuery(self: anytype, f: *QueryFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            if (self.atKw(.with)) {
+                f.stage = .with_done;
+                try pushFrame(self, .{ .with = .{} });
+                return;
+            }
+            f.stage = .body;
+        },
+        .with_done => {
+            f.with = self.res_with;
+            f.stage = .body;
+        },
+        .body => {
+            f.stage = .body_done;
+            try pushFrame(self, .{ .body_set = .{ .min_prec = 0 } });
+        },
+        .body_done => {
+            const body = self.res_body.?;
+            f.q = .{ .span = body.span, .with = f.with, .body = body };
+            if (f.with) |w| f.q.span = w.span.join(body.span);
+            // SQLite attaches ORDER BY and LIMIT to a
+            // compound only when its last arm is a
+            // SELECT core; a VALUES tail takes neither.
+            // A parenthesized body takes neither either.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.bodyEndsInValues(body)) {
+                try self.finishQueryHeights(&f.q);
+                self.res_query = try self.create(Query, f.q);
+                popFrame(self);
+                return;
+            }
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and body.kind == .paren and
+                (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
+            {
+                return self.fail(.unexpected_token, "')'");
+            }
+            f.stage = .order;
+        },
+        .order => {
+            if (self.atKw(.order)) {
+                f.stage = .order_done;
+                try pushFrame(self, .{ .order = .{} });
+                return;
+            }
+            f.stage = .limit;
+        },
+        .order_done => {
+            f.q.order_by = self.res_order_list;
+            f.q.span = f.q.span.join(f.q.order_by.constItems()[f.q.order_by.len - 1].span);
+            f.stage = .limit;
+        },
+        .limit => {
+            f.stage = .limit_done;
+            try pushFrame(self, .{ .limit = .{} });
+        },
+        .limit_done => {
+            f.q.limit = self.res_limit;
+            if (f.q.limit) |l| f.q.span = f.q.span.join(l.span);
+            try self.finishQueryHeights(&f.q);
+            self.res_query = try self.create(Query, f.q);
+            popFrame(self);
+        },
+    }
+}
+
+fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.stage = .primary_done;
+            try pushFrame(self, .{ .body_primary = .{} });
+        },
+        .primary_done => {
+            f.left = self.res_body;
+            // SQLite parses ORDER BY and LIMIT on a
+            // compound arm and rejects the combination
+            // semantically; the clauses ride on a
+            // parenthesized arm and the schema checker
+            // reports them. A genuinely parenthesized
+            // arm is a syntax error.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+                if (f.left.?.kind == .paren and self.setOpPrec() != null) {
+                    return self.fail(.unexpected_token, "SELECT");
+                }
+                if (f.left.?.kind != .paren and
+                    (self.atKw(.order) or self.atKw(.limit) or self.atKw(.offset)))
+                {
+                    f.save_pos = self.pos;
+                    f.arm = .{ .span = f.left.?.span, .with = null, .body = f.left.? };
+                    f.stage = .arm_order;
+                    return;
+                }
+            }
+            f.stage = .loop;
+        },
+        .arm_order => {
+            if (self.atKw(.order)) {
+                f.stage = .arm_order_done;
+                try pushFrame(self, .{ .order = .{} });
+                return;
+            }
+            f.stage = .arm_limit_done;
+            try pushFrame(self, .{ .limit = .{} });
+        },
+        .arm_order_done => {
+            f.arm.order_by = self.res_order_list;
+            f.stage = .arm_limit_done;
+            try pushFrame(self, .{ .limit = .{} });
+        },
+        .arm_limit_done => {
+            f.arm.limit = self.res_limit;
+            if (self.setOpPrec() != null) {
+                try self.finishQueryHeights(&f.arm);
+                const q = try self.create(Query, f.arm);
+                f.left = try self.create(QueryBody, .{
+                    .span = f.left.?.span,
+                    .kind = .{ .paren = q },
+                });
+                try self.finishBodyHeights(f.left.?);
+            } else {
+                self.pos = f.save_pos;
+            }
+            f.stage = .loop;
+        },
+        .loop => {
+            const so = self.setOpPrec() orelse {
+                self.res_body = f.left;
+                popFrame(self);
+                return;
+            };
+            if (so.prec <= f.min_prec) {
+                self.res_body = f.left;
+                popFrame(self);
+                return;
+            }
+            _ = self.advance();
+            f.pending_op = so.op;
+            f.pending_all = false;
+            if (self.eatKw(.all)) {
+                f.pending_all = true;
+            } else {
+                _ = self.eatKw(.distinct);
+            }
+            f.stage = .right_done;
+            try pushFrame(self, .{ .body_set = .{ .min_prec = so.prec } });
+        },
+        .right_done => {
+            const right = self.res_body.?;
+            const left = f.left.?;
+            f.left = try self.create(QueryBody, .{
+                .span = left.span.join(right.span),
+                .kind = .{ .set_op = .{ .op = f.pending_op, .all = f.pending_all, .left = left, .right = right } },
+            });
+            try self.finishBodyHeights(f.left.?);
+            f.stage = .loop;
+        },
+    }
+}
+
+fn stepBodyPrimary(self: anytype, f: *BodyPrimaryFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            if (self.at(.lparen)) {
+                if (@TypeOf(self.*).dialect_desc.sqlite_fragments and !self.paren_query_ok) {
+                    return self.fail(.unexpected_token, "SELECT");
+                }
+                f.open_span = self.advance().span;
+                f.stage = .paren_done;
+                try pushFrame(self, .{ .query = .{} });
+                return;
+            }
+            if (self.atKw(.values)) {
+                f.stage = .values_done;
+                try pushFrame(self, .{ .values_rows = .{} });
+                return;
+            }
+            // The TABLE command is a dialect hook
+            // (PostgreSQL).
+            {
+                var ctx = self.hookCtx();
+                if (try @TypeOf(self.*).Hooks.tryParseTableCommand(&ctx)) |body| {
+                    try self.finishBodyHeights(body);
+                    self.res_body = body;
+                    popFrame(self);
+                    return;
+                }
+            }
+            f.stage = .core_done;
+            try pushFrame(self, .{ .select_core = .{} });
+        },
+        .paren_done => {
+            const q = self.res_query.?;
+            const close = try self.expect(.rparen, "')'");
+            const body = try self.create(QueryBody, .{
+                .span = f.open_span.join(close.span),
+                .kind = .{ .paren = q },
+            });
+            try self.finishBodyHeights(body);
+            self.res_body = body;
+            popFrame(self);
+        },
+        .values_done => {
+            const body = try self.create(QueryBody, .{
+                .span = self.cur().span,
+                .kind = .{ .values = self.res_values_rows },
+            });
+            try self.finishBodyHeights(body);
+            self.res_body = body;
+            popFrame(self);
+        },
+        .core_done => {
+            const core = self.res_core.?;
+            const body = try self.create(QueryBody, .{
+                .span = core.span,
+                .kind = .{ .select = core },
+            });
+            try self.finishBodyHeights(body);
+            self.res_body = body;
+            popFrame(self);
+        },
+    }
+}
+
+fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = try self.expectKw(.select, "SELECT");
+            f.start_span = start.span;
+            f.core = .{
+                .span = start.span,
+                .distinct = .all,
+                .items = .{},
+            };
+            // DISTINCT forms are a dialect hook
+            // (PostgreSQL adds DISTINCT ON).
+            {
+                var ctx = self.hookCtx();
+                f.core.distinct = try @TypeOf(self.*).Hooks.parseDistinct(&ctx);
+            }
+            f.stage = .items_item;
+        },
+        .items_item => {
+            f.stage = .items_item_done;
+            try pushFrame(self, .{ .select_item = .{} });
+        },
+        .items_item_done => {
+            try f.core.items.append(self.arena, self.res_select_item.?);
+            if (self.eat(.comma)) {
+                f.stage = .items_item;
+                return;
+            }
+            // Clause extension point after the select
+            // list (PostgreSQL SELECT INTO).
+            {
+                var ctx = self.hookCtx();
+                try @TypeOf(self.*).Hooks.afterSelectList(&ctx, &f.core);
+            }
+            if (f.core.into) |into| f.core.span = f.start_span.join(into.span);
+            f.core.span = f.start_span.join(f.core.items.constItems()[f.core.items.len - 1].span);
+            f.stage = .from;
+        },
+        .from => {
+            if (self.eatKw(.from)) {
+                f.stage = .from_done;
+                try pushFrame(self, .{ .table_list = .{} });
+                return;
+            }
+            f.stage = .where;
+        },
+        .from_done => {
+            f.core.from = self.res_table_list;
+            f.stage = .where;
+        },
+        .where => {
+            if (self.eatKw(.where)) {
+                f.stage = .where_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.atKw(.group)) {
+                _ = self.advance();
+                _ = try self.expectKw(.by, "BY");
+                f.stage = .group_item_done;
+                try pushFrame(self, .{ .group_item = .{} });
+                return;
+            }
+            f.stage = .having;
+        },
+        .where_done => {
+            f.core.where = self.res_expr;
+            if (self.atKw(.group)) {
+                _ = self.advance();
+                _ = try self.expectKw(.by, "BY");
+                f.stage = .group_item_done;
+                try pushFrame(self, .{ .group_item = .{} });
+                return;
+            }
+            f.stage = .having;
+        },
+        .group_item => {
+            f.stage = .group_item_done;
+            try pushFrame(self, .{ .group_item = .{} });
+        },
+        .group_item_done => {
+            try f.core.group_by.append(self.arena, self.res_group_item.?);
+            if (self.eat(.comma)) {
+                f.stage = .group_item;
+                return;
+            }
+            f.stage = .having;
+        },
+        .having => {
+            if (self.eatKw(.having)) {
+                f.stage = .having_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.eatKw(.window)) {
+                f.stage = .window_item_done;
+                try pushFrame(self, .{ .window_def = .{} });
+                return;
+            }
+            self.res_core = f.core;
+            popFrame(self);
+        },
+        .having_done => {
+            f.core.having = self.res_expr;
+            if (self.eatKw(.window)) {
+                f.stage = .window_item_done;
+                try pushFrame(self, .{ .window_def = .{} });
+                return;
+            }
+            self.res_core = f.core;
+            popFrame(self);
+        },
+        .window_item => {
+            f.stage = .window_item_done;
+            try pushFrame(self, .{ .window_def = .{} });
+        },
+        .window_item_done => {
+            try f.core.windows.append(self.arena, self.res_window_def.?);
+            if (self.eat(.comma)) {
+                f.stage = .window_item;
+                return;
+            }
+            self.res_core = f.core;
+            popFrame(self);
+        },
+    }
+}
+
+fn stepTableList(self: anytype, f: *TableListFrame) Error!void {
+    switch (f.stage) {
+        .item => {
+            f.stage = .item_done;
+            try pushFrame(self, .{ .table_expr = .{} });
+        },
+        .item_done => {
+            const item = self.res_table.?;
+            try f.list.append(self.arena, item);
+            // An ON or USING with no join at all is a
+            // semantic error in SQLite, not a syntax
+            // error; the constraint is parsed and
+            // dropped.
+            if (f.list.len == 1 and f.list.constItems()[0].kind != .join and
+                !(self.atKw(.on) and self.peekKw(1) == .conflict) and
+                (self.atKw(.on) or self.atKw(.using)))
+            {
+                if (self.eatKw(.on)) {
+                    f.stage = .drop_done;
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                    return;
+                }
+                _ = try self.expectKw(.using, "USING");
+                _ = try self.expect(.lparen, "'('");
+                _ = try self.parseNameList(2);
+                _ = try self.expect(.rparen, "')'");
+            }
+            f.stage = .proceed;
+        },
+        .drop_done => {
+            f.stage = .proceed;
+        },
+        .proceed => {
+            // A second constraint after a join that
+            // already carries one is a syntax error.
+            if (f.list.len >= 1 and
+                !(self.atKw(.on) and self.peekKw(1) == .conflict) and
+                (self.atKw(.on) or self.atKw(.using)))
+            {
+                const last = f.list.constItems()[f.list.len - 1];
+                if (last.kind == .join and last.kind.join.constraint != null) {
+                    return self.fail(.unexpected_token, "JOIN");
+                }
+            }
+            // A comma join may carry an ON or USING
+            // constraint in SQLite.
+            if (f.list.len >= 2 and (self.atKw(.on) or self.atKw(.using))) {
+                f.join_right = f.list.constItems()[f.list.len - 1];
+                f.join_left = f.list.constItems()[f.list.len - 2];
+                f.list.len -= 2;
+                if (self.eatKw(.on)) {
+                    f.stage = .join_constraint_done;
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                    return;
+                }
+                _ = try self.expectKw(.using, "USING");
+                _ = try self.expect(.lparen, "'('");
+                const cols = try self.parseNameList(2);
+                _ = try self.expect(.rparen, "')'");
+                try appendCommaJoin(self, f, .{ .using = cols });
+            }
+            f.stage = .finish;
+        },
+        .join_constraint_done => {
+            try appendCommaJoin(self, f, .{ .on = self.res_expr.? });
+            f.stage = .finish;
+        },
+        .finish => {
+            if (self.eat(.comma)) {
+                f.stage = .item;
+                return;
+            }
+            self.res_table_list = f.list;
+            popFrame(self);
+        },
+    }
+}
+
+fn appendCommaJoin(self: anytype, f: *TableListFrame, constraint: ast.TableExpr.Constraint) Error!void {
+    const left_ptr = try self.create(ast.TableExpr, f.join_left);
+    const right_ptr = try self.create(ast.TableExpr, f.join_right);
+    try f.list.append(self.arena, .{
+        .span = f.join_left.span.join(f.join_right.span),
+        .kind = .{ .join = .{
+            .left = left_ptr,
+            .kind = .cross,
+            .natural = false,
+            .right = right_ptr,
+            .constraint = constraint,
+        } },
+    });
+}
+
+fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.stage = .primary_done;
+            try pushFrame(self, .{ .table_primary = .{} });
+        },
+        .primary_done => {
+            f.left = self.res_table;
+            f.stage = .loop;
+        },
+        .loop => {
+            const op = self.scanJoinOp() orelse {
+                self.res_table = f.left;
+                popFrame(self);
+                return;
+            };
+            for (0..op.span) |_| _ = self.advance();
+            f.pending_kind = op.kind;
+            f.pending_natural = op.natural;
+            f.stage = .right_done;
+            try pushFrame(self, .{ .table_primary = .{} });
+        },
+        .right_done => {
+            f.pending_right = self.res_table.?;
+            // A NATURAL join with ON or USING is a
+            // semantic error in SQLite, not a syntax
+            // error: the constraint is parsed and
+            // stored.
+            if (self.eatKw(.on)) {
+                f.stage = .constraint_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            var constraint: ?ast.TableExpr.Constraint = null;
+            if (self.eatKw(.using)) {
+                _ = try self.expect(.lparen, "'('");
+                const cols = try self.parseNameList(2);
+                _ = try self.expect(.rparen, "')'");
+                constraint = .{ .using = cols };
+            }
+            try finishJoin(self, f, constraint);
+            f.stage = .loop;
+        },
+        .constraint_done => {
+            try finishJoin(self, f, .{ .on = self.res_expr.? });
+            f.stage = .loop;
+        },
+    }
+}
+
+fn finishJoin(self: anytype, f: *TableExprFrame, constraint: ?ast.TableExpr.Constraint) Error!void {
+    const left = f.left.?;
+    const left_ptr = try self.create(ast.TableExpr, left);
+    const right_ptr = try self.create(ast.TableExpr, f.pending_right);
+    f.left = .{
+        .span = left.span.join(f.pending_right.span),
+        .kind = .{ .join = .{
+            .left = left_ptr,
+            .kind = f.pending_kind,
+            .natural = f.pending_natural,
+            .right = right_ptr,
+            .constraint = constraint,
+        } },
+    };
+}
+
+fn finishCommaJoin(self: anytype, f: *TablePrimaryFrame, constraint: ?ast.TableExpr.Constraint) Error!void {
+    const inner = f.inner.?;
+    const left_ptr = try self.create(ast.TableExpr, inner);
+    const right_ptr = try self.create(ast.TableExpr, f.pending_right);
+    f.inner = .{
+        .span = inner.span.join(f.pending_right.span),
+        .kind = .{ .join = .{
+            .left = left_ptr,
+            .kind = .cross,
+            .natural = false,
+            .right = right_ptr,
+            .constraint = constraint,
+        } },
+    };
+}
+
+fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            // LATERAL is a PostgreSQL form.
+            f.lateral = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("lateral");
+            if (self.at(.lparen)) {
+                f.open_span = self.advance().span;
+                if (self.atSubqueryStart()) {
+                    f.saved_paren = self.paren_query_ok;
+                    self.paren_query_ok = true;
+                    f.stage = .subquery_done;
+                    try pushFrame(self, .{ .query = .{} });
+                    return;
+                }
+                f.stage = .inner_done;
+                try pushFrame(self, .{ .table_expr = .{} });
+                return;
+            }
+            // A bare VALUES table expression is a
+            // PostgreSQL form; SQLite requires
+            // parentheses.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.values)) {
+                const rows = try self.parseValuesRows();
+                const alias = try self.parseOptionalTableAlias();
+                self.res_table = .{
+                    .span = self.cur().span,
+                    .lateral = f.lateral,
+                    .kind = .{ .values = .{ .rows = rows, .alias = alias } },
+                };
+                popFrame(self);
+                return;
+            }
+            const name = try self.parseQualifiedNameOrString();
+            if (self.at(.lparen)) {
+                f.stage = .fn_done;
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
+            const alias = try self.parseOptionalTableAlias();
+            var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
+            try self.parseIndexedSuffix(&ref);
+            self.res_table = .{
+                .span = name.span,
+                .lateral = f.lateral,
+                .kind = .{ .table = ref },
+            };
+            popFrame(self);
+        },
+        .fn_done => {
+            const call = self.res_call.?;
+            var with_ordinality = false;
+            // WITH ORDINALITY is a PostgreSQL form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.with)) {
+                _ = try self.expectKw(.ordinality, "ORDINALITY");
+                with_ordinality = true;
+            }
+            const alias = try self.parseOptionalTableAlias();
+            self.res_table = .{
+                .span = call.span,
+                .lateral = f.lateral,
+                .kind = .{ .function = .{ .call = call, .alias = alias, .with_ordinality = with_ordinality } },
+            };
+            popFrame(self);
+        },
+        .subquery_done => {
+            const q = self.res_query.?;
+            self.paren_query_ok = f.saved_paren;
+            const close = try self.expect(.rparen, "')'");
+            const alias = try self.parseOptionalTableAlias();
+            self.res_table = .{
+                .span = f.open_span.join(close.span),
+                .lateral = f.lateral,
+                .kind = .{ .subquery = .{ .query = q, .alias = alias } },
+            };
+            popFrame(self);
+        },
+        .inner_done => {
+            f.inner = self.res_table;
+            f.stage = .comma_loop;
+        },
+        .comma_loop => {
+            // A parenthesized comma list of table
+            // expressions is a cross-join chain.
+            if (self.eat(.comma)) {
+                f.stage = .comma_right_done;
+                try pushFrame(self, .{ .table_expr = .{} });
+                return;
+            }
+            f.stage = .alias_close;
+        },
+        .comma_right_done => {
+            f.pending_right = self.res_table.?;
+            if (self.eatKw(.on)) {
+                f.stage = .comma_constraint_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            var constraint: ?ast.TableExpr.Constraint = null;
+            if (self.eatKw(.using)) {
+                _ = try self.expect(.lparen, "'('");
+                const cols = try self.parseNameList(2);
+                _ = try self.expect(.rparen, "')'");
+                constraint = .{ .using = cols };
+            }
+            try finishCommaJoin(self, f, constraint);
+            f.stage = .comma_loop;
+        },
+        .comma_constraint_done => {
+            try finishCommaJoin(self, f, .{ .on = self.res_expr.? });
+            f.stage = .comma_loop;
+        },
+        .alias_close => {
+            // A parenthesized join may carry its alias
+            // inside the parentheses; a parenthesized
+            // table expression may carry it after them.
+            var alias = try self.parseOptionalTableAlias();
+            const close = try self.expect(.rparen, "')'");
+            if (alias == null) alias = try self.parseOptionalTableAlias();
+            const inner_ptr = try self.create(ast.TableExpr, f.inner.?);
+            self.res_table = .{
+                .span = f.open_span.join(close.span),
+                .lateral = f.lateral,
+                .kind = .{ .paren = .{ .inner = inner_ptr, .alias = alias } },
+            };
+            popFrame(self);
+        },
+    }
+}
+
+fn stepWith(self: anytype, f: *WithFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = try self.expectKw(.with, "WITH");
+            f.start_span = start.span;
+            f.recursive = self.eatKw(.recursive);
+            f.stage = .item;
+        },
+        .item => {
+            f.stage = .item_done;
+            try pushFrame(self, .{ .cte = .{} });
+        },
+        .item_done => {
+            try f.ctes.append(self.arena, self.res_cte.?);
+            if (self.eat(.comma)) {
+                f.stage = .item;
+                return;
+            }
+            self.res_with = .{
+                .span = f.start_span.join(f.ctes.constItems()[f.ctes.len - 1].span),
+                .recursive = f.recursive,
+                .ctes = f.ctes,
+            };
+            popFrame(self);
+        },
+    }
+}
+
+fn stepCte(self: anytype, f: *CteFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.name = try self.parseNameOrString();
+            if (self.eat(.lparen)) {
+                f.columns = try self.parseNameListOrString(4);
+                _ = try self.expect(.rparen, "')'");
+            }
+            _ = try self.expectKw(.as, "AS");
+            if (self.curKw()) |mat_kw| switch (mat_kw) {
+                .materialized => {
+                    _ = self.advance();
+                    f.materialized = true;
+                },
+                .not => {
+                    _ = self.advance();
+                    _ = try self.expectKw(.materialized, "MATERIALIZED");
+                    f.materialized = false;
+                },
+                else => {},
+            };
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .body;
+        },
+        .body => {
+            // The CTE body kind is a dialect hook:
+            // PostgreSQL admits data-modifying bodies.
+            // The SQLite body is a plain query and runs
+            // on the frame stack; the PostgreSQL hook
+            // re-enters the machine through the entry
+            // points (the PostgreSQL dialect is not
+            // implemented at the public entry).
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+                f.stage = .body_done;
+                try pushFrame(self, .{ .query = .{} });
+                return;
+            }
+            var ctx = self.hookCtx();
+            f.body = try @TypeOf(self.*).Hooks.parseCteBody(&ctx);
+            f.stage = .close;
+        },
+        .body_done => {
+            f.body = .{ .query = self.res_query.? };
+            f.stage = .close;
+        },
+        .close => {
+            const close = try self.expect(.rparen, "')'");
+            self.res_cte = .{
+                .span = f.name.span.join(close.span),
+                .name = f.name,
+                .columns = f.columns,
+                .materialized = f.materialized,
+                .body = f.body,
+            };
+            popFrame(self);
+        },
+    }
+}
+
+// -- expression frames ----------------------------------------
+
+pub const BpFrame = struct {
+    stage: enum { start, unary_done, loop, bin_done, is_done, between_low, between_high, in_done, like_pattern, like_escape, quant_query, quant_expr } = .start,
+    min_bp: u8,
+    left: ?*Expr = null,
+    pending_op: ast.BinaryOp = .add,
+    pending_negated: bool = false,
+    pending_low: ?*Expr = null,
+    pending_pattern: ?*Expr = null,
+    pending_like_op: @FieldType(Expr.Like, "op") = .like,
+    pending_quantifier: @FieldType(Expr.Quantified, "quantifier") = .any,
+};
+
+fn bpFinish(self: anytype, f: *BpFrame) void {
+    self.res_expr = f.left;
+    popFrame(self);
+}
+
+fn stepBp(self: anytype, f: *BpFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.stage = .unary_done;
+            try pushFrame(self, .{ .unary = .{} });
+        },
+        .unary_done => {
+            f.left = self.res_expr;
+            f.stage = .loop;
+        },
+        .bin_done => {
+            const right = self.res_expr.?;
+            f.left = try self.makeExpr(f.left.?.span.join(right.span), .{ .binary = .{ .op = f.pending_op, .left = f.left.?, .right = right } });
+            f.stage = .loop;
+        },
+        .is_done => {
+            f.left = self.res_expr;
+            f.stage = .loop;
+        },
+        .between_low => {
+            f.pending_low = self.res_expr;
+            _ = try self.expectKw(.and_, "AND");
+            f.stage = .between_high;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+        },
+        .between_high => {
+            const high = self.res_expr.?;
+            f.left = try self.makeExpr(f.left.?.span.join(high.span), .{ .between = .{ .expr = f.left.?, .negated = f.pending_negated, .low = f.pending_low.?, .high = high } });
+            f.stage = .loop;
+        },
+        .in_done => {
+            f.left = try self.makeExpr(f.left.?.span, .{ .in_ = .{ .expr = f.left.?, .negated = f.pending_negated, .source = self.res_in_source.? } });
+            f.stage = .loop;
+        },
+        .like_pattern => {
+            f.pending_pattern = self.res_expr;
+            if (self.eatKw(.escape)) {
+                f.stage = .like_escape;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+                return;
+            }
+            f.left = try self.makeExpr(f.left.?.span.join(f.pending_pattern.?.span), .{ .like = .{ .expr = f.left.?, .negated = f.pending_negated, .op = f.pending_like_op, .pattern = f.pending_pattern.?, .escape = null } });
+            f.stage = .loop;
+        },
+        .like_escape => {
+            const escape = self.res_expr.?;
+            f.left = try self.makeExpr(f.left.?.span.join(f.pending_pattern.?.span), .{ .like = .{ .expr = f.left.?, .negated = f.pending_negated, .op = f.pending_like_op, .pattern = f.pending_pattern.?, .escape = escape } });
+            f.stage = .loop;
+        },
+        .quant_query => {
+            const q = self.res_query.?;
+            const right = try self.makeExpr(q.span, .{ .subquery = q });
+            const close = try self.expect(.rparen, "')'");
+            f.left = try self.makeExpr(f.left.?.span.join(close.span), .{ .quantified = .{ .op = f.pending_op, .quantifier = f.pending_quantifier, .left = f.left.?, .right = right } });
+            f.stage = .loop;
+        },
+        .quant_expr => {
+            const right = self.res_expr.?;
+            const close = try self.expect(.rparen, "')'");
+            f.left = try self.makeExpr(f.left.?.span.join(close.span), .{ .quantified = .{ .op = f.pending_op, .quantifier = f.pending_quantifier, .left = f.left.?, .right = right } });
+            f.stage = .loop;
+        },
+        .loop => try stepBpLoop(self, f),
+    }
+}
+
+fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
+    const min_bp = f.min_bp;
+    // Keyword infix forms.
+    if (self.atKw(.or_)) {
+        if (10 <= min_bp) return bpFinish(self, f);
+        _ = self.advance();
+        f.pending_op = .or_;
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = 10 } });
+        return;
+    }
+    if (self.atKw(.and_)) {
+        if (20 <= min_bp) return bpFinish(self, f);
+        _ = self.advance();
+        f.pending_op = .and_;
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = 20 } });
+        return;
+    }
+    if (self.atKw(.is)) {
+        if (30 <= min_bp) return bpFinish(self, f);
+        f.stage = .is_done;
+        try pushFrame(self, .{ .is_ = .{ .left = f.left.? } });
+        return;
+    }
+    if (self.atKw(.isnull) or self.atKw(.notnull)) {
+        if (30 <= min_bp) return bpFinish(self, f);
+        const negated = self.atKw(.notnull);
+        const t = self.advance();
+        f.left = try self.makeExpr(f.left.?.span.join(t.span), .{ .is_null = .{ .expr = f.left.?, .negated = negated } });
+        return;
+    }
+    // SQLite two-word postfix: expr NOT NULL means
+    // IS NOT NULL. NOT before IN, LIKE, BETWEEN, and
+    // the other infix forms is handled below.
+    if (self.atKw(.not) and self.peekKw(1) == .null) {
+        if (30 <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // NOT
+        const t = self.advance(); // NULL
+        f.left = try self.makeExpr(f.left.?.span.join(t.span), .{ .is_null = .{ .expr = f.left.?, .negated = true } });
+        return;
+    }
+    // COLLATE is a postfix operator; the primary
+    // postfix chain handles it after primaries, and
+    // this arm handles it after the IS, IN, BETWEEN,
+    // and LIKE forms built in this loop.
+    if (self.atKw(.collate)) {
+        if (31 <= min_bp) return bpFinish(self, f);
+        _ = self.advance();
+        const name = try self.parseCollateName();
+        f.left = try self.makeExpr(f.left.?.span.join(name.span), .{ .collate = .{ .expr = f.left.?, .name = name } });
+        return;
+    }
+    // Cast operator after the IS, IN, BETWEEN, and
+    // LIKE forms built in this loop, as in
+    // "x IN (1, 2)::INT". The primary postfix chain
+    // handles :: after primaries.
+    if (self.at(.colon_colon) and @TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (31 <= min_bp) return bpFinish(self, f);
+        _ = self.advance();
+        const ty = try self.parseTypeName(true, .cast_operator);
+        f.left = try self.makeExpr(f.left.?.span.join(ty.span), .{ .cast = .{ .expr = f.left.?, .type_name = ty } });
+        return;
+    }
+    // [NOT] BETWEEN / IN / LIKE family.
+    var negated = false;
+    var kw_pos: usize = 0;
+    if (self.atKw(.not)) {
+        if (self.peekKw(1)) |pk| {
+            switch (pk) {
+                .between, .in_, .like, .ilike, .glob, .regexp, .match, .similar => {
+                    negated = true;
+                    kw_pos = 1;
+                },
+                else => {},
+            }
+        }
+    }
+    const form_kw = if (negated) self.peekKw(kw_pos) else self.curKw();
+    if (form_kw) |fk| {
+        switch (fk) {
+            .between => {
+                if (30 <= min_bp) return bpFinish(self, f);
+                if (negated) _ = self.advance();
+                _ = self.advance(); // BETWEEN
+                // The low operand binds looser than the
+                // comparison forms (it may contain =, IN,
+                // IS, or a nested BETWEEN) and stops at
+                // the AND separator; the high operand
+                // stops at comparison forms, which then
+                // apply to the BETWEEN result. This is
+                // SQLite's precedence resolution.
+                f.pending_negated = negated;
+                f.stage = .between_low;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 20 } });
+                return;
+            },
+            .in_ => {
+                if (30 <= min_bp) return bpFinish(self, f);
+                if (negated) _ = self.advance();
+                _ = self.advance(); // IN
+                f.pending_negated = negated;
+                f.stage = .in_done;
+                try pushFrame(self, .{ .in_source = .{} });
+                return;
+            },
+            .like, .ilike, .glob, .regexp, .match, .similar => {
+                // ILIKE and SIMILAR are PostgreSQL
+                // operators; GLOB, REGEXP, and MATCH
+                // are SQLite operators. In a dialect
+                // without the operator, the word ends
+                // the expression (alias position).
+                const desc = @TypeOf(self.*).dialect_desc;
+                const is_pg_op = fk == .ilike or fk == .similar;
+                const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
+                if ((is_pg_op and !desc.pg_fragments) or
+                    (is_sqlite_op and !desc.sqlite_fragments)) return bpFinish(self, f);
+                if (30 <= min_bp) return bpFinish(self, f);
+                // ILIKE and SIMILAR are PostgreSQL
+                // operators; SQLite reads them as
+                // identifiers. When no operand follows,
+                // the word is an alias in SQLite, so the
+                // expression ends here.
+                if (!negated and (fk == .ilike or fk == .similar)) {
+                    const after = self.peek(1);
+                    if (after.kind == .comma or after.kind == .rparen or
+                        after.kind == .semicolon or after.kind == .eof or
+                        lexer.isKeyword(after, .from))
+                    {
+                        return bpFinish(self, f);
+                    }
+                }
+                if (negated) _ = self.advance();
+                _ = self.advance();
+                if (fk == .similar) _ = try self.expectKw(.to, "TO");
+                f.pending_negated = negated;
+                f.pending_like_op = switch (fk) {
+                    .like => .like,
+                    .ilike => .ilike,
+                    .glob => .glob,
+                    .regexp => .regexp,
+                    .match => .match,
+                    .similar => .similar,
+                    else => unreachable,
+                };
+                f.stage = .like_pattern;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+                return;
+            },
+            else => {},
+        }
+    }
+    // Operator tokens.
+    const op = self.tokenBinaryOp(self.cur()) orelse return bpFinish(self, f);
+    const bp = self.bindingPower(op);
+    if (bp <= min_bp) return bpFinish(self, f);
+    // Quantified comparison: op ANY|ALL|SOME ( ... ).
+    // A PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.startsQuantifiedComparison(op)) {
+        if (expr_mod.quantifierOf(self.peek(1).text)) |q| {
+            _ = self.advance(); // operator
+            _ = self.advance(); // ANY/ALL/SOME
+            _ = self.advance(); // (
+            f.pending_op = op;
+            f.pending_quantifier = q;
+            if (self.atSubqueryStart()) {
+                f.stage = .quant_query;
+                try pushFrame(self, .{ .query = .{} });
+            } else {
+                f.stage = .quant_expr;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+            }
+            return;
+        }
+    }
+    _ = self.advance();
+    f.pending_op = op;
+    const right_assoc = op == .pow and @TypeOf(self.*).dialect_desc.pow_right_assoc;
+    f.stage = .bin_done;
+    try pushFrame(self, .{ .bp = .{ .min_bp = if (right_assoc) bp - 1 else bp } });
+}
+
+pub const IsFrame = struct {
+    stage: enum { start, distinct_done, eq_done } = .start,
+    left: *Expr,
+    negated: bool = false,
+};
+
+fn stepIs(self: anytype, f: *IsFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            _ = self.advance(); // IS
+            f.negated = self.eatKw(.not);
+            if (self.eatKw(.null)) {
+                self.res_expr = try self.makeExpr(f.left.span, .{ .is_null = .{ .expr = f.left, .negated = f.negated } });
+                popFrame(self);
+                return;
+            }
+            if (self.atKw(.true_) or self.atKw(.false_) or self.atKw(.unknown)) {
+                const kw = self.curKw().?;
+                _ = self.advance();
+                const value: @FieldType(Expr.IsTruth, "value") = switch (kw) {
+                    .true_ => .true_,
+                    .false_ => .false_,
+                    else => .unknown,
+                };
+                self.res_expr = try self.makeExpr(f.left.span, .{ .is_truth = .{ .expr = f.left, .negated = f.negated, .value = value } });
+                popFrame(self);
+                return;
+            }
+            if (self.eatKw(.distinct)) {
+                _ = try self.expectKw(.from, "FROM");
+                f.stage = .distinct_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+                return;
+            }
+            // IS [NOT] expr: null-safe equality.
+            f.stage = .eq_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 30 } });
+        },
+        .distinct_done => {
+            const right = self.res_expr.?;
+            self.res_expr = try self.makeExpr(f.left.span.join(right.span), .{ .is_distinct_from = .{ .left = f.left, .right = right, .negated = f.negated } });
+            popFrame(self);
+        },
+        .eq_done => {
+            const right = self.res_expr.?;
+            self.res_expr = try self.makeExpr(f.left.span.join(right.span), .{ .is_distinct_from = .{ .left = f.left, .right = right, .negated = !f.negated } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const InSourceFrame = struct {
+    stage: enum { start, query_done, list_item, tvf_done } = .start,
+    items: SmallVector(*Expr, 4) = .{},
+    saved_paren: bool = false,
+};
+
+fn stepInSource(self: anytype, f: *InSourceFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            if (self.eat(.lparen)) {
+                if (self.atSubqueryStart()) {
+                    f.saved_paren = self.paren_query_ok;
+                    self.paren_query_ok = true;
+                    f.stage = .query_done;
+                    try pushFrame(self, .{ .query = .{} });
+                    return;
+                }
+                if (self.at(.rparen)) {
+                    _ = try self.expect(.rparen, "')'");
+                    self.res_in_source = .{ .list = f.items };
+                    popFrame(self);
+                    return;
+                }
+                f.stage = .list_item;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            // SQLite: IN table-name or IN
+            // table-function(args).
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.unexpected_token, "'('");
+            const name = try self.parseQualifiedName();
+            if (self.at(.lparen)) {
+                f.stage = .tvf_done;
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
+            self.res_in_source = .{ .table = name };
+            popFrame(self);
+        },
+        .query_done => {
+            const q = self.res_query.?;
+            self.paren_query_ok = f.saved_paren;
+            _ = try self.expect(.rparen, "')'");
+            self.res_in_source = .{ .query = q };
+            popFrame(self);
+        },
+        .list_item => {
+            try f.items.append(self.arena, self.res_expr.?);
+            if (self.eat(.comma)) {
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            _ = try self.expect(.rparen, "')'");
+            self.res_in_source = .{ .list = f.items };
+            popFrame(self);
+        },
+        .tvf_done => {
+            self.res_in_source = .{ .table_function = self.res_call.? };
+            popFrame(self);
+        },
+    }
+}
+
+pub const UnaryFrame = struct {
+    stage: enum { start, wrap, chain, primary_done, postfix_done } = .start,
+    op: ast.UnaryOp = .neg,
+    op_span: Span = undefined,
+    chain_text: []const u8 = "",
+};
+
+fn isUnaryOpChain(text: []const u8) bool {
+    if (text.len < 2) return false;
+    for (text) |c| {
+        if (c != '~' and c != '+' and c != '-') return false;
+    }
+    return true;
+}
+
+fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const t = self.cur();
+            const prefix: ?ast.UnaryOp = switch (t.kind) {
+                .minus => .neg,
+                .plus => .pos,
+                .tilde => .bit_not,
+                .sqrt_op => .sqrt,
+                .cbrt_op => .cbrt,
+                .custom_op => if (std.mem.eql(u8, t.text, "@")) .abs else null,
+                else => null,
+            };
+            if (prefix) |op| {
+                _ = self.advance();
+                // Unary minus/plus operand binding power
+                // is dialect-resolved (PostgreSQL binds
+                // ^ tighter).
+                const operand_bp: u8 = if (op == .neg or op == .pos)
+                    @TypeOf(self.*).dialect_desc.unary_minus_bp
+                else
+                    85;
+                f.op = op;
+                f.op_span = t.span;
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = operand_bp } });
+                return;
+            }
+            // The lexer merges operator runs, so SQLite
+            // chained unary forms such as ~+x and -~x
+            // arrive as one custom operator token. A
+            // token made only of unary operator
+            // characters is a chain of unary operators.
+            if (t.kind == .custom_op and isUnaryOpChain(t.text)) {
+                _ = self.advance();
+                f.chain_text = t.text;
+                f.op_span = t.span;
+                f.stage = .chain;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 85 } });
+                return;
+            }
+            if (self.atKw(.not)) {
+                _ = self.advance();
+                f.op = .not_;
+                f.op_span = t.span;
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 25 } });
+                return;
+            }
+            f.stage = .primary_done;
+            try pushFrame(self, .{ .primary = .{} });
+        },
+        .wrap => {
+            const operand = self.res_expr.?;
+            self.res_expr = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{ .op = f.op, .expr = operand } });
+            popFrame(self);
+        },
+        .chain => {
+            var operand = self.res_expr.?;
+            var i = f.chain_text.len;
+            while (i > 0) {
+                i -= 1;
+                const op: ast.UnaryOp = switch (f.chain_text[i]) {
+                    '~' => .bit_not,
+                    '+' => .pos,
+                    '-' => .neg,
+                    else => unreachable,
+                };
+                operand = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{ .op = op, .expr = operand } });
+            }
+            self.res_expr = operand;
+            popFrame(self);
+        },
+        .primary_done => {
+            f.stage = .postfix_done;
+            try pushFrame(self, .{ .postfix = .{ .base = self.res_expr.? } });
+        },
+        .postfix_done => popFrame(self),
+    }
+}
+
+pub const PostfixFrame = struct {
+    stage: enum { start, loop, sub_first, sub_upper, sub_close_slice, sub_close_index } = .start,
+    base: *Expr,
+    was_paren: bool = false,
+    sub_first: ?*Expr = null,
+    sub_lower: ?*Expr = null,
+};
+
+fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.was_paren = self.primary_was_paren;
+            self.primary_was_paren = false;
+            f.stage = .loop;
+        },
+        .sub_first => {
+            const first = self.res_expr.?;
+            if (self.eat(.colon)) {
+                f.sub_lower = first;
+                if (!self.at(.rbracket)) {
+                    f.stage = .sub_upper;
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                    return;
+                }
+                f.stage = .sub_close_slice;
+                return;
+            }
+            f.sub_first = first;
+            f.stage = .sub_close_index;
+        },
+        .sub_upper => {
+            const upper = self.res_expr.?;
+            const close = try self.expect(.rbracket, "']'");
+            f.base = try self.makeExpr(f.base.span.join(close.span), .{ .subscript = .{ .base = f.base, .index = null, .slice = .{ .lower = f.sub_lower, .upper = upper } } });
+            f.stage = .loop;
+        },
+        .sub_close_slice => {
+            const close = try self.expect(.rbracket, "']'");
+            f.base = try self.makeExpr(f.base.span.join(close.span), .{ .subscript = .{ .base = f.base, .index = null, .slice = .{ .lower = f.sub_lower, .upper = null } } });
+            f.stage = .loop;
+        },
+        .sub_close_index => {
+            const close = try self.expect(.rbracket, "']'");
+            f.base = try self.makeExpr(f.base.span.join(close.span), .{ .subscript = .{ .base = f.base, .index = f.sub_first, .slice = null } });
+            f.stage = .loop;
+        },
+        .loop => {
+            // Array subscripts are a PostgreSQL form.
+            if (self.at(.lbracket) and @TypeOf(self.*).dialect_desc.pg_fragments) {
+                _ = self.advance();
+                if (self.eat(.colon)) {
+                    f.sub_lower = null;
+                    if (!self.at(.rbracket)) {
+                        f.stage = .sub_upper;
+                        try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                        return;
+                    }
+                    f.stage = .sub_close_slice;
+                    return;
+                }
+                f.stage = .sub_first;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.at(.dot)) {
+                // Field access on a non-name primary,
+                // e.g. (row).field, is a PostgreSQL
+                // form. SQLite admits a dot only inside
+                // a bare qualified name, which name
+                // parsing consumes; a parenthesized or
+                // literal base rejects.
+                if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (f.base.kind != .column or f.was_paren) {
+                        self.res_expr = f.base;
+                        popFrame(self);
+                        return;
+                    }
+                }
+                _ = self.advance();
+                const name = try self.parseName();
+                if (f.base.kind == .column) {
+                    var parts = f.base.kind.column.parts;
+                    try parts.append(self.arena, name);
+                    const owned = parts;
+                    f.base = try self.makeExpr(f.base.span.join(name.span), .{ .column = .{
+                        .span = f.base.span.join(name.span),
+                        .parts = owned,
+                    } });
+                } else {
+                    f.base = try self.makeExpr(f.base.span.join(name.span), .{ .field = .{ .base = f.base, .name = name } });
+                }
+                return;
+            }
+            if (self.at(.colon_colon) and @TypeOf(self.*).dialect_desc.pg_fragments) {
+                _ = self.advance();
+                const ty = try self.parseTypeName(true, .cast_operator);
+                f.base = try self.makeExpr(f.base.span.join(ty.span), .{ .cast = .{ .expr = f.base, .type_name = ty } });
+                return;
+            }
+            if (self.atKw(.collate)) {
+                _ = self.advance();
+                const name = try self.parseCollateName();
+                f.base = try self.makeExpr(f.base.span.join(name.span), .{ .collate = .{ .expr = f.base, .name = name } });
+                return;
+            }
+            self.res_expr = f.base;
+            popFrame(self);
+        },
+    }
+}
+
+pub const PrimaryFrame = struct {
+    stage: enum { start, subquery_done, paren_first, row_item, child_done, call_done, exists_done, array_item, array_query_done } = .start,
+    open_span: Span = undefined,
+    first: ?*Expr = null,
+    items: SmallVector(*Expr, 4) = .{},
+    saved_paren: bool = false,
+};
+
+fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
+    switch (f.stage) {
+        .subquery_done => {
+            const q = self.res_query.?;
+            self.paren_query_ok = f.saved_paren;
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .subquery = q });
+            popFrame(self);
+            return;
+        },
+        .paren_first => {
+            f.first = self.res_expr;
+            if (self.eat(.comma)) {
+                try f.items.append(self.arena, f.first.?);
+                f.stage = .row_item;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            _ = try self.expect(.rparen, "')'");
+            self.primary_was_paren = true;
+            self.res_expr = f.first;
+            popFrame(self);
+            return;
+        },
+        .row_item => {
+            try f.items.append(self.arena, self.res_expr.?);
+            if (self.eat(.comma)) {
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            const close = try self.expect(.rparen, "')'");
+            self.primary_was_paren = true;
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .row = f.items });
+            popFrame(self);
+            return;
+        },
+        .child_done => {
+            popFrame(self);
+            return;
+        },
+        .call_done => {
+            const call = self.res_call.?;
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            popFrame(self);
+            return;
+        },
+        .exists_done => {
+            const q = self.res_query.?;
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .exists = q });
+            popFrame(self);
+            return;
+        },
+        .array_item => {
+            try f.items.append(self.arena, self.res_expr.?);
+            if (self.eat(.comma)) {
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            const close = try self.expect(.rbracket, "']'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .array = .{ .elements = f.items } });
+            popFrame(self);
+            return;
+        },
+        .array_query_done => {
+            const q = self.res_query.?;
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .array = .{ .query = q } });
+            popFrame(self);
+            return;
+        },
+        .start => try stepPrimaryStart(self, f),
+    }
+}
+
+fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
+    const t = self.cur();
+    switch (t.kind) {
+        .number => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
+            popFrame(self);
+        },
+        .string => {
+            // A string followed by a dot starts a
+            // qualified name under SQLite's nm rule.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.peek(1).kind == .dot) {
+                const qn = try self.parseQualifiedNameOrString();
+                self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+                popFrame(self);
+                return;
+            }
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
+            popFrame(self);
+        },
+        .e_string => {
+            if (!@TypeOf(self.*).dialect_desc.e_strings)
+                return self.fail(.expected_expression, "");
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
+            popFrame(self);
+        },
+        .dollar_string => {
+            if (!@TypeOf(self.*).dialect_desc.dollar_quoting)
+                return self.fail(.expected_expression, "");
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeDollarString(t) } });
+            popFrame(self);
+        },
+        .blob => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .blob = try self.decodeBlob(t) } });
+            popFrame(self);
+        },
+        .bit_string => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .bit_string = try self.dupe(t.text[2 .. t.text.len - 1]) } });
+            popFrame(self);
+        },
+        .question => {
+            if (!@TypeOf(self.*).dialect_desc.question_params)
+                return self.fail(.expected_expression, "");
+            _ = self.advance();
+            // ?NNN: a number token directly adjacent
+            // to the ?.
+            const n = self.cur();
+            if (n.kind == .number and n.span.start == t.span.end() and
+                std.mem.indexOfAny(u8, n.text, ".eE") == null)
+            {
+                _ = self.advance();
+                const index = std.fmt.parseInt(u32, n.text, 10) catch
+                    return self.failAt(n.span, .invalid_parameter, "");
+                self.res_expr = try self.makeExpr(t.span.join(n.span), .{ .parameter = .{ .indexed = index } });
+                popFrame(self);
+                return;
+            }
+            self.res_expr = try self.makeExpr(t.span, .{ .parameter = .anonymous });
+            popFrame(self);
+        },
+        .dollar_param => {
+            const desc = @TypeOf(self.*).dialect_desc;
+            _ = self.advance();
+            // $1 positional (PostgreSQL) or $name
+            // (SQLite).
+            if (t.text.len > 1 and std.ascii.isDigit(t.text[1])) {
+                if (!desc.dollar_params) return self.fail(.expected_expression, "");
+                const index = std.fmt.parseInt(u32, t.text[1..], 10) catch
+                    return self.failAt(t.span, .invalid_parameter, "");
+                self.res_expr = try self.makeExpr(t.span, .{ .parameter = .{ .dollar = index } });
+                popFrame(self);
+                return;
+            }
+            if (!desc.named_params) return self.fail(.expected_expression, "");
+            self.res_expr = try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
+                .sigil = '$',
+                .name = try self.interner.intern(t.text[1..]),
+            } } });
+            popFrame(self);
+        },
+        .colon_param, .at_param => {
+            if (!@TypeOf(self.*).dialect_desc.named_params)
+                return self.fail(.expected_expression, "");
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .parameter = .{ .named = .{
+                .sigil = t.text[0],
+                .name = try self.interner.intern(t.text[1..]),
+            } } });
+            popFrame(self);
+        },
+        .lparen => {
+            _ = self.advance();
+            f.open_span = t.span;
+            if (self.atSubqueryStart()) {
+                f.saved_paren = self.paren_query_ok;
+                self.paren_query_ok = true;
+                f.stage = .subquery_done;
+                try pushFrame(self, .{ .query = .{} });
+                return;
+            }
+            f.stage = .paren_first;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .lbracket => {
+            // Bracket-quoted names are a SQLite form.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.expected_expression, "");
+            const name = try self.parseBracketName();
+            f.stage = .child_done;
+            try pushFrame(self, .{ .name_rest = .{ .first = name } });
+        },
+        .quoted_ident, .backtick_ident, .bracket_ident => {
+            const name = try self.parseName();
+            f.stage = .child_done;
+            try pushFrame(self, .{ .name_rest = .{ .first = name } });
+        },
+        .word => try stepWordPrimary(self, f),
+        else => return self.fail(.expected_expression, ""),
+    }
+}
+
+fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
+    const t = self.cur();
+    const kw = self.curKw();
+    if (kw) |k| {
+        switch (k) {
+            .true_, .false_ => {
+                // SQLite reads TRUE(a) as a function
+                // call and true.x as a qualified name;
+                // the literal form applies only without
+                // a following '(' or '.'.
+                if (self.peek(1).kind == .dot) {
+                    const qn = try self.parseQualifiedNameLoose();
+                    self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+                    popFrame(self);
+                    return;
+                }
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .{ .literal = if (k == .true_) .true_ else .false_ });
+                    popFrame(self);
+                    return;
+                }
+            },
+            .null => {
+                _ = self.advance();
+                self.res_expr = try self.makeExpr(t.span, .{ .literal = .null });
+                popFrame(self);
+                return;
+            },
+            .current_date => {
+                _ = self.advance();
+                self.res_expr = try self.makeExpr(t.span, .{ .literal = .current_date });
+                popFrame(self);
+                return;
+            },
+            .current_user => {
+                // SQLite reads TRUE(a) and
+                // CURRENT_USER(a) as function calls; the
+                // literal form applies only without a
+                // following '('.
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .{ .literal = .current_user });
+                    popFrame(self);
+                    return;
+                }
+            },
+            .session_user => {
+                if (self.peek(1).kind != .lparen) {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .{ .literal = .session_user });
+                    popFrame(self);
+                    return;
+                }
+            },
+            .current_time, .current_timestamp => {
+                _ = self.advance();
+                var precision: ?u32 = null;
+                var span = t.span;
+                if (self.eat(.lparen)) {
+                    const n = try self.expect(.number, "precision");
+                    precision = std.fmt.parseInt(u32, n.text, 10) catch
+                        return self.failAt(n.span, .invalid_number, "");
+                    const close = try self.expect(.rparen, "')'");
+                    span = t.span.join(close.span);
+                }
+                const lit: ast.Literal = if (k == .current_time)
+                    .{ .current_time = precision }
+                else
+                    .{ .current_timestamp = precision };
+                self.res_expr = try self.makeExpr(span, .{ .literal = lit });
+                popFrame(self);
+                return;
+            },
+            // RAISE is a SQLite trigger-body form.
+            .raise => if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+                self.res_expr = try self.parseRaise();
+                popFrame(self);
+                return;
+            },
+            .case => {
+                f.stage = .child_done;
+                try pushFrame(self, .{ .case_ = .{} });
+                return;
+            },
+            .cast => {
+                f.stage = .child_done;
+                try pushFrame(self, .{ .cast = .{} });
+                return;
+            },
+            .exists => {
+                _ = self.advance();
+                _ = try self.expect(.lparen, "'('");
+                f.open_span = t.span;
+                f.stage = .exists_done;
+                try pushFrame(self, .{ .query = .{} });
+                return;
+            },
+            .default => {
+                if (self.allow_default) {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .default);
+                    popFrame(self);
+                    return;
+                }
+                return self.fail(.expected_expression, "");
+            },
+            .extract => {
+                // Special form syntax is PostgreSQL;
+                // without it the word is a function
+                // name.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .extract = .{} });
+                    return;
+                }
+            },
+            .substring => {
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .substring = .{} });
+                    return;
+                }
+            },
+            .trim => {
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .trim = .{} });
+                    return;
+                }
+            },
+            .position => {
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .position = .{} });
+                    return;
+                }
+            },
+            .overlay => {
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .overlay = .{} });
+                    return;
+                }
+            },
+            else => {},
+        }
+    }
+    // ARRAY[...] and ARRAY(subquery). A PostgreSQL
+    // form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("array")) {
+        if (self.peek(1).kind == .lbracket) {
+            _ = self.advance();
+            _ = self.advance();
+            f.open_span = t.span;
+            if (self.at(.rbracket)) {
+                const close = try self.expect(.rbracket, "']'");
+                self.res_expr = try self.makeExpr(t.span.join(close.span), .{ .array = .{ .elements = f.items } });
+                popFrame(self);
+                return;
+            }
+            f.stage = .array_item;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+            return;
+        }
+        if (self.peek(1).kind == .lparen) {
+            _ = self.advance();
+            _ = self.advance();
+            f.open_span = t.span;
+            f.stage = .array_query_done;
+            try pushFrame(self, .{ .query = .{} });
+            return;
+        }
+    }
+    // Typed literal: type-name string, e.g. DATE
+    // '2020-01-01'. A PostgreSQL form; SQLite reads
+    // the pair as a column with a string alias.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (try self.tryParseTypedLiteral()) |e| {
+            self.res_expr = e;
+            popFrame(self);
+            return;
+        }
+    }
+    // Function call: qualified name followed by '('.
+    if (self.looksLikeFunctionCall()) {
+        const qn = try self.parseQualifiedName();
+        if (qn.parts.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+            return self.fail(.unexpected_token, "'('");
+        }
+        f.stage = .call_done;
+        try pushFrame(self, .{ .call = .{ .name = qn } });
+        return;
+    }
+    // Column reference.
+    const qn = try self.parseQualifiedName();
+    self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+    popFrame(self);
+}
+
+pub const NameRestFrame = struct {
+    stage: enum { start, call_done } = .start,
+    first: Name,
+};
+
+fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            var parts: SmallVector(Name, 2) = .{};
+            try parts.append(self.arena, f.first);
+            while (self.at(.dot) and self.peek(1).kind != .star) {
+                _ = self.advance();
+                try parts.append(self.arena, try self.parseName());
+            }
+            const owned = parts;
+            const qn: QualifiedName = .{
+                .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
+                .parts = owned,
+            };
+            if (self.at(.lparen)) {
+                if (owned.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    // SQLite function names are
+                    // unqualified (schema-qualified calls
+                    // are table-valued functions in FROM
+                    // only).
+                    return self.fail(.unexpected_token, "'('");
+                }
+                f.stage = .call_done;
+                try pushFrame(self, .{ .call = .{ .name = qn } });
+                return;
+            }
+            self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+            popFrame(self);
+        },
+        .call_done => {
+            const call = self.res_call.?;
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            popFrame(self);
+        },
+    }
+}
+
+pub const CallFrame = struct {
+    stage: enum { start, arg_item, arg_done, order, order_done, close, suffix_done } = .start,
+    name: QualifiedName,
+    call: ast.FunctionCall = undefined,
+};
+
+fn stepCall(self: anytype, f: *CallFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            _ = try self.expect(.lparen, "'('");
+            f.call = .{
+                .span = f.name.span,
+                .name = f.name,
+                .args = .{},
+            };
+            if (self.eat(.star)) {
+                f.call.star = true;
+                f.stage = .close;
+                return;
+            }
+            if (self.at(.rparen)) {
+                f.stage = .close;
+                return;
+            }
+            if (self.eatKw(.distinct)) {
+                f.call.distinct = true;
+            } else {
+                _ = self.eatKw(.all);
+            }
+            // SQLite parses DISTINCT with an empty
+            // argument list (arity is a semantic check,
+            // not syntax), and an aggregate ORDER BY
+            // with no arguments.
+            if (!self.at(.rparen) and !self.atKw(.order)) {
+                f.stage = .arg_item;
+                return;
+            }
+            f.stage = .order;
+        },
+        .arg_item => {
+            f.stage = .arg_done;
+            try pushFrame(self, .{ .arg = .{} });
+        },
+        .arg_done => {
+            try f.call.args.append(self.arena, self.res_arg.?);
+            if (self.eat(.comma)) {
+                f.stage = .arg_item;
+                return;
+            }
+            f.stage = .order;
+        },
+        .order => {
+            if (self.atKw(.order)) {
+                f.stage = .order_done;
+                try pushFrame(self, .{ .order = .{} });
+                return;
+            }
+            f.stage = .close;
+        },
+        .order_done => {
+            f.call.order_by = self.res_order_list;
+            f.stage = .close;
+        },
+        .close => {
+            const close = try self.expect(.rparen, "')'");
+            f.call.span = f.name.span.join(close.span);
+            f.stage = .suffix_done;
+            try pushFrame(self, .{ .suffix = .{ .call = f.call } });
+        },
+        .suffix_done => {
+            popFrame(self);
+        },
+    }
+}
+
+pub const ArgFrame = struct {
+    stage: enum { start, expr_done, named_done } = .start,
+    name: Name = undefined,
+    fat_arrow: bool = false,
+};
+
+fn stepArg(self: anytype, f: *ArgFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            // Named notation: name := expr or name =>
+            // expr. A PostgreSQL form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atLooseNameStart() and
+                (self.peek(1).kind == .colon_eq or self.peek(1).kind == .fat_arrow))
+            {
+                f.name = try self.parseName();
+                const op = self.advance();
+                f.fat_arrow = op.kind == .fat_arrow;
+                f.stage = .named_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .expr_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .expr_done => {
+            self.res_arg = .{ .expr = self.res_expr.? };
+            popFrame(self);
+        },
+        .named_done => {
+            self.res_arg = .{ .named = .{ .name = f.name, .value = self.res_expr.?, .fat_arrow = f.fat_arrow } };
+            popFrame(self);
+        },
+    }
+}
+
+pub const SuffixFrame = struct {
+    stage: enum { start, within_done, filter, filter_done, over, over_done } = .start,
+    call: ast.FunctionCall,
+};
+
+fn stepSuffix(self: anytype, f: *SuffixFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            // Suffix keywords start a suffix only in
+            // their construct form; otherwise they are
+            // fallback identifiers (an alias such as
+            // "sum(a) filter" in SQLite).
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.within) and self.peekKw(1) == .group) {
+                _ = self.advance();
+                _ = try self.expectKw(.group, "GROUP");
+                _ = try self.expect(.lparen, "'('");
+                f.stage = .within_done;
+                try pushFrame(self, .{ .order = .{} });
+                return;
+            }
+            f.stage = .filter;
+        },
+        .within_done => {
+            f.call.within_group = self.res_order_list;
+            const close = try self.expect(.rparen, "')'");
+            f.call.span = f.call.span.join(close.span);
+            f.stage = .filter;
+        },
+        .filter => {
+            if (self.atKw(.filter) and self.peek(1).kind == .lparen) {
+                _ = self.advance();
+                _ = try self.expect(.lparen, "'('");
+                _ = try self.expectKw(.where, "WHERE");
+                f.stage = .filter_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .over;
+        },
+        .filter_done => {
+            f.call.filter = self.res_expr;
+            const close = try self.expect(.rparen, "')'");
+            f.call.span = f.call.span.join(close.span);
+            f.stage = .over;
+        },
+        .over => {
+            if (self.atKw(.over) and (self.peek(1).kind == .lparen or self.peekNameStart(1) or self.peek(1).kind == .string)) {
+                _ = self.advance();
+                f.stage = .over_done;
+                try pushFrame(self, .{ .window = .{} });
+                return;
+            }
+            self.res_call = f.call;
+            popFrame(self);
+        },
+        .over_done => {
+            f.call.over = self.res_window;
+            f.call.span = f.call.span.join(f.call.over.?.span);
+            self.res_call = f.call;
+            popFrame(self);
+        },
+    }
+}
+
+pub const CaseFrame = struct {
+    stage: enum { start, operand_done, when_loop, cond_done, result_done, else_check, else_done, end } = .start,
+    start_span: Span = undefined,
+    operand: ?*Expr = null,
+    whens: SmallVector(Expr.When, 4) = .{},
+    cond: ?*Expr = null,
+    else_: ?*Expr = null,
+};
+
+fn stepCase(self: anytype, f: *CaseFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // CASE
+            f.start_span = start.span;
+            if (!self.atKw(.when)) {
+                f.stage = .operand_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .when_loop;
+        },
+        .operand_done => {
+            f.operand = self.res_expr;
+            f.stage = .when_loop;
+        },
+        .when_loop => {
+            if (self.eatKw(.when)) {
+                f.stage = .cond_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (f.whens.len == 0) return self.fail(.unexpected_token, "WHEN");
+            f.stage = .else_check;
+        },
+        .cond_done => {
+            f.cond = self.res_expr;
+            _ = try self.expectKw(.then, "THEN");
+            f.stage = .result_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .result_done => {
+            try f.whens.append(self.arena, .{ .condition = f.cond.?, .result = self.res_expr.? });
+            f.stage = .when_loop;
+        },
+        .else_check => {
+            if (self.eatKw(.else_)) {
+                f.stage = .else_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .end;
+        },
+        .else_done => {
+            f.else_ = self.res_expr;
+            f.stage = .end;
+        },
+        .end => {
+            const end_tok = try self.expectKw(.end, "END");
+            self.res_expr = try self.makeExpr(f.start_span.join(end_tok.span), .{ .case_ = .{
+                .operand = f.operand,
+                .whens = f.whens,
+                .else_ = f.else_,
+            } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const CastFrame = struct {
+    stage: enum { start, expr_done } = .start,
+    start_span: Span = undefined,
+};
+
+fn stepCast(self: anytype, f: *CastFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // CAST
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .expr_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .expr_done => {
+            const expr = self.res_expr.?;
+            _ = try self.expectKw(.as, "AS");
+            // SQLite permits an empty type name in
+            // CAST; PostgreSQL requires one. Accept
+            // empty to match SQLite.
+            const ty = try self.parseTypeName(false, .type_name);
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const ExtractFrame = struct {
+    stage: enum { start, src_done } = .start,
+    start_span: Span = undefined,
+    field: Name = undefined,
+};
+
+fn stepExtract(self: anytype, f: *ExtractFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // EXTRACT
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            f.field = blk: {
+                if (self.at(.string)) {
+                    const t = self.advance();
+                    break :blk try self.internName(t.span, try self.decodeString(t));
+                }
+                break :blk try self.parseName();
+            };
+            _ = try self.expectKw(.from, "FROM");
+            f.stage = .src_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .src_done => {
+            const source = self.res_expr.?;
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .extract = .{ .field = f.field, .source = source } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const SubstringFrame = struct {
+    stage: enum { start, string_done, from_done, for_done, for_only_done, close_sub, arg_item, close_call, suffix_done } = .start,
+    start_span: Span = undefined,
+    string: ?*Expr = null,
+    from: ?*Expr = null,
+    for_: ?*Expr = null,
+    args: SmallVector(ast.FunctionCall.Arg, 4) = .{},
+};
+
+fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // SUBSTRING
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .string_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .string_done => {
+            f.string = self.res_expr;
+            if (self.eatKw(.from)) {
+                f.stage = .from_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.eatKw(.for_)) {
+                f.stage = .for_only_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            // Comma form: an ordinary function call.
+            try f.args.append(self.arena, .{ .expr = f.string.? });
+            if (self.eat(.comma)) {
+                f.stage = .arg_item;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .close_call;
+        },
+        .from_done => {
+            f.from = self.res_expr;
+            if (self.eatKw(.for_)) {
+                f.stage = .for_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .close_sub;
+        },
+        .for_done => {
+            f.for_ = self.res_expr;
+            f.stage = .close_sub;
+        },
+        .for_only_done => {
+            f.for_ = self.res_expr;
+            f.stage = .close_sub;
+        },
+        .close_sub => {
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .substring = .{ .string = f.string.?, .from = f.from, .for_ = f.for_ } });
+            popFrame(self);
+        },
+        .arg_item => {
+            try f.args.append(self.arena, .{ .expr = self.res_expr.? });
+            if (self.eat(.comma)) {
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .close_call;
+        },
+        .close_call => {
+            const close = try self.expect(.rparen, "')'");
+            const name: QualifiedName = .{
+                .span = f.start_span,
+                .parts = blk: {
+                    var p: SmallVector(Name, 2) = .{};
+                    try p.append(self.arena, try self.internName(f.start_span, "substring"));
+                    break :blk p;
+                },
+            };
+            f.stage = .suffix_done;
+            try pushFrame(self, .{ .suffix = .{ .call = .{
+                .span = f.start_span.join(close.span),
+                .name = name,
+                .args = f.args,
+            } } });
+        },
+        .suffix_done => {
+            const call = self.res_call.?;
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            popFrame(self);
+        },
+    }
+}
+
+pub const TrimFrame = struct {
+    stage: enum { start, first_done, source_done, close } = .start,
+    start_span: Span = undefined,
+    mode: @FieldType(Expr.Trim, "mode") = .both,
+    chars: ?*Expr = null,
+    first: ?*Expr = null,
+    source: ?*Expr = null,
+};
+
+fn stepTrim(self: anytype, f: *TrimFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // TRIM
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            var has_mode = false;
+            if (self.atKw(.both) or self.atKw(.leading) or self.atKw(.trailing)) {
+                const kw = self.curKw().?;
+                _ = self.advance();
+                f.mode = switch (kw) {
+                    .leading => .leading,
+                    .trailing => .trailing,
+                    else => .both,
+                };
+                has_mode = true;
+            }
+            if (has_mode and self.eatKw(.from)) {
+                f.stage = .source_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .first_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .first_done => {
+            f.first = self.res_expr;
+            if (self.eatKw(.from)) {
+                f.chars = f.first;
+                f.stage = .source_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.source = f.first;
+            f.stage = .close;
+        },
+        .source_done => {
+            f.source = self.res_expr;
+            f.stage = .close;
+        },
+        .close => {
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .trim = .{ .mode = f.mode, .chars = f.chars, .source = f.source.? } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const PositionFrame = struct {
+    stage: enum { start, sub_done, string_done } = .start,
+    start_span: Span = undefined,
+    sub: ?*Expr = null,
+};
+
+fn stepPosition(self: anytype, f: *PositionFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // POSITION
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            // The first operand stops at IN (binding
+            // power 30).
+            f.stage = .sub_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 31 } });
+        },
+        .sub_done => {
+            f.sub = self.res_expr;
+            _ = try self.expectKw(.in_, "IN");
+            f.stage = .string_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .string_done => {
+            const string = self.res_expr.?;
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .position = .{ .substring = f.sub.?, .string = string } });
+            popFrame(self);
+        },
+    }
+}
+
+pub const OverlayFrame = struct {
+    stage: enum { start, string_done, placing_done, from_done, for_done, close } = .start,
+    start_span: Span = undefined,
+    string: ?*Expr = null,
+    placing: ?*Expr = null,
+    from: ?*Expr = null,
+    for_: ?*Expr = null,
+};
+
+fn stepOverlay(self: anytype, f: *OverlayFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            const start = self.advance(); // OVERLAY
+            f.start_span = start.span;
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .string_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .string_done => {
+            f.string = self.res_expr;
+            _ = try self.expectKw(.placing, "PLACING");
+            f.stage = .placing_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .placing_done => {
+            f.placing = self.res_expr;
+            _ = try self.expectKw(.from, "FROM");
+            f.stage = .from_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .from_done => {
+            f.from = self.res_expr;
+            if (self.eatKw(.for_)) {
+                f.stage = .for_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.stage = .close;
+        },
+        .for_done => {
+            f.for_ = self.res_expr;
+            f.stage = .close;
+        },
+        .close => {
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .overlay = .{ .string = f.string.?, .placing = f.placing.?, .from = f.from.?, .for_ = f.for_ } });
+            popFrame(self);
+        },
+    }
+}
+
+// -- clause frames ------------------------------------
+// Select items, group items, windows, ORDER BY,
+// LIMIT, and VALUES rows parse on frames like the
+// rest of the query grammar, so clause expressions
+// (which may carry subqueries) never recurse on
+// the call stack per nesting level.
+
+pub const SelectItemFrame = struct {
+    stage: enum { start, expr_done } = .start,
+};
+
+fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            if (self.at(.star)) {
+                const t = self.advance();
+                self.res_select_item = .{ .span = t.span, .kind = .star };
+                popFrame(self);
+                return;
+            }
+            // Parenthesized qualified star: (name).*
+            // is a PostgreSQL form; SQLite rejects it.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.at(.lparen) and self.peek(1).kind == .word) {
+                var i: usize = 1;
+                var ok = true;
+                while (true) {
+                    const t = self.peek(i);
+                    switch (t.kind) {
+                        .word, .quoted_ident, .backtick_ident => {},
+                        else => {
+                            ok = false;
+                            break;
+                        },
+                    }
+                    i += 1;
+                    if (self.peek(i).kind == .dot) {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if (ok and self.peek(i).kind == .rparen and
+                    self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star)
+                {
+                    _ = self.advance(); // (
+                    const qn = try self.parseQualifiedName();
+                    _ = try self.expect(.rparen, "')'");
+                    _ = try self.expect(.dot, "'.'");
+                    const star = try self.expect(.star, "'*'");
+                    self.res_select_item = .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
+                    popFrame(self);
+                    return;
+                }
+            }
+            // Qualified star: name (. name)* . *
+            if (self.atLooseNameStart() or self.at(.string)) {
+                var i: usize = 0;
+                var is_star = false;
+                scan: while (true) {
+                    const t = self.peek(i);
+                    switch (t.kind) {
+                        .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
+                        else => break :scan,
+                    }
+                    i += 1;
+                    if (self.peek(i).kind == .dot) {
+                        if (self.peek(i + 1).kind == .star) {
+                            is_star = true;
+                            break :scan;
+                        }
+                        i += 1;
+                        continue :scan;
+                    }
+                    break :scan;
+                }
+                if (is_star) {
+                    const qn = if (self.at(.string))
+                        try self.parseQualifiedNameOrString()
+                    else
+                        try self.parseQualifiedName();
+                    _ = try self.expect(.dot, "'.'");
+                    const star = try self.expect(.star, "'*'");
+                    self.res_select_item = .{ .span = qn.span.join(star.span), .kind = .{ .qualified_star = qn } };
+                    popFrame(self);
+                    return;
+                }
+            }
+            f.stage = .expr_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .expr_done => {
+            const e = self.res_expr.?;
+            const alias = try self.parseOptionalAlias();
+            const span = if (alias) |a| e.span.join(a.span) else e.span;
+            self.res_select_item = .{ .span = span, .kind = .{ .expr = .{ .expr = e, .alias = alias } } };
+            popFrame(self);
+        },
+    }
+}
+
+pub const GroupItemFrame = struct {
+    stage: enum { start, expr_done } = .start,
+};
+
+fn stepGroupItem(self: anytype, f: *GroupItemFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            // ROLLUP, CUBE, GROUPING SETS, and the
+            // empty grouping set are a dialect hook
+            // (PostgreSQL).
+            {
+                var ctx = self.hookCtx();
+                if (try @TypeOf(self.*).Hooks.tryParseGroupItem(&ctx)) |item| {
+                    self.res_group_item = item;
+                    popFrame(self);
+                    return;
+                }
+            }
+            f.stage = .expr_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .expr_done => {
+            self.res_group_item = .{ .expr = self.res_expr.? };
+            popFrame(self);
+        },
+    }
+}
+
+pub const WindowDefFrame = struct {
+    stage: enum { start, window_done } = .start,
+    name: Name = undefined,
+};
+
+fn stepWindowDef(self: anytype, f: *WindowDefFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.name = try self.parseNameOrString();
+            _ = try self.expectKw(.as, "AS");
+            // A WINDOW definition is always
+            // parenthesized; the bare-name form is an
+            // OVER reference.
+            if (!self.at(.lparen)) return self.fail(.unexpected_token, "'('");
+            f.stage = .window_done;
+            try pushFrame(self, .{ .window = .{} });
+        },
+        .window_done => {
+            const window = self.res_window.?;
+            self.res_window_def = .{
+                .span = f.name.span.join(window.span),
+                .name = f.name,
+                .window = window,
+            };
+            popFrame(self);
+        },
+    }
+}
+
+pub const WindowFrame = struct {
+    stage: enum { start, partition_item, partition_done, order_push, order_done, frame_start, bound_start_expr_done, frame_start_done, bound_end_expr_done, frame_end_done, close } = .start,
+    window: ast.Window = undefined,
+    open_span: Span = undefined,
+    bound_is_start: bool = true,
+    frame: ast.Window.Frame = undefined,
+};
+
+fn stepWindow(self: anytype, f: *WindowFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            if (!self.at(.lparen)) {
+                const name = try self.parseNameOrString();
+                self.res_window = .{ .span = name.span, .name = name };
+                popFrame(self);
+                return;
+            }
+            const open = self.advance();
+            f.open_span = open.span;
+            f.window = .{ .span = open.span, .name = null };
+            if ((self.atLooseNameStart() or self.at(.string)) and !self.atKw(.partition) and !self.atKw(.order) and
+                !self.atKw(.range) and !self.atKw(.rows) and !self.atKw(.groups))
+            {
+                f.window.name = try self.parseNameOrString();
+            }
+            if (self.eatKw(.partition)) {
+                _ = try self.expectKw(.by, "BY");
+                f.stage = .partition_item;
+                return;
+            }
+            f.stage = .order_push;
+        },
+        .partition_item => {
+            f.stage = .partition_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .partition_done => {
+            try f.window.partition_by.append(self.arena, self.res_expr.?);
+            if (self.eat(.comma)) {
+                f.stage = .partition_item;
+                return;
+            }
+            f.stage = .order_push;
+        },
+        .order_push => {
+            if (self.atKw(.order)) {
+                f.stage = .order_done;
+                try pushFrame(self, .{ .order = .{} });
+                return;
+            }
+            f.stage = .frame_start;
+        },
+        .order_done => {
+            f.window.order_by = self.res_order_list;
+            f.stage = .frame_start;
+        },
+        .frame_start => {
+            if (self.atKw(.range) or self.atKw(.rows) or self.atKw(.groups)) {
+                const unit_tok = self.advance();
+                f.frame = .{
+                    .unit = switch (lexer.classifyKeyword(unit_tok.text).?) {
+                        .range => .range,
+                        .rows => .rows,
+                        else => .groups,
+                    },
+                    .start = undefined,
+                    .end = null,
+                    .exclude = null,
+                };
+                f.bound_is_start = true;
+                if (self.eatKw(.between)) {
+                    f.stage = .frame_start_done;
+                    try stepFrameBound(self, f, true);
+                    return;
+                }
+                f.stage = .frame_end_done;
+                try stepFrameBound(self, f, true);
+                return;
+            }
+            f.stage = .close;
+        },
+        .bound_start_expr_done => {
+            try finishBoundExpr(self, f, true);
+            f.stage = .frame_start_done;
+        },
+        .frame_start_done => {
+            _ = try self.expectKw(.and_, "AND");
+            f.bound_is_start = false;
+            f.stage = .frame_end_done;
+            try stepFrameBound(self, f, false);
+        },
+        .bound_end_expr_done => {
+            try finishBoundExpr(self, f, f.bound_is_start);
+            f.stage = .frame_end_done;
+        },
+        .frame_end_done => {
+            // The start bound must not follow the end
+            // bound in frame order; a single-bound
+            // frame ends at CURRENT ROW. SQLite
+            // rejects out-of-order bounds.
+            const start_rank = @TypeOf(self.*).frameBoundRank(f.frame.start);
+            const end_rank = if (f.frame.end) |end| @TypeOf(self.*).frameBoundRank(end) else @TypeOf(self.*).frameBoundRank(.current_row);
+            if (start_rank > end_rank) {
+                return self.fail(.unexpected_token, if (f.frame.end != null) "frame end bound" else "frame start bound");
+            }
+            if (self.eatKw(.exclude)) {
+                switch (self.curKw() orelse return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS")) {
+                    .current => {
+                        _ = self.advance();
+                        _ = try self.expectKw(.row, "ROW");
+                        f.frame.exclude = .current_row;
+                    },
+                    .group => {
+                        _ = self.advance();
+                        f.frame.exclude = .group;
+                    },
+                    .ties => {
+                        _ = self.advance();
+                        f.frame.exclude = .ties;
+                    },
+                    .no => {
+                        _ = self.advance();
+                        _ = try self.expectKw(.others, "OTHERS");
+                        f.frame.exclude = .no_others;
+                    },
+                    else => return self.fail(.unexpected_token, "CURRENT ROW, GROUP, TIES, or NO OTHERS"),
+                }
+            }
+            f.window.frame = f.frame;
+            f.stage = .close;
+        },
+        .close => {
+            const close = try self.expect(.rparen, "')'");
+            f.window.span = f.open_span.join(close.span);
+            self.res_window = f.window;
+            popFrame(self);
+        },
+    }
+}
+
+/// Parse one frame bound into the window frame's
+/// start or end slot. Keyword bounds complete
+/// immediately, leaving the frame at the caller's
+/// bound-done stage; an expression bound pushes a
+/// Bp frame and resumes at a bound-expr-done stage.
+fn stepFrameBound(self: anytype, f: *WindowFrame, is_start: bool) Error!void {
+    if (self.curKw()) |bound_kw| switch (bound_kw) {
+        .unbounded => {
+            _ = self.advance();
+            switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
+                .preceding => {
+                    _ = self.advance();
+                    if (!is_start) return self.fail(.unexpected_token, "frame end bound");
+                    setBound(f, is_start, .unbounded_preceding);
+                    return;
+                },
+                .following => {
+                    _ = self.advance();
+                    if (is_start) return self.fail(.unexpected_token, "frame start bound");
+                    setBound(f, is_start, .unbounded_following);
+                    return;
+                },
+                else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
+            }
+        },
+        .current => {
+            _ = self.advance();
+            _ = try self.expectKw(.row, "ROW");
+            setBound(f, is_start, .current_row);
+            return;
+        },
+        else => {},
+    };
+    f.stage = if (is_start and f.stage == .frame_start_done) .bound_start_expr_done else .bound_end_expr_done;
+    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+}
+
+fn finishBoundExpr(self: anytype, f: *WindowFrame, is_start: bool) Error!void {
+    const e = self.res_expr.?;
+    switch (self.curKw() orelse return self.fail(.unexpected_token, "PRECEDING or FOLLOWING")) {
+        .preceding => {
+            _ = self.advance();
+            setBound(f, is_start, .{ .preceding = e });
+        },
+        .following => {
+            _ = self.advance();
+            setBound(f, is_start, .{ .following = e });
+        },
+        else => return self.fail(.unexpected_token, "PRECEDING or FOLLOWING"),
+    }
+}
+
+fn setBound(f: *WindowFrame, is_start: bool, bound: ast.Window.Bound) void {
+    if (is_start) {
+        f.frame.start = bound;
+    } else {
+        f.frame.end = bound;
+    }
+}
+
+pub const OrderFrame = struct {
+    stage: enum { start, item, item_done } = .start,
+    items: SmallVector(ast.OrderItem, 2) = .{},
+    item: ast.OrderItem = undefined,
+};
+
+fn stepOrder(self: anytype, f: *OrderFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            _ = try self.expectKw(.order, "ORDER");
+            _ = try self.expectKw(.by, "BY");
+            f.stage = .item;
+        },
+        .item => {
+            f.stage = .item_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .item_done => {
+            const e = self.res_expr.?;
+            f.item = .{ .span = e.span, .expr = e };
+            try self.parseOrderNulls(&f.item.order, &f.item.nulls);
+            try f.items.append(self.arena, f.item);
+            if (self.eat(.comma)) {
+                f.stage = .item;
+                return;
+            }
+            self.res_order_list = f.items;
+            popFrame(self);
+        },
+    }
+}
+
+pub const LimitFrame = struct {
+    stage: enum { start, loop, first_done, count_done, offset_done } = .start,
+    limit: ast.Limit = undefined,
+    seen: bool = false,
+    start_span: Span = undefined,
+    first: ?*Expr = null,
+};
+
+fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            f.limit = .{ .span = self.cur().span, .count = null, .offset = null };
+            f.stage = .loop;
+        },
+        .loop => {
+            // LIMIT and OFFSET in either order, plus
+            // FETCH FIRST.
+            if (self.atKw(.limit)) {
+                const start = self.advance();
+                f.start_span = start.span;
+                f.seen = true;
+                // LIMIT ALL is a PostgreSQL form.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.all)) {
+                    f.limit.count = null;
+                    f.limit.span = start.span.join(self.peek(0).span);
+                    return;
+                }
+                f.stage = .first_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.atKw(.offset)) {
+                // A bare OFFSET with no LIMIT is a
+                // PostgreSQL form; SQLite requires
+                // LIMIT.
+                if (!f.seen and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    self.res_limit = if (f.seen) f.limit else null;
+                    popFrame(self);
+                    return;
+                }
+                const start = self.advance();
+                f.start_span = start.span;
+                f.seen = true;
+                f.stage = .offset_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            // FETCH FIRST is a dialect hook
+            // (PostgreSQL).
+            {
+                var ctx = self.hookCtx();
+                if (try @TypeOf(self.*).Hooks.tryParseFetch(&ctx, &f.limit)) {
+                    f.seen = true;
+                    return;
+                }
+            }
+            self.res_limit = if (f.seen) f.limit else null;
+            popFrame(self);
+        },
+        .first_done => {
+            f.first = self.res_expr;
+            if (self.eat(.comma)) {
+                f.limit.offset = f.first;
+                f.stage = .count_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            f.limit.count = f.first;
+            f.limit.span = f.start_span.join(self.peek(0).span);
+            f.stage = .loop;
+        },
+        .count_done => {
+            f.limit.count = self.res_expr;
+            f.limit.span = f.start_span.join(self.peek(0).span);
+            f.stage = .loop;
+        },
+        .offset_done => {
+            f.limit.offset = self.res_expr;
+            _ = self.eatKw(.row) or self.eatKw(.rows);
+            f.limit.span = f.start_span.join(f.limit.offset.?.span);
+            f.stage = .loop;
+        },
+    }
+}
+
+pub const ValuesRowsFrame = struct {
+    stage: enum { start, row, cell, cell_done } = .start,
+    rows: SmallVector(SmallVector(*Expr, 4), 4) = .{},
+    row: SmallVector(*Expr, 4) = .{},
+    saved_default: bool = false,
+};
+
+fn stepValuesRows(self: anytype, f: *ValuesRowsFrame) Error!void {
+    switch (f.stage) {
+        .start => {
+            _ = try self.expectKw(.values, "VALUES");
+            f.stage = .row;
+        },
+        .row => {
+            _ = try self.expect(.lparen, "'('");
+            f.saved_default = self.allow_default;
+            // DEFAULT in a VALUES row is a
+            // PostgreSQL form; SQLite accepts
+            // DEFAULT only in UPDATE SET.
+            self.allow_default = @TypeOf(self.*).dialect_desc.pg_fragments;
+            f.row = .{};
+            f.stage = .cell;
+        },
+        .cell => {
+            f.stage = .cell_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .cell_done => {
+            try f.row.append(self.arena, self.res_expr.?);
+            if (self.eat(.comma)) {
+                f.stage = .cell;
+                return;
+            }
+            self.allow_default = f.saved_default;
+            _ = try self.expect(.rparen, "')'");
+            try f.rows.append(self.arena, f.row);
+            if (self.eat(.comma)) {
+                f.stage = .row;
+                return;
+            }
+            self.res_values_rows = try self.finishList(SmallVector(*Expr, 4), 4, &f.rows);
+            popFrame(self);
+        },
+    }
+}
+
+test "frame stack: inline buffer covers ordinary depth, spill is chunked" {
+    const testing = std.testing;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var stack: FrameStack = .{};
+    // Ordinary nesting stays in the inline buffer:
+    // no chunk is carved from the arena.
+    for (0..FrameStack.inline_capacity) |_| {
+        try stack.push(alloc, .{ .with = .{} });
+    }
+    try testing.expect(!stack.spilled());
+    try testing.expectEqual(@as(usize, 0), stack.chunks.len);
+
+    // The first frame past the inline buffer carves
+    // exactly one fixed-size chunk; the next
+    // chunk_len - 1 frames reuse it.
+    try stack.push(alloc, .{ .with = .{} });
+    try testing.expect(stack.spilled());
+    try testing.expectEqual(@as(usize, 1), stack.chunks.len);
+    for (0..FrameStack.chunk_len - 1) |_| {
+        try stack.push(alloc, .{ .with = .{} });
+    }
+    try testing.expectEqual(@as(usize, 1), stack.chunks.len);
+
+    // Frame addresses never move across pushes.
+    const first = stack.slot(0);
+    const last = stack.top();
+    try stack.push(alloc, .{ .with = .{} });
+    try testing.expectEqual(@as(usize, 2), stack.chunks.len);
+    try testing.expect(stack.slot(0) == first);
+    try testing.expect(stack.slot(stack.len - 2) == last);
+}

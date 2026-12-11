@@ -222,6 +222,7 @@ pub fn build(b: *std.Build) void {
         "tests/schema_test.zig",
         "tests/utils_test.zig",
         "tests/regressions.zig",
+        "tests/leak_probe_test.zig",
     };
     for (integration_tests) |path| {
         const t = b.addTest(.{

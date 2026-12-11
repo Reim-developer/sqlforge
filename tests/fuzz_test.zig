@@ -117,35 +117,45 @@ test "fuzz: seeded mutations of corpus statements" {
     try std.testing.expect(rejected > 0);
 }
 
-test "hostile: deep nesting hits the depth limit cleanly" {
+test "hostile: deep nesting parses on heap frames; height limit rejects cleanly" {
     const allocator = std.testing.allocator;
+    // Parentheses add no expression height, and
+    // parsing runs on heap frames: 10,000 parens
+    // parse cleanly instead of overflowing the
+    // stack or hitting a parser budget.
     var source: std.ArrayList(u8) = .empty;
     defer source.deinit(allocator);
     try source.appendSlice(allocator, "SELECT ");
     for (0..10_000) |_| try source.append(allocator, '(');
     try source.append(allocator, '1');
     for (0..10_000) |_| try source.append(allocator, ')');
+    var parsed = try sqlforge.parse(allocator, source.items, .sqlite);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
+    // Expression height past SQLite's bound (1000)
+    // rejects with a clean diagnostic.
+    var chain: std.ArrayList(u8) = .empty;
+    defer chain.deinit(allocator);
+    try chain.appendSlice(allocator, "SELECT 1");
+    for (0..1000) |_| try chain.appendSlice(allocator, " + 1");
     var diag: sqlforge.Diagnostic = undefined;
     try std.testing.expectError(
         error.ParseError,
-        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
+        sqlforge.parseWithDiagnostic(allocator, chain.items, .sqlite, &diag),
     );
     try std.testing.expectEqual(sqlforge.errors.Kind.too_deep, diag.kind);
 }
 
-test "hostile: deep subquery nesting hits the depth limit" {
+test "hostile: deep subquery nesting parses on heap frames" {
     const allocator = std.testing.allocator;
     var source: std.ArrayList(u8) = .empty;
     defer source.deinit(allocator);
     for (0..500) |_| try source.appendSlice(allocator, "SELECT * FROM (");
     try source.appendSlice(allocator, "SELECT 1");
     for (0..500) |_| try source.append(allocator, ')');
-    var diag: sqlforge.Diagnostic = undefined;
-    try std.testing.expectError(
-        error.ParseError,
-        sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
-    );
-    try std.testing.expectEqual(sqlforge.errors.Kind.too_deep, diag.kind);
+    var parsed = try sqlforge.parse(allocator, source.items, .sqlite);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), parsed.statements.len);
 }
 
 test "hostile: large input parses" {

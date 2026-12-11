@@ -23,69 +23,10 @@ const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
 pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
-    var list: SmallVector(ast.TableExpr, 2) = .{};
-    while (true) {
-        const item = try self.parseTableExpr();
-        try list.append(self.arena, item);
-        // An ON or USING with no join at all is a
-        // semantic error in SQLite, not a syntax
-        // error; the constraint is parsed and dropped.
-        if (list.len == 1 and list.constItems()[0].kind != .join and
-            !(self.atKw(.on) and self.peekKw(1) == .conflict) and
-            (self.atKw(.on) or self.atKw(.using)))
-        {
-            if (self.eatKw(.on)) {
-                _ = try self.parseExpr();
-            } else {
-                _ = try self.expectKw(.using, "USING");
-                _ = try self.expect(.lparen, "'('");
-                _ = try self.parseNameList(2);
-                _ = try self.expect(.rparen, "')'");
-            }
-        }
-        // A second constraint after a join that
-        // already carries one is a syntax error.
-        if (list.len >= 1 and
-            !(self.atKw(.on) and self.peekKw(1) == .conflict) and
-            (self.atKw(.on) or self.atKw(.using)))
-        {
-            const last = list.constItems()[list.len - 1];
-            if (last.kind == .join and last.kind.join.constraint != null) {
-                return self.fail(.unexpected_token, "JOIN");
-            }
-        }
-        // A comma join may carry an ON or USING
-        // constraint in SQLite.
-        if (list.len >= 2 and (self.atKw(.on) or self.atKw(.using))) {
-            const right = list.constItems()[list.len - 1];
-            const left = list.constItems()[list.len - 2];
-            list.len -= 2;
-            var constraint: ast.TableExpr.Constraint = undefined;
-            if (self.eatKw(.on)) {
-                constraint = .{ .on = try self.parseExpr() };
-            } else {
-                _ = try self.expectKw(.using, "USING");
-                _ = try self.expect(.lparen, "'('");
-                const cols = try self.parseNameList(2);
-                _ = try self.expect(.rparen, "')'");
-                constraint = .{ .using = cols };
-            }
-            const left_ptr = try self.create(ast.TableExpr, left);
-            const right_ptr = try self.create(ast.TableExpr, right);
-            try list.append(self.arena, .{
-                .span = left.span.join(right.span),
-                .kind = .{ .join = .{
-                    .left = left_ptr,
-                    .kind = .cross,
-                    .natural = false,
-                    .right = right_ptr,
-                    .constraint = constraint,
-                } },
-            });
-        }
-        if (!self.eat(.comma)) break;
-    }
-    return list;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .table_list = .{} });
+    try self.runMachine(target);
+    return self.res_table_list;
 }
 
 /// The join operator ahead, if any: its kind, its
@@ -182,134 +123,17 @@ pub fn scanJoinOp(self: anytype) ?struct { kind: ast.TableExpr.JoinKind, natural
 }
 
 pub fn parseTableExpr(self: anytype) Error!ast.TableExpr {
-    try self.enterQuery();
-    defer self.leaveQuery();
-    var left = try self.parseTablePrimary();
-    while (true) {
-        const op = self.scanJoinOp() orelse break;
-        for (0..op.span) |_| _ = self.advance();
-        const right = try self.parseTablePrimary();
-        var constraint: ?ast.TableExpr.Constraint = null;
-        // A NATURAL join with ON or USING is a semantic
-        // error in SQLite, not a syntax error: the
-        // constraint is parsed and stored.
-        if (self.eatKw(.on)) {
-            constraint = .{ .on = try self.parseExpr() };
-        } else if (self.eatKw(.using)) {
-            _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseNameList(2);
-            _ = try self.expect(.rparen, "')'");
-            constraint = .{ .using = cols };
-        }
-        const left_ptr = try self.create(ast.TableExpr, left);
-        const right_ptr = try self.create(ast.TableExpr, right);
-        left = .{
-            .span = left.span.join(right.span),
-            .kind = .{ .join = .{
-                .left = left_ptr,
-                .kind = op.kind,
-                .natural = op.natural,
-                .right = right_ptr,
-                .constraint = constraint,
-            } },
-        };
-    }
-    return left;
+    const target = self.frames.len;
+    try self.pushFrame(.{ .table_expr = .{} });
+    try self.runMachine(target);
+    return self.res_table.?;
 }
 
 pub fn parseTablePrimary(self: anytype) Error!ast.TableExpr {
-    // LATERAL is a PostgreSQL form.
-    const lateral = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("lateral");
-    if (self.at(.lparen)) {
-        const open = self.advance();
-        if (self.atSubqueryStart()) {
-            const saved_paren = self.paren_query_ok;
-            self.paren_query_ok = true;
-            const q = try self.parseQuery();
-            self.paren_query_ok = saved_paren;
-            const close = try self.expect(.rparen, "')'");
-            const alias = try self.parseOptionalTableAlias();
-            return .{
-                .span = open.span.join(close.span),
-                .lateral = lateral,
-                .kind = .{ .subquery = .{ .query = q, .alias = alias } },
-            };
-        }
-        var inner = try self.parseTableExpr();
-        // A parenthesized comma list of table
-        // expressions is a cross-join chain.
-        while (self.eat(.comma)) {
-            const right = try self.parseTableExpr();
-            var constraint: ?ast.TableExpr.Constraint = null;
-            if (self.eatKw(.on)) {
-                constraint = .{ .on = try self.parseExpr() };
-            } else if (self.eatKw(.using)) {
-                _ = try self.expect(.lparen, "'('");
-                const cols = try self.parseNameList(2);
-                _ = try self.expect(.rparen, "')'");
-                constraint = .{ .using = cols };
-            }
-            const left_ptr = try self.create(ast.TableExpr, inner);
-            const right_ptr = try self.create(ast.TableExpr, right);
-            inner = .{
-                .span = inner.span.join(right.span),
-                .kind = .{ .join = .{
-                    .left = left_ptr,
-                    .kind = .cross,
-                    .natural = false,
-                    .right = right_ptr,
-                    .constraint = constraint,
-                } },
-            };
-        }
-        // A parenthesized join may carry its alias
-        // inside the parentheses; a parenthesized
-        // table expression may carry it after them.
-        var alias = try self.parseOptionalTableAlias();
-        const close = try self.expect(.rparen, "')'");
-        if (alias == null) alias = try self.parseOptionalTableAlias();
-        const inner_ptr = try self.create(ast.TableExpr, inner);
-        return .{
-            .span = open.span.join(close.span),
-            .lateral = lateral,
-            .kind = .{ .paren = .{ .inner = inner_ptr, .alias = alias } },
-        };
-    }
-    // A bare VALUES table expression is a PostgreSQL
-    // form; SQLite requires parentheses.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.values)) {
-        const rows = try self.parseValuesRows();
-        const alias = try self.parseOptionalTableAlias();
-        return .{
-            .span = self.cur().span,
-            .lateral = lateral,
-            .kind = .{ .values = .{ .rows = rows, .alias = alias } },
-        };
-    }
-    const name = try self.parseQualifiedNameOrString();
-    if (self.at(.lparen)) {
-        const call = try self.parseFunctionCallRest(name);
-        var with_ordinality = false;
-        // WITH ORDINALITY is a PostgreSQL form.
-        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.with)) {
-            _ = try self.expectKw(.ordinality, "ORDINALITY");
-            with_ordinality = true;
-        }
-        const alias = try self.parseOptionalTableAlias();
-        return .{
-            .span = call.span,
-            .lateral = lateral,
-            .kind = .{ .function = .{ .call = call, .alias = alias, .with_ordinality = with_ordinality } },
-        };
-    }
-    const alias = try self.parseOptionalTableAlias();
-    var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
-    try self.parseIndexedSuffix(&ref);
-    return .{
-        .span = name.span,
-        .lateral = lateral,
-        .kind = .{ .table = ref },
-    };
+    const target = self.frames.len;
+    try self.pushFrame(.{ .table_primary = .{} });
+    try self.runMachine(target);
+    return self.res_table.?;
 }
 
 pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {

@@ -23,6 +23,7 @@ const literals_mod = @import("literals.zig");
 const tables_mod = @import("tables.zig");
 const lists_mod = @import("lists.zig");
 const query_mod = @import("query.zig");
+const machine_mod = @import("machine.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const constraints_mod = @import("constraints.zig");
@@ -31,19 +32,13 @@ const stmt_mod = @import("stmt.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
 
-/// Maximum expression nesting depth. Expression recursion
-/// spends few frames per level, so this budget stays
-/// generous; real corpora nest expressions deeply.
-pub const max_depth: u32 = 256;
-
-/// Maximum query nesting depth, counted separately:
-/// each subquery level recurses through roughly nine
-/// parser frames, so this budget is sized for the
-/// smallest common thread stack (1 MiB on Windows).
-/// Two units are spent per subquery level (query and
-/// table expression), giving 32 nested subqueries.
-pub const max_query_depth: u32 = 64;
-
+/// Nesting carries no parser budget: query and
+/// expression parsing run on the frame machine
+/// (machine.zig), whose frames spill from an inline
+/// buffer to the parse arena, so nesting is bounded
+/// by SQLite's documented limits (expression height
+/// 1000, compound arms 500) rather than the thread
+/// stack.
 const Expr = ast.Expr;
 const Statement = ast.Statement;
 const Query = ast.Query;
@@ -85,8 +80,30 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         arena: std.mem.Allocator,
         interner: *InternerT,
         pos: usize = 0,
-        depth: u32 = 0,
-        query_depth: u32 = 0,
+        /// The frame machine stack (machine.zig):
+        /// inline frames cover ordinary nesting with no
+        /// allocation; spills grow through the arena.
+        frames: machine_mod.FrameStack = .{},
+        /// Machine result registers: a completed frame
+        /// leaves its value here for its parent frame.
+        res_query: ?*Query = null,
+        res_body: ?*QueryBody = null,
+        res_core: ?ast.SelectCore = null,
+        res_table: ?ast.TableExpr = null,
+        res_table_list: SmallVector(ast.TableExpr, 2) = .{},
+        res_with: ?ast.With = null,
+        res_cte: ?ast.Cte = null,
+        res_expr: ?*Expr = null,
+        res_call: ?ast.FunctionCall = null,
+        res_arg: ?ast.FunctionCall.Arg = null,
+        res_in_source: ?Expr.InSource = null,
+        res_select_item: ?ast.SelectItem = null,
+        res_group_item: ?ast.GroupItem = null,
+        res_window_def: ?ast.WindowDef = null,
+        res_window: ?ast.Window = null,
+        res_order_list: SmallVector(ast.OrderItem, 2) = .{},
+        res_limit: ?ast.Limit = null,
+        res_values_rows: []SmallVector(*Expr, 4) = &.{},
         diag: ?Diagnostic = null,
         allow_default: bool = false,
         /// A parenthesized query body is permitted in
@@ -109,6 +126,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         // -- statement-family methods (defined in sibling modules) ------------
         pub const makeExpr = expr_mod.makeExpr;
+        pub const callArgW = expr_mod.callArgW;
+        pub const max_expr_depth = expr_mod.max_expr_depth;
         pub const parseExpr = expr_mod.parseExpr;
         pub const startsQuantifiedComparison = expr_mod.startsQuantifiedComparison;
         pub const tokenBinaryOp = expr_mod.tokenBinaryOp;
@@ -135,6 +154,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseExprAsArg = expr_mod.parseExprAsArg;
         pub const parseCallSuffixes = expr_mod.parseCallSuffixes;
         pub const parseWindow = query_mod.parseWindow;
+        pub const frameBoundRank = query_mod.frameBoundRank;
         pub const parseFrame = query_mod.parseFrame;
         pub const parseFrameBound = query_mod.parseFrameBound;
         pub const atQueryStart = query_mod.atQueryStart;
@@ -147,6 +167,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCte = query_mod.parseCte;
         pub const parseQuery = query_mod.parseQuery;
         pub const parseQueryWith = query_mod.parseQueryWith;
+        pub const finishQueryHeights = query_mod.finishQueryHeights;
+        pub const finishBodyHeights = query_mod.finishBodyHeights;
+        pub const bodyEndsInValues = query_mod.bodyEndsInValues;
         pub const parseLimitClause = query_mod.parseLimitClause;
         pub const setOpPrec = query_mod.setOpPrec;
         pub const parseQueryBodySet = query_mod.parseQueryBodySet;
@@ -402,23 +425,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             return self.fail(.unexpected_token, expected);
         }
 
-        pub fn enter(self: *@This()) Error!void {
-            self.depth += 1;
-            if (self.depth > max_depth) return self.fail(.too_deep, "");
-        }
-
-        pub fn leave(self: *@This()) void {
-            self.depth -= 1;
-        }
-
-        pub fn enterQuery(self: *@This()) Error!void {
-            self.query_depth += 1;
-            if (self.query_depth > max_query_depth) return self.fail(.too_deep, "");
-        }
-
-        pub fn leaveQuery(self: *@This()) void {
-            self.query_depth -= 1;
-        }
+        pub const pushFrame = machine_mod.pushFrame;
+        pub const runMachine = machine_mod.runMachine;
 
         // -- allocation helpers ---------------------------------------------
 
@@ -712,8 +720,6 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         pub fn parseStatement(self: *@This()) Error!Statement {
-            try self.enter();
-            defer self.leave();
             if (self.at(.invalid)) return self.fail(.unexpected_token, "");
             if (self.atKw(.with)) {
                 const with = try self.parseWith();

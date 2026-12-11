@@ -68,6 +68,15 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
             for (slice) |item| try self.append(alloc, item);
         }
 
+        /// Remove and return the last element, or null
+        /// when empty.
+        pub fn pop(self: *Self) ?T {
+            if (self.len == 0) return null;
+            const item = self.constItems()[self.len - 1];
+            self.len -= 1;
+            return item;
+        }
+
         /// Release the heap buffer, if any. The vector is empty
         /// and inline afterwards.
         pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {

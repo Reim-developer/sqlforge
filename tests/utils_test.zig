@@ -790,17 +790,32 @@ test "utils: hostile join and set-operation chains" {
     var s = try peopleSchema();
     defer s.deinit();
 
-    // 5,000 joins build a 5,000-deep left spine; the
-    // chunked spine walk must not overflow the stack.
+    // 60 joins build a 60-deep left spine within
+    // SQLite's 64-table join bound; the chunked
+    // spine walk must not overflow the stack, and
+    // resolutions agree with the checker. A
+    // 500-join chain parses (within expression
+    // height) but the checker rejects it at the
+    // join bound; extraction still completes.
     {
-        const chain = try repeatAlloc(" JOIN posts ON posts.author_id = people.id", 5_000);
+        const chain = try repeatAlloc(" JOIN posts ON posts.author_id = people.id", 60);
         defer alloc.free(chain);
         const sql = try joinAlloc(&.{ "SELECT people.id FROM people", chain });
         defer alloc.free(sql);
         var a = try analyzeOne(&s, sql);
         defer a.deinit();
-        try testing.expectEqual(@as(usize, 5_001), countRole(refsOf(&a), .table_reference));
+        try testing.expectEqual(@as(usize, 61), countRole(refsOf(&a), .table_reference));
         try expectAgreement(sql, &a.analysis);
+    }
+    {
+        const chain = try repeatAlloc(" JOIN posts ON posts.author_id = people.id", 500);
+        defer alloc.free(chain);
+        const sql = try joinAlloc(&.{ "SELECT people.id FROM people", chain });
+        defer alloc.free(sql);
+        var a = try analyzeOne(&s, sql);
+        defer a.deinit();
+        try testing.expectEqual(@as(usize, 501), countRole(refsOf(&a), .table_reference));
+        try testing.expectEqual(sqlforge.schema.Status.failed, a.analysis.report.status);
     }
     // 5,000 UNION arms build a 5,000-deep set-op spine.
     {

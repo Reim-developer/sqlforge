@@ -226,3 +226,64 @@ test "bounds: many statements in one input" {
     try testing.expectEqual(@as(usize, 20_000), parsed.statements.len);
     try testing.expect(counting.calls <= 100);
 }
+
+fn fromNestAlloc(levels: usize) ![]u8 {
+    var sql = try testing.allocator.dupe(u8, "SELECT a FROM t");
+    for (0..levels) |_| {
+        const next = try std.fmt.allocPrint(testing.allocator, "SELECT a FROM ({s}) AS x", .{sql});
+        testing.allocator.free(sql);
+        sql = next;
+    }
+    return sql;
+}
+
+test "bounds: parse allocation calls do not grow per nesting level" {
+    // The parser frame stack has an inline buffer
+    // for ordinary nesting and spills into fixed
+    // chunks carved from the parse arena. Allocator
+    // calls therefore come from arena block growth,
+    // not from nesting depth: a 30-level and a
+    // 500-level statement cost a handful more calls
+    // than a 3-level one, never one per level.
+    const sql3 = try fromNestAlloc(3);
+    defer testing.allocator.free(sql3);
+    const sql30 = try fromNestAlloc(30);
+    defer testing.allocator.free(sql30);
+    const sql500 = try fromNestAlloc(500);
+    defer testing.allocator.free(sql500);
+
+    var c3: Counting = .{ .inner = testing.allocator };
+    var p3 = try sqlforge.parse(c3.allocator(), sql3, .sqlite);
+    p3.deinit();
+
+    var c30: Counting = .{ .inner = testing.allocator };
+    var p30 = try sqlforge.parse(c30.allocator(), sql30, .sqlite);
+    p30.deinit();
+
+    var c500: Counting = .{ .inner = testing.allocator };
+    var p500 = try sqlforge.parse(c500.allocator(), sql500, .sqlite);
+    p500.deinit();
+
+    try testing.expect(c30.calls <= c3.calls + 8);
+    try testing.expect(c500.calls <= c3.calls + 32);
+}
+
+test "bounds: check allocation calls do not grow per nesting level" {
+    var s = try sqlforge.schema.fromDdl(testing.allocator, "CREATE TABLE t (a INTEGER);", sqlforge.schema.sqlite);
+    defer s.deinit();
+
+    const sql3 = try fromNestAlloc(3);
+    defer testing.allocator.free(sql3);
+    const sql100 = try fromNestAlloc(100);
+    defer testing.allocator.free(sql100);
+
+    var c3: Counting = .{ .inner = testing.allocator };
+    var r3 = try sqlforge.schema.check(c3.allocator(), &s, sql3, .{});
+    r3.deinit();
+
+    var c100: Counting = .{ .inner = testing.allocator };
+    var r100 = try sqlforge.schema.check(c100.allocator(), &s, sql100, .{});
+    r100.deinit();
+
+    try testing.expect(c100.calls <= c3.calls + 32);
+}

@@ -4,10 +4,21 @@
 # never a classified divergence. Entries below are
 # permitted only for:
 # - documented SQLite limits that sqlforge resource
-#   budgets mirror (state the SQLite source), or
+#   budgets mirror (state the SQLite source),
+# - SQLite resource limits set by compile-time build
+#   parameters that sqlforge deliberately does not
+#   mirror, following the documented SQL bounds
+#   instead (state the parameter), or
 # - oracle-version skew between the SQLite version in
 #   CI and the version a case was verified against
 #   (state both versions).
 #
 # Format: regex :: reason. The regex is matched against
 # the flattened DDL + statement text.
+FROM \(SELECT a FROM \(SELECT a FROM \(SELECT a FROM :: SQLite default-build parser stack depth (Lemon YYSTACKDEPTH=100) rejects deep FROM nesting with "parser stack overflow"; the stack depth is a compile-time build parameter, not a documented SQL limit, and sqlforge follows the documented bounds (SQLITE_MAX_EXPR_DEPTH, SQLITE_MAX_COMPOUND_SELECT) with heap frames
+WITH dn AS \(WITH dn AS \(WITH dn AS :: SQLite default-build parser stack depth (Lemon YYSTACKDEPTH=100) rejects deep CTE nesting with "parser stack overflow"; the stack depth is a compile-time build parameter, not a documented SQL limit, and sqlforge follows the documented bounds with heap frames
+SELECT \(SELECT \(SELECT \(SELECT \(SELECT :: SQLite default-build parser stack depth (Lemon YYSTACKDEPTH=100) rejects deep subquery nesting with "parser stack overflow"; the stack depth is a compile-time build parameter, not a documented SQL limit, and sqlforge follows SQLITE_MAX_EXPR_DEPTH accounting with heap frames
+EXISTS \(SELECT a FROM t WHERE EXISTS \(SELECT a FROM t WHERE EXISTS :: SQLite default-build parser stack depth (Lemon YYSTACKDEPTH=100) rejects deep EXISTS nesting with "parser stack overflow"; the stack depth is a compile-time build parameter, not a documented SQL limit, and sqlforge follows SQLITE_MAX_EXPR_DEPTH accounting with heap frames
+VALUES \(1\) UNION ALL VALUES \(1\) :: oracle-version skew: SQLite 3.46 (CI oracle) does not count single-row VALUES arms toward SQLITE_MAX_COMPOUND_SELECT, SQLite 3.45.1 (local oracle) counts them; sqlforge follows 3.46, verified against the 3.46.1 amalgamation and the CI verdicts
+UNION ALL VALUES \(1\)$ :: oracle-version skew: compound mixes of SELECT arms with trailing single-row VALUES arms are accepted by SQLite 3.46 (CI oracle), which does not count single-row VALUES arms toward SQLITE_MAX_COMPOUND_SELECT, and rejected by SQLite 3.45.1 (local oracle); sqlforge follows 3.46
+VALUES \(1\),\(2\) UNION ALL :: oracle-version skew: SQLite 3.46 (CI oracle) counts a multi-row VALUES arm once toward SQLITE_MAX_COMPOUND_SELECT, SQLite 3.45.1 (local oracle) counts its rows; sqlforge follows 3.46, verified against the 3.46.1 amalgamation

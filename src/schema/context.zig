@@ -34,6 +34,7 @@ const model = @import("model.zig");
 const dialect_mod = @import("dialect.zig");
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
+const machine_mod = @import("machine.zig");
 const tables_mod = @import("tables.zig");
 const resolve_mod = @import("resolve.zig");
 const compat_mod = @import("compat.zig");
@@ -470,6 +471,20 @@ pub fn Ctx(comptime InternerT: type) type {
         /// Output aliases visible to the expression currently
         /// being checked (set per clause, restored after).
         aliases: []const AliasEntry = &.{},
+        /// Frame stack of the checker machine: query,
+        /// body, core, table, and CTE checking run on
+        /// heap frames so call-stack use is constant
+        /// in query nesting depth.
+        frames: machine_mod.FrameStack = .{},
+        /// Outcome register of the checker machine:
+        /// a completed query, body, core, or
+        /// first-branch frame leaves its outcome here
+        /// for its parent frame.
+        res_outcome: QueryOutcome = undefined,
+        /// Expression-info register of the checker
+        /// machine: a completed expression frame
+        /// leaves its info here for its parent frame.
+        res_info: ExprInfo = .{},
 
         const Self = @This();
 
@@ -651,37 +666,28 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkGroupedRefs = compat_mod.checkGroupedRefs;
         pub const checkNoAggWindow = compat_mod.checkNoAggWindow;
         pub const literalInfo = expr_mod.literalInfo;
-        pub const checkExpr = expr_mod.checkExpr;
+        pub const checkExpr = machine_mod.checkExpr;
         pub const knownExtractField = expr_mod.knownExtractField;
-        pub const checkUnary = expr_mod.checkUnary;
-        pub const checkBinary = expr_mod.checkBinary;
-        pub const checkComparisonExpr = expr_mod.checkComparisonExpr;
-        pub const checkIn = expr_mod.checkIn;
-        pub const checkCase = expr_mod.checkCase;
         pub const joinCaseResult = expr_mod.joinCaseResult;
-        pub const checkFunctionCall = expr_mod.checkFunctionCall;
-        pub const checkWindowSpec = expr_mod.checkWindowSpec;
+        pub const checkWindowSpec = machine_mod.checkWindowSpec;
         pub const checkLikeOperator = expr_mod.checkLikeOperator;
-        pub const checkFrameBound = expr_mod.checkFrameBound;
         pub const fnReturnClass = builtins_mod.fnReturnClass;
         pub const fnNullable = builtins_mod.fnNullable;
 
-        pub const checkQuery = query_mod.checkQuery;
+        pub const checkQuery = machine_mod.checkQuery;
 
-        pub const registerCte = query_mod.registerCte;
+        pub const registerCte = machine_mod.registerCte;
 
         pub const registerCteCols = query_mod.registerCteCols;
 
         /// The anchor branch of a recursive CTE body.
-        pub const checkQueryBodyFirstBranch = query_mod.checkQueryBodyFirstBranch;
+        pub const checkQueryBodyFirstBranch = machine_mod.checkQueryBodyFirstBranch;
 
-        pub const checkQueryBody = query_mod.checkQueryBody;
+        pub const checkQueryBody = machine_mod.checkQueryBody;
 
         pub const checkValues = query_mod.checkValues;
 
         pub const resultAliases = query_mod.resultAliases;
-
-        pub const checkOrderBy = query_mod.checkOrderBy;
 
         pub const checkLimitExpr = query_mod.checkLimitExpr;
 
@@ -693,7 +699,7 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const colsFromResult = tables_mod.colsFromResult;
 
-        pub const addTableExpr = tables_mod.addTableExpr;
+        pub const addTableExpr = machine_mod.addTableExpr;
         pub const bindTableFunction = tables_mod.bindTableFunction;
         pub const bindEponymousTvf = tables_mod.bindEponymousTvf;
 
@@ -712,11 +718,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// non-star items, and alias entries.
         pub const checkSelectItems = query_mod.checkSelectItems;
 
-        pub const checkSelectCore = query_mod.checkSelectCore;
-
-        pub const addGroupItem = query_mod.addGroupItem;
-
-        pub const addGroupExpr = query_mod.addGroupExpr;
+        pub const checkSelectCore = machine_mod.checkSelectCore;
 
         pub const computePkGrouped = query_mod.computePkGrouped;
 
