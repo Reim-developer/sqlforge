@@ -1,0 +1,17 @@
+---
+import { Playground } from "@sqlforge/playground";
+import Base from "@/layouts/Base.astro";
+
+const wasmUrl = `${import.meta.env.BASE_URL}sqlforge.wasm`;
+---
+
+<Base title="Playground">
+  <h1>Playground</h1>
+  <p>
+    The playground runs the sqlforge parser, compiled to WebAssembly, in the
+    browser. Select a dialect, write SQL, and run: the result is either the
+    positioned diagnostic, with the failing span highlighted in the editor, or
+    the typed AST with the canonical printed form and its round-trip verdict.
+  </p>
+  <Playground client:load wasmUrl={wasmUrl} />
+</Base>

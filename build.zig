@@ -413,9 +413,9 @@ pub fn build(b: *std.Build) void {
 
     // Playground WebAssembly module: the library compiled
     // for wasm32-freestanding behind the thin entry module
-    // in playground/wasm/. The artifact is a build product,
-    // never committed; the playground build copies it into
-    // the site output.
+    // in playground/packages/wasm-bridge/zig/. The artifact
+    // is a build product, never committed; the site build
+    // copies it into the site output.
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
@@ -424,7 +424,7 @@ pub fn build(b: *std.Build) void {
     const playground_wasm = b.addExecutable(.{
         .name = "sqlforge-playground",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("playground/wasm/main.zig"),
+            .root_source_file = b.path("playground/packages/wasm-bridge/zig/main.zig"),
             .target = wasm_target,
             .optimize = .ReleaseSmall,
             .imports = &.{.{ .name = "sqlforge", .module = wasm_mods.sqlforge }},
@@ -435,6 +435,21 @@ pub fn build(b: *std.Build) void {
     playground_wasm.stack_size = 16 * 1024 * 1024;
     const playground_step = b.step("playground-wasm", "Build the playground WebAssembly module");
     playground_step.dependOn(&b.addInstallArtifact(playground_wasm, .{}).step);
+
+    // Generated API reference: Zig autodoc over the
+    // library root module, installed under zig-out/docs.
+    // The documentation site publishes this output as its
+    // per-declaration reference.
+    const docs_obj = b.addObject(.{
+        .name = "sqlforge",
+        .root_module = mod,
+    });
+    const docs_step = b.step("docs", "Generate the API reference with Zig autodoc");
+    docs_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = docs_obj.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    }).step);
 
     const zbench_dep = b.dependency("zbench", .{
         .target = target,
