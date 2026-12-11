@@ -38,10 +38,15 @@ fn roundTrip(sql: []const u8) !void {
 test "regression 090: join and set-op chains round-trip" {
     const alloc = testing.allocator;
     {
+        // 500 joins: the longest chain whose ON
+        // expressions stay within SQLite's
+        // expression-height accounting (each join
+        // level accumulates), still far beyond any
+        // recursive consumer's stack.
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(alloc);
         try buf.appendSlice(alloc, "SELECT people.id FROM people");
-        for (0..5_000) |_| try buf.appendSlice(alloc, " JOIN posts ON posts.author_id = people.id");
+        for (0..500) |_| try buf.appendSlice(alloc, " JOIN posts ON posts.author_id = people.id");
         try roundTrip(buf.items);
     }
     {

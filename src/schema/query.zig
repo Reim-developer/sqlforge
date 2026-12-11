@@ -41,6 +41,7 @@ pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError
             try self.registerCte(scope, cte, with.recursive);
         }
     }
+    try checkCompoundLimit(self, query);
     const outcome = try self.checkQueryBody(query.body, scope);
     if (query.order_by.len > 0) {
         try self.checkOrderBy(query.order_by.constItems(), outcome);
@@ -160,6 +161,60 @@ pub fn checkQueryBodyFirstBranch(self: anytype, body: *const ast.QueryBody, scop
         .values => |rows| return .{ .cols = try self.checkValues(rows, scope) },
         .set_op => unreachable,
         .paren => |inner| return self.checkQuery(inner, scope),
+    }
+}
+
+/// SQLite's SQLITE_MAX_COMPOUND_SELECT bound: a
+/// compound query holds at most 500 arms. Arms are
+/// counted per query; a parenthesized arm is its
+/// own query and counts separately when checked.
+fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
+    var set_ops: u32 = 0;
+    var stack: SmallVector(*const ast.QueryBody, 8) = .{};
+    defer stack.deinit(self.alloc);
+    try stack.append(self.alloc, query.body);
+    while (stack.len > 0) {
+        const body = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        if (body.kind == .set_op) {
+            set_ops += 1;
+            try stack.append(self.alloc, body.kind.set_op.left);
+            try stack.append(self.alloc, body.kind.set_op.right);
+        }
+    }
+    if (set_ops + 1 > 500) {
+        try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
+    }
+}
+
+/// SQLite bounds a FROM clause at 200 terms and a
+/// join at 64 tables (the width of its table
+/// bitmask). Terms are the leaf table expressions
+/// of the FROM list, parenthesized joins flattened.
+fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
+    if (core.from.len == 0) return;
+    var terms: u32 = 0;
+    var stack: SmallVector(*const ast.TableExpr, 8) = .{};
+    defer stack.deinit(self.alloc);
+    for (core.from.constItems()) |*te| try stack.append(self.alloc, te);
+    while (stack.len > 0) {
+        const te = stack.constItems()[stack.len - 1];
+        stack.len -= 1;
+        switch (te.kind) {
+            .join => |join| {
+                try stack.append(self.alloc, join.left);
+                try stack.append(self.alloc, join.right);
+            },
+            .paren => |p| try stack.append(self.alloc, p.inner),
+            else => terms += 1,
+        }
+    }
+    const span = core.from.constItems()[0].span;
+    if (terms > 200) {
+        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: 200", .{});
+    }
+    if (terms > 64) {
+        try self.fail(span, .too_many_from_terms, "", "at most 64 tables in a join", .{});
     }
 }
 
@@ -492,6 +547,7 @@ pub fn checkSelectCore(self: anytype, core: *const ast.SelectCore, query_scope: 
     // outside the checker's model. The select itself is
     // validated normally below.
     if (core.into != null) try self.noteUnchecked(core.span, "SELECT INTO");
+    try checkFromLimits(self, core);
     const scope = try self.newScope(query_scope);
     for (core.from.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, query_scope);

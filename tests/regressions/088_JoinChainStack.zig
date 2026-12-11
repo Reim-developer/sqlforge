@@ -26,16 +26,33 @@ test "regression 088: checker survives a 5000-join chain" {
     , sqlforge.schema.sqlite);
     defer s.deinit();
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(alloc);
     // Distinct aliases: unaliased repeats would be
     // ambiguous under SQLite prepare, which is a
     // verdict question, not the stack question this
-    // regression pins.
-    try buf.appendSlice(alloc, "SELECT people.id FROM people");
-    for (0..5_000) |i| try buf.print(alloc, " JOIN posts AS p{d} ON p{d}.author_id = people.id", .{ i, i });
+    // regression pins. SQLite bounds a join at 64
+    // tables, so the longest chain it accepts joins
+    // 63 times; the checker must accept it without
+    // overflowing, and a 5,000-join chain must fail
+    // cleanly (expression-height and FROM limits),
+    // never crash.
+    {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(alloc);
+        try buf.appendSlice(alloc, "SELECT people.id FROM people");
+        for (0..63) |i| try buf.print(alloc, " JOIN posts AS p{d} ON p{d}.author_id = people.id", .{ i, i });
 
-    var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
-    defer report.deinit();
-    try testing.expectEqual(sqlforge.schema.Status.ok, report.status);
+        var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
+        defer report.deinit();
+        try testing.expectEqual(sqlforge.schema.Status.ok, report.status);
+    }
+    {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(alloc);
+        try buf.appendSlice(alloc, "SELECT people.id FROM people");
+        for (0..5_000) |i| try buf.print(alloc, " JOIN posts AS p{d} ON p{d}.author_id = people.id", .{ i, i });
+
+        var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
+        defer report.deinit();
+        try testing.expectEqual(sqlforge.schema.Status.failed, report.status);
+    }
 }

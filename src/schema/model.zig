@@ -230,6 +230,8 @@ pub const DiagnosticKind = enum {
     constraint_violation,
     unsupported_ddl,
     misplaced_clause,
+    too_many_from_terms,
+    too_many_compound_terms,
 };
 
 /// One schema-checking failure. `message` is the fully
