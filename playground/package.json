@@ -1,0 +1,32 @@
+{
+  "dependencies": {
+    "astro": "^5.16.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^26.6.12",
+    "eslint": "^9.39.0",
+    "eslint-plugin-astro": "^1.5.0",
+    "prettier": "^3.6.2",
+    "prettier-plugin-astro": "^0.14.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.48.0",
+    "vitest": "^5.1.2"
+  },
+  "name": "sqlforge-playground",
+  "private": true,
+  "scripts": {
+    "build": "npm run build:wasm && astro build",
+    "build:wasm": "node scripts/copy-wasm.mjs",
+    "dev": "astro dev",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "preview": "astro preview",
+    "typecheck": "tsc --noEmit && astro check",
+    "test": "vitest run"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

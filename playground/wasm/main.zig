@@ -25,12 +25,15 @@ pub const DialectId = enum(u32) {
 };
 
 export fn alloc(len: usize) ?[*]u8 {
-    const buf = allocator.alloc(u8, len) catch return null;
+    // A zero-length request still returns a usable
+    // pointer: the empty-input diagnostic is a valid
+    // playground result.
+    const buf = allocator.alloc(u8, @max(len, 1)) catch return null;
     return buf.ptr;
 }
 
 export fn dealloc(ptr: [*]u8, len: usize) void {
-    allocator.free(ptr[0..len]);
+    allocator.free(ptr[0..@max(len, 1)]);
 }
 
 export fn resultPtr() [*]const u8 {
