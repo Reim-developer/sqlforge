@@ -41,6 +41,10 @@ pub const Column = struct {
     /// stored columns are rejected at INSERT/UPDATE
     /// prepare, not at CREATE.
     generated_stored: bool = false,
+    /// Declared collation sequence name as written,
+    /// empty when none was declared (the effective
+    /// collation is then BINARY).
+    collation: []const u8 = "",
 };
 
 /// One table or view.
@@ -120,14 +124,34 @@ pub const Index = struct {
     unique: bool = false,
     columns: []const []const u8 = &.{},
     /// Normalized partial-index predicate text, empty
-    /// for non-partial indexes. UPSERT conflict-target
-    /// matching compares inference predicates against
-    /// it.
+    /// for non-partial indexes. Retained for ALTER
+    /// dependency checks.
     where_text: []const u8 = "",
+    /// Structural comparison key of the partial-index
+    /// predicate (see predkey.zig), empty for
+    /// non-partial indexes. UPSERT conflict-target
+    /// matching compares the inference predicate's
+    /// key against it, mirroring SQLite's
+    /// sqlite3ExprCompare.
+    where_key: []const u8 = "",
+    /// The predicate could not be encoded into a
+    /// comparison key; UPSERT matching against this
+    /// index defers to unchecked.
+    where_unknown: bool = false,
     /// Per-position expression source texts for
     /// expression index columns (empty for plain
     /// column positions, parallel to `columns`).
     expr_texts: []const []const u8 = &.{},
+    /// Per-position structural comparison keys for
+    /// expression index columns (empty for plain
+    /// column positions and for expressions the
+    /// encoder could not map, parallel to
+    /// `columns`).
+    expr_keys: []const []const u8 = &.{},
+    /// Per-position explicit collation names from
+    /// the index definition (empty when none was
+    /// written, parallel to `columns`).
+    collates: []const []const u8 = &.{},
 };
 
 /// One modeled trigger: its name, owning table,
@@ -309,6 +333,7 @@ pub const Builder = struct {
         has_default: bool = false,
         hidden: bool = false,
         unique: bool = false,
+        collation: []const u8 = "",
     };
 
     pub const Error = error{ DuplicateTable, DuplicateColumn, OutOfMemory };
@@ -405,6 +430,7 @@ pub const Builder = struct {
                 .generated = spec.generated,
                 .has_default = spec.has_default,
                 .hidden = spec.hidden,
+                .collation = spec.collation,
             });
             if (spec.unique) {
                 const set = try self.alloc.dupe([]const u8, &.{try self.alloc.dupe(u8, ckey)});

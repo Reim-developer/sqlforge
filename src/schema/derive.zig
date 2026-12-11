@@ -223,6 +223,23 @@ fn remapIdentityPrefix(alloc: std.mem.Allocator, refs: []const []const u8, from:
     return mem.finishSlice(alloc, []const u8, out.constItems());
 }
 
+/// Replace every occurrence of `from` in `text`
+/// with `to` (used to follow renames inside
+/// structural comparison keys, whose column
+/// segments embed table and column match keys).
+fn replaceAll(alloc: std.mem.Allocator, text: []const u8, from: []const u8, to: []const u8) DeriveError![]const u8 {
+    if (from.len == 0 or std.mem.indexOf(u8, text, from) == null) return text;
+    var out: mem.SmallVector(u8, 64) = .{};
+    var rest = text;
+    while (std.mem.indexOf(u8, rest, from)) |at| {
+        for (rest[0..at]) |c| try out.append(alloc, c);
+        for (to) |c| try out.append(alloc, c);
+        rest = rest[at + from.len ..];
+    }
+    for (rest) |c| try out.append(alloc, c);
+    return mem.finishSlice(alloc, u8, out.constItems());
+}
+
 fn dupeTexts(alloc: std.mem.Allocator, texts: []const []const u8) DeriveError![]const []const u8 {
     var out: mem.SmallVector([]const u8, 4) = .{};
     for (texts) |t| try out.append(alloc, try alloc.dupe(u8, t));
@@ -361,8 +378,18 @@ pub fn deriveCore(
                         const old_cols = t.columns;
                         t.* = mutated;
                         if (!std.mem.eql(u8, mutated.key, key)) {
+                            const old_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ key.len, key });
+                            const new_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ mutated.key.len, mutated.key });
                             for (indexes.items()) |*idx| {
-                                if (std.mem.eql(u8, idx.table_key, key)) idx.table_key = mutated.key;
+                                if (std.mem.eql(u8, idx.table_key, key)) {
+                                    idx.table_key = mutated.key;
+                                    idx.where_key = try replaceAll(alloc, idx.where_key, old_prefix, new_prefix);
+                                    var keys: mem.SmallVector([]const u8, 4) = .{};
+                                    for (idx.expr_keys) |ek| {
+                                        try keys.append(alloc, try replaceAll(alloc, ek, old_prefix, new_prefix));
+                                    }
+                                    idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
+                                }
                             }
                             for (triggers.items()) |*trg| {
                                 if (std.mem.eql(u8, trg.table_key, key)) trg.table_key = mutated.key;
@@ -378,6 +405,18 @@ pub fn deriveCore(
                                         try cols.append(alloc, if (std.mem.eql(u8, ck, old_c.key)) new_c.key else ck);
                                     }
                                     idx.columns = try mem.finishSlice(alloc, []const u8, cols.constItems());
+                                    // Structural keys embed the
+                                    // column segment; follow the
+                                    // rename inside them.
+                                    const predkey = @import("predkey.zig");
+                                    const old_seg = try predkey.columnSegment(alloc, key, old_c.key);
+                                    const new_seg = try predkey.columnSegment(alloc, mutated.key, new_c.key);
+                                    idx.where_key = try replaceAll(alloc, idx.where_key, old_seg, new_seg);
+                                    var keys: mem.SmallVector([]const u8, 4) = .{};
+                                    for (idx.expr_keys) |ek| {
+                                        try keys.append(alloc, try replaceAll(alloc, ek, old_seg, new_seg));
+                                    }
+                                    idx.expr_keys = try mem.finishSlice(alloc, []const u8, keys.constItems());
                                 }
                                 // Dependent view/FK identities
                                 // follow the rename.
@@ -424,6 +463,7 @@ pub fn deriveCore(
                 .hidden = c.hidden,
                 .generated_expr = try alloc.dupe(u8, c.generated_expr),
                 .generated_stored = c.generated_stored,
+                .collation = try alloc.dupe(u8, c.collation),
             });
         }
         var uniques: mem.SmallVector([]const []const u8, 2) = .{};
@@ -462,7 +502,11 @@ pub fn deriveCore(
             .unique = idx.unique,
             .columns = try mem.finishSlice(alloc, []const u8, cols.constItems()),
             .where_text = try alloc.dupe(u8, idx.where_text),
+            .where_key = try alloc.dupe(u8, idx.where_key),
+            .where_unknown = idx.where_unknown,
             .expr_texts = try dupeTexts(alloc, idx.expr_texts),
+            .expr_keys = try dupeTexts(alloc, idx.expr_keys),
+            .collates = try dupeTexts(alloc, idx.collates),
         });
     }
     var owned_triggers: mem.SmallVector(model.Trigger, 2) = .{};

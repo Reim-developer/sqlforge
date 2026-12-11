@@ -40,6 +40,7 @@ const compat_mod = @import("compat.zig");
 const alter_mod = @import("alter.zig");
 const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
+const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
 
 const Span = span_mod.Span;
@@ -787,6 +788,8 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const checkCreateIndex = ddl_mod.checkCreateIndex;
         pub const normalizePredicateText = ddl_mod.normalizePredicateText;
+        pub const encodePredicate = predkey_mod.encodePredicate;
+        pub const effectiveExprCollation = ddl_mod.effectiveExprCollation;
 
         pub const checkCreateTrigger = ddl_mod.checkCreateTrigger;
 

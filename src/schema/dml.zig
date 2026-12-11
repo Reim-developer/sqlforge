@@ -253,7 +253,7 @@ pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *
         for (target.columns.constItems()) |indexed| {
             try self.checkIndexedColumn(indexed, target_scope);
         }
-        try self.checkConflictTarget(target, table, cols);
+        try self.checkConflictTarget(target, table, cols, target_scope.bindings.constItems()[0].key);
         if (target.where) |where| {
             const info = try self.checkExpr(where, target_scope, .{ .allow_agg = false, .allow_window = false });
             try self.checkBooleanOperand(where.span, info, "ON CONFLICT WHERE");
@@ -283,86 +283,181 @@ pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *
     }
 }
 
+/// One side of a conflict-target comparison: a
+/// structural key (a column segment or an encoded
+/// expression), the explicit collation written on
+/// the target side, and the effective collation
+/// on the index side.
+const TargetPart = struct {
+    key: []const u8,
+    collate: ?[]const u8 = null,
+    effective: []const u8 = "binary",
+    rowid: bool = false,
+    unknown: bool = false,
+};
+
+fn isRowidKey(key: []const u8) bool {
+    return std.mem.eql(u8, key, "rowid") or std.mem.eql(u8, key, "_rowid_") or std.mem.eql(u8, key, "oid");
+}
+
+fn partMatches(tp: TargetPart, ip: TargetPart) bool {
+    if (!std.mem.eql(u8, tp.key, ip.key)) return false;
+    if (tp.rowid and tp.collate != null) return false;
+    const collate = tp.collate orelse return true;
+    return std.ascii.eqlIgnoreCase(collate, ip.effective);
+}
+
+const PartsMatch = enum { match, no, unknown };
+
+fn partsMatchFrom(targets: []const TargetPart, indexes: []const TargetPart, pos: usize, used: []bool) bool {
+    if (pos == indexes.len) return true;
+    for (targets, 0..) |tp, ti| {
+        if (used[ti]) continue;
+        if (!partMatches(tp, indexes[pos])) continue;
+        used[ti] = true;
+        if (partsMatchFrom(targets, indexes, pos + 1, used)) return true;
+        used[ti] = false;
+    }
+    return false;
+}
+
+fn partsMatch(self: anytype, targets: []const TargetPart, indexes: []const TargetPart) CheckError!PartsMatch {
+    if (targets.len != indexes.len) return .no;
+    for (targets) |tp| {
+        if (tp.unknown) return .unknown;
+    }
+    for (indexes) |ip| {
+        if (ip.unknown) return .unknown;
+    }
+    const used = try self.alloc.alloc(bool, targets.len);
+    @memset(used, false);
+    return if (partsMatchFrom(targets, indexes, 0, used)) .match else .no;
+}
+
+fn columnPart(self: anytype, table: *const Table, key: []const u8) CheckError!TargetPart {
+    const predkey = @import("predkey.zig");
+    if (table.column(key)) |col| {
+        const ipk = col.primary_key and col.class == .integer and table.hasIntegerPrimaryKey();
+        return .{
+            .key = if (ipk) "ROWID" else try predkey.columnSegment(self.alloc, table.key, col.key),
+            .effective = if (col.collation.len > 0) col.collation else "binary",
+            .rowid = ipk,
+        };
+    }
+    if (isRowidKey(key) and !table.without_rowid and !table.is_view) {
+        return .{ .key = "ROWID", .rowid = true };
+    }
+    return .{ .key = try std.fmt.allocPrint(self.alloc, "U{d}:{s}", .{ key.len, key }) };
+}
+
 /// SQLite requires an ON CONFLICT target to match a
-/// PRIMARY KEY or UNIQUE constraint (a partial-index
-/// target must also match the index predicate, which
-/// is not modeled and stays unchecked).
-pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *const Table, cols: []const ColInfo) CheckError!void {
+/// PRIMARY KEY or UNIQUE constraint. Matching
+/// mirrors sqlite3UpsertAnalyzeTarget: target
+/// columns match index columns structurally (an
+/// explicit target collation must equal the index
+/// column's effective collation), and a partial
+/// index additionally requires the inference
+/// predicate to be structurally identical to the
+/// index predicate under sqlite3ExprCompare - no
+/// implication reasoning is performed. Comparisons
+/// the structural encoder cannot decide defer to
+/// unchecked rather than guessing a verdict.
+pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *const Table, cols: []const ColInfo, alias_key: []const u8) CheckError!void {
     if (self.dialect.strict_types) return;
-    var keys: SmallVector([]const u8, 4) = .{};
-    var parts: SmallVector([]const u8, 4) = .{};
-    var has_expr = false;
+    var targets: SmallVector(TargetPart, 4) = .{};
     for (target.columns.constItems()) |indexed| {
+        var collate: ?[]const u8 = if (indexed.collate) |c| self.nameText(c) else null;
         switch (indexed.kind) {
             .column => |name| {
-                const k = try self.nameKey(name);
-                try keys.append(self.alloc, k);
-                try parts.append(self.alloc, k);
+                var part = try columnPart(self, table, try self.nameKey(name));
+                part.collate = collate;
+                try targets.append(self.alloc, part);
             },
             .expr => |e| {
-                has_expr = true;
-                const normalized = try self.normalizePredicateText(e.span.slice(self.source));
-                try parts.append(self.alloc, try std.fmt.allocPrint(self.alloc, "\x01{s}", .{normalized}));
+                var inner = e;
+                if (e.kind == .collate) {
+                    collate = self.nameText(e.kind.collate.name);
+                    inner = e.kind.collate.expr;
+                }
+                const key = try self.encodePredicate(inner, table, alias_key);
+                try targets.append(self.alloc, .{
+                    .key = key orelse "",
+                    .collate = collate,
+                    .unknown = key == null,
+                });
             },
         }
     }
-    const setEql = struct {
-        fn f(a: []const []const u8, b: []const []const u8) bool {
-            if (a.len != b.len) return false;
-            for (a) |x| {
-                var found = false;
-                for (b) |y| {
-                    if (std.mem.eql(u8, x, y)) found = true;
-                }
-                if (!found) return false;
-            }
-            return true;
-        }
-    }.f;
-    const inference: ?[]const u8 = if (target.where) |where|
-        try self.normalizePredicateText(where.span.slice(self.source))
+    const target_parts = targets.constItems();
+    // Primary key.
+    var pk: SmallVector(TargetPart, 4) = .{};
+    for (cols) |c| {
+        if (c.primary_key) try pk.append(self.alloc, try columnPart(self, table, c.key));
+    }
+    if (pk.len > 0 and try partsMatch(self, target_parts, pk.constItems()) == .match) return;
+    // Rowid target.
+    if (target_parts.len == 1 and target_parts[0].rowid and target_parts[0].collate == null and
+        !table.without_rowid and !table.is_view) return;
+    // Unique constraints.
+    for (table.uniques) |set| {
+        var parts: SmallVector(TargetPart, 4) = .{};
+        for (set) |k| try parts.append(self.alloc, try columnPart(self, table, k));
+        if (try partsMatch(self, target_parts, parts.constItems()) == .match) return;
+    }
+    // Unique indexes.
+    const inference_key: ?[]const u8 = if (target.where) |where|
+        try self.encodePredicate(where, table, alias_key)
     else
         null;
-    // Primary key and constraint unique sets match
-    // regardless of an inference predicate.
-    var pk: SmallVector([]const u8, 4) = .{};
-    for (cols) |c| {
-        if (c.primary_key) try pk.append(self.alloc, c.key);
-    }
-    if (!has_expr and pk.len > 0 and setEql(keys.constItems(), pk.constItems())) return;
-    if (!table.without_rowid and !table.is_view and keys.len == 1) {
-        const k = keys.constItems()[0];
-        if (std.mem.eql(u8, k, "rowid") or std.mem.eql(u8, k, "_rowid_") or std.mem.eql(u8, k, "oid")) return;
-    }
-    if (!has_expr) {
-        for (table.uniques) |set| {
-            if (setEql(keys.constItems(), set)) return;
-        }
-    }
-    // Unique indexes: a non-partial index matches any
-    // inference predicate; a partial index matches
-    // only an inference predicate equal to its own
-    // (SQLite's implication prover accepts more, but
-    // equality is the modeled subset).
+    var defer_match = false;
     for (self.indexes) |idx| {
         if (!idx.unique or !std.mem.eql(u8, idx.table_key, table.key)) continue;
-        var idx_parts: SmallVector([]const u8, 4) = .{};
+        var parts: SmallVector(TargetPart, 4) = .{};
         for (idx.columns, 0..) |ck, ci| {
-            const et = if (ci < idx.expr_texts.len) idx.expr_texts[ci] else "";
-            if (et.len > 0) {
-                const normalized = try self.normalizePredicateText(et);
-                try idx_parts.append(self.alloc, try std.fmt.allocPrint(self.alloc, "\x01{s}", .{normalized}));
+            const explicit = if (ci < idx.collates.len) idx.collates[ci] else "";
+            const is_expr = ci < idx.expr_texts.len and idx.expr_texts[ci].len > 0;
+            if (is_expr) {
+                const key = if (ci < idx.expr_keys.len) idx.expr_keys[ci] else "";
+                try parts.append(self.alloc, .{
+                    .key = key,
+                    .effective = if (explicit.len > 0) explicit else "binary",
+                    .unknown = key.len == 0,
+                });
             } else {
-                try idx_parts.append(self.alloc, ck);
+                var part = try columnPart(self, table, ck);
+                if (explicit.len > 0) part.effective = explicit;
+                try parts.append(self.alloc, part);
             }
         }
-        if (!setEql(parts.constItems(), idx_parts.constItems())) continue;
-        if (idx.where_text.len == 0) return;
-        if (inference) |inf| {
-            if (std.mem.eql(u8, inf, idx.where_text)) return;
+        switch (try partsMatch(self, target_parts, parts.constItems())) {
+            .no => continue,
+            .unknown => {
+                defer_match = true;
+                continue;
+            },
+            .match => {},
         }
+        if (idx.where_text.len == 0 and !idx.where_unknown) return;
+        if (target.where == null) continue;
+        if (idx.where_unknown or inference_key == null) {
+            defer_match = true;
+            continue;
+        }
+        if (std.mem.eql(u8, inference_key.?, idx.where_key)) return;
     }
-    const span = if (target.columns.len > 0) target.columns.constItems()[0].span else tableSpan(table);
+    // Point at the target name itself, not at an
+    // attached COLLATE clause: the failure is about
+    // the target matching no constraint, not about
+    // the collation name.
+    const span = if (target.columns.len > 0) switch (target.columns.constItems()[0].kind) {
+        .column => |name| name.span,
+        .expr => |e| if (e.kind == .collate) e.kind.collate.expr.span else e.span,
+    } else tableSpan(table);
+    if (defer_match) {
+        const defer_span = if (target.where) |where| where.span else span;
+        try self.noteUnchecked(defer_span, "partial-index inference predicate");
+        return;
+    }
     try self.fail(span, .constraint_violation, table.name, "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint", .{});
 }
 

@@ -395,8 +395,19 @@ The checker validates, for every statement kind:
   primary keys and unique constraints (including
   partial-index predicates and expression targets),
   `DO UPDATE` (with the `excluded` pseudo-table), and
-  `RETURNING`. `rowid` and its aliases are DML targets on
-  rowid tables.
+  `RETURNING`. Target matching mirrors SQLite's
+  `sqlite3UpsertAnalyzeTarget`: columns and expressions
+  compare structurally (resolved column identity,
+  integer literals by value within 32 bits, other
+  literal and type-name tokens verbatim, function and
+  collation names case-insensitively), a partial index
+  requires a structurally identical inference
+  predicate - SQLite performs no implication reasoning
+  for UPSERT targets, so stronger or reordered
+  predicates reject - and an explicit target collation
+  must equal the index column's effective collation.
+  `rowid` and its aliases are DML targets on rowid
+  tables.
 - `UPDATE` and `DELETE`: target and `FROM`/`USING`
   bindings, `SET` targets (including row assignments from
   subqueries), `WHERE`, and `RETURNING`. Writing a
@@ -477,12 +488,13 @@ validated:
   SQLite resolves these lazily, at use.
 - `ADD COLUMN` with `NOT NULL` and no default: whether
   the table is empty is not known statically.
-- Partial-index inference beyond predicate equality:
-  SQLite proves predicate implication, and this checker
-  models the textual-equality subset; an `ON CONFLICT`
-  target whose inference predicate implies a partial
-  index predicate without matching its text is rejected
-  here and accepted by SQLite.
+- `ON CONFLICT` inference predicates and expression
+  targets whose constructs have no structural
+  comparison rule here (for example `EXTRACT`,
+  `SUBSTRING`, subscript, and quantified expressions):
+  SQLite compares them structurally, and this checker
+  defers the target to unchecked rather than guessing
+  a verdict.
 - `PRAGMA` statements as statements (their table-function
   forms are modeled), window frame exclusions, the
   restriction that frame-bound expressions contain no
@@ -503,8 +515,7 @@ validated:
   divergences are documented SQLite limits that resource
   budgets mirror and oracle-version skew, each stated with
   its source. Modeling boundaries are the unchecked
-  constructs listed above, plus the partial-index
-  implication subset.
+  constructs listed above.
 - The checker validates one statement at a time against a
   fixed schema. It does not track data-dependent
   constraints: uniqueness of values, `CHECK` satisfaction

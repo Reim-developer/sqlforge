@@ -113,4 +113,5 @@ comptime {
     _ = @import("regressions/108_TableFunctionRegistry.zig");
     _ = @import("regressions/109_GeneratedLoopTiming.zig");
     _ = @import("regressions/110_AlterDropColumnDependencies.zig");
+    _ = @import("regressions/111_UpsertStructuralPredicateMatch.zig");
 }
