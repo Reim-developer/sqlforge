@@ -330,7 +330,9 @@ pub fn parseValuesRows(self: anytype) Error![]SmallVector(*Expr, 4) {
 pub fn parseValuesRow(self: anytype) Error!SmallVector(*Expr, 4) {
     _ = try self.expect(.lparen, "'('");
     const saved = self.allow_default;
-    self.allow_default = true;
+    // DEFAULT in a VALUES row is a PostgreSQL form;
+    // SQLite accepts DEFAULT only in UPDATE SET.
+    self.allow_default = @TypeOf(self.*).dialect_desc.pg_fragments;
     const row = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
     self.allow_default = saved;
     _ = try self.expect(.rparen, "')'");
