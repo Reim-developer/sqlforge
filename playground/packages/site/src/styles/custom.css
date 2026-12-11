@@ -1,0 +1,25 @@
+/* Site-wide refinements over the Starlight defaults. */
+
+:root {
+  --sl-content-width: 52rem;
+}
+
+/* Wide reference tables scroll horizontally instead of
+   compressing their columns. */
+.sl-markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+  vertical-align: top;
+}
+
+/* Code in table cells keeps its natural width so SQL
+   examples stay readable while the table scrolls. */
+.sl-markdown-content td code {
+  white-space: nowrap;
+}
