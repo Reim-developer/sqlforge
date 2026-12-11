@@ -1,0 +1,90 @@
+/**
+ * Tests for the playground WebAssembly boundary. The
+ * built module (zig build playground-wasm) is exercised
+ * through the same typed client the page uses; results
+ * are the discriminated-union shapes from ast-types.ts.
+ */
+
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import { DIAGNOSTIC_CATALOG } from "@/diagnostic-catalog";
+import { SqlforgeWasm } from "@/wasm-client";
+
+let wasm: SqlforgeWasm;
+
+beforeAll(async () => {
+  const bytes = readFileSync(
+    new URL(
+      "../../../../zig-out/bin/sqlforge-playground.wasm",
+      import.meta.url,
+    ),
+  );
+  wasm = await SqlforgeWasm.fromBytes(bytes);
+});
+
+describe("wasm boundary", () => {
+  it("parses a valid query into an AST with canonical print and round-trip", () => {
+    const result = wasm.run(
+      "SELECT id, name FROM people WHERE age > 18 ORDER BY name;",
+      0,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.roundTrip).toBe(true);
+    expect(result.printed).toContain("SELECT id, name FROM people");
+    expect(result.statements).toHaveLength(1);
+    expect(result.statements[0]?.kind).toBe("Statement");
+    expect(result.statements[0]?.fields.kind).toMatchObject({
+      kind: "query",
+    });
+  });
+
+  it("reports a positioned diagnostic for invalid input", () => {
+    const result = wasm.run("SELECT * FORM t;", 0);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.diagnostic.kind).toBe("unexpected_token");
+    expect(result.diagnostic.span).toEqual({ start: 9, len: 4 });
+    expect(result.diagnostic.line).toBe(1);
+    expect(result.diagnostic.col).toBe(10);
+  });
+
+  it("accepts deep nesting within the documented bounds", () => {
+    const sql = `SELECT ${"(".repeat(500)}1${")".repeat(500)};`;
+    const result = wasm.run(sql, 0);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.roundTrip).toBe(true);
+  });
+
+  it("parses DDL followed by a query as two statements", () => {
+    const result = wasm.run(
+      "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL); SELECT id FROM people;",
+      0,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.statements).toHaveLength(2);
+    expect(result.roundTrip).toBe(true);
+  });
+
+  it("returns the reserved-dialect diagnostic for PostgreSQL mode", () => {
+    const result = wasm.run("SELECT 1;", 1);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.diagnostic.kind).toBe("not_implemented");
+  });
+});
+
+describe("diagnostic catalog", () => {
+  for (const entry of DIAGNOSTIC_CATALOG) {
+    if (entry.example === undefined) continue;
+    const example = entry.example;
+    it(`example for ${entry.kind} produces that kind`, () => {
+      const result = wasm.run(example, 0);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.diagnostic.kind).toBe(entry.kind);
+    });
+  }
+});

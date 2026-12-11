@@ -1,0 +1,25 @@
+{
+  "dependencies": {
+    "@astrojs/vue": "^5.1.2",
+    "@sqlforge/playground": "workspace:*",
+    "@sqlforge/wasm-bridge": "workspace:*",
+    "astro": "^5.16.0",
+    "vue": "^3.5.25"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  },
+  "name": "@sqlforge/site",
+  "private": true,
+  "scripts": {
+    "build": "npm run build:wasm && npm run build:docs && astro build",
+    "build:docs": "node scripts/copy-docs.mjs",
+    "build:wasm": "node scripts/copy-wasm.mjs",
+    "dev": "astro dev",
+    "typecheck": "tsc --noEmit && astro check"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

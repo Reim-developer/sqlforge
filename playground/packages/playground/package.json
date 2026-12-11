@@ -1,0 +1,26 @@
+{
+  "dependencies": {
+    "@sqlforge/wasm-bridge": "workspace:*",
+    "vue": "^3.5.25"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.1.5",
+    "vite": "^7.2.7",
+    "@vitejs/plugin-vue": "^6.0.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "name": "@sqlforge/playground",
+  "private": true,
+  "scripts": {
+    "build": "vue-tsc -p tsconfig.build.json && vite build",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
