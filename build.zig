@@ -436,21 +436,6 @@ pub fn build(b: *std.Build) void {
     const playground_step = b.step("playground-wasm", "Build the playground WebAssembly module");
     playground_step.dependOn(&b.addInstallArtifact(playground_wasm, .{}).step);
 
-    // Generated API reference: Zig autodoc over the
-    // library root module, installed under zig-out/docs.
-    // The documentation site publishes this output as its
-    // per-declaration reference.
-    const docs_obj = b.addObject(.{
-        .name = "sqlforge",
-        .root_module = mod,
-    });
-    const docs_step = b.step("docs", "Generate the API reference with Zig autodoc");
-    docs_step.dependOn(&b.addInstallDirectory(.{
-        .source_dir = docs_obj.getEmittedDocs(),
-        .install_dir = .prefix,
-        .install_subdir = "docs",
-    }).step);
-
     const zbench_dep = b.dependency("zbench", .{
         .target = target,
         .optimize = .ReleaseFast,
