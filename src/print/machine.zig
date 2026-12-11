@@ -1002,7 +1002,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 },
                 .table_function => {
                     f.stage = .close;
-                    try pushFrame(ctx, .{ .call = .{ .call = &f.e.kind.in_.source.table_function } });
+                    try pushFrame(ctx, .{ .call = .{ .call = f.e.kind.in_.source.table_function } });
                 },
             }
         },
@@ -1329,7 +1329,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .second_done;
             try pushFrame(ctx, .{ .expr = .{ .e = c.expr, .ctx_bp = 0 } });
         },
-        .function_call => |*call| {
+        .function_call => |call| {
             f.stage = .close;
             try pushFrame(ctx, .{ .call = .{ .call = call } });
         },

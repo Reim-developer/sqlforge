@@ -256,6 +256,19 @@ outside the SQLite grammar exist in the unions and are
 never produced by the SQLite parser; the generated
 reference marks them as superset variants.
 
+The `function_call` payload of `Expr.Kind` (and the
+`table_function` payload of `Expr.InSource`) is a
+`*FunctionCall`: the call struct is far larger than
+every other payload, so it is boxed in the parse arena
+instead of sizing every `Expr` by it.
+
+The height fields on `Expr` (`depth`, `wheight`) and on
+`Query`/`QueryBody` (`qheight`, `wheight`,
+`side_height`) are internal accounting, not grammar
+structure: the parser computes them at construction to
+enforce the dialect expression-depth limit, and
+consumers must not read grammar meaning into them.
+
 `BinaryOp` exposes `bindingPower()` and `isComparison()`,
 backed by comptime tables shared by the parser and the
 printer. The dialect descriptor overrides binding powers

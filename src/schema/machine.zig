@@ -1346,7 +1346,7 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     f.stage = .passthrough_done;
                     try pushFrame(self, .{ .case_ = .{ .expr = f.expr, .c = c, .scope = f.scope, .ectx = f.ectx } });
                 },
-                .function_call => |*call| {
+                .function_call => |call| {
                     f.stage = .passthrough_done;
                     try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
                 },
@@ -2019,7 +2019,7 @@ fn stepIn(self: anytype, f: *InFrame) CheckError!void {
                     }
                     finishExpr(self, f.info);
                 },
-                .table_function => |*call| {
+                .table_function => |call| {
                     f.stage = .tf_done;
                     try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
                 },

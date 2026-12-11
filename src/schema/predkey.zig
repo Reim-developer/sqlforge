@@ -442,7 +442,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
             try e.push(.{ .field = c.type_name.span.slice(self.source) });
             try e.pushRaw("CAST(");
         },
-        .function_call => |*call| try encodeFunctionActions(self, e, call),
+        .function_call => |call| try encodeFunctionActions(self, e, call),
         .collate => |c| {
             try e.pushRaw(")");
             try e.pushExpr(c.expr);
@@ -537,7 +537,7 @@ fn runEncoder(self: anytype, enc: *Enc, expr: *const Expr, table: *const Table, 
                         }
                         try e.pushRaw("TAB");
                     },
-                    .table_function => |*call| try e.push(.{ .function = call }),
+                    .table_function => |call| try e.push(.{ .function = call }),
                 }
                 try e.pushRaw(";");
                 try e.pushExpr(ia.in.expr);

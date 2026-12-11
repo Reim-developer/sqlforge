@@ -264,8 +264,10 @@ pub const Expr = struct {
         case_: Case,
         /// `CAST(expr AS type)`.
         cast: Cast,
-        /// A function call.
-        function_call: FunctionCall,
+        /// A function call. Boxed: FunctionCall is
+        /// far larger than every other payload, so
+        /// inline storage would size every Expr by it.
+        function_call: *FunctionCall,
         /// Superset variant; never produced by the SQLite parser.
         extract: Extract,
         /// Superset variant; never produced by the SQLite parser.
@@ -320,7 +322,8 @@ pub const Expr = struct {
         list: SmallVector(*Expr, 4),
         query: *Query,
         table: QualifiedName,
-        table_function: FunctionCall,
+        /// Boxed like `function_call`.
+        table_function: *FunctionCall,
     };
     pub const Like = struct {
         /// The ordered expression.

@@ -104,7 +104,7 @@ pub fn checkDeterministic(self: anytype, expr: *const Expr, what: []const u8) Ch
                         else => {},
                     }
                 },
-                .function_call => |*call| {
+                .function_call => |call| {
                     const parts = call.name.parts.constItems();
                     const name = v.ctx.nameText(parts[parts.len - 1]);
                     // Determinism comes from the builtin
@@ -1396,7 +1396,7 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
                 }
                 if (c.operand) |operand| try stack.append(self.alloc, operand);
             },
-            .function_call => |*call| {
+            .function_call => |call| {
                 var i = call.args.len;
                 while (i > 0) {
                     i -= 1;

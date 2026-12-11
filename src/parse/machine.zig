@@ -1383,7 +1383,7 @@ fn stepInSource(self: anytype, f: *InSourceFrame) Error!void {
             popFrame(self);
         },
         .tvf_done => {
-            self.res_in_source = .{ .table_function = self.res_call.? };
+            self.res_in_source = .{ .table_function = try self.create(ast.FunctionCall, self.res_call.?) };
             popFrame(self);
         },
     }
@@ -1646,7 +1646,7 @@ fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
         },
         .call_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
             return;
         },
@@ -2041,7 +2041,7 @@ fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
         },
         .call_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
         },
     }
@@ -2437,7 +2437,7 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
         },
         .suffix_done => {
             const call = self.res_call.?;
-            self.res_expr = try self.makeExpr(call.span, .{ .function_call = call });
+            self.res_expr = try self.makeExpr(call.span, .{ .function_call = try self.create(ast.FunctionCall, call) });
             popFrame(self);
         },
     }

@@ -79,7 +79,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
                 .list => |items| for (items.constItems()) |item| child.see(item, &h),
                 .query => |q| h = maxU(h, q.qheight),
                 .table => {},
-                .table_function => |call| h = maxU(h, callArgW(&call)),
+                .table_function => |call| h = maxU(h, callArgW(call)),
             }
         },
         .like => |l| {
@@ -96,7 +96,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             }
         },
         .cast => |c| child.see(c.expr, &h),
-        .function_call => |call| h = maxU(h, callArgW(&call)),
+        .function_call => |call| h = maxU(h, callArgW(call)),
         .extract => |x| child.see(x.source, &h),
         .substring => |sub| {
             child.see(sub.string, &h);
@@ -212,7 +212,7 @@ fn kindHeights(kind: Expr.Kind) Heights {
             break :blk .{ .h = h, .w = maxU(h, w) };
         },
         .cast => |c| plus1(c.expr),
-        .function_call => |call| callHeights(&call),
+        .function_call => |call| callHeights(call),
         .extract => |x| plus1(x.source),
         .substring => |sub| blk: {
             const h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_))) + 1;
@@ -332,7 +332,7 @@ fn inHeights(n: *const Expr.In) Heights {
             break :blk .{ .h = h, .w = maxU(h + 1, n.expr.wheight) };
         },
         .table_function => |call| blk: {
-            const arg_w = callArgW(&call);
+            const arg_w = callArgW(call);
             const h: u32 = n.expr.depth + 1;
             break :blk .{ .h = h, .w = maxU(h, maxU(n.expr.wheight, maxU(h + arg_w, arg_w + 2))) };
         },

@@ -435,7 +435,7 @@ fn inSourceSide(self: anytype, source: Expr.InSource) u32 {
         },
         .query => |q| maxU(q.wheight, q.side_height),
         .table => 1,
-        .table_function => |call| @TypeOf(self.*).callArgW(&call) + 2,
+        .table_function => |call| @TypeOf(self.*).callArgW(call) + 2,
     };
 }
 
