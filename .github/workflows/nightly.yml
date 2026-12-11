@@ -1,0 +1,44 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  coverage-fuzz:
+    name: coverage-fuzz (long session)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Build fuzz harness
+        run: zig build fuzz-harness
+      - name: Link fuzz binary
+        run: clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz zig-out/lib/libsqlforge-fuzz.a
+      - name: Coverage-guided fuzzing (30 minutes)
+        run: |
+          mkdir -p fuzz-corpus fuzz-artifacts
+          cp tests/fuzz_seeds/*.sql fuzz-corpus/
+          ./sqlforge-fuzz fuzz-corpus -max_total_time=1800 -artifact_prefix=fuzz-artifacts/ -print_final_stats=1
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crash-artifacts
+          path: fuzz-artifacts/
+          if-no-files-found: ignore
