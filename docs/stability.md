@@ -1,0 +1,51 @@
+# Stability policy
+
+This document specifies what sqlforge versions promise and
+what counts as the API surface those promises cover.
+
+## Versioning
+
+sqlforge follows Semantic Versioning. While the major
+version is 0, the API is unstable: a minor release
+(`0.x.0`) may contain breaking changes, and a patch release
+(`0.x.y`) contains only fixes that do not break the API
+surface defined below. Every breaking change is listed in
+[CHANGELOG.md](../CHANGELOG.md) under the release that
+introduces it, with the migration stated where a mechanical
+one exists.
+
+## API surface
+
+The API surface is:
+
+- The public declarations reachable from the `sqlforge`
+  root module (`src/root.zig`), including the `ast`,
+  `schema`, `utils`, `walk`, `span`, `diag`, and `interner`
+  submodules it re-exports: type names, field names and
+  types, function signatures, and error sets.
+- The diagnostic kinds: parse `Diagnostic.Kind` values and
+  schema `DiagnosticKind` values, and the verdict each kind
+  represents. Diagnostic message text is not part of the
+  surface and may change in any release.
+- The printer's canonical form: for a statement the parser
+  accepts, the printed text is stable within a minor
+  release line. A change to canonical output is a breaking
+  change.
+- Accept/reject verdicts: a change that flips the verdict
+  for input a dialect's grammar decides is a breaking
+  change, except where the change corrects a verdict to
+  match the dialect's reference engine; corrections are
+  listed as fixes in the changelog.
+
+Anything not listed - internal modules not re-exported by
+the root module, test tooling under `tools/`, and the
+check tool's command-line interface - is not API surface
+and may change without notice.
+
+## The 1.0 criterion
+
+Version 1.0.0 is a stability decision, not a feature
+milestone: it is cut when the SQLite surface has run a
+full release cycle without a verdict-correcting fix, and
+the API surface above is frozen from that point. After
+1.0.0, breaking changes require a major release.
