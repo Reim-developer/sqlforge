@@ -2,7 +2,8 @@
 //!
 //! The parser turns SQL text into a typed AST. The schema layer
 //! validates parsed queries against a comptime schema derived from
-//! DDL, so invalid tables, columns, and type mismatches fail at
+//! DDL, so the failures SQLite decides at prepare time (unknown
+//! tables and columns, arity errors, aggregate misuse) fail at
 //! compile time instead of at runtime.
 //!
 //! Ownership: `parse` returns a `Parsed` handle that owns an arena
@@ -30,11 +31,9 @@ pub const walk = ast.walk;
 /// The dialect a parse runs in. Selection is explicit
 /// and required: accept/reject verdicts and operator
 /// precedence are dialect-relative, so the parser does
-/// not guess. `sqlite` and `postgres` validate against
-/// their dialect's grammar. `unified` is an explicit
-/// opt-in superset (SQLite base plus PostgreSQL
-/// fragments) for tooling; verdicts in unified mode
-/// carry no dialect guarantee. See docs/grammar.md.
+/// not guess. `sqlite` validates against the SQLite
+/// grammar; `postgres` is reserved and returns
+/// error.NotImplemented. See docs/grammar.md.
 pub const Dialect = dialect.Mode;
 pub const DialectMode = Dialect;
 
