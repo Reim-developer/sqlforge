@@ -12,6 +12,7 @@
     },
     .paths = .{
         "build.zig",
+        "build",
         "build.zig.zon",
         "src",
         "bench",

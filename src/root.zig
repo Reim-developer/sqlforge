@@ -61,8 +61,10 @@ pub const Statement = ast.Statement;
 pub const Expr = ast.Expr;
 pub const Query = ast.Query;
 
-/// Library version.
-pub const version = "0.1.0";
+/// Library version, from build.zig.zon through the
+/// generated build-options module (the single source
+/// of the version string).
+pub const version = @import("build_options").version;
 
 /// Errors returned by the parse entry points. `ParseError` covers
 /// every syntax failure; use `parseWithDiagnostic` to recover the

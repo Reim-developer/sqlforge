@@ -25,10 +25,11 @@ pub const Ctx = struct {
     /// points use the page allocator. Chunks are
     /// freed when the outermost print entry returns.
     alloc: std.mem.Allocator = std.heap.page_allocator,
-    /// The printer frame stack, set by the outermost
-    /// machine entry point. Null outside a machine
-    /// run.
-    frames: ?*machine_mod.FrameStack = null,
+    /// Internal: the printer frame stack, set by
+    /// the outermost machine entry point. Null
+    /// outside a machine run. The pointer is opaque
+    /// outside the printer; consumers never set it.
+    frames: ?*anyopaque = null,
     /// Comment trivia to emit at statement
     /// boundaries, in source order. Null (the
     /// default) prints canonical SQL without
@@ -41,10 +42,10 @@ pub const Ctx = struct {
     line_starts: []const u32 = &.{},
 };
 
-pub const expr_mod = @import("expr.zig");
-pub const machine_mod = @import("machine.zig");
-pub const query_mod = @import("query.zig");
-pub const stmt_mod = @import("stmt.zig");
+const expr_mod = @import("expr.zig");
+const machine_mod = @import("machine.zig");
+const query_mod = @import("query.zig");
+const stmt_mod = @import("stmt.zig");
 
 pub const printExpr = expr_mod.printExpr;
 pub const printFunctionCall = expr_mod.printFunctionCall;

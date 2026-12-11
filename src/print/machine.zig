@@ -65,16 +65,20 @@ pub const Frame = union(enum) {
 /// Frame addresses never move once pushed.
 pub const FrameStack = mem.FrameStack(Frame, 64, 256, .{ .comptime_pool = false, .write_failed_on_oom = true });
 
+fn frameStack(ctx: Ctx) *FrameStack {
+    return @ptrCast(@alignCast(ctx.frames.?));
+}
+
 fn pushFrame(ctx: Ctx, frame: Frame) Writer.Error!void {
-    try ctx.frames.?.push(ctx.alloc, frame);
+    try frameStack(ctx).push(ctx.alloc, frame);
 }
 
 fn popFrame(ctx: Ctx) void {
-    ctx.frames.?.len -= 1;
+    frameStack(ctx).len -= 1;
 }
 
 fn runMachine(w: *Writer, ctx: Ctx, target: usize) Writer.Error!void {
-    while (ctx.frames.?.len > target) {
+    while (frameStack(ctx).len > target) {
         try stepFrame(w, ctx);
     }
 }
@@ -82,8 +86,8 @@ fn runMachine(w: *Writer, ctx: Ctx, target: usize) Writer.Error!void {
 /// Run `frame` on the machine, creating the frame
 /// stack at the outermost entry point.
 fn enter(w: *Writer, ctx: Ctx, frame: Frame) Writer.Error!void {
-    if (ctx.frames) |stack| {
-        const target = stack.len;
+    if (ctx.frames) |_| {
+        const target = frameStack(ctx).len;
         try pushFrame(ctx, frame);
         try runMachine(w, ctx, target);
         return;
@@ -165,7 +169,7 @@ pub fn printOrderBy(w: *Writer, ctx: Ctx, items: []const ast.OrderItem) Writer.E
 }
 
 fn stepFrame(w: *Writer, ctx: Ctx) Writer.Error!void {
-    const top = ctx.frames.?.top();
+    const top = frameStack(ctx).top();
     switch (top.*) {
         .query => |*f| try stepQuery(w, ctx, f),
         .body => |*f| try stepBody(w, ctx, f),
