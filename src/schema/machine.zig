@@ -1425,7 +1425,12 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
                         .literal = .{ .class = class, .text = t.value, .is_string = class == .text },
                     });
                 },
-                else => unreachable,
+                // Spine forms are dispatched to the
+                // spine path above; listing them keeps
+                // this switch exhaustive, so a new
+                // Expr.Kind variant fails compilation
+                // here instead of reaching unreachable.
+                .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified => unreachable,
             }
         },
         .passthrough_done => popFrame(self),
@@ -1619,7 +1624,10 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
                         try pushChild(self, f, q.right, .spine_quant_right_done);
                     }
                 },
-                else => unreachable,
+                // Non-spine forms never reach the spine
+                // stepper; the explicit list keeps the
+                // switch exhaustive over Expr.Kind.
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default => unreachable,
             }
         },
         .spine_bin_right_done => {
@@ -1751,7 +1759,10 @@ fn seqTotal(expr: *const Expr) usize {
         .overlay => 4,
         .row => |elems| elems.len,
         .array => |a| a.elements.len,
-        else => unreachable,
+        // Only sequential-child forms reach here;
+        // the explicit list keeps the switch
+        // exhaustive over Expr.Kind.
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default => unreachable,
     };
 }
 
@@ -1778,7 +1789,7 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
         },
         .row => |elems| elems.constItems()[index],
         .array => |a| a.elements.constItems()[index],
-        else => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default => unreachable,
     };
 }
 

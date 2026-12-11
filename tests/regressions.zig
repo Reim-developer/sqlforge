@@ -121,4 +121,5 @@ comptime {
     _ = @import("regressions/116_ReservedNameQuoting.zig");
     _ = @import("regressions/117_LongNamesAndLogAllocator.zig");
     _ = @import("regressions/118_SchemaCapsAndModules.zig");
+    _ = @import("regressions/119_PredkeyAndMatching.zig");
 }

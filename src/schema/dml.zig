@@ -309,16 +309,70 @@ fn partMatches(tp: TargetPart, ip: TargetPart) bool {
 
 const PartsMatch = enum { match, no, unknown };
 
-fn partsMatchFrom(targets: []const TargetPart, indexes: []const TargetPart, pos: usize, used: []bool) bool {
-    if (pos == indexes.len) return true;
-    for (targets, 0..) |tp, ti| {
-        if (used[ti]) continue;
-        if (!partMatches(tp, indexes[pos])) continue;
-        used[ti] = true;
-        if (partsMatchFrom(targets, indexes, pos + 1, used)) return true;
-        used[ti] = false;
+/// Kuhn's algorithm for bipartite matching between
+/// index parts (left) and target parts (right): each
+/// left part searches for an augmenting path through
+/// `partMatches` edges. Polynomial where naive
+/// backtracking is exponential (duplicate index
+/// columns with mixed collations make the naive
+/// search explore every permutation). The augmenting
+/// search is iterative, so stack use is constant in
+/// the part count.
+fn partsMatchKuhn(self: anytype, targets: []const TargetPart, indexes: []const TargetPart) CheckError!bool {
+    const alloc = self.alloc;
+    const n = indexes.len;
+    // match_r[i]: target matched to index part i.
+    // match_l[t]: index part matched to target t.
+    const match_r = try alloc.alloc(i64, n);
+    const match_l = try alloc.alloc(i64, n);
+    @memset(match_r, -1);
+    @memset(match_l, -1);
+    const seen = try alloc.alloc(bool, n);
+    // parent_i[t]: the index part that discovered
+    // target t in the current augmenting search.
+    const parent_i = try alloc.alloc(i64, n);
+    const Frame = struct { i: usize, next_t: usize };
+    var stack: SmallVector(Frame, 8) = .{};
+    defer stack.deinit(alloc);
+    for (0..n) |root| {
+        @memset(seen, false);
+        @memset(parent_i, -1);
+        stack.len = 0;
+        try stack.append(alloc, .{ .i = root, .next_t = 0 });
+        var augmented = false;
+        while (stack.len > 0 and !augmented) {
+            const frame = &stack.items()[stack.len - 1];
+            const i = frame.i;
+            var descended = false;
+            while (frame.next_t < n) {
+                const t = frame.next_t;
+                frame.next_t += 1;
+                if (seen[t]) continue;
+                if (!partMatches(targets[t], indexes[i])) continue;
+                seen[t] = true;
+                parent_i[t] = @intCast(i);
+                if (match_l[t] == -1) {
+                    // Augment along parent pointers.
+                    var cur_t: i64 = @intCast(t);
+                    while (cur_t != -1) {
+                        const cur_i: usize = @intCast(parent_i[@intCast(cur_t)]);
+                        const next_t = match_r[cur_i];
+                        match_r[cur_i] = cur_t;
+                        match_l[@intCast(cur_t)] = @intCast(cur_i);
+                        cur_t = next_t;
+                    }
+                    augmented = true;
+                    break;
+                }
+                try stack.append(alloc, .{ .i = @intCast(match_l[t]), .next_t = 0 });
+                descended = true;
+                break;
+            }
+            if (!descended and !augmented) stack.len -= 1;
+        }
+        if (!augmented) return false;
     }
-    return false;
+    return true;
 }
 
 fn partsMatch(self: anytype, targets: []const TargetPart, indexes: []const TargetPart) CheckError!PartsMatch {
@@ -329,9 +383,7 @@ fn partsMatch(self: anytype, targets: []const TargetPart, indexes: []const Targe
     for (indexes) |ip| {
         if (ip.unknown) return .unknown;
     }
-    const used = try self.alloc.alloc(bool, targets.len);
-    @memset(used, false);
-    return if (partsMatchFrom(targets, indexes, 0, used)) .match else .no;
+    return if (try partsMatchKuhn(self, targets, indexes)) .match else .no;
 }
 
 fn columnPart(self: anytype, table: *const Table, key: []const u8) CheckError!TargetPart {
