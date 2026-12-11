@@ -140,50 +140,29 @@ pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
 // call-stack frames.
 
 pub fn parseCase(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .case_ = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .case_ = .{} }, "res_expr");
 }
 
 pub fn parseCast(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .cast = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .cast = .{} }, "res_expr");
 }
 
 pub fn parseExtract(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .extract = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .extract = .{} }, "res_expr");
 }
 
 pub fn parseSubstring(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .substring = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .substring = .{} }, "res_expr");
 }
 
 pub fn parseTrim(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .trim = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .trim = .{} }, "res_expr");
 }
 
 pub fn parsePosition(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .position = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .position = .{} }, "res_expr");
 }
 
 pub fn parseOverlay(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .overlay = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .overlay = .{} }, "res_expr");
 }

@@ -481,13 +481,35 @@ pub fn Ctx(comptime InternerT: type) type {
         /// a completed query, body, core, or
         /// first-branch frame leaves its outcome here
         /// for its parent frame.
-        res_outcome: QueryOutcome = undefined,
+        res_outcome: ?QueryOutcome = null,
         /// Expression-info register of the checker
         /// machine: a completed expression frame
         /// leaves its info here for its parent frame.
-        res_info: ExprInfo = .{},
+        res_info: ?ExprInfo = null,
 
         const Self = @This();
+
+        /// Take the outcome register: asserts a
+        /// completed frame left an outcome and clears
+        /// the register, so a frame that completes
+        /// without writing fails here instead of
+        /// handing its parent a stale outcome.
+        pub fn takeOutcome(self: *Self) QueryOutcome {
+            std.debug.assert(self.res_outcome != null);
+            const value = self.res_outcome.?;
+            self.res_outcome = null;
+            return value;
+        }
+
+        /// Take the expression-info register, with
+        /// the same assert-and-clear contract as
+        /// takeOutcome.
+        pub fn takeInfo(self: *Self) ExprInfo {
+            std.debug.assert(self.res_info != null);
+            const value = self.res_info.?;
+            self.res_info = null;
+            return value;
+        }
 
         pub fn init(
             alloc: std.mem.Allocator,

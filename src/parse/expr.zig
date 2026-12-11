@@ -339,52 +339,31 @@ pub fn tokenBinaryOp(self: anytype, tok: Token) ?ast.BinaryOp {
 // is SQLite's height limit, enforced in makeExpr.
 
 pub fn parseExprBp(self: anytype, min_bp: u8) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .bp = .{ .min_bp = min_bp } });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .bp = .{ .min_bp = min_bp } }, "res_expr");
 }
 
 pub fn parseIs(self: anytype, left: *Expr) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .is_ = .{ .left = left } });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .is_ = .{ .left = left } }, "res_expr");
 }
 
 pub fn parseInSource(self: anytype) Error!Expr.InSource {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .in_source = .{} });
-    try self.runMachine(target);
-    return self.res_in_source.?;
+    return try self.runEntry(.{ .in_source = .{} }, "res_in_source");
 }
 
 pub fn parseUnary(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .unary = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .unary = .{} }, "res_expr");
 }
 
 pub fn parsePostfix(self: anytype, base: *Expr) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .postfix = .{ .base = base } });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .postfix = .{ .base = base } }, "res_expr");
 }
 
 pub fn parsePrimary(self: anytype) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .primary = .{} });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .primary = .{} }, "res_expr");
 }
 
 pub fn parseNameRest(self: anytype, first: Name) Error!*Expr {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .name_rest = .{ .first = first } });
-    try self.runMachine(target);
-    return self.res_expr.?;
+    return try self.runEntry(.{ .name_rest = .{ .first = first } }, "res_expr");
 }
 
 pub fn parseWordPrimary(self: anytype) Error!*Expr {
@@ -394,10 +373,7 @@ pub fn parseWordPrimary(self: anytype) Error!*Expr {
 }
 
 pub fn parseFunctionCallRest(self: anytype, name: QualifiedName) Error!ast.FunctionCall {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .call = .{ .name = name } });
-    try self.runMachine(target);
-    return self.res_call.?;
+    return try self.runEntry(.{ .call = .{ .name = name } }, "res_call");
 }
 
 pub fn parseExprAsArg(self: anytype) Error!ast.FunctionCall.Arg {
@@ -405,15 +381,9 @@ pub fn parseExprAsArg(self: anytype) Error!ast.FunctionCall.Arg {
 }
 
 pub fn parseFunctionArg(self: anytype) Error!ast.FunctionCall.Arg {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .arg = .{} });
-    try self.runMachine(target);
-    return self.res_arg.?;
+    return try self.runEntry(.{ .arg = .{} }, "res_arg");
 }
 
 pub fn parseCallSuffixes(self: anytype, call: *ast.FunctionCall) Error!void {
-    const target = self.frames.len;
-    try self.pushFrame(.{ .suffix = .{ .call = call.* } });
-    try self.runMachine(target);
-    call.* = self.res_call.?;
+    call.* = try self.runEntry(.{ .suffix = .{ .call = call.* } }, "res_call");
 }

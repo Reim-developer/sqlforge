@@ -208,6 +208,62 @@ pub fn pushFrame(self: anytype, frame: Frame) Error!void {
     try self.frames.push(self.arena, frame);
 }
 
+/// Run one entry frame and take its result register.
+/// The register is cleared before the run and taken
+/// after it: a frame that completes without writing
+/// its register yields a diagnostic here, never a
+/// panic on a null unwrap and never a stale value
+/// from an earlier entry. `register` names the
+/// parser field the frame completes into; optional
+/// registers return their payload, plain registers
+/// (the list registers) return their value reset to
+/// the empty default.
+pub fn runEntry(self: anytype, frame: Frame, comptime register: []const u8) Error!RegisterPayload(@TypeOf(self.*), register) {
+    const Field = @FieldType(@TypeOf(self.*), register);
+    if (@typeInfo(Field) == .optional) {
+        @field(self, register) = null;
+    } else if (@typeInfo(Field) == .pointer) {
+        @field(self, register) = &.{};
+    } else {
+        @field(self, register) = .{};
+    }
+    const target = self.frames.len;
+    try pushFrame(self, frame);
+    try runMachine(self, target);
+    if (@typeInfo(Field) == .optional) {
+        const value = @field(self, register) orelse return self.fail(.unexpected_token, "a completed parse value");
+        @field(self, register) = null;
+        return value;
+    }
+    const value = @field(self, register);
+    if (@typeInfo(Field) == .pointer) {
+        @field(self, register) = &.{};
+    } else {
+        @field(self, register) = .{};
+    }
+    return value;
+}
+
+/// runEntry for registers whose null is a
+/// legitimate completion (the LIMIT register: no
+/// LIMIT clause completes with null). The register
+/// is still cleared before the run and taken after
+/// it, so a stale value cannot leak across entries.
+pub fn runEntryOptional(self: anytype, frame: Frame, comptime register: []const u8) Error!@FieldType(@TypeOf(self.*), register) {
+    @field(self, register) = null;
+    const target = self.frames.len;
+    try pushFrame(self, frame);
+    try runMachine(self, target);
+    const value = @field(self, register);
+    @field(self, register) = null;
+    return value;
+}
+
+fn RegisterPayload(comptime Parser: type, comptime register: []const u8) type {
+    const Field = @FieldType(Parser, register);
+    return if (@typeInfo(Field) == .optional) @typeInfo(Field).optional.child else Field;
+}
+
 /// Run the machine until the frame stack returns to
 /// `target` frames.
 pub fn runMachine(self: anytype, target: usize) Error!void {

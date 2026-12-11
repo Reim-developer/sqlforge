@@ -427,6 +427,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         pub const pushFrame = machine_mod.pushFrame;
         pub const runMachine = machine_mod.runMachine;
+        pub const runEntry = machine_mod.runEntry;
+        pub const runEntryOptional = machine_mod.runEntryOptional;
 
         // -- allocation helpers ---------------------------------------------
 
