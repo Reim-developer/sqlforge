@@ -442,7 +442,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     }
     // Generated columns must not form a reference
     // loop (SQLite rejects the CREATE).
-    try self.checkGeneratedLoops(columns.constItems());
+    try self.checkGeneratedLoops(columns.constItems(), ct.span);
     return .{
         .name = display,
         .key = key,
@@ -604,12 +604,12 @@ pub fn collectFkRefs(self: anytype, out: *SmallVector([]const u8, 2), fk: ast.Fo
 /// in a cycle. Edges come from identifier tokens in
 /// the generated expressions (function names and
 /// string literals excluded).
-pub fn checkGeneratedLoops(self: anytype, columns: []const Column) CheckError!void {
+pub fn checkGeneratedLoops(self: anytype, columns: []const Column, span: Span) CheckError!void {
     // CREATE rejects loops made only of VIRTUAL
     // generated columns; loops through a STORED
     // column defer to INSERT/UPDATE prepare.
     if (try generatedLoopName(self.alloc, columns, true)) |name| {
-        try self.fail(.{ .start = 0, .len = 0 }, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
+        try self.fail(span, .constraint_violation, name, "generated column loop on \"{s}\"", .{name});
     }
 }
 

@@ -28,8 +28,12 @@ test "regression 088: checker survives a 5000-join chain" {
 
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(alloc);
+    // Distinct aliases: unaliased repeats would be
+    // ambiguous under SQLite prepare, which is a
+    // verdict question, not the stack question this
+    // regression pins.
     try buf.appendSlice(alloc, "SELECT people.id FROM people");
-    for (0..5_000) |_| try buf.appendSlice(alloc, " JOIN posts ON posts.author_id = people.id");
+    for (0..5_000) |i| try buf.print(alloc, " JOIN posts AS p{d} ON p{d}.author_id = people.id", .{ i, i });
 
     var report = try sqlforge.schema.check(alloc, &s, buf.items, .{});
     defer report.deinit();

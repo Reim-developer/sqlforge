@@ -354,7 +354,7 @@ test "ddl statements check against the schema" {
     defer s.deinit();
     var r1 = try checkOk(&s, "CREATE INDEX idx_posts_author ON posts (author_id)");
     defer r1.deinit();
-    try std.testing.expectEqual(schema.Status.ok_with_unchecked, r1.status); // index name uniqueness
+    try std.testing.expectEqual(schema.Status.ok, r1.status); // index name modeled
     var r2 = try checkOk(&s, "CREATE VIEW v AS SELECT id, name FROM people");
     defer r2.deinit();
     try expectCols(&r2, &.{ "id", "name" });
@@ -390,23 +390,27 @@ test "ambiguous columns" {
     defer ok.deinit();
 }
 
-test "type mismatch diagnostics" {
+test "runtime typing is not statically rejected" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
-    try checkFails(&s, "SELECT * FROM people WHERE name = 42", .type_mismatch);
-    try checkFails(&s, "SELECT * FROM people WHERE data = 1", .type_mismatch);
-    try checkFails(&s, "SELECT * FROM people WHERE age = 'abc'", .type_mismatch);
-    // Blob arithmetic coerces under SQLite affinity.
-    var blob_ok = try checkOk(&s, "SELECT * FROM people WHERE data + 1 > 0");
-    defer blob_ok.deinit();
-    try checkFails(&s, "INSERT INTO people (name, age) VALUES ('x', 'abc')", .type_mismatch);
-    try checkFails(&s, "UPDATE people SET salary = data", .type_mismatch);
-    // A numeric string literal adapts.
-    var ok = try checkOk(&s, "SELECT * FROM people WHERE age = '42'");
-    defer ok.deinit();
+    // SQLite affinity converts at runtime; prepare
+    // accepts every comparison and assignment below.
+    const accepted = [_][]const u8{
+        "SELECT * FROM people WHERE name = 42",
+        "SELECT * FROM people WHERE data = 1",
+        "SELECT * FROM people WHERE age = 'abc'",
+        "SELECT * FROM people WHERE data + 1 > 0",
+        "INSERT INTO people (name, age) VALUES ('x', 'abc')",
+        "UPDATE people SET salary = data",
+        "SELECT * FROM people WHERE age = '42'",
+    };
+    for (accepted) |sql| {
+        var ok = try checkOk(&s, sql);
+        defer ok.deinit();
+    }
 }
 
-test "arity and nullability diagnostics" {
+test "arity diagnostics" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
     try checkFails(&s, "INSERT INTO people (name, age) VALUES ('x')", .arity_mismatch);
@@ -414,9 +418,13 @@ test "arity and nullability diagnostics" {
     // SQLite accepts a duplicated INSERT column (later wins).
     var dup_ok = try checkOk(&s, "INSERT INTO people (name, name) VALUES ('x', 'y')");
     defer dup_ok.deinit();
-    try checkFails(&s, "INSERT INTO people (age) VALUES (3)", .not_null_violation); // name omitted
-    try checkFails(&s, "INSERT INTO people (name) VALUES (NULL)", .not_null_violation);
-    try checkFails(&s, "UPDATE people SET name = NULL", .not_null_violation);
+    // NOT NULL is enforced at execution, not prepare.
+    var nn1 = try checkOk(&s, "INSERT INTO people (age) VALUES (3)");
+    defer nn1.deinit();
+    var nn2 = try checkOk(&s, "INSERT INTO people (name) VALUES (NULL)");
+    defer nn2.deinit();
+    var nn3 = try checkOk(&s, "UPDATE people SET name = NULL");
+    defer nn3.deinit();
     try checkFails(&s, "SELECT name FROM people UNION SELECT id, title FROM posts", .arity_mismatch);
     try checkFails(&s, "SELECT * FROM people WHERE id IN (SELECT id, title FROM posts)", .arity_mismatch);
     try checkFails(&s, "SELECT name FROM people ORDER BY 7", .ordinal_out_of_range);
@@ -454,18 +462,21 @@ test "parse errors become parse_error diagnostics" {
     try checkFails(&s, "", .parse_error);
 }
 
-test "unknown functions are unchecked by default, errors on request" {
+test "unknown functions fail by default, unchecked on request" {
     var s = try derive(schema.sqlite);
     defer s.deinit();
+    // A vanilla SQLite prepare rejects unknown
+    // functions; modeling a connection with user
+    // functions opts into unchecked instead.
     var report = try schema.check(alloc, &s, "SELECT my_func(name) FROM people", .{});
     defer report.deinit();
-    try std.testing.expectEqual(schema.Status.ok_with_unchecked, report.status);
-    try std.testing.expect(report.unchecked.len > 0);
+    try std.testing.expectEqual(schema.Status.failed, report.status);
+    try std.testing.expectEqual(schema.DiagnosticKind.unknown_function, report.diagnostics[0].kind);
 
-    var report2 = try schema.check(alloc, &s, "SELECT my_func(name) FROM people", .{ .unknown_functions = .@"error" });
+    var report2 = try schema.check(alloc, &s, "SELECT my_func(name) FROM people", .{ .unknown_functions = .unchecked });
     defer report2.deinit();
-    try std.testing.expectEqual(schema.Status.failed, report2.status);
-    try std.testing.expectEqual(schema.DiagnosticKind.unknown_function, report2.diagnostics[0].kind);
+    try std.testing.expectEqual(schema.Status.ok_with_unchecked, report2.status);
+    try std.testing.expect(report2.unchecked.len > 0);
 }
 
 test "table functions and triggers report unchecked constructs" {
@@ -564,8 +575,8 @@ test "tryCheck reports diagnostics without failing compilation" {
     try std.testing.expectEqualStrings("missing", outcome.diagnostics[0].name);
 
     const outcome2 = S.tryCheck("SELECT my_func(name) FROM people");
-    try std.testing.expectEqual(@as(usize, 0), outcome2.diagnostics.len);
-    try std.testing.expect(outcome2.unchecked.len > 0);
+    try std.testing.expectEqual(@as(usize, 1), outcome2.diagnostics.len);
+    try std.testing.expectEqual(schema.DiagnosticKind.unknown_function, outcome2.diagnostics[0].kind);
 }
 
 test "comptime and runtime diagnostics agree" {
@@ -574,8 +585,8 @@ test "comptime and runtime diagnostics agree" {
         "SELECT * FROM missing_table",
         "SELECT id FROM people, posts",
         "INSERT INTO people (name, age) VALUES ('x')",
-        "INSERT INTO people (name) VALUES (NULL)",
-        "SELECT * FROM people WHERE name = 42",
+        "SELECT nosuchfn(name) FROM people",
+        "SELECT * FROM people HAVING age > 1",
         "UPDATE people SET missing = 1",
         "SELECT count(name, age) FROM people",
         "SELECT * FROM people WHERE count(*) > 1",
@@ -615,7 +626,7 @@ test "resolution log records checker resolutions" {
         .{ .sql = "SELECT * FROM missing_table", .kind = .table, .state = .unresolved },
         .{ .sql = "SELECT * FROM people", .kind = .table, .state = .resolved, .binding = "people" },
         .{ .sql = "SELECT upper(name) FROM people", .kind = .function, .state = .resolved, .binding = "upper" },
-        .{ .sql = "SELECT my_fn(name) FROM people", .kind = .function, .state = .unchecked },
+        .{ .sql = "SELECT my_fn(name) FROM people", .kind = .function, .state = .unresolved },
     };
     for (cases) |case| {
         var parsed = try sqlforge.parseOne(alloc, case.sql, .sqlite);

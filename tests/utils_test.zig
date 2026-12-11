@@ -204,7 +204,7 @@ test "utils: resolved states against a schema" {
         const upper = findRef(&a, .function_reference, "upper").?;
         try testing.expectEqual(utils.State.resolved, upper.state);
         const my_fn = findRef(&a, .function_reference, "my_fn").?;
-        try testing.expectEqual(utils.State.unchecked, my_fn.state);
+        try testing.expectEqual(utils.State.unresolved, my_fn.state);
     }
     {
         // Binding identity: same FROM binding shares an id,
@@ -289,9 +289,12 @@ fn spansRelated(a: utils.Span, b: utils.Span) bool {
 fn nameDiagKinds(role: utils.Role) []const schema.DiagnosticKind {
     return switch (role) {
         .column_reference, .column_target => &.{ .unknown_column, .ambiguous_column },
-        .table_reference, .index_reference, .trigger_reference => &.{ .unknown_table, .unknown_schema },
+        .table_reference => &.{ .unknown_table, .unknown_schema },
+        .index_reference => &.{ .unknown_index, .unknown_table, .unknown_schema },
+        .trigger_reference => &.{ .unknown_trigger, .unknown_table, .unknown_schema },
+        .window_reference => &.{.constraint_violation},
         .schema_reference => &.{.unknown_schema},
-        .function_reference => &.{.unknown_function},
+        .function_reference => &.{ .unknown_function, .unknown_table },
         .type_name => &.{.unknown_type},
         .collation_reference, .extract_field => &.{.constraint_violation},
         else => &.{},
@@ -331,7 +334,9 @@ fn expectAgreement(sql: []const u8, analysis: *const utils.Analysis) !void {
         }
         switch (ref.state) {
             .unresolved, .ambiguous => if (!matched) {
-                std.debug.print("unresolved {s} without diagnostic in {s}\n", .{ @tagName(ref.role), sql });
+                std.debug.print("unresolved {s} at {d}..{d} ({s}) without diagnostic; diags:", .{ @tagName(ref.role), ref.span.start, ref.span.end(), sql[ref.span.start..ref.span.end()] });
+                for (diags) |d| std.debug.print(" [{s}@{d}..{d}]", .{ @tagName(d.kind), d.span.start, d.span.end() });
+                std.debug.print("\n", .{});
                 return error.TestUnexpectedResult;
             },
             .resolved, .unchecked => if (matched) {
@@ -559,7 +564,10 @@ test "utils: checker agreement over the accept corpus" {
     defer parsed.deinit();
     try testing.expect(parsed.statements.len > 100);
     for (parsed.statements) |*stmt| {
-        var analysis = try utils.analyze(alloc, &s, &parsed.interner, source, stmt, .{});
+        // The accept corpus includes REGEXP, which a
+        // vanilla connection rejects; it models a
+        // connection with user functions registered.
+        var analysis = try utils.analyze(alloc, &s, &parsed.interner, source, stmt, .{ .unknown_functions = .unchecked });
         defer analysis.deinit();
         try expectAgreement(source, &analysis);
         try expectSpanInvariants(source, &parsed, analysis.refs);

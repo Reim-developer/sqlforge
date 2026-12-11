@@ -899,7 +899,7 @@ pub fn checkFunctionCall(self: anytype, span: Span, call: *const ast.FunctionCal
                 try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
             },
             .@"error" => {
-                try self.fail(span, .unknown_function, name_text, "no such function: {s}", .{name_text});
+                try self.fail(call.name.span, .unknown_function, name_text, "no such function: {s}", .{name_text});
                 try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
             },
         }

@@ -312,7 +312,7 @@ fn qnRole(
     if (P == Drop and isField(field, "names")) return .drop_name;
     if (P == Drop and isField(field, "on_table")) return .{ .plain = .table_reference };
     if (P == Analyze and isField(field, "name")) return .{ .plain = .table_reference };
-    if (P == Reindex and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == Reindex and isField(field, "name")) return .{ .plain = .index_reference };
     if (P == FunctionCall and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Execute and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == SelectItem and isField(field, "kind") and U == SelectItem.Kind and isVariant(variant, "qualified_star")) return .{ .plain = .table_reference };

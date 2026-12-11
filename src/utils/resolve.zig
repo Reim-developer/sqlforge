@@ -94,6 +94,8 @@ fn merge(
                     .type_name => .type_name,
                     .extract_field => .extract_field,
                     .schema => .schema,
+                    .index => .index,
+                    .trigger => .trigger,
                     // Field and window records are never
                     // resolved (the checker does not
                     // validate them); map defensively.

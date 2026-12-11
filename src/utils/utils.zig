@@ -171,7 +171,7 @@ pub const State = enum {
 /// Displays borrow from the schema or the parse
 /// interner.
 pub const Target = struct {
-    kind: enum { column, table, cte, alias, function, collation, type_name, extract_field, schema },
+    kind: enum { column, table, cte, alias, function, collation, type_name, extract_field, schema, index, trigger },
     /// Binding display: table name, alias, or function
     /// name, by kind.
     binding_display: []const u8 = "",
