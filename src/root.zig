@@ -73,9 +73,18 @@ pub const Parsed = struct {
     arena: std.heap.ArenaAllocator,
     interner: Interner,
     statements: []Statement,
+    /// Line-start index of the source, tracked by the
+    /// lexer under the shared line-break definition
+    /// (CRLF, LF, and CR each count as one break).
+    line_starts: []u32,
     /// The dialect this parse ran in. Printing uses
     /// the same dialect, so round-trips stay stable.
     dialect: Dialect,
+
+    /// Line and column of a byte offset in the source.
+    pub fn lineCol(self: *const Parsed, offset: u32) span.LineCol {
+        return span.linebreak.lineColFromIndex(self.line_starts, offset);
+    }
 
     /// Release the arena, the interner, and everything they hold.
     pub fn deinit(self: *Parsed) void {
@@ -185,7 +194,7 @@ fn parseMode(
         if (p.diag) |pd| out_diag.* = pd;
         return err;
     };
-    return .{ .arena = arena, .interner = interner_state, .statements = statements, .dialect = mode };
+    return .{ .arena = arena, .interner = interner_state, .statements = statements, .line_starts = lexed.line_starts, .dialect = mode };
 }
 
 /// Parse exactly one statement in the given dialect.

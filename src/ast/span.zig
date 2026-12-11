@@ -28,25 +28,18 @@ pub const Span = struct {
     }
 };
 
-/// A 1-based line and column position.
-pub const LineCol = struct {
-    line: u32,
-    col: u32,
-};
+/// Line-break definitions shared by the lexer and by
+/// diagnostic rendering (CRLF, LF, and CR each count
+/// as one break).
+pub const linebreak = @import("linebreak.zig");
 
-/// Compute the 1-based line and column of a byte offset. Columns are
-/// counted in bytes; a tab counts as one column.
+/// A 1-based line and column position.
+pub const LineCol = linebreak.LineCol;
+
+/// Compute the 1-based line and column of a byte
+/// offset under the shared line-break definition.
 pub fn lineCol(source: []const u8, offset: u32) LineCol {
-    var line: u32 = 1;
-    var line_start: u32 = 0;
-    const stop = @min(offset, @as(u32, @intCast(source.len)));
-    for (source[0..stop], 0..) |c, i| {
-        if (c == '\n') {
-            line += 1;
-            line_start = @intCast(i + 1);
-        }
-    }
-    return .{ .line = line, .col = offset - line_start + 1 };
+    return linebreak.lineCol(source, offset);
 }
 
 test "span join and slice" {

@@ -83,4 +83,7 @@ comptime {
     _ = @import("regressions/078_DoubleJoinConstraint.zig");
     _ = @import("regressions/079_TrueFalseQualifiedName.zig");
     _ = @import("regressions/080_RadixUnderscorePlacement.zig");
+    _ = @import("regressions/081_CrLineComment.zig");
+    _ = @import("regressions/082_CrDiagnosticLine.zig");
+    _ = @import("regressions/083_CrlfStatementEquivalence.zig");
 }
