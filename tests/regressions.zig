@@ -118,4 +118,5 @@ comptime {
     _ = @import("regressions/113_FromSubqueryHeightBoundary.zig");
     _ = @import("regressions/114_WalkSpineReflectiveOrder.zig");
     _ = @import("regressions/115_WalkDeepJoinHeapStack.zig");
+    _ = @import("regressions/116_ReservedNameQuoting.zig");
 }

@@ -460,77 +460,13 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         // -- names ----------------------------------------------------------
 
-        /// Keywords that can never be a bare identifier. This is
-        /// the SQLite reserved set: every other keyword falls
-        /// back to an identifier in name positions (SQLite's
-        /// %fallback mechanism), so "SELECT end FROM t" names a
-        /// column while "SELECT select FROM t" is a syntax
-        /// error. Construct keywords handled before name parsing
-        /// (CASE, CAST, EXISTS, literals) keep their dispatch in
-        /// expression primaries regardless of this table.
+        /// Keywords that can never be a bare identifier.
+        /// The set lives in keywords.zig (single source);
+        /// construct keywords handled before name parsing
+        /// (CASE, CAST, EXISTS, literals) keep their
+        /// dispatch in expression primaries regardless.
         pub fn isHardReserved(kw: Keyword) bool {
-            return switch (kw) {
-                .add,
-                .all,
-                .alter,
-                .and_,
-                .as,
-                .autoincrement,
-                .between,
-                .case,
-                .check,
-                .collate,
-                .commit,
-                .constraint,
-                .create,
-                .default,
-                .deferrable,
-                .delete,
-                .distinct,
-                .drop,
-                .else_,
-                .escape,
-                .except,
-                .exists,
-                .foreign,
-                .from,
-                .group,
-                .having,
-                .in_,
-                .index,
-                .insert,
-                .intersect,
-                .into,
-                .is,
-                .isnull,
-                .join,
-                .limit,
-                .not,
-                .notnull,
-                .nothing,
-                .null,
-                .on,
-                .or_,
-                .order,
-                .primary,
-                .references,
-                .returning,
-                .select,
-                .set,
-                .table,
-                .then,
-                .to,
-                .transaction,
-                .union_,
-                .unique,
-                .update,
-                .using,
-                .values,
-                .when,
-                .where,
-                => true,
-                else => false,
-            };
+            return lexer.isHardReserved(kw);
         }
 
         /// Parse a collation name. SQLite accepts fallback
