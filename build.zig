@@ -163,6 +163,7 @@ pub fn build(b: *std.Build) void {
     // them also run under the plain test step.
     const attack_suites = [_]struct { step: []const u8, path: []const u8, desc: []const u8 }{
         .{ .step = "test-hostile", .path = "tests/hostile_structure_test.zig", .desc = "Run the hostile-structure suite" },
+        .{ .step = "test-bounds", .path = "tests/resource_bounds_test.zig", .desc = "Run the resource-bounds suite" },
     };
     for (attack_suites) |suite| {
         const t = b.addTest(.{
