@@ -104,12 +104,8 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         try self.fail(alter.span, .constraint_violation, table.name, "view {s} may not be altered", .{table.name});
         return null;
     }
-    var columns: SmallVector(Column, 8) = .{};
-    for (table.columns) |c| try columns.append(self.alloc, c);
-    const Rename = struct { from: []const u8, to: []const u8, to_name: []const u8 };
-    var renames: SmallVector(Rename, 2) = .{};
-    var name = table.name;
-    var table_key = table.key;
+    var state: AlterState = .{ .name = table.name, .table_key = table.key };
+    for (table.columns) |c| try state.columns.append(self.alloc, c);
     for (alter.actions.constItems()) |action| {
         if (table.virtual and action != .rename_to) {
             // SQLite permits only RENAME TO on a virtual
@@ -123,219 +119,275 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             continue;
         }
         switch (action) {
-            .add_column => |add| {
-                const ckey = try self.nameKey(add.column.name);
-                var exists = false;
-                for (columns.constItems()) |c| {
-                    if (std.mem.eql(u8, c.key, ckey)) exists = true;
-                }
-                if (exists) {
-                    if (!add.if_not_exists) {
-                        try self.fail(add.column.name.span, .duplicate_column, self.nameText(add.column.name), "duplicate column name: {s}", .{self.nameText(add.column.name)});
-                    }
-                    continue;
-                }
-                // SQLITE_MAX_COLUMN (2000) caps ADD COLUMN.
-                if (!self.dialect.strict_types and columns.len >= 2000) {
-                    try self.fail(add.column.name.span, .constraint_violation, table.name, "too many columns on {s}", .{table.name});
-                    continue;
-                }
-                const col = try self.columnFromDefPass1(add.column, table.strict, &columns);
-                if (col.primary_key) {
-                    try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a PRIMARY KEY column: {s}", .{col.name});
-                }
-                for (add.column.constraints.constItems()) |constraint| {
-                    if (constraint.kind == .unique) {
-                        try self.fail(constraint.span, .constraint_violation, col.name, "cannot add a UNIQUE column: {s}", .{col.name});
-                    }
-                }
-                if (!col.nullable and !col.has_default) {
-                    // Both dialects accept this at
-                    // prepare time and fail only when
-                    // the table is non-empty.
-                    try self.noteUnchecked(add.column.span, "ADD COLUMN NOT NULL without default on a possibly non-empty table");
-                }
-                try columns.append(self.alloc, col);
-                const scope = try self.scopeFromColumns(name, table_key, columns.constItems());
-                const provisional: Table = .{
-                    .name = name,
-                    .key = table_key,
-                    .columns = columns.constItems(),
-                    .without_rowid = table.without_rowid,
-                    .strict = table.strict,
-                    .is_view = table.is_view,
-                };
-                try self.validateColumnDefExprs(add.column, columns.len - 1, columns.items(), scope, &provisional);
-            },
-            .drop_column => |drop_col| {
-                const ckey = try self.nameKey(drop_col.name);
-                var index: ?usize = null;
-                for (columns.constItems(), 0..) |c, i| {
-                    if (std.mem.eql(u8, c.key, ckey)) index = i;
-                }
-                if (index == null) {
-                    if (!drop_col.if_exists) {
-                        try self.fail(drop_col.name.span, .unknown_column, self.nameText(drop_col.name), "no such column: {s}", .{self.nameText(drop_col.name)});
-                        try self.recordResolution(drop_col.name.span, .column, .unresolved, name, "", 0);
-                    } else {
-                        try self.recordResolution(drop_col.name.span, .column, .unchecked, name, "", 0);
-                    }
-                    continue;
-                }
-                try self.recordResolution(drop_col.name.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
-                if (columns.constItems()[index.?].primary_key) {
-                    try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop a PRIMARY KEY column: {s}", .{self.nameText(drop_col.name)});
-                    continue;
-                }
-                if (columns.len == 1) {
-                    try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop the only column of a table: {s}", .{self.nameText(drop_col.name)});
-                    continue;
-                }
-                if (try self.dropColumnBlocked(table, columns.constItems(), index.?, drop_col.name.span)) {
-                    continue;
-                }
-                var kept: SmallVector(Column, 8) = .{};
-                for (columns.constItems(), 0..) |c, i| {
-                    if (i != index.?) try kept.append(self.alloc, c);
-                }
-                columns = kept;
-            },
-            .rename_to => |new_name| {
-                const new_key = try self.nameKey(new_name);
-                if (self.findTable(new_key) != null and !std.mem.eql(u8, new_key, table_key)) {
-                    try self.fail(new_name.span, .duplicate_table, self.nameText(new_name), "table already exists: {s}", .{self.nameText(new_name)});
-                } else {
-                    name = self.nameText(new_name);
-                    table_key = new_key;
-                }
-            },
-            .rename_column => |rename| {
-                const from_key = try self.nameKey(rename.from);
-                const to_key = try self.nameKey(rename.to);
-                var index: ?usize = null;
-                for (columns.constItems(), 0..) |c, i| {
-                    if (std.mem.eql(u8, c.key, from_key)) index = i;
-                    if (std.mem.eql(u8, c.key, to_key) and !std.mem.eql(u8, c.key, from_key)) {
-                        try self.fail(rename.to.span, .duplicate_column, self.nameText(rename.to), "duplicate column name: {s}", .{self.nameText(rename.to)});
-                    }
-                }
-                if (index == null) {
-                    try self.fail(rename.from.span, .unknown_column, self.nameText(rename.from), "no such column: {s}", .{self.nameText(rename.from)});
-                    try self.recordResolution(rename.from.span, .column, .unresolved, name, "", 0);
-                } else {
-                    try self.recordResolution(rename.from.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
-                    columns.items()[index.?].name = self.nameText(rename.to);
-                    columns.items()[index.?].key = to_key;
-                    try renames.append(self.alloc, .{ .from = from_key, .to = to_key, .to_name = self.nameText(rename.to) });
-                }
-            },
-            .alter_column => |alter_col| {
-                const ckey = try self.nameKey(alter_col.name);
-                var index: ?usize = null;
-                for (columns.constItems(), 0..) |c, i| {
-                    if (std.mem.eql(u8, c.key, ckey)) index = i;
-                }
-                if (index == null) {
-                    try self.fail(alter_col.name.span, .unknown_column, self.nameText(alter_col.name), "no such column: {s}", .{self.nameText(alter_col.name)});
-                    try self.recordResolution(alter_col.name.span, .column, .unresolved, name, "", 0);
-                    continue;
-                }
-                try self.recordResolution(alter_col.name.span, .column, .resolved, name, columns.constItems()[index.?].name, 0);
-                switch (alter_col.action) {
-                    .set_type => |set_type| {
-                        columns.items()[index.?].declared = try self.typeNameText(set_type.type_name);
-                        columns.items()[index.?].class = try self.typeNameClass(set_type.type_name);
-                        if (set_type.using) |using| {
-                            const scope = try self.scopeFromColumns(name, table_key, columns.constItems());
-                            _ = try self.checkDdlExpr(using, scope, .{ .allow_column_refs = true, .what = "USING" });
-                        }
-                    },
-                    .set_default => |e| {
-                        const scope = try self.scopeFromColumns(name, table_key, columns.constItems());
-                        _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
-                        columns.items()[index.?].has_default = true;
-                    },
-                    .drop_default => columns.items()[index.?].has_default = false,
-                    .set_not_null => columns.items()[index.?].nullable = false,
-                    .drop_not_null => columns.items()[index.?].nullable = true,
-                }
-            },
-            .add_constraint => |constraint| {
-                const scope = try self.scopeFromColumns(name, table_key, columns.constItems());
-                switch (constraint.kind) {
-                    .primary_key => |k| {
-                        var pk_exists = false;
-                        for (columns.constItems()) |c| {
-                            if (c.primary_key) pk_exists = true;
-                        }
-                        if (pk_exists) {
-                            try self.fail(constraint.span, .constraint_violation, name, "table has more than one primary key", .{});
-                        }
-                        for (k.columns.constItems()) |indexed| {
-                            switch (indexed.kind) {
-                                .column => |col_name| {
-                                    const ckey = try self.nameKey(col_name);
-                                    var found = false;
-                                    for (columns.items()) |*c| {
-                                        if (std.mem.eql(u8, c.key, ckey)) {
-                                            c.primary_key = true;
-                                            if (self.dialect.primary_key_implies_not_null) c.nullable = false;
-                                            found = true;
-                                        }
-                                    }
-                                    if (!found) {
-                                        try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
-                                        try self.recordResolution(col_name.span, .column, .unresolved, name, "", 0);
-                                    } else {
-                                        try self.recordResolution(col_name.span, .column, .resolved, name, self.nameText(col_name), 0);
-                                    }
-                                },
-                                .expr => |e| {
-                                    try self.fail(e.span, .constraint_violation, name, "expression in primary key", .{});
-                                },
-                            }
-                        }
-                    },
-                    .unique => |k| {
-                        for (k.columns.constItems()) |indexed| {
-                            try self.checkIndexedColumn(indexed, scope);
-                        }
-                    },
-                    .check => |chk| {
-                        _ = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
-                    },
-                    .foreign_key => |fkc| {
-                        for (fkc.columns.constItems()) |col_name| {
-                            const ckey = try self.nameKey(col_name);
-                            var found = false;
-                            for (columns.constItems()) |c| {
-                                if (std.mem.eql(u8, c.key, ckey)) found = true;
-                            }
-                            if (!found) {
-                                try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
-                                try self.recordResolution(col_name.span, .column, .unresolved, name, "", 0);
-                            } else {
-                                try self.recordResolution(col_name.span, .column, .resolved, name, self.nameText(col_name), 0);
-                            }
-                        }
-                        const provisional: Table = .{
-                            .name = name,
-                            .key = table_key,
-                            .columns = columns.constItems(),
-                            .without_rowid = table.without_rowid,
-                            .strict = table.strict,
-                            .is_view = table.is_view,
-                        };
-                        try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
-                    },
-                    .empty => {},
-                }
-            },
-            .drop_constraint => {
-                try self.noteUnchecked(alter.span, "DROP CONSTRAINT (constraint names are not modeled)");
-            },
+            .add_column => |add| try alterAddColumn(self, table, alter, &state, add),
+            .drop_column => |drop_col| try alterDropColumn(self, table, alter, &state, drop_col),
+            .rename_to => |new_name| try alterRenameTo(self, table, alter, &state, new_name),
+            .rename_column => |rename| try alterRenameColumn(self, table, alter, &state, rename),
+            .alter_column => |alter_col| try alterAlterColumn(self, table, alter, &state, alter_col),
+            .add_constraint => |constraint| try alterAddConstraint(self, table, alter, &state, constraint),
+            .drop_constraint => try alterDropConstraint(self, alter),
         }
     }
+    return try finishAlteredTable(self, table, &state);
+}
+
+/// One column rename applied during an ALTER TABLE,
+/// carried so dependent definitions follow it.
+const AlterRename = struct { from: []const u8, to: []const u8, to_name: []const u8 };
+
+/// The mutable table state one ALTER TABLE statement
+/// threads through its actions.
+const AlterState = struct {
+    columns: SmallVector(Column, 8) = .{},
+    renames: SmallVector(AlterRename, 2) = .{},
+    name: []const u8,
+    table_key: []const u8,
+};
+
+/// ADD COLUMN: append the column after the
+/// duplicate, capacity, and constraint checks.
+fn alterAddColumn(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, add: @FieldType(ast.AlterTable.Action, "add_column")) CheckError!void {
+    _ = alter;
+    const ckey = try self.nameKey(add.column.name);
+    var exists = false;
+    for (state.columns.constItems()) |c| {
+        if (std.mem.eql(u8, c.key, ckey)) exists = true;
+    }
+    if (exists) {
+        if (!add.if_not_exists) {
+            try self.fail(add.column.name.span, .duplicate_column, self.nameText(add.column.name), "duplicate column name: {s}", .{self.nameText(add.column.name)});
+        }
+        return;
+    }
+    // SQLITE_MAX_COLUMN (2000) caps ADD COLUMN.
+    if (!self.dialect.strict_types and state.columns.len >= 2000) {
+        try self.fail(add.column.name.span, .constraint_violation, table.name, "too many columns on {s}", .{table.name});
+        return;
+    }
+    const col = try self.columnFromDefPass1(add.column, table.strict, &state.columns);
+    if (col.primary_key) {
+        try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a PRIMARY KEY column: {s}", .{col.name});
+    }
+    for (add.column.constraints.constItems()) |constraint| {
+        if (constraint.kind == .unique) {
+            try self.fail(constraint.span, .constraint_violation, col.name, "cannot add a UNIQUE column: {s}", .{col.name});
+        }
+    }
+    if (!col.nullable and !col.has_default) {
+        // Both dialects accept this at
+        // prepare time and fail only when
+        // the table is non-empty.
+        try self.noteUnchecked(add.column.span, "ADD COLUMN NOT NULL without default on a possibly non-empty table");
+    }
+    try state.columns.append(self.alloc, col);
+    const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+    const provisional: Table = .{
+        .name = state.name,
+        .key = state.table_key,
+        .columns = state.columns.constItems(),
+        .without_rowid = table.without_rowid,
+        .strict = table.strict,
+        .is_view = table.is_view,
+    };
+    try self.validateColumnDefExprs(add.column, state.columns.len - 1, state.columns.items(), scope, &provisional);
+}
+
+/// DROP COLUMN: remove the column when no
+/// dependency blocks the drop.
+fn alterDropColumn(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, drop_col: @FieldType(ast.AlterTable.Action, "drop_column")) CheckError!void {
+    _ = alter;
+    const ckey = try self.nameKey(drop_col.name);
+    var index: ?usize = null;
+    for (state.columns.constItems(), 0..) |c, i| {
+        if (std.mem.eql(u8, c.key, ckey)) index = i;
+    }
+    if (index == null) {
+        if (!drop_col.if_exists) {
+            try self.fail(drop_col.name.span, .unknown_column, self.nameText(drop_col.name), "no such column: {s}", .{self.nameText(drop_col.name)});
+            try self.recordResolution(drop_col.name.span, .column, .unresolved, state.name, "", 0);
+        } else {
+            try self.recordResolution(drop_col.name.span, .column, .unchecked, state.name, "", 0);
+        }
+        return;
+    }
+    try self.recordResolution(drop_col.name.span, .column, .resolved, state.name, state.columns.constItems()[index.?].name, 0);
+    if (state.columns.constItems()[index.?].primary_key) {
+        try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop a PRIMARY KEY column: {s}", .{self.nameText(drop_col.name)});
+        return;
+    }
+    if (state.columns.len == 1) {
+        try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop the only column of a table: {s}", .{self.nameText(drop_col.name)});
+        return;
+    }
+    if (try self.dropColumnBlocked(table, state.columns.constItems(), index.?, drop_col.name.span)) {
+        return;
+    }
+    var kept: SmallVector(Column, 8) = .{};
+    for (state.columns.constItems(), 0..) |c, i| {
+        if (i != index.?) try kept.append(self.alloc, c);
+    }
+    state.columns = kept;
+}
+
+/// RENAME TO: move the table to its new name
+/// when the name is free.
+fn alterRenameTo(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, new_name: @FieldType(ast.AlterTable.Action, "rename_to")) CheckError!void {
+    _ = table;
+    _ = alter;
+    const new_key = try self.nameKey(new_name);
+    if (self.findTable(new_key) != null and !std.mem.eql(u8, new_key, state.table_key)) {
+        try self.fail(new_name.span, .duplicate_table, self.nameText(new_name), "table already exists: {s}", .{self.nameText(new_name)});
+    } else {
+        state.name = self.nameText(new_name);
+        state.table_key = new_key;
+    }
+}
+
+/// RENAME COLUMN: rename in place and record
+/// the rename for dependent definitions.
+fn alterRenameColumn(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, rename: @FieldType(ast.AlterTable.Action, "rename_column")) CheckError!void {
+    _ = table;
+    _ = alter;
+    const from_key = try self.nameKey(rename.from);
+    const to_key = try self.nameKey(rename.to);
+    var index: ?usize = null;
+    for (state.columns.constItems(), 0..) |c, i| {
+        if (std.mem.eql(u8, c.key, from_key)) index = i;
+        if (std.mem.eql(u8, c.key, to_key) and !std.mem.eql(u8, c.key, from_key)) {
+            try self.fail(rename.to.span, .duplicate_column, self.nameText(rename.to), "duplicate column name: {s}", .{self.nameText(rename.to)});
+        }
+    }
+    if (index == null) {
+        try self.fail(rename.from.span, .unknown_column, self.nameText(rename.from), "no such column: {s}", .{self.nameText(rename.from)});
+        try self.recordResolution(rename.from.span, .column, .unresolved, state.name, "", 0);
+    } else {
+        try self.recordResolution(rename.from.span, .column, .resolved, state.name, state.columns.constItems()[index.?].name, 0);
+        state.columns.items()[index.?].name = self.nameText(rename.to);
+        state.columns.items()[index.?].key = to_key;
+        try state.renames.append(self.alloc, .{ .from = from_key, .to = to_key, .to_name = self.nameText(rename.to) });
+    }
+}
+
+/// ALTER COLUMN: apply a type, default, or
+/// nullability change to one column.
+fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, alter_col: @FieldType(ast.AlterTable.Action, "alter_column")) CheckError!void {
+    _ = table;
+    _ = alter;
+    const ckey = try self.nameKey(alter_col.name);
+    var index: ?usize = null;
+    for (state.columns.constItems(), 0..) |c, i| {
+        if (std.mem.eql(u8, c.key, ckey)) index = i;
+    }
+    if (index == null) {
+        try self.fail(alter_col.name.span, .unknown_column, self.nameText(alter_col.name), "no such column: {s}", .{self.nameText(alter_col.name)});
+        try self.recordResolution(alter_col.name.span, .column, .unresolved, state.name, "", 0);
+        return;
+    }
+    try self.recordResolution(alter_col.name.span, .column, .resolved, state.name, state.columns.constItems()[index.?].name, 0);
+    switch (alter_col.action) {
+        .set_type => |set_type| {
+            state.columns.items()[index.?].declared = try self.typeNameText(set_type.type_name);
+            state.columns.items()[index.?].class = try self.typeNameClass(set_type.type_name);
+            if (set_type.using) |using| {
+                const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+                _ = try self.checkDdlExpr(using, scope, .{ .allow_column_refs = true, .what = "USING" });
+            }
+        },
+        .set_default => |e| {
+            const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+            _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
+            state.columns.items()[index.?].has_default = true;
+        },
+        .drop_default => state.columns.items()[index.?].has_default = false,
+        .set_not_null => state.columns.items()[index.?].nullable = false,
+        .drop_not_null => state.columns.items()[index.?].nullable = true,
+    }
+}
+
+/// ADD CONSTRAINT: validate and apply a table
+/// constraint against the current columns.
+fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, constraint: @FieldType(ast.AlterTable.Action, "add_constraint")) CheckError!void {
+    _ = alter;
+    const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+    switch (constraint.kind) {
+        .primary_key => |k| {
+            var pk_exists = false;
+            for (state.columns.constItems()) |c| {
+                if (c.primary_key) pk_exists = true;
+            }
+            if (pk_exists) {
+                try self.fail(constraint.span, .constraint_violation, state.name, "table has more than one primary key", .{});
+            }
+            for (k.columns.constItems()) |indexed| {
+                switch (indexed.kind) {
+                    .column => |col_name| {
+                        const ckey = try self.nameKey(col_name);
+                        var found = false;
+                        for (state.columns.items()) |*c| {
+                            if (std.mem.eql(u8, c.key, ckey)) {
+                                c.primary_key = true;
+                                if (self.dialect.primary_key_implies_not_null) c.nullable = false;
+                                found = true;
+                            }
+                        }
+                        if (!found) {
+                            try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                            try self.recordResolution(col_name.span, .column, .unresolved, state.name, "", 0);
+                        } else {
+                            try self.recordResolution(col_name.span, .column, .resolved, state.name, self.nameText(col_name), 0);
+                        }
+                    },
+                    .expr => |e| {
+                        try self.fail(e.span, .constraint_violation, state.name, "expression in primary key", .{});
+                    },
+                }
+            }
+        },
+        .unique => |k| {
+            for (k.columns.constItems()) |indexed| {
+                try self.checkIndexedColumn(indexed, scope);
+            }
+        },
+        .check => |chk| {
+            _ = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+        },
+        .foreign_key => |fkc| {
+            for (fkc.columns.constItems()) |col_name| {
+                const ckey = try self.nameKey(col_name);
+                var found = false;
+                for (state.columns.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) found = true;
+                }
+                if (!found) {
+                    try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                    try self.recordResolution(col_name.span, .column, .unresolved, state.name, "", 0);
+                } else {
+                    try self.recordResolution(col_name.span, .column, .resolved, state.name, self.nameText(col_name), 0);
+                }
+            }
+            const provisional: Table = .{
+                .name = state.name,
+                .key = state.table_key,
+                .columns = state.columns.constItems(),
+                .without_rowid = table.without_rowid,
+                .strict = table.strict,
+                .is_view = table.is_view,
+            };
+            try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
+        },
+        .empty => {},
+    }
+}
+
+/// DROP CONSTRAINT: constraint names are not
+/// modeled, so the action is noted unchecked.
+fn alterDropConstraint(self: anytype, alter: *const ast.AlterTable) CheckError!void {
+    try self.noteUnchecked(alter.span, "DROP CONSTRAINT (constraint names are not modeled)");
+}
+
+/// Finish an altered table: unique sets and stored
+/// expression texts follow drops and renames.
+fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) CheckError!Table {
     // Unique sets follow column drops and renames.
     var uniques: SmallVector([]const []const u8, 2) = .{};
     for (table.uniques) |set| {
@@ -343,11 +395,11 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         var dropped_member = false;
         for (set) |ck| {
             var mapped = ck;
-            for (renames.constItems()) |r| {
+            for (state.renames.constItems()) |r| {
                 if (std.mem.eql(u8, mapped, r.from)) mapped = r.to;
             }
             var still_present = false;
-            for (columns.constItems()) |c| {
+            for (state.columns.constItems()) |c| {
                 if (std.mem.eql(u8, c.key, mapped)) still_present = true;
             }
             if (still_present) {
@@ -365,23 +417,23 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
     var checks: SmallVector([]const u8, 2) = .{};
     for (table.checks) |chk| {
         var text = chk;
-        for (renames.constItems()) |r| {
+        for (state.renames.constItems()) |r| {
             text = try textscan.renameKey(self.alloc, self.dialect, text, r.from, r.to_name);
         }
         try checks.append(self.alloc, text);
     }
-    for (columns.items()) |*c| {
+    for (state.columns.items()) |*c| {
         if (c.generated_expr.len == 0) continue;
         var text = c.generated_expr;
-        for (renames.constItems()) |r| {
+        for (state.renames.constItems()) |r| {
             text = try textscan.renameKey(self.alloc, self.dialect, text, r.from, r.to_name);
         }
         c.generated_expr = text;
     }
     return .{
-        .name = name,
-        .key = table_key,
-        .columns = try self.finish(Column, 8, &columns),
+        .name = state.name,
+        .key = state.table_key,
+        .columns = try self.finish(Column, 8, &state.columns),
         .without_rowid = table.without_rowid,
         .strict = table.strict,
         .is_view = table.is_view,
