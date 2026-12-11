@@ -191,6 +191,10 @@ pub const Binding = struct {
     /// Set when this binding sits on the nullable side of an
     /// outer join.
     nullable_side: bool = false,
+    /// Span of the name that introduced the binding
+    /// (alias or table name), for duplicate-binding
+    /// diagnostics.
+    name_span: Span = .{ .start = 0, .len = 0 },
 };
 
 /// A CTE visible to table references. CTEs live apart from

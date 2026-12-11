@@ -375,8 +375,8 @@ pub fn expandStar(
             }
             for (bindings[i + 1 ..]) |*other| {
                 if (std.mem.eql(u8, b.key, other.key)) {
-                    try self.fail(span, .ambiguous_column, b.display, "ambiguous column name: {s}", .{b.display});
-                    try self.recordResolution(span, .column, .ambiguous, "", "", 0);
+                    try self.fail(other.name_span, .ambiguous_column, b.display, "ambiguous column name: {s}", .{b.display});
+                    try self.recordResolution(other.name_span, .table, .ambiguous, "", "", 0);
                     return;
                 }
             }

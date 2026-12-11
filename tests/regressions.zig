@@ -97,4 +97,20 @@ comptime {
     _ = @import("regressions/092_CollationResolutionRecord.zig");
     _ = @import("regressions/093_WalkerExprSpineStack.zig");
     _ = @import("regressions/094_NestedExplainStack.zig");
+    _ = @import("regressions/095_RuntimeTypingAccepted.zig");
+    _ = @import("regressions/096_NotNullDeferred.zig");
+    _ = @import("regressions/097_LimitTypingAccepted.zig");
+    _ = @import("regressions/098_DefaultTypingAccepted.zig");
+    _ = @import("regressions/099_ViewBodyDeferred.zig");
+    _ = @import("regressions/100_ForeignKeyTargetDeferred.zig");
+    _ = @import("regressions/101_BareCollationAccepted.zig");
+    _ = @import("regressions/102_UnknownFunctionFails.zig");
+    _ = @import("regressions/103_HavingRequiresAggregate.zig");
+    _ = @import("regressions/104_UpsertTargetMatching.zig");
+    _ = @import("regressions/105_DuplicateBindingAmbiguous.zig");
+    _ = @import("regressions/106_TempNamespaceModeled.zig");
+    _ = @import("regressions/107_VirtualTableColumnsModeled.zig");
+    _ = @import("regressions/108_TableFunctionRegistry.zig");
+    _ = @import("regressions/109_GeneratedLoopTiming.zig");
+    _ = @import("regressions/110_AlterDropColumnDependencies.zig");
 }

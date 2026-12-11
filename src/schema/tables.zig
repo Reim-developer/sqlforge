@@ -78,7 +78,9 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
             finished = try self.applyAliasCols(cols, a);
         }
     }
-    return self.makeBinding(key, display, finished, table);
+    var binding = self.makeBinding(key, display, finished, table);
+    if (alias) |a| binding.name_span = a.name.span;
+    return binding;
 }
 
 pub fn colsFromResult(self: anytype, cols: []const ResultColumn) CheckError![]const ColInfo {
@@ -195,6 +197,55 @@ fn pragmaTvCols(pragma_name: []const u8) ?[]const TvCol {
         .{ .name = "compile_options", .cols = &.{.{ .name = "compile_options", .class = .text }} },
         .{ .name = "integrity_check", .cols = &.{.{ .name = "integrity_check", .class = .text }} },
         .{ .name = "quick_check", .cols = &.{.{ .name = "quick_check", .class = .text }} },
+        .{ .name = "user_version", .cols = &.{.{ .name = "user_version", .class = .integer }} },
+        .{ .name = "application_id", .cols = &.{.{ .name = "application_id", .class = .integer }} },
+        .{ .name = "schema_version", .cols = &.{.{ .name = "schema_version", .class = .integer }} },
+        .{ .name = "data_version", .cols = &.{.{ .name = "data_version", .class = .integer }} },
+        .{ .name = "freelist_count", .cols = &.{.{ .name = "freelist_count", .class = .integer }} },
+        .{ .name = "page_count", .cols = &.{.{ .name = "page_count", .class = .integer }} },
+        .{ .name = "max_page_count", .cols = &.{.{ .name = "max_page_count", .class = .integer }} },
+        .{ .name = "page_size", .cols = &.{.{ .name = "page_size", .class = .integer }} },
+        .{ .name = "cache_size", .cols = &.{.{ .name = "cache_size", .class = .integer }} },
+        .{ .name = "mmap_size", .cols = &.{.{ .name = "mmap_size", .class = .integer }} },
+        .{ .name = "journal_size_limit", .cols = &.{.{ .name = "journal_size_limit", .class = .integer }} },
+        .{ .name = "wal_autocheckpoint", .cols = &.{.{ .name = "wal_autocheckpoint", .class = .integer }} },
+        .{ .name = "synchronous", .cols = &.{.{ .name = "synchronous", .class = .integer }} },
+        .{ .name = "temp_store", .cols = &.{.{ .name = "temp_store", .class = .integer }} },
+        .{ .name = "auto_vacuum", .cols = &.{.{ .name = "auto_vacuum", .class = .integer }} },
+        .{ .name = "foreign_keys", .cols = &.{.{ .name = "foreign_keys", .class = .integer }} },
+        .{ .name = "recursive_triggers", .cols = &.{.{ .name = "recursive_triggers", .class = .integer }} },
+        .{ .name = "trusted_schema", .cols = &.{.{ .name = "trusted_schema", .class = .integer }} },
+        .{ .name = "secure_delete", .cols = &.{.{ .name = "secure_delete", .class = .integer }} },
+        .{ .name = "query_only", .cols = &.{.{ .name = "query_only", .class = .integer }} },
+        .{ .name = "defer_foreign_keys", .cols = &.{.{ .name = "defer_foreign_keys", .class = .integer }} },
+        .{ .name = "ignore_check_constraints", .cols = &.{.{ .name = "ignore_check_constraints", .class = .integer }} },
+        .{ .name = "reverse_unordered_selects", .cols = &.{.{ .name = "reverse_unordered_selects", .class = .integer }} },
+        .{ .name = "automatic_index", .cols = &.{.{ .name = "automatic_index", .class = .integer }} },
+        .{ .name = "case_sensitive_like", .cols = &.{.{ .name = "case_sensitive_like", .class = .integer }} },
+        .{ .name = "count_changes", .cols = &.{.{ .name = "count_changes", .class = .integer }} },
+        .{ .name = "full_column_names", .cols = &.{.{ .name = "full_column_names", .class = .integer }} },
+        .{ .name = "short_column_names", .cols = &.{.{ .name = "short_column_names", .class = .integer }} },
+        .{ .name = "legacy_alter_table", .cols = &.{.{ .name = "legacy_alter_table", .class = .integer }} },
+        .{ .name = "legacy_file_format", .cols = &.{.{ .name = "legacy_file_format", .class = .integer }} },
+        .{ .name = "read_uncommitted", .cols = &.{.{ .name = "read_uncommitted", .class = .integer }} },
+        .{ .name = "writable_schema", .cols = &.{.{ .name = "writable_schema", .class = .integer }} },
+        .{ .name = "cell_size_check", .cols = &.{.{ .name = "cell_size_check", .class = .integer }} },
+        .{ .name = "checkpoint_fullsync", .cols = &.{.{ .name = "checkpoint_fullsync", .class = .integer }} },
+        .{ .name = "fullfsync", .cols = &.{.{ .name = "fullfsync", .class = .integer }} },
+        .{ .name = "cache_spill", .cols = &.{.{ .name = "cache_spill", .class = .integer }} },
+        .{ .name = "busy_timeout", .cols = &.{.{ .name = "busy_timeout", .class = .integer }} },
+        .{ .name = "threads", .cols = &.{.{ .name = "threads", .class = .integer }} },
+        .{ .name = "hard_heap_limit", .cols = &.{.{ .name = "hard_heap_limit", .class = .integer }} },
+        .{ .name = "soft_heap_limit", .cols = &.{.{ .name = "soft_heap_limit", .class = .integer }} },
+        .{ .name = "analysis_limit", .cols = &.{.{ .name = "analysis_limit", .class = .integer }} },
+        .{ .name = "max_recursive", .cols = &.{.{ .name = "max_recursive", .class = .integer }} },
+        .{ .name = "incremental_vacuum", .cols = &.{.{ .name = "incremental_vacuum", .class = .integer }} },
+        .{ .name = "optimize", .cols = &.{.{ .name = "optimize", .class = .integer }} },
+        .{ .name = "shrink_memory", .cols = &.{.{ .name = "shrink_memory", .class = .integer }} },
+        .{ .name = "wal_checkpoint", .cols = &.{.{ .name = "wal_checkpoint", .class = .integer }} },
+        .{ .name = "encoding", .cols = &.{.{ .name = "encoding", .class = .text }} },
+        .{ .name = "journal_mode", .cols = &.{.{ .name = "journal_mode", .class = .text }} },
+        .{ .name = "locking_mode", .cols = &.{.{ .name = "locking_mode", .class = .text }} },
     };
     for (table) |entry| {
         if (std.mem.eql(u8, pragma_name, entry.name)) return entry.cols;
@@ -302,6 +353,55 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
         .{ .name = "integrity_check", .max_args = 1, .cols = &.{.{ .name = "integrity_check", .class = .text }} },
         .{ .name = "quick_check", .max_args = 1, .cols = &.{.{ .name = "quick_check", .class = .text }} },
         .{ .name = "table_list", .max_args = 1, .cols = &.{ .{ .name = "schema", .class = .text }, .{ .name = "name", .class = .text }, .{ .name = "type", .class = .text }, .{ .name = "ncol", .class = .integer }, .{ .name = "wr", .class = .integer }, .{ .name = "strict", .class = .integer } } },
+        .{ .name = "user_version", .max_args = 1, .cols = &.{.{ .name = "user_version", .class = .integer }} },
+        .{ .name = "application_id", .max_args = 1, .cols = &.{.{ .name = "application_id", .class = .integer }} },
+        .{ .name = "schema_version", .max_args = 1, .cols = &.{.{ .name = "schema_version", .class = .integer }} },
+        .{ .name = "data_version", .max_args = 1, .cols = &.{.{ .name = "data_version", .class = .integer }} },
+        .{ .name = "freelist_count", .max_args = 1, .cols = &.{.{ .name = "freelist_count", .class = .integer }} },
+        .{ .name = "page_count", .max_args = 1, .cols = &.{.{ .name = "page_count", .class = .integer }} },
+        .{ .name = "max_page_count", .max_args = 1, .cols = &.{.{ .name = "max_page_count", .class = .integer }} },
+        .{ .name = "page_size", .max_args = 1, .cols = &.{.{ .name = "page_size", .class = .integer }} },
+        .{ .name = "cache_size", .max_args = 1, .cols = &.{.{ .name = "cache_size", .class = .integer }} },
+        .{ .name = "mmap_size", .max_args = 1, .cols = &.{.{ .name = "mmap_size", .class = .integer }} },
+        .{ .name = "journal_size_limit", .max_args = 1, .cols = &.{.{ .name = "journal_size_limit", .class = .integer }} },
+        .{ .name = "wal_autocheckpoint", .max_args = 1, .cols = &.{.{ .name = "wal_autocheckpoint", .class = .integer }} },
+        .{ .name = "synchronous", .max_args = 1, .cols = &.{.{ .name = "synchronous", .class = .integer }} },
+        .{ .name = "temp_store", .max_args = 1, .cols = &.{.{ .name = "temp_store", .class = .integer }} },
+        .{ .name = "auto_vacuum", .max_args = 1, .cols = &.{.{ .name = "auto_vacuum", .class = .integer }} },
+        .{ .name = "foreign_keys", .max_args = 1, .cols = &.{.{ .name = "foreign_keys", .class = .integer }} },
+        .{ .name = "recursive_triggers", .max_args = 1, .cols = &.{.{ .name = "recursive_triggers", .class = .integer }} },
+        .{ .name = "trusted_schema", .max_args = 1, .cols = &.{.{ .name = "trusted_schema", .class = .integer }} },
+        .{ .name = "secure_delete", .max_args = 1, .cols = &.{.{ .name = "secure_delete", .class = .integer }} },
+        .{ .name = "query_only", .max_args = 1, .cols = &.{.{ .name = "query_only", .class = .integer }} },
+        .{ .name = "defer_foreign_keys", .max_args = 1, .cols = &.{.{ .name = "defer_foreign_keys", .class = .integer }} },
+        .{ .name = "ignore_check_constraints", .max_args = 1, .cols = &.{.{ .name = "ignore_check_constraints", .class = .integer }} },
+        .{ .name = "reverse_unordered_selects", .max_args = 1, .cols = &.{.{ .name = "reverse_unordered_selects", .class = .integer }} },
+        .{ .name = "automatic_index", .max_args = 1, .cols = &.{.{ .name = "automatic_index", .class = .integer }} },
+        .{ .name = "case_sensitive_like", .max_args = 1, .cols = &.{.{ .name = "case_sensitive_like", .class = .integer }} },
+        .{ .name = "count_changes", .max_args = 1, .cols = &.{.{ .name = "count_changes", .class = .integer }} },
+        .{ .name = "full_column_names", .max_args = 1, .cols = &.{.{ .name = "full_column_names", .class = .integer }} },
+        .{ .name = "short_column_names", .max_args = 1, .cols = &.{.{ .name = "short_column_names", .class = .integer }} },
+        .{ .name = "legacy_alter_table", .max_args = 1, .cols = &.{.{ .name = "legacy_alter_table", .class = .integer }} },
+        .{ .name = "legacy_file_format", .max_args = 1, .cols = &.{.{ .name = "legacy_file_format", .class = .integer }} },
+        .{ .name = "read_uncommitted", .max_args = 1, .cols = &.{.{ .name = "read_uncommitted", .class = .integer }} },
+        .{ .name = "writable_schema", .max_args = 1, .cols = &.{.{ .name = "writable_schema", .class = .integer }} },
+        .{ .name = "cell_size_check", .max_args = 1, .cols = &.{.{ .name = "cell_size_check", .class = .integer }} },
+        .{ .name = "checkpoint_fullsync", .max_args = 1, .cols = &.{.{ .name = "checkpoint_fullsync", .class = .integer }} },
+        .{ .name = "fullfsync", .max_args = 1, .cols = &.{.{ .name = "fullfsync", .class = .integer }} },
+        .{ .name = "cache_spill", .max_args = 1, .cols = &.{.{ .name = "cache_spill", .class = .integer }} },
+        .{ .name = "busy_timeout", .max_args = 1, .cols = &.{.{ .name = "busy_timeout", .class = .integer }} },
+        .{ .name = "threads", .max_args = 1, .cols = &.{.{ .name = "threads", .class = .integer }} },
+        .{ .name = "hard_heap_limit", .max_args = 1, .cols = &.{.{ .name = "hard_heap_limit", .class = .integer }} },
+        .{ .name = "soft_heap_limit", .max_args = 1, .cols = &.{.{ .name = "soft_heap_limit", .class = .integer }} },
+        .{ .name = "analysis_limit", .max_args = 1, .cols = &.{.{ .name = "analysis_limit", .class = .integer }} },
+        .{ .name = "max_recursive", .max_args = 1, .cols = &.{.{ .name = "max_recursive", .class = .integer }} },
+        .{ .name = "incremental_vacuum", .max_args = 1, .cols = &.{.{ .name = "incremental_vacuum", .class = .integer }} },
+        .{ .name = "optimize", .max_args = 1, .cols = &.{.{ .name = "optimize", .class = .integer }} },
+        .{ .name = "shrink_memory", .max_args = 1, .cols = &.{.{ .name = "shrink_memory", .class = .integer }} },
+        .{ .name = "wal_checkpoint", .max_args = 1, .cols = &.{.{ .name = "wal_checkpoint", .class = .integer }} },
+        .{ .name = "encoding", .max_args = 1, .cols = &.{.{ .name = "encoding", .class = .text }} },
+        .{ .name = "journal_mode", .max_args = 1, .cols = &.{.{ .name = "journal_mode", .class = .text }} },
+        .{ .name = "locking_mode", .max_args = 1, .cols = &.{.{ .name = "locking_mode", .class = .text }} },
     };
 
     var modeled: ?[]const TvCols = null;
@@ -439,7 +539,9 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
                 const key = try self.nameKey(parts[0]);
                 if (findCte(scope, key)) |cte| {
                     try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
-                    try scope.bindings.append(self.alloc, try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null));
+                    var binding = try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null);
+                    if (t.alias == null) binding.name_span = t.name.span;
+                    try scope.bindings.append(self.alloc, binding);
                     return;
                 }
             }
@@ -455,7 +557,9 @@ pub fn addTableExpr(self: anytype, scope: *Scope, table_expr: *const ast.TableEx
             const table = try self.resolveTable(t.name) orelse return;
             const cols = try self.tableCols(table);
             const display = self.nameText(parts[parts.len - 1]);
-            try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, t.alias, table.key, display, table));
+            var binding = try self.bindingFromCols(cols, t.alias, table.key, display, table);
+            if (t.alias == null) binding.name_span = t.name.span;
+            try scope.bindings.append(self.alloc, binding);
         },
         .subquery => |s| {
             const outer = if (table_expr.lateral) scope else query_scope;

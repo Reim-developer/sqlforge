@@ -48,6 +48,15 @@ pub fn analyze(
     return .{ .refs = refs, .report = report, .alloc = alloc };
 }
 
+fn severity(state: schema_mod.Resolution.State) u8 {
+    return switch (state) {
+        .resolved => 0,
+        .unchecked => 1,
+        .unresolved => 2,
+        .ambiguous => 3,
+    };
+}
+
 fn spanKey(span: utils.Span) u64 {
     return (@as(u64, span.start) << 32) | span.len;
 }
@@ -57,14 +66,20 @@ fn merge(
     refs: []Ref,
     records: []const schema_mod.Resolution,
 ) error{OutOfMemory}!void {
-    // First record per span wins: the checker may record
-    // the same span twice with the same verdict (a
-    // recursive CTE anchor is checked in two passes).
+    // One record per span wins. The checker may
+    // record the same span twice: with the same
+    // verdict (a recursive CTE anchor is checked in
+    // two passes), or with a later, stricter verdict
+    // (a table binding that resolves, then proves
+    // ambiguous under star expansion). The stricter
+    // verdict wins; ties keep the first record.
     var by_span = std.AutoHashMap(u64, schema_mod.Resolution).init(alloc);
     defer by_span.deinit();
     for (records) |record| {
         const gop = try by_span.getOrPut(spanKey(record.span));
-        if (!gop.found_existing) gop.value_ptr.* = record;
+        if (!gop.found_existing or severity(record.state) > severity(gop.value_ptr.state)) {
+            gop.value_ptr.* = record;
+        }
     }
 
     for (refs) |*ref| {

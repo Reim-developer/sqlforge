@@ -289,7 +289,7 @@ fn spansRelated(a: utils.Span, b: utils.Span) bool {
 fn nameDiagKinds(role: utils.Role) []const schema.DiagnosticKind {
     return switch (role) {
         .column_reference, .column_target => &.{ .unknown_column, .ambiguous_column },
-        .table_reference => &.{ .unknown_table, .unknown_schema },
+        .table_reference => &.{ .unknown_table, .unknown_schema, .ambiguous_column },
         .index_reference => &.{ .unknown_index, .unknown_table, .unknown_schema },
         .trigger_reference => &.{ .unknown_trigger, .unknown_table, .unknown_schema },
         .window_reference => &.{.constraint_violation},
@@ -375,6 +375,10 @@ fn expectAgreement(sql: []const u8, analysis: *const utils.Analysis) !void {
             }
             if (!in_scope) continue;
         }
+        // The REGEXP operator is a keyword, not an
+        // identifier occurrence; its unknown-function
+        // diagnostic has no occurrence to carry it.
+        if (d.kind == .unknown_function and std.mem.eql(u8, d.name, "REGEXP")) continue;
         // A strict-dialect "column has no type" failure
         // is a definition defect reported at the column
         // definition's span; no type occurrence exists
