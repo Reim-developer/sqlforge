@@ -230,7 +230,7 @@ function inputExtensions(): Extension[] {
         stale.value = true;
       }
       failure.value = null;
-      queueMicrotask(() => {
+      void Promise.resolve().then(() => {
         showDiagnostic();
       });
     }),
@@ -344,9 +344,6 @@ const phase = computed<"empty" | "failure" | "diagnostic" | "success">(() => {
 const statements = computed<readonly AstNode[]>(() =>
   result.value?.ok === true ? result.value.statements : [],
 );
-const printed = computed<string>(() =>
-  result.value?.ok === true ? result.value.printed : "",
-);
 const roundTrip = computed<boolean | null>(() =>
   result.value?.ok === true ? result.value.roundTrip : null,
 );
@@ -437,7 +434,7 @@ function setAllDetails(open: boolean): void {
       <div class="pane-head">
         <h3>SQL</h3>
       </div>
-      <div ref="editorHost" class="editor-host" data-testid="sql-editor"></div>
+      <div ref="editorHost" class="editor-host" data-testid="sql-editor" />
     </section>
 
     <section class="pane" aria-label="Result" aria-live="polite">
@@ -484,7 +481,9 @@ function setAllDetails(open: boolean): void {
             line {{ diagnostic.line }}, column {{ diagnostic.col }}
           </span>
         </p>
-        <p class="diagnostic-message">{{ diagnostic.message }}</p>
+        <p class="diagnostic-message">
+          {{ diagnostic.message }}
+        </p>
         <p v-if="diagnosticExcerpt !== ''" class="diagnostic-excerpt">
           At <code>{{ diagnosticExcerpt }}</code>, highlighted in the editor.
         </p>
@@ -528,7 +527,7 @@ function setAllDetails(open: boolean): void {
             ref="printHost"
             class="editor-host print-host"
             data-testid="print-pane"
-          ></div>
+          />
         </div>
       </template>
     </section>

@@ -130,6 +130,22 @@ describe("deployed subpath", () => {
     expect(invalid.ok).toBe(false);
   });
 
+  it("renders the playground result area with an empty state", async () => {
+    const page = await fetch(`${ORIGIN}${BASE}/playground/`);
+    expect(page.ok).toBe(true);
+    const html = await page.text();
+    // The AST is the primary result: before any run the
+    // result area shows its empty state, and the canonical
+    // print pane does not render as a blank box.
+    expect(html).toContain('data-testid="result-empty"');
+    expect(html).toContain("No result yet");
+    expect(html).toContain('data-testid="run-button"');
+    expect(html).toContain('data-testid="preset-select"');
+    expect(html).not.toContain('data-testid="ast-pane"');
+    expect(html).not.toContain('data-testid="print-pane"');
+    expect(html).not.toContain("Canonical print");
+  });
+
   it("serves SEO artifacts under the subpath", async () => {
     const home = await (await fetch(`${ORIGIN}${BASE}/`)).text();
     expect(home).toContain('name="description"');
