@@ -698,6 +698,29 @@ function tableCell(text) {
   return escapeMdx(text.replace(/\s+/g, " ").trim()).replace(/\|/g, "\\|");
 }
 
+// Compact badge labels for the index Kind column: the
+// full kind name stays as the accessible label and
+// title, so the column sizes to a short nowrap badge
+// and never breaks a word like "function" mid-word.
+const KIND_BADGES = {
+  function: "fn",
+  struct: "struct",
+  enum: "enum",
+  union: "union",
+  opaque: "opaque",
+  "error set": "error",
+  type: "type",
+  alias: "alias",
+  constant: "const",
+  module: "mod",
+};
+
+function kindBadge(kind) {
+  const label = KIND_BADGES[kind] ?? kind;
+  const slug = kind.replace(/ /g, "-");
+  return `<span class="api-kind-badge" data-kind="${slug}" role="img" aria-label="${kind}" title="${kind}">${label}</span>`;
+}
+
 const GROUP_ORDER = [
   [
     "Types",
@@ -745,7 +768,7 @@ export function renderModulePage(extracted, linkIndex) {
               ?.title ?? "")
           : "";
     out.push(
-      `| [\`${entry.name}\`](#${entry.anchor}) | ${entry.kind} | ${tableCell(summary)} |`,
+      `| [\`${entry.name}\`](#${entry.anchor}) | ${kindBadge(entry.kind)} | ${tableCell(summary)} |`,
     );
   }
   out.push("");

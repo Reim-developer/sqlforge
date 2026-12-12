@@ -277,6 +277,103 @@
   vertical-align: middle;
 }
 
+/* Index Kind badges: compact nowrap labels, subtly
+   color-coded by kind inside the ink-navy/sky palette.
+   Text pairs meet WCAG AA in both schemes. */
+.api-kind-badge {
+  display: inline-block;
+  padding: 0.08rem 0.5rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 999px;
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text-accent);
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.api-kind-badge[data-kind="function"] {
+  background: #0c2d42;
+  color: #7dd3fc;
+}
+
+.api-kind-badge[data-kind="struct"],
+.api-kind-badge[data-kind="union"],
+.api-kind-badge[data-kind="opaque"] {
+  background: #123524;
+  color: #6ee7b7;
+}
+
+.api-kind-badge[data-kind="enum"],
+.api-kind-badge[data-kind="error-set"] {
+  background: #3a2a10;
+  color: #fcd34d;
+}
+
+.api-kind-badge[data-kind="type"],
+.api-kind-badge[data-kind="alias"] {
+  background: #2a1e42;
+  color: #c4b5fd;
+}
+
+.api-kind-badge[data-kind="constant"] {
+  background: #3d1a24;
+  color: #fda4af;
+}
+
+.api-kind-badge[data-kind="module"] {
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-2);
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="function"] {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="struct"],
+:root[data-theme="light"] .api-kind-badge[data-kind="union"],
+:root[data-theme="light"] .api-kind-badge[data-kind="opaque"] {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="enum"],
+:root[data-theme="light"] .api-kind-badge[data-kind="error-set"] {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="type"],
+:root[data-theme="light"] .api-kind-badge[data-kind="alias"] {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="constant"] {
+  background: #ffe4e6;
+  color: #9f1239;
+}
+
+:root[data-theme="light"] .api-kind-badge[data-kind="module"] {
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-2);
+}
+
+/* The index table's Kind column sizes to its badge and
+   never wraps; declaration names absorb the squeeze. */
+.sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) th:nth-child(2),
+.sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) td:nth-child(2) {
+  width: 1%;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 .api-source,
 .example-source {
   color: var(--sl-color-gray-3);
