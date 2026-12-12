@@ -20,6 +20,8 @@ const WindowDef = ast.WindowDef;
 const Insert = ast.Insert;
 const Update = ast.Update;
 const Delete = ast.Delete;
+const Merge = ast.Merge;
+const JsonExpr = ast.JsonExpr;
 
 /// A WITH clause.
 pub const With = struct {
@@ -58,6 +60,11 @@ pub const Cte = struct {
         insert: *Insert,
         update: *Update,
         delete: *Delete,
+        /// MERGE in WITH: PostgreSQL parses the
+        /// form and rejects it semantically, so
+        /// the grammar carries it and the checker
+        /// reports the verdict.
+        merge: *Merge,
     };
 
     /// The query body, or null for a data-modifying body.
@@ -285,6 +292,10 @@ pub const TableExpr = struct {
         join: Join,
         /// A parenthesized table expression.
         paren: Paren,
+        /// JSON_TABLE (PostgreSQL 17 form).
+        /// Boxed: the payload is far larger than
+        /// the other table forms.
+        json_table: *JsonTable,
     };
 
     pub const Paren = struct {
@@ -346,5 +357,65 @@ pub const TableExpr = struct {
     pub const Constraint = union(enum) {
         on: *Expr,
         using: SmallVector(Name, 2),
+    };
+};
+
+/// JSON_TABLE: a context item, a row path, and
+/// a COLUMNS list. Column clauses share the
+/// SQL/JSON clause types of JsonExpr.
+pub const JsonTable = struct {
+    span: Span,
+    context: *Expr,
+    context_format: ?JsonExpr.Format = null,
+    path: *Expr,
+    /// The row path name (AS name), if written.
+    path_name: ?Name = null,
+    passing: []JsonExpr.Passing = &.{},
+    columns: []Column = &.{},
+    on_error: ?JsonExpr.Behavior = null,
+    alias: ?TableAlias = null,
+    with_ordinality: bool = false,
+
+    /// One COLUMNS element.
+    pub const Column = union(enum) {
+        regular: Regular,
+        exists: Exists,
+        /// name FOR ORDINALITY.
+        ordinality: Name,
+        nested: *Nested,
+    };
+
+    /// name type [FORMAT JSON] [PATH path]
+    /// [wrapper] [quotes] [ON EMPTY behavior]
+    /// [ON ERROR behavior].
+    pub const Regular = struct {
+        name: Name,
+        type_name: TypeName,
+        format: ?JsonExpr.Format = null,
+        path: ?*Expr = null,
+        wrapper: ?JsonExpr.Wrapper = null,
+        quotes: ?JsonExpr.Quotes = null,
+        on_empty: ?JsonExpr.Behavior = null,
+        on_error: ?JsonExpr.Behavior = null,
+    };
+
+    /// name type EXISTS [PATH path]
+    /// [ON ERROR behavior].
+    pub const Exists = struct {
+        name: Name,
+        type_name: TypeName,
+        path: ?*Expr = null,
+        on_error: ?JsonExpr.Behavior = null,
+    };
+
+    /// NESTED [PATH] path [AS name]
+    /// COLUMNS (columns).
+    pub const Nested = struct {
+        span: Span,
+        path: *Expr,
+        /// True when the PATH word was written.
+        path_word: bool = false,
+        path_name: ?Name = null,
+        columns: []Column = &.{},
     };
 };

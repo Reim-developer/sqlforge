@@ -25,6 +25,7 @@ const dialect_mod = @import("dialect");
 const printer_core = @import("printer.zig");
 const expr_mod = @import("expr.zig");
 const stmt_mod = @import("stmt.zig");
+const json_mod = @import("json.zig");
 const Ctx = printer_core.Ctx;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
@@ -59,6 +60,9 @@ pub const Frame = union(enum) {
     arg: ArgFrame,
     window: WindowFrame,
     order: OrderFrame,
+    json: json_mod.JsonFrame,
+    json_table: json_mod.JsonTableFrame,
+    json_columns: json_mod.JsonColumnsFrame,
 };
 
 /// Chunked frame stack: inline frames first, then
@@ -70,11 +74,11 @@ fn frameStack(ctx: Ctx) *FrameStack {
     return @ptrCast(@alignCast(ctx.frames.?));
 }
 
-fn pushFrame(ctx: Ctx, frame: Frame) Writer.Error!void {
+pub fn pushFrame(ctx: Ctx, frame: Frame) Writer.Error!void {
     try frameStack(ctx).push(ctx.alloc, frame);
 }
 
-fn popFrame(ctx: Ctx) void {
+pub fn popFrame(ctx: Ctx) void {
     frameStack(ctx).len -= 1;
 }
 
@@ -186,6 +190,9 @@ fn stepFrame(w: *Writer, ctx: Ctx) Writer.Error!void {
         .arg => |*f| try stepArg(w, ctx, f),
         .window => |*f| try stepWindow(w, ctx, f),
         .order => |*f| try stepOrder(w, ctx, f),
+        .json => |*f| try json_mod.stepJson(w, ctx, f),
+        .json_table => |*f| try json_mod.stepJsonTable(w, ctx, f),
+        .json_columns => |*f| try json_mod.stepJsonColumns(w, ctx, f),
     }
 }
 
@@ -347,6 +354,7 @@ fn stepCte(w: *Writer, ctx: Ctx, f: *CteFrame) Writer.Error!void {
                 .insert => |ins| try stmt_mod.printInsert(w, ctx, ins),
                 .update => |upd| try stmt_mod.printUpdate(w, ctx, upd),
                 .delete => |del| try stmt_mod.printDelete(w, ctx, del),
+                .merge => |m| try stmt_mod.printMerge(w, ctx, m),
             }
         },
         .body_done => {
@@ -810,6 +818,10 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     f.stage = .child_done;
                     try pushFrame(ctx, .{ .values = .{ .rows = v.rows } });
                 },
+                .json_table => |jt| {
+                    f.stage = .child_done;
+                    try pushFrame(ctx, .{ .json_table = .{ .t = jt } });
+                },
                 .paren => |*p| {
                     try w.writeByte('(');
                     f.stage = .child_done;
@@ -851,6 +863,7 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     try w.writeByte(')');
                     if (p.alias) |alias| try printTableAlias(w, ctx, alias);
                 },
+                .json_table => {},
                 else => unreachable,
             }
             popFrame(ctx);
@@ -1027,6 +1040,19 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 .false_ = "FALSE",
                 .unknown = "UNKNOWN",
             }));
+            f.stage = .close;
+        },
+        .is_json => |n| {
+            try w.writeAll(if (n.negated) " IS NOT JSON" else " IS JSON");
+            if (n.kind) |kind| {
+                try w.writeAll(enumText(@TypeOf(kind), kind, .{
+                    .value = " VALUE",
+                    .object = " OBJECT",
+                    .array = " ARRAY",
+                    .scalar = " SCALAR",
+                }));
+            }
+            try json_mod.printUnique(w, n.unique);
             f.stage = .close;
         },
         .is_distinct_from => |n| {
@@ -1500,6 +1526,14 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try printQualifiedName(w, ctx, qn);
             try w.writeAll(".*");
             f.stage = .close;
+        },
+        .json => |j| {
+            f.stage = .close;
+            try pushFrame(ctx, .{ .json = .{ .j = j } });
+        },
+        .is_json => |n| {
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
         },
     }
 }

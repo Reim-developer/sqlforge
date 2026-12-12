@@ -141,6 +141,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         res_body: ?*QueryBody = null,
         res_core: ?ast.SelectCore = null,
         res_table: ?ast.TableExpr = null,
+        res_json_columns: ?[]ast.JsonTable.Column = null,
         res_table_list: SmallVector(ast.TableExpr, 2) = .{},
         res_with: ?ast.With = null,
         res_cte: ?ast.Cte = null,
