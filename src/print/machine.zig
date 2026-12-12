@@ -1498,8 +1498,12 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try pushFrame(ctx, .{ .expr = .{ .e = s.base, .ctx_bp = 90 } });
         },
         .field => |fld| {
+            // The base always parenthesizes: bare
+            // `t.f` reparses as a qualified column,
+            // not field access on the composite
+            // value `(t).f`.
             f.stage = .second_done;
-            try pushFrame(ctx, .{ .expr = .{ .e = fld.base, .ctx_bp = 90 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = fld.base, .ctx_bp = ast.bp.primary + 1 } });
         },
         .collate => |c| {
             f.stage = .second_done;
