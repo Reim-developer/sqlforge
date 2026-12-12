@@ -336,7 +336,7 @@ pub fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error
             if (i > 0) try w.writeAll(", ");
             try printName(w, ctx, col);
             if (i < alias.column_types.len) {
-                if (alias.column_types.constItems()[i]) |ty| {
+                if (alias.column_types[i]) |ty| {
                     try w.writeByte(' ');
                     try printTypeName(w, ctx, &ty);
                 }

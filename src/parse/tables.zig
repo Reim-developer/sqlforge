@@ -155,6 +155,7 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
         // AS t(a int, b text). A type is present
         // when a type name follows the column
         // name before the comma or close paren.
+        var column_types: SmallVector(?ast.TypeName, 4) = .{};
         while (true) {
             const col = try self.parseName();
             try alias.columns.append(self.arena, col);
@@ -162,9 +163,14 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
             if (!self.at(.comma) and !self.at(.rparen)) {
                 col_type = try self.parseTypeName(true, .pg_type);
             }
-            try alias.column_types.append(self.arena, col_type);
+            try column_types.append(self.arena, col_type);
             if (!self.eat(.comma)) break;
         }
+        alias.column_types = try mem.finishSlice(
+            self.arena,
+            ?ast.TypeName,
+            column_types.constItems(),
+        );
         const close = try self.expect(.rparen, "')'");
         alias.span = name.span.join(close.span);
     }

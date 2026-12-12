@@ -37,7 +37,7 @@ const CheckError = context_mod.CheckError;
 
 pub fn applyAliasCols(self: anytype, cols: []const ColInfo, alias: ast.TableAlias) CheckError![]const ColInfo {
     if (alias.columns.len == 0) return cols;
-    for (alias.column_types.constItems()) |col_type| {
+    for (alias.column_types) |col_type| {
         if (col_type != null) {
             // A column definition list is only
             // allowed for functions returning
@@ -508,7 +508,7 @@ fn bindPgTableFunction(
                             .nullable = true,
                         };
                         if (i < alias.?.column_types.len) {
-                            if (alias.?.column_types.constItems()[i]) |ty| {
+                            if (alias.?.column_types[i]) |ty| {
                                 const ti = try self.typeNameInfo(ty, .column);
                                 info.class = ti.class;
                                 info.declared = ti.declared;
@@ -627,7 +627,7 @@ fn bindPgTableFunction(
                         .nullable = true,
                     };
                     if (i < a.column_types.len) {
-                        if (a.column_types.constItems()[i]) |ty| {
+                        if (a.column_types[i]) |ty| {
                             const ti = try self.typeNameInfo(ty, .column);
                             info.class = ti.class;
                             info.declared = ti.declared;

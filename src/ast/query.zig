@@ -208,7 +208,7 @@ pub const TableAlias = struct {
     /// `columns`, for record-returning table
     /// functions (`AS t(a int, b text)`); null
     /// entries are plain column aliases.
-    column_types: SmallVector(?TypeName, 4) = .{},
+    column_types: []const ?TypeName = &.{},
 };
 
 /// One FROM-clause table expression.
