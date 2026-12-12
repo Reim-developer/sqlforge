@@ -87,6 +87,13 @@ pub const sqlite: dialect.Desc = .{
     .height_mode = .sqlite_accumulating,
     .bare_compound_arms = true,
     .hard_reserved = &sqlite_hard_reserved,
+    // SQLite has no keyword name classes; the
+    // hard-reserved set alone decides name
+    // positions (the %fallback mechanism).
+    .reserved_keywords = &.{},
+    .col_name_keywords = &.{},
+    .type_func_name_keywords = &.{},
+    .type_name_keywords = &.{},
     .alias_stop = &sqlite_alias_stop,
     .table_alias_stop = &sqlite_table_alias_stop,
     .type_words = &sqlite_type_words,

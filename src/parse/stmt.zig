@@ -230,27 +230,63 @@ pub fn parsePragma(self: anytype) Error!Statement {
     };
 }
 
-/// PRAGMA values include bare words such as ON and WAL, which
-/// are not expression primaries. Accept a loose name as a
-/// column expression; anything else goes through the expression
-/// grammar.
+/// A PRAGMA value is a signed number, a name, or a
+/// string literal (SQLite's pragma-value rule),
+/// never an expression: PRAGMA journal_mode=(WAL)
+/// and PRAGMA user_version=1+2 are syntax errors.
+/// Names include bare words such as ON and WAL,
+/// which are not expression primaries; a name
+/// value is kept as a single-part column
+/// expression.
 pub fn parsePragmaValue(self: anytype) Error!*Expr {
-    switch (self.cur().kind) {
-        .word, .quoted_ident, .backtick_ident => {
+    const t = self.cur();
+    switch (t.kind) {
+        .plus, .minus => {
+            _ = self.advance();
+            const n = self.cur();
+            if (n.kind != .number) {
+                return self.fail(.unexpected_token, "pragma value");
+            }
+            _ = self.advance();
+            const operand = try self.makeExpr(n.span, .{
+                .literal = .{ .number = try self.dupe(n.text) },
+            });
+            return try self.makeExpr(t.span.join(n.span), .{
+                .unary = .{
+                    .op = if (t.kind == .minus) .neg else .pos,
+                    .expr = operand,
+                },
+            });
+        },
+        .number => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{
+                .literal = .{ .number = try self.dupe(t.text) },
+            });
+        },
+        .string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{
+                .literal = .{ .string = try self.decodeString(t) },
+            });
+        },
+        .word, .quoted_ident, .backtick_ident, .bracket_ident, .lbracket => {
             // ON, DELETE, and DEFAULT are pragma values
             // although they are reserved elsewhere.
             if (self.curKw()) |kw| {
                 if (kw == .on or kw == .delete or kw == .default) {
-                    const t = self.advance();
+                    const word = self.advance();
                     var parts: SmallVector(Name, 2) = .{};
-                    try parts.append(self.arena, try self.internName(t.span, t.text));
-                    return try self.makeExpr(t.span, .{ .column = .{ .span = t.span, .parts = parts } });
+                    try parts.append(self.arena, try self.internName(word.span, word.text));
+                    return try self.makeExpr(word.span, .{ .column = .{ .span = word.span, .parts = parts } });
                 }
             }
-            const qn = try self.parseQualifiedName();
-            return try self.makeExpr(qn.span, .{ .column = qn });
+            const name = try self.parseName();
+            var parts: SmallVector(Name, 2) = .{};
+            try parts.append(self.arena, name);
+            return try self.makeExpr(name.span, .{ .column = .{ .span = name.span, .parts = parts } });
         },
-        else => return try self.parseExpr(),
+        else => return self.fail(.unexpected_token, "pragma value"),
     }
 }
 

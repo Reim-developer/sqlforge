@@ -29,6 +29,7 @@ const ddl_mod = @import("ddl.zig");
 const constraints_mod = @import("constraints.zig");
 const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
+const objects_mod = @import("objects.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -268,6 +269,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
         pub const parseCreateTable = ddl_mod.parseCreateTable;
+        pub const parseLikeSource = ddl_mod.parseLikeSource;
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
         pub const parseTableOptions = ddl_mod.parseTableOptions;
         pub const parsePgTableTail = ddl_mod.parsePgTableTail;
@@ -302,12 +304,22 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atNameStart = names_mod.atNameStart;
         pub const parseName = names_mod.parseName;
         pub const parseNameLoose = names_mod.parseNameLoose;
+        pub const parseNameClass = names_mod.parseNameClass;
+        pub const parseColId = names_mod.parseColId;
+        pub const parseNonReservedName = names_mod.parseNonReservedName;
         pub const parseNameOrString = names_mod.parseNameOrString;
         pub const peekNameStart = names_mod.peekNameStart;
         pub const atLooseNameStart = names_mod.atLooseNameStart;
         pub const parseQualifiedName = names_mod.parseQualifiedName;
         pub const parseQualifiedNameLoose = names_mod.parseQualifiedNameLoose;
         pub const parseQualifiedNameOrString = names_mod.parseQualifiedNameOrString;
+        pub const parseQualifiedNameKind = names_mod.parseQualifiedNameKind;
+        pub const parseFuncName = names_mod.parseFuncName;
+        pub const parseAnyName = names_mod.parseAnyName;
+        pub const parsePgQualifiedName = names_mod.parsePgQualifiedName;
+        pub const parseTypeQualifiedName = names_mod.parseTypeQualifiedName;
+        pub const eatIfNotExists = names_mod.eatIfNotExists;
+        pub const eatIfExists = names_mod.eatIfExists;
         pub const decodeString = literals_mod.decodeString;
         pub const decodeEString = literals_mod.decodeEString;
         pub const decodeDollarString = literals_mod.decodeDollarString;
@@ -317,6 +329,24 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parsePragmaValue = stmt_mod.parsePragmaValue;
         pub const parseVacuum = stmt_mod.parseVacuum;
         pub const parseAttach = stmt_mod.parseAttach;
+        pub const parsePgTypeName = objects_mod.parsePgTypeName;
+        pub const parseFunctionDefArg = objects_mod.parseFunctionDefArg;
+        pub const parseSignatureArg = objects_mod.parseSignatureArg;
+        pub const parseReturnsTableColumn = objects_mod.parseReturnsTableColumn;
+        pub const parseCreateFunction = objects_mod.parseCreateFunction;
+        pub const parseCreateType = objects_mod.parseCreateType;
+        pub const parseCompositeAttr = objects_mod.parseCompositeAttr;
+        pub const parseCreateDomain = objects_mod.parseCreateDomain;
+        pub const parseOperatorName = objects_mod.parseOperatorName;
+        pub const parseCreateSchema = objects_mod.parseCreateSchema;
+        pub const parseCreateSequence = objects_mod.parseCreateSequence;
+        pub const parseCreateExtension = objects_mod.parseCreateExtension;
+        pub const parseCreateOperatorClassOrFamily = objects_mod.parseCreateOperatorClassOrFamily;
+        pub const parseOperatorClassElement = objects_mod.parseOperatorClassElement;
+        pub const parseFunctionSignature = objects_mod.parseFunctionSignature;
+        pub const parseAggregateSignature = objects_mod.parseAggregateSignature;
+        pub const parseOperatorSignature = objects_mod.parseOperatorSignature;
+        pub const parseDropObject = objects_mod.parseDropObject;
 
         pub fn init(
             arena: std.mem.Allocator,

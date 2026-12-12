@@ -9,6 +9,217 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: merge.sql:185
+ROLLBACK;
+--#
+-- source: merge.sql:188
+INSERT INTO source VALUES (4, 40);
+--#
+-- source: merge.sql:189
+SELECT * FROM source ORDER BY sid;
+--#
+-- source: merge.sql:190
+SELECT * FROM target ORDER BY tid;
+--#
+-- source: merge.sql:217
+INSERT INTO target SELECT generate_series(1000,2500), 0;
+--#
+-- source: merge.sql:218
+ALTER TABLE target ADD PRIMARY KEY (tid);
+--#
+-- source: merge.sql:219
+ANALYZE target;
+--#
+-- source: merge.sql:239
+DELETE FROM target WHERE tid > 100;
+--#
+-- source: merge.sql:243
+INSERT INTO source VALUES (2, 5);
+--#
+-- source: merge.sql:244
+INSERT INTO source VALUES (3, 20);
+--#
+-- source: merge.sql:307
+DELETE FROM source WHERE sid = 2;
+--#
+-- source: merge.sql:324
+DELETE FROM source WHERE sid = 4;
+--#
+-- source: merge.sql:330
+alter table target drop CONSTRAINT target_pkey;
+--#
+-- source: merge.sql:331
+alter table target alter column tid drop not null;
+--#
+-- source: merge.sql:379
+INSERT INTO source VALUES (5, 50);
+--#
+-- source: merge.sql:393
+DELETE FROM source WHERE sid = 5;
+--#
+-- source: merge.sql:436
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN MATCHED THEN  
+	DELETE
+WHEN MATCHED THEN
+	UPDATE SET balance = t.balance - s.delta;
+--#
+-- source: merge.sql:446
+CREATE TABLE wq_target (tid integer not null, balance integer DEFAULT -1)
+  WITH (autovacuum_enabled=off);
+--#
+-- source: merge.sql:448
+CREATE TABLE wq_source (balance integer, sid integer)
+  WITH (autovacuum_enabled=off);
+--#
+-- source: merge.sql:451
+INSERT INTO wq_source (sid, balance) VALUES (1, 100);
+--#
+-- source: merge.sql:459
+SELECT * FROM wq_target;
+--#
+-- source: merge.sql:501
+SELECT * FROM wq_source;
+--#
+-- source: merge.sql:567
+DROP TABLE wq_target, wq_source;
+--#
+-- source: merge.sql:570
+create or replace function merge_trigfunc () returns trigger
+language plpgsql as
+$$
+DECLARE
+	line text;
+BEGIN
+	SELECT INTO line format('%s %s %s trigger%s',
+		TG_WHEN, TG_OP, TG_LEVEL, CASE
+		WHEN TG_OP = 'INSERT' AND TG_LEVEL = 'ROW'
+			THEN format(' row: %s', NEW)
+		WHEN TG_OP = 'UPDATE' AND TG_LEVEL = 'ROW'
+			THEN format(' row: %s -> %s', OLD, NEW)
+		WHEN TG_OP = 'DELETE' AND TG_LEVEL = 'ROW'
+			THEN format(' row: %s', OLD)
+		END);
+
+	RAISE NOTICE '%', line;
+	IF (TG_WHEN = 'BEFORE' AND TG_LEVEL = 'ROW') THEN
+		IF (TG_OP = 'DELETE') THEN
+			RETURN OLD;
+		ELSE
+			RETURN NEW;
+		END IF;
+	ELSE
+		RETURN NULL;
+	END IF;
+END;
+$$;
+--#
+-- source: merge.sql:598
+CREATE TRIGGER merge_bsi BEFORE INSERT ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:599
+CREATE TRIGGER merge_bsu BEFORE UPDATE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:600
+CREATE TRIGGER merge_bsd BEFORE DELETE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:601
+CREATE TRIGGER merge_asi AFTER INSERT ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:602
+CREATE TRIGGER merge_asu AFTER UPDATE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:603
+CREATE TRIGGER merge_asd AFTER DELETE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:604
+CREATE TRIGGER merge_bri BEFORE INSERT ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:605
+CREATE TRIGGER merge_bru BEFORE UPDATE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:606
+CREATE TRIGGER merge_brd BEFORE DELETE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:607
+CREATE TRIGGER merge_ari AFTER INSERT ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:608
+CREATE TRIGGER merge_aru AFTER UPDATE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:609
+CREATE TRIGGER merge_ard AFTER DELETE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
+--#
+-- source: merge.sql:613
+UPDATE target SET balance = 0 WHERE tid = 3;
+--#
+-- source: merge.sql:628
+create or replace function skip_merge_op() returns trigger
+language plpgsql as
+$$
+BEGIN
+	RETURN NULL;
+END;
+$$;
+--#
+-- source: merge.sql:636
+SELECT * FROM target full outer join source on (sid = tid);
+--#
+-- source: merge.sql:637
+create trigger merge_skip BEFORE INSERT OR UPDATE or DELETE
+  ON target FOR EACH ROW EXECUTE FUNCTION skip_merge_op();
+--#
+-- source: merge.sql:658
+SELECT * FROM target FULL OUTER JOIN source ON (sid = tid);
+--#
+-- source: merge.sql:659
+DROP TRIGGER merge_skip ON target;
+--#
+-- source: merge.sql:660
+DROP FUNCTION skip_merge_op();
+--#
+-- source: merge.sql:742
+CREATE FUNCTION merge_func (p_id integer, p_bal integer)
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+ result integer;
+BEGIN
+MERGE INTO target t
+USING (SELECT p_id AS sid) AS s
+ON t.tid = s.sid
+WHEN MATCHED THEN
+	UPDATE SET balance = t.balance - p_bal;
+IF FOUND THEN
+	GET DIAGNOSTICS result := ROW_COUNT;
+END IF;
+RETURN result;
+END;
+$$;
+--#
+-- source: merge.sql:760
+SELECT merge_func(3, 4);
+--#
+-- source: merge.sql:785
+CREATE TABLE sq_target (tid integer NOT NULL, balance integer)
+  WITH (autovacuum_enabled=off);
+--#
+-- source: merge.sql:787
+CREATE TABLE sq_source (delta integer, sid integer, balance integer DEFAULT 0)
+  WITH (autovacuum_enabled=off);
+--#
+-- source: merge.sql:790
+INSERT INTO sq_target(tid, balance) VALUES (1,100), (2,200), (3,300);
+--#
+-- source: merge.sql:791
+INSERT INTO sq_source(sid, delta) VALUES (1,10), (2,20), (4,40);
+--#
+-- source: merge.sql:799
+SELECT * FROM sq_target;
+--#
 -- source: merge.sql:803
 CREATE VIEW v AS SELECT * FROM sq_source WHERE sid < 2;
 --#
@@ -40,6 +251,22 @@ INSERT INTO ex_mtarget SELECT i, i*10 FROM generate_series(1,100,2) i;
 --#
 -- source: merge.sql:879
 INSERT INTO ex_msource SELECT i, i*10 FROM generate_series(1,100,1) i;
+--#
+-- source: merge.sql:881
+CREATE FUNCTION explain_merge(query text) RETURNS SETOF text
+LANGUAGE plpgsql AS
+$$
+DECLARE ln text;
+BEGIN
+    FOR ln IN
+        EXECUTE 'explain (analyze, timing off, summary off, costs off) ' ||
+		  query
+    LOOP
+        ln := regexp_replace(ln, '(Memory( Usage)?|Buckets|Batches): \S*',  '\1: xxx', 'g');
+        RETURN NEXT ln;
+    END LOOP;
+END;
+$$;
 --#
 -- source: merge.sql:897
 SELECT explain_merge('
@@ -86,6 +313,9 @@ WHEN MATCHED AND t.a < 10 THEN
 -- source: merge.sql:938
 DROP TABLE ex_msource, ex_mtarget;
 --#
+-- source: merge.sql:939
+DROP FUNCTION explain_merge(text);
+--#
 -- source: merge.sql:948
 SELECT * FROM sq_target WHERE tid = 1;
 --#
@@ -124,6 +354,25 @@ INSERT INTO pa_target SELECT id, id * 100, 'initial' FROM generate_series(1,14,2
 -- source: merge.sql:998
 SELECT * FROM pa_target ORDER BY tid;
 --#
+-- source: merge.sql:1015
+CREATE FUNCTION merge_func() RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+  result integer;
+BEGIN
+MERGE INTO pa_target t
+  USING pa_source s
+  ON t.tid = s.sid
+  WHEN MATCHED THEN
+    UPDATE SET tid = tid + 1, balance = balance + delta, val = val || ' updated by merge'
+  WHEN NOT MATCHED THEN
+    INSERT VALUES (sid, delta, 'inserted by merge');
+IF FOUND THEN
+  GET DIAGNOSTICS result := ROW_COUNT;
+END IF;
+RETURN result;
+END;
+$$;
+--#
 -- source: merge.sql:1032
 SELECT merge_func();
 --#
@@ -160,6 +409,10 @@ ALTER TABLE pa_target ATTACH PARTITION part3 FOR VALUES IN (3,8,9);
 --#
 -- source: merge.sql:1056
 ALTER TABLE pa_target ATTACH PARTITION part4 DEFAULT;
+--#
+-- source: merge.sql:1116
+CREATE FUNCTION trig_fn() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN RETURN NULL; END; $$;
 --#
 -- source: merge.sql:1118
 CREATE TRIGGER del_trig BEFORE DELETE ON pa_target
@@ -319,6 +572,27 @@ ALTER TABLE measurement_y2007m01 DROP COLUMN filler;
 -- source: merge.sql:1376
 INSERT INTO measurement VALUES (0, '2005-07-21', 5, 15);
 --#
+-- source: merge.sql:1378
+CREATE OR REPLACE FUNCTION measurement_insert_trigger()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF ( NEW.logdate >= DATE '2006-02-01' AND
+         NEW.logdate < DATE '2006-03-01' ) THEN
+        INSERT INTO measurement_y2006m02 VALUES (NEW.*);
+    ELSIF ( NEW.logdate >= DATE '2006-03-01' AND
+            NEW.logdate < DATE '2006-04-01' ) THEN
+        INSERT INTO measurement_y2006m03 VALUES (NEW.*);
+    ELSIF ( NEW.logdate >= DATE '2007-01-01' AND
+            NEW.logdate < DATE '2007-02-01' ) THEN
+        INSERT INTO measurement_y2007m01 (city_id, logdate, peaktemp, unitsales)
+            VALUES (NEW.*);
+    ELSE
+        RAISE EXCEPTION 'Date out of range.  Fix the measurement_insert_trigger() function!';
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql ;
+--#
 -- source: merge.sql:1397
 CREATE TRIGGER insert_measurement_trigger
     BEFORE INSERT ON measurement
@@ -381,11 +655,17 @@ SELECT * FROM new_measurement ORDER BY city_id, logdate;
 -- source: merge.sql:1463
 DROP TABLE measurement, new_measurement CASCADE;
 --#
+-- source: merge.sql:1464
+DROP FUNCTION measurement_insert_trigger();
+--#
 -- source: merge.sql:1469
 DROP TABLE target, target2;
 --#
 -- source: merge.sql:1470
 DROP TABLE source, source2;
+--#
+-- source: merge.sql:1471
+DROP FUNCTION merge_trigfunc();
 --#
 -- source: returning.sql:7
 CREATE TEMP TABLE foo (f1 serial, f2 text, f3 int default 42);

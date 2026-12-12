@@ -134,4 +134,10 @@ comptime {
     _ = @import("regressions/129_PostgresSchemaEnabled.zig");
     _ = @import("regressions/130_PostgresUpsertInference.zig");
     _ = @import("regressions/131_PostgresCatalogPartitionView.zig");
+    _ = @import("regressions/132_PostgresCreateFunction.zig");
+    _ = @import("regressions/133_PostgresCreateTypeDomain.zig");
+    _ = @import("regressions/134_PostgresCreateSchemaSequenceExtension.zig");
+    _ = @import("regressions/135_PostgresDropObjects.zig");
+    _ = @import("regressions/136_PostgresKeywordNames.zig");
+    _ = @import("regressions/137_KeywordTypeNameRoundTrip.zig");
 }

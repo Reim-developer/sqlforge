@@ -179,6 +179,49 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkCreateTrigger(ct);
             return &.{};
         },
+        .create_function => |cf| {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, if (cf.procedure)
+                "CREATE PROCEDURE"
+            else
+                "CREATE FUNCTION");
+            return &.{};
+        },
+        .create_type => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE TYPE");
+            return &.{};
+        },
+        .create_domain => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE DOMAIN");
+            return &.{};
+        },
+        .create_schema => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE SCHEMA");
+            return &.{};
+        },
+        .create_sequence => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE SEQUENCE");
+            return &.{};
+        },
+        .create_extension => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE EXTENSION");
+            return &.{};
+        },
+        .create_operator_class => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE OPERATOR CLASS");
+            return &.{};
+        },
+        .create_operator_family => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE OPERATOR FAMILY");
+            return &.{};
+        },
         .drop => |*drop| {
             self.statement_kind = .ddl;
             try self.checkDrop(drop);

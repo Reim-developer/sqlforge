@@ -163,11 +163,37 @@ pub const Desc = struct {
     /// without wrapping parentheses (SQLite).
     bare_compound_arms: bool,
     /// Keywords that can never be a bare identifier
-    /// in this dialect (SQLite's reserved set; every
-    /// other keyword falls back to an identifier in
-    /// name positions). The printer's quoting set is
-    /// this table plus position-sensitive extras.
+    /// in a strict (column-identifier) name position
+    /// in this dialect. SQLite's set is its reserved
+    /// words; PostgreSQL's is its reserved plus
+    /// type/function-name keywords, which cannot
+    /// name a column or table. Every other keyword
+    /// falls back to an identifier in strict name
+    /// positions. The printer's quoting set is this
+    /// table plus position-sensitive extras.
     hard_reserved: []const Keyword,
+    /// Keyword name classes, in PostgreSQL's
+    /// categories. A reserved keyword is no bare
+    /// identifier in any name position except a
+    /// column label (after a dot, or an AS alias).
+    /// A col-name keyword may name a column or
+    /// table but not a function or type. A
+    /// type/function-name keyword may name a
+    /// function or type but not a column or table.
+    /// Unreserved keywords and ordinary words may
+    /// stand in every name position. SQLite has no
+    /// such classes; its tables are empty and only
+    /// `hard_reserved` decides.
+    reserved_keywords: []const Keyword,
+    col_name_keywords: []const Keyword,
+    type_func_name_keywords: []const Keyword,
+    /// Keywords that stand alone as a type name
+    /// (INT, BIGINT, TIMESTAMP, BINARY, LEFT):
+    /// the type-name col-name keywords and the
+    /// type/function-name class. Continuation-only
+    /// type words (WITH, TO, PRECISION, NATIONAL)
+    /// are in `type_words` but not here.
+    type_name_keywords: []const Keyword,
     /// Keywords that can never be a bare select-item
     /// alias: they continue an expression or start a
     /// clause. Position-sensitive cases (WINDOW,
@@ -184,18 +210,38 @@ pub const Desc = struct {
     /// rule rejects them as type words.
     join_keywords: []const Keyword,
 
-    /// True when `kw` is in this descriptor's
-    /// hard-reserved table. The table compiles to a
-    /// comptime bool lookup indexed by keyword, so
-    /// name-position checks cost one array read.
-    pub fn isHardReserved(self: Desc, kw: Keyword) bool {
+    /// True when `kw` is in a descriptor keyword
+    /// table. The table compiles to a comptime bool
+    /// lookup indexed by keyword, so name-position
+    /// checks cost one array read.
+    fn inTable(comptime table_words: []const Keyword, kw: Keyword) bool {
         const table = comptime blk: {
             @setEvalBranchQuota(100_000);
             var t: [@typeInfo(Keyword).@"enum".field_names.len]bool = @splat(false);
-            for (self.hard_reserved) |entry| t[@backingInt(entry)] = true;
+            for (table_words) |entry| t[@backingInt(entry)] = true;
             break :blk t;
         };
         return table[@backingInt(kw)];
+    }
+
+    pub fn isHardReserved(self: Desc, kw: Keyword) bool {
+        return inTable(self.hard_reserved, kw);
+    }
+
+    pub fn isReservedKeyword(self: Desc, kw: Keyword) bool {
+        return inTable(self.reserved_keywords, kw);
+    }
+
+    pub fn isColNameKeyword(self: Desc, kw: Keyword) bool {
+        return inTable(self.col_name_keywords, kw);
+    }
+
+    pub fn isTypeFuncNameKeyword(self: Desc, kw: Keyword) bool {
+        return inTable(self.type_func_name_keywords, kw);
+    }
+
+    pub fn isTypeNameKeyword(self: Desc, kw: Keyword) bool {
+        return inTable(self.type_name_keywords, kw);
     }
 
     /// Expression-height accounting mode.
@@ -250,6 +296,52 @@ pub fn unaryMinusBpForMode(mode: Mode) u8 {
 pub fn hardReservedForMode(mode: Mode, kw: Keyword) bool {
     return switch (mode) {
         inline else => |m| descForMode(m).isHardReserved(kw),
+    };
+}
+
+/// True when `kw` is a col-name keyword in `mode`
+/// (printer use): it cannot stand bare as a
+/// function or type name, so the printer quotes it
+/// even though column positions accept it bare.
+pub fn colNameKeywordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).isColNameKeyword(kw),
+    };
+}
+
+/// True when `kw` is a reserved keyword in `mode`
+/// (printer use).
+pub fn reservedKeywordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).isReservedKeyword(kw),
+    };
+}
+
+/// True when `kw` stands alone as a type name in
+/// `mode` (printer use).
+pub fn typeNameKeywordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| descForMode(m).isTypeNameKeyword(kw),
+    };
+}
+
+/// True when `kw` is a type word in `mode`,
+/// including continuation words (WITH, TO,
+/// PRECISION) that print bare inside a type name.
+pub fn typeWordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| keywordIn(descForMode(m).type_words, kw),
+    };
+}
+
+/// True when `kw` starts join syntax in `mode`
+/// (printer use): a join keyword never stands
+/// bare as a type name, so the printer quotes it
+/// even when its keyword class allows type names
+/// (PostgreSQL LEFT).
+pub fn joinKeywordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| keywordIn(descForMode(m).join_keywords, kw),
     };
 }
 

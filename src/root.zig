@@ -214,7 +214,11 @@ fn parseMode(
         comments[i] = c;
         comments[i].text = try alloc.dupe(u8, c.text);
     }
-    var p = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
+    // The parser carries its frame stack inline
+    // (hundreds of KiB), so it lives in the arena,
+    // not on the call stack.
+    const p = try alloc.create(parser.ParserFor(mode));
+    p.* = parser.ParserFor(mode).init(alloc, &interner_state, source, lexed);
     const statements = p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;

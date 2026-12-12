@@ -260,7 +260,9 @@ Implemented forms:
   assignments and values.
 - Data definition: `CREATE TABLE` (including temporary
   and unlogged tables, `ON COMMIT`, `CREATE TABLE AS` a
-  query or `TABLE` command, and generated columns),
+  query or `TABLE` command, generated columns, and
+  `LIKE` source elements with `INCLUDING` / `EXCLUDING`
+  options),
   declarative partitioning (`PARTITION BY RANGE`, `LIST`,
   and `HASH` with column or expression keys, collations,
   and operator classes; `PARTITION OF` with `IN`,
@@ -271,8 +273,23 @@ Implemented forms:
   options; `CREATE INDEX` (index methods, `INCLUDE`,
   expression and operator-class elements, `NULLS FIRST`,
   partial-index predicates, unnamed indexes);
-  `CREATE VIEW`; `CREATE TRIGGER` with
+  `CREATE VIEW` and `CREATE OR REPLACE VIEW`;
+  `CREATE TRIGGER` and `CREATE OR REPLACE TRIGGER` with
   `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
+  `CREATE FUNCTION` and `CREATE PROCEDURE`, including
+  `OR REPLACE`, argument modes and defaults, `RETURNS`
+  type, `SETOF`, `TABLE`, and `trigger` forms, language,
+  volatility, strictness, security, leakproof, parallel,
+  window, `COST` / `ROWS`, `SUPPORT`, `TRANSFORM`, and
+  `SET` clauses, and opaque string, `BEGIN ATOMIC`, and
+  `RETURN` bodies; `CREATE TYPE` composite, enum, range,
+  and shell forms; `CREATE DOMAIN` with constraints,
+  default, and collate; `CREATE SCHEMA` with
+  `AUTHORIZATION`, `IF NOT EXISTS`, and embedded
+  elements; `CREATE SEQUENCE` with all sequence options;
+  `CREATE EXTENSION` with `SCHEMA`, `VERSION`, `FROM`,
+  and `CASCADE`; `CREATE OPERATOR CLASS` and
+  `CREATE OPERATOR FAMILY`;
   `ALTER TABLE` (add, drop, and rename column and table;
   set and drop default, `NOT NULL`, and data type; add
   and drop constraint; `ATTACH` and `DETACH PARTITION`,
@@ -293,6 +310,25 @@ Implemented forms:
   `WITH` is a reserved word in PostgreSQL mode and
   cannot name a column or stand as a bare alias;
   `ORDINALITY` is not reserved.
+- Keyword names follow the PostgreSQL keyword
+  categories. Unreserved keywords (`ADD`, `ALTER`,
+  `DELETE`, `INDEX`, `SET`) stand in every name
+  position. Col-name keywords (`BETWEEN`,
+  `EXTRACT`, `BIGINT`) name columns, tables,
+  types, domains, schemas, sequences, and
+  extensions, but not functions or parameters.
+  Type/function-name keywords (`LEFT`, `JOIN`,
+  `AUTHORIZATION`) name functions and parameters
+  and types in `DROP TYPE` signatures, but not
+  columns, tables, schemas, or sequences.
+  Reserved keywords (`SELECT`, `CAST`, `USER`,
+  `WITH`) name nothing bare except as a column
+  label after a dot (`public.select`) or after
+  `AS`. `IF` is unreserved: `CREATE SCHEMA if`
+  and `DROP FUNCTION if(int)` name the object
+  `if`; the `IF EXISTS` and `IF NOT EXISTS`
+  clauses are taken only when the full clause
+  follows.
 
 Not implemented. The following PostgreSQL forms reject
 with positioned diagnostics in `.postgres` mode; the
@@ -301,19 +337,21 @@ tools/pg_known_gaps.txt, grouped by form, and is not a
 promise that unlisted PostgreSQL syntax parses:
 
 - `MERGE`.
-- `CREATE` forms other than table, index, view, and
-  trigger: `CREATE FUNCTION`, `CREATE TYPE`,
-  `CREATE SCHEMA`, `CREATE SEQUENCE`, `CREATE EXTENSION`,
-  and the remaining `CREATE` family, including
-  `CREATE OR REPLACE` and `CREATE UNIQUE INDEX
-  CONCURRENTLY`. `CREATE TABLE ... (LIKE ...)` and
-  `CREATE TABLE AS EXECUTE` are likewise unimplemented.
-- `DROP` and `ALTER` forms other than the table, index,
-  view, and trigger forms above: `DROP FUNCTION` and the
-  remaining `DROP` family, `ALTER SEQUENCE`, and
-  `ALTER TABLE` actions outside the implemented set
-  (for example `OWNER TO`, `ENABLE ROW LEVEL SECURITY`,
-  `SET STORAGE`, `VALIDATE CONSTRAINT`).
+- `CREATE` forms other than the implemented set above:
+  `CREATE CAST`, `CREATE OPERATOR`, `CREATE AGGREGATE`,
+  `CREATE RULE`, `CREATE POLICY`, `CREATE ROLE` and
+  `CREATE USER`, `CREATE MATERIALIZED VIEW`, the
+  base-type form of `CREATE TYPE` (with `INPUT` /
+  `OUTPUT` functions), and `CREATE UNIQUE INDEX
+  CONCURRENTLY`. `CREATE TABLE AS EXECUTE` is likewise
+  unimplemented.
+- `DROP` and `ALTER` forms other than the implemented
+  set above: `DROP RULE`, `DROP POLICY`, `DROP ROLE`
+  and `DROP USER`, `DROP MATERIALIZED VIEW`,
+  `ALTER SEQUENCE`, and `ALTER TABLE` actions outside
+  the implemented set (for example `OWNER TO`,
+  `ENABLE ROW LEVEL SECURITY`, `SET STORAGE`,
+  `VALIDATE CONSTRAINT`).
 - Privilege and session statements: `GRANT`, `REVOKE`,
   `SET`, `SHOW`, and `RESET`.
 - Utility statements: `TRUNCATE`, `PREPARE`, `EXECUTE`,
@@ -364,6 +402,7 @@ schema checker's verdicts (see [schema.md](schema.md)).
 | `PRAGMA`, `ATTACH`, `VACUUM INTO` | Accepted. | Rejected. |
 | `BEGIN IMMEDIATE` / `BEGIN` isolation modes | `DEFERRED` / `IMMEDIATE` / `EXCLUSIVE` modes; isolation-level modes reject. | Isolation-level, access, and deferrable modes; SQLite modes reject. |
 | `WITH` as a column name | Accepted as an identifier. | Rejected; `WITH` is reserved. |
+| Keyword names (`ADD`, `BETWEEN`, `LEFT`) | `ADD` and `BETWEEN` are reserved; `LEFT` is an identifier. | Categories decide: `ADD` names anything, `BETWEEN` names a column or sequence but not a function, `LEFT` names a function but not a column or sequence. |
 | Type checking at prepare | Typing is settled at execution; the checker mirrors prepare verdicts only (see [schema.md](schema.md)). | Names and types are decided at prepare; the checker decides them too (see [schema.md](schema.md)). |
 
 ## Limitations

@@ -9,6 +9,178 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:618
+CREATE TRIGGER trig_skip_delete before delete on sub_part2
+   for each row execute procedure func_parted_mod_b();
+--#
+-- source: update.sql:620
+UPDATE list_parted set b = 1 WHERE c = 70;
+--#
+-- source: update.sql:623
+DROP TRIGGER trig_skip_delete ON sub_part2;
+--#
+-- source: update.sql:631
+CREATE TABLE non_parted (id int);
+--#
+-- source: update.sql:632
+INSERT into non_parted VALUES (1), (1), (1), (2), (2), (2), (3), (3), (3);
+--#
+-- source: update.sql:633
+UPDATE list_parted t1 set a = 2 FROM non_parted t2 WHERE t1.a = t2.id and a = 1;
+--#
+-- source: update.sql:635
+DROP TABLE non_parted;
+--#
+-- source: update.sql:642
+create or replace function dummy_hashint4(a int4, seed int8) returns int8 as
+$$ begin return (a + seed); end; $$ language 'plpgsql' immutable;
+--#
+-- source: update.sql:644
+create operator class custom_opclass for type int4 using hash as
+operator 1 = , function 2 dummy_hashint4(int4, int8);
+--#
+-- source: update.sql:647
+create table hash_parted (
+	a int,
+	b int
+) partition by hash (a custom_opclass, b custom_opclass);
+--#
+-- source: update.sql:651
+create table hpart1 partition of hash_parted for values with (modulus 2, remainder 1);
+--#
+-- source: update.sql:653
+create table hpart3 partition of hash_parted for values with (modulus 8, remainder 0);
+--#
+-- source: update.sql:654
+create table hpart4 partition of hash_parted for values with (modulus 8, remainder 4);
+--#
+-- source: update.sql:655
+insert into hpart1 values (1, 1);
+--#
+-- source: update.sql:656
+insert into hpart2 values (2, 5);
+--#
+-- source: update.sql:657
+insert into hpart4 values (3, 4);
+--#
+-- source: update.sql:660
+update hpart1 set a = 3, b=4 where a = 1;
+--#
+-- source: update.sql:662
+update hash_parted set b = b - 1 where b = 1;
+--#
+-- source: update.sql:664
+update hash_parted set b = b + 8 where b = 1;
+--#
+-- source: update.sql:668
+drop operator class custom_opclass using hash;
+--#
+-- source: update.sql:669
+drop function dummy_hashint4(a int4, seed int8);
+--#
+-- source: delete.sql:1
+CREATE TABLE delete_test (
+    id SERIAL PRIMARY KEY,
+    a INT,
+    b text
+);
+--#
+-- source: delete.sql:7
+INSERT INTO delete_test (a) VALUES (10);
+--#
+-- source: delete.sql:8
+INSERT INTO delete_test (a, b) VALUES (50, repeat('x', 10000));
+--#
+-- source: delete.sql:9
+INSERT INTO delete_test (a) VALUES (100);
+--#
+-- source: delete.sql:12
+DELETE FROM delete_test AS dt WHERE dt.a > 75;
+--#
+-- source: delete.sql:16
+DELETE FROM delete_test dt WHERE delete_test.a > 25;
+--#
+-- source: delete.sql:18
+SELECT id, a, char_length(b) FROM delete_test;
+--#
+-- source: delete.sql:21
+DELETE FROM delete_test WHERE a > 25;
+--#
+-- source: delete.sql:25
+DROP TABLE delete_test;
+--#
+-- source: with.sql:6
+WITH q1(x,y) AS (SELECT 1,2)
+SELECT * FROM q1, q1 AS q2;
+--#
+-- source: with.sql:10
+SELECT count(*) FROM (
+  WITH q1(x) AS (SELECT random() FROM generate_series(1, 5))
+    SELECT * FROM q1
+  UNION
+    SELECT * FROM q1
+) ss;
+--#
+-- source: with.sql:20
+WITH RECURSIVE t(n) AS (
+    VALUES (1)
+UNION ALL
+    SELECT n+1 FROM t WHERE n < 100
+)
+SELECT sum(n) FROM t;
+--#
+-- source: with.sql:27
+WITH RECURSIVE t(n) AS (
+    SELECT (VALUES(1))
+UNION ALL
+    SELECT n+1 FROM t WHERE n < 5
+)
+SELECT * FROM t;
+--#
+-- source: with.sql:35
+WITH RECURSIVE t(n) AS (
+    VALUES (1::money)
+UNION
+    SELECT n+1::money FROM t WHERE n < 100::money
+)
+SELECT sum(n) FROM t;
+--#
+-- source: with.sql:48
+SELECT * FROM nums;
+--#
+-- source: with.sql:58
+WITH RECURSIVE t(n) AS (
+    SELECT 1
+UNION
+    SELECT 10-n FROM t)
+SELECT * FROM t;
+--#
+-- source: with.sql:65
+WITH RECURSIVE t(n) AS (
+    VALUES (1)
+UNION ALL
+    SELECT n+1 FROM t)
+SELECT * FROM t LIMIT 10;
+--#
+-- source: with.sql:72
+WITH RECURSIVE t(n) AS (
+    SELECT 1
+UNION
+    SELECT n+1 FROM t)
+SELECT * FROM t LIMIT 10;
+--#
+-- source: with.sql:79
+WITH q AS (SELECT 'foo' AS x)
+SELECT x, pg_typeof(x) FROM q;
+--#
+-- source: with.sql:82
+WITH RECURSIVE t(n) AS (
+    SELECT 'foo'
+UNION ALL
+    SELECT n || ' bar' FROM t WHERE length(n) < 20
+)
+SELECT n, pg_typeof(n) FROM t;
+--#
 -- source: with.sql:91
 WITH RECURSIVE t(n) AS (
     SELECT '7'
@@ -907,6 +1079,14 @@ WITH RECURSIVE t1 AS (
 )
 SELECT 1;
 --#
+-- source: with.sql:1465
+CREATE FUNCTION y_trigger() RETURNS trigger AS $$
+begin
+  raise notice 'y_trigger: a = %', new.a;
+  return new;
+end;
+$$ LANGUAGE plpgsql;
+--#
 -- source: with.sql:1472
 CREATE TRIGGER y_trig BEFORE INSERT ON y FOR EACH ROW
     EXECUTE PROCEDURE y_trigger();
@@ -940,6 +1120,14 @@ WITH t AS (
 )
 SELECT * FROM t LIMIT 1;
 --#
+-- source: with.sql:1506
+CREATE OR REPLACE FUNCTION y_trigger() RETURNS trigger AS $$
+begin
+  raise notice 'y_trigger';
+  return null;
+end;
+$$ LANGUAGE plpgsql;
+--#
 -- source: with.sql:1513
 CREATE TRIGGER y_trig AFTER INSERT ON y FOR EACH STATEMENT
     EXECUTE PROCEDURE y_trigger();
@@ -954,6 +1142,9 @@ WITH t AS (
     RETURNING *
 )
 SELECT * FROM t;
+--#
+-- source: with.sql:1529
+DROP FUNCTION y_trigger();
 --#
 -- source: with.sql:1533
 CREATE TEMP TABLE parent ( id int, val text );
@@ -2863,6 +3054,12 @@ ALTER TABLE itest8
 -- source: identity.sql:318
 TABLE itest8;
 --#
+-- source: identity.sql:329
+CREATE TYPE itest_type AS (f1 integer, f2 text, f3 bigint);
+--#
+-- source: identity.sql:331
+DROP TYPE itest_type CASCADE;
+--#
 -- source: identity.sql:336
 CREATE TABLE itest_parent (f1 date NOT NULL, f2 text, f3 bigint) PARTITION BY RANGE (f1);
 --#
@@ -3004,152 +3201,3 @@ CREATE VIEW tv AS SELECT * FROM target;
 --#
 -- source: merge.sql:108
 DROP VIEW tv;
---#
--- source: merge.sql:185
-ROLLBACK;
---#
--- source: merge.sql:188
-INSERT INTO source VALUES (4, 40);
---#
--- source: merge.sql:189
-SELECT * FROM source ORDER BY sid;
---#
--- source: merge.sql:190
-SELECT * FROM target ORDER BY tid;
---#
--- source: merge.sql:217
-INSERT INTO target SELECT generate_series(1000,2500), 0;
---#
--- source: merge.sql:218
-ALTER TABLE target ADD PRIMARY KEY (tid);
---#
--- source: merge.sql:219
-ANALYZE target;
---#
--- source: merge.sql:239
-DELETE FROM target WHERE tid > 100;
---#
--- source: merge.sql:243
-INSERT INTO source VALUES (2, 5);
---#
--- source: merge.sql:244
-INSERT INTO source VALUES (3, 20);
---#
--- source: merge.sql:307
-DELETE FROM source WHERE sid = 2;
---#
--- source: merge.sql:324
-DELETE FROM source WHERE sid = 4;
---#
--- source: merge.sql:330
-alter table target drop CONSTRAINT target_pkey;
---#
--- source: merge.sql:331
-alter table target alter column tid drop not null;
---#
--- source: merge.sql:379
-INSERT INTO source VALUES (5, 50);
---#
--- source: merge.sql:393
-DELETE FROM source WHERE sid = 5;
---#
--- source: merge.sql:436
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN MATCHED THEN  
-	DELETE
-WHEN MATCHED THEN
-	UPDATE SET balance = t.balance - s.delta;
---#
--- source: merge.sql:446
-CREATE TABLE wq_target (tid integer not null, balance integer DEFAULT -1)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:448
-CREATE TABLE wq_source (balance integer, sid integer)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:451
-INSERT INTO wq_source (sid, balance) VALUES (1, 100);
---#
--- source: merge.sql:459
-SELECT * FROM wq_target;
---#
--- source: merge.sql:501
-SELECT * FROM wq_source;
---#
--- source: merge.sql:567
-DROP TABLE wq_target, wq_source;
---#
--- source: merge.sql:598
-CREATE TRIGGER merge_bsi BEFORE INSERT ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:599
-CREATE TRIGGER merge_bsu BEFORE UPDATE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:600
-CREATE TRIGGER merge_bsd BEFORE DELETE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:601
-CREATE TRIGGER merge_asi AFTER INSERT ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:602
-CREATE TRIGGER merge_asu AFTER UPDATE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:603
-CREATE TRIGGER merge_asd AFTER DELETE ON target FOR EACH STATEMENT EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:604
-CREATE TRIGGER merge_bri BEFORE INSERT ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:605
-CREATE TRIGGER merge_bru BEFORE UPDATE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:606
-CREATE TRIGGER merge_brd BEFORE DELETE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:607
-CREATE TRIGGER merge_ari AFTER INSERT ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:608
-CREATE TRIGGER merge_aru AFTER UPDATE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:609
-CREATE TRIGGER merge_ard AFTER DELETE ON target FOR EACH ROW EXECUTE PROCEDURE merge_trigfunc ();
---#
--- source: merge.sql:613
-UPDATE target SET balance = 0 WHERE tid = 3;
---#
--- source: merge.sql:636
-SELECT * FROM target full outer join source on (sid = tid);
---#
--- source: merge.sql:637
-create trigger merge_skip BEFORE INSERT OR UPDATE or DELETE
-  ON target FOR EACH ROW EXECUTE FUNCTION skip_merge_op();
---#
--- source: merge.sql:658
-SELECT * FROM target FULL OUTER JOIN source ON (sid = tid);
---#
--- source: merge.sql:659
-DROP TRIGGER merge_skip ON target;
---#
--- source: merge.sql:760
-SELECT merge_func(3, 4);
---#
--- source: merge.sql:785
-CREATE TABLE sq_target (tid integer NOT NULL, balance integer)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:787
-CREATE TABLE sq_source (delta integer, sid integer, balance integer DEFAULT 0)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:790
-INSERT INTO sq_target(tid, balance) VALUES (1,100), (2,200), (3,300);
---#
--- source: merge.sql:791
-INSERT INTO sq_source(sid, delta) VALUES (1,10), (2,20), (4,40);
---#
--- source: merge.sql:799
-SELECT * FROM sq_target;

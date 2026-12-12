@@ -49,7 +49,28 @@ pub fn parseTypeParam(self: anytype) Error!i64 {
 /// (a sequence of fallback identifiers); in typed-literal
 /// speculation only known type words continue the name, so
 /// an expression keyword such as LIKE is never swallowed.
-pub const TypeNameMode = enum { column_def, type_name, typed_literal, cast_operator };
+pub const TypeNameMode = enum { column_def, type_name, typed_literal, cast_operator, pg_type };
+
+/// Words that continue a PostgreSQL type name after
+/// its first word: the multiword type forms (DOUBLE
+/// PRECISION, TIMESTAMP WITH TIME ZONE, INTERVAL
+/// YEAR TO MONTH, BIT VARYING, NATIONAL CHARACTER).
+/// Any other word ends the name, so a clause word
+/// such as LANGUAGE is never swallowed. A qualified
+/// name (schema.type) continues after the dot
+/// regardless.
+fn isPgTypeContinuation(word: []const u8) bool {
+    const words = [_][]const u8{
+        "precision", "varying",   "with",   "without",
+        "time",      "zone",      "year",   "month",
+        "day",       "hour",      "minute", "second",
+        "to",        "character",
+    };
+    for (words) |w| {
+        if (std.ascii.eqlIgnoreCase(word, w)) return true;
+    }
+    return false;
+}
 
 /// Keywords that start join syntax; SQLite's typename
 /// rule rejects them as type words, as it does for
@@ -79,27 +100,69 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
     var names: SmallVector(Name, 2) = .{};
     var span: Span = self.cur().span;
     var last_text: []const u8 = "";
+    var after_dot = false;
     while (true) {
         const t = self.cur();
         if (t.kind == .word) {
+            const was_after_dot = after_dot;
+            after_dot = false;
+            if (mode == .pg_type and names.len > 0 and !was_after_dot and
+                !isPgTypeContinuation(t.text)) break;
+            // Typed-literal speculation and the cast
+            // operator likewise continue a type name
+            // only with multiword-type words, so
+            // `x LIKE 'a'` keeps LIKE as the operator
+            // and `x::int LIKE 'a'` likewise.
+            if ((mode == .typed_literal or mode == .cast_operator) and
+                names.len > 0 and !was_after_dot and
+                !isPgTypeContinuation(t.text)) break;
             // A keyword continues a type name only when it is a
             // type word (DOUBLE PRECISION, TIMESTAMP WITH TIME
             // ZONE, INTERVAL, ...). Any other keyword ends the
             // type name, so expression keywords such as LIKE
             // are never swallowed by typed-literal speculation.
             if (self.curKw()) |kw| {
+                const desc = @TypeOf(self.*).dialect_desc;
+                // A PostgreSQL typename word: a type
+                // word (INT, BINARY, WITH, TO, ...),
+                // an unreserved keyword (TRIGGER,
+                // ADD), or a type/function-name
+                // keyword (LEFT). Reserved keywords
+                // (SELECT, CAST) and col-name
+                // keywords that are not type names
+                // (BETWEEN, EXTRACT) are no typename.
+                const pg_name_word = isTypeWord(self, kw) or
+                    (!desc.isReservedKeyword(kw) and
+                        !desc.isColNameKeyword(kw));
                 const continues = switch (mode) {
                     .typed_literal => isTypeWord(self, kw),
-                    .type_name => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
-                    .column_def => ((names.len > 0 and isTypeWord(self, kw)) or
-                        !@TypeOf(self.*).isHardReserved(kw)) and !isJoinKeyword(self, kw) and
-                        (kw != .generated or !self.atGeneratedClause()),
+                    .type_name => if (desc.pg_fragments)
+                        pg_name_word
+                    else
+                        !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
+                    .column_def => if (desc.pg_fragments)
+                        pg_name_word and !isJoinKeyword(self, kw) and
+                            (kw != .generated or !self.atGeneratedClause())
+                    else
+                        ((names.len > 0 and isTypeWord(self, kw)) or
+                            !@TypeOf(self.*).isHardReserved(kw)) and !isJoinKeyword(self, kw) and
+                            (kw != .generated or !self.atGeneratedClause()),
                     // After :: the type name follows
                     // PostgreSQL rules: plain type words
                     // plus WITH, WITHOUT, and interval TO.
                     // Other keywords end the name, so
                     // "x::INT WINDOW ..." keeps its clause.
                     .cast_operator => isTypeWord(self, kw) or kw == .to,
+                    // PostgreSQL type positions accept
+                    // a typename word as the first word;
+                    // continuation words are gated
+                    // above (WITH is reserved in
+                    // PostgreSQL mode and still
+                    // continues TIMESTAMP WITH TIME
+                    // ZONE).
+                    .pg_type => was_after_dot or
+                        (names.len == 0 and pg_name_word) or
+                        isPgTypeContinuation(t.text),
                 };
                 if (!continues) break;
             }
@@ -112,12 +175,21 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                 self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
             {
                 _ = self.advance();
+                after_dot = true;
             }
             continue;
         }
         if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
+            if (mode == .pg_type and names.len > 0 and !after_dot) break;
+            after_dot = false;
             try names.append(self.arena, try self.parseName());
             span = span.join(names.constItems()[names.len - 1].span);
+            if (self.at(.dot) and (self.peek(1).kind == .word or
+                self.peek(1).kind == .quoted_ident or self.peek(1).kind == .backtick_ident))
+            {
+                _ = self.advance();
+                after_dot = true;
+            }
             continue;
         }
         if ((t.kind == .lbracket or t.kind == .bracket_ident) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
@@ -149,7 +221,7 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             span = span.join(joined_span);
             continue;
         }
-        if (t.kind == .string and mode != .typed_literal) {
+        if (t.kind == .string and mode != .typed_literal and mode != .pg_type) {
             // SQLite type names are nm sequences, and nm
             // includes string literals. A typed literal
             // keeps its string as the literal value.

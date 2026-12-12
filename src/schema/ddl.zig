@@ -2616,6 +2616,21 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 }
             }
         },
+        // The remaining object kinds are not modeled
+        // by the schema layer; report them unchecked,
+        // never silently passed.
+        .function => try self.noteUnchecked(drop.span, "DROP FUNCTION"),
+        .procedure => try self.noteUnchecked(drop.span, "DROP PROCEDURE"),
+        .type => try self.noteUnchecked(drop.span, "DROP TYPE"),
+        .domain => try self.noteUnchecked(drop.span, "DROP DOMAIN"),
+        .schema => try self.noteUnchecked(drop.span, "DROP SCHEMA"),
+        .sequence => try self.noteUnchecked(drop.span, "DROP SEQUENCE"),
+        .extension => try self.noteUnchecked(drop.span, "DROP EXTENSION"),
+        .cast => try self.noteUnchecked(drop.span, "DROP CAST"),
+        .operator => try self.noteUnchecked(drop.span, "DROP OPERATOR"),
+        .aggregate => try self.noteUnchecked(drop.span, "DROP AGGREGATE"),
+        .operator_class => try self.noteUnchecked(drop.span, "DROP OPERATOR CLASS"),
+        .operator_family => try self.noteUnchecked(drop.span, "DROP OPERATOR FAMILY"),
     }
 }
 

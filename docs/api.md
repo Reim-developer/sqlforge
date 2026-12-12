@@ -444,12 +444,17 @@ arguments are opaque token text and produce no occurrences.
 | `index_definition` | Index name being created. |
 | `trigger_definition` | Trigger name being created. |
 | `constraint_definition` | Constraint name being defined. |
-| `schema_definition` | Schema name being defined (`ATTACH ... AS`). |
+| `schema_definition` | Schema name being defined (`ATTACH ... AS`, `CREATE SCHEMA`). |
+| `function_definition` | Function or procedure name being created. |
+| `parameter_definition` | Function argument name being defined. |
+| `type_definition` | Type or domain name being created. |
+| `sequence_definition` | Sequence name being created. |
+| `operator_class_definition` | Operator class or family name being created. |
 | `savepoint_definition` | `SAVEPOINT` name. |
 | `table_reference` | Table, view, or CTE referenced by name: FROM items, DML targets, index and trigger targets, foreign-key targets, `DROP`/`ANALYZE`/`REINDEX` names, `IN (table)`, qualified stars. |
 | `column_reference` | Column referenced in an expression, or named in a list of existing columns: indexed columns, `INCLUDE` lists, foreign-key columns, `USING` columns, trigger `UPDATE OF` columns, `ALTER` column references, `ON CONFLICT` target columns. |
 | `column_target` | Column written by a statement: `INSERT` column lists, `SET` assignment targets. |
-| `function_reference` | Function or procedure name in a call. |
+| `function_reference` | Function or procedure name in a call, in a `DROP FUNCTION` / `DROP PROCEDURE` / `DROP AGGREGATE` signature, or named by a `SUPPORT`, canonical, or operator-class function clause. |
 | `named_argument` | Named function argument (`name => value`). |
 | `window_reference` | Window name in an `OVER` specification. |
 | `index_reference` | Index name referenced (`DROP INDEX`, `INDEXED BY`). |
@@ -469,6 +474,15 @@ arguments are opaque token text and produce no occurrences.
 | `explain_option` | `EXPLAIN` option name. |
 | `transaction_name` | Transaction name (`BEGIN`/`COMMIT`/`ROLLBACK`). |
 | `savepoint_reference` | Savepoint name referenced (`RELEASE`, `ROLLBACK TO`). |
+| `access_method` | Table access method name (`USING method` on `CREATE TABLE`). |
+| `sequence_name` | Sequence name referenced (`SEQUENCE NAME`, `OWNED BY`, `DROP SEQUENCE`). |
+| `storage_parameter` | Storage parameter name in a `WITH (...)` list. |
+| `partition_strategy` | Partition strategy name (`PARTITION BY name`). |
+| `language_name` | Procedural language name (`LANGUAGE` in a function definition). |
+| `configuration_parameter` | Configuration parameter name (a `SET` clause of a function definition). |
+| `extension_name` | Extension name (`CREATE EXTENSION`, `DROP EXTENSION`). |
+| `operator_class_reference` | Operator class or family name referenced (`DROP OPERATOR CLASS`, `FOR ORDER BY` family). |
+| `role_reference` | Role name referenced (`AUTHORIZATION` in `CREATE SCHEMA`). |
 
 The resolved layer agrees with the checker by construction
 and by property test: every occurrence the checker resolves,

@@ -180,15 +180,97 @@ pub const PgHooks = struct {
     }
 };
 
-/// PostgreSQL hard-reserved keywords: the SQLite
-/// set plus WITH, which PostgreSQL reserves.
-pub const pg_hard_reserved = @import("sqlite.zig").sqlite_hard_reserved ++
-    [_]dialect.Keyword{.with};
+/// PostgreSQL keyword name classes, calibrated
+/// against PostgreSQL 16.2 (`pg_get_keywords()`).
+/// Reserved keywords are no bare identifier except
+/// as a column label; col-name keywords may name a
+/// column or table but not a function or type;
+/// type/function-name keywords may name a function
+/// or type but not a column or table. Unreserved
+/// keywords (ADD, ALTER, DELETE, INDEX, SET, ...)
+/// and ordinary words stand in every name position.
+pub const pg_reserved_keywords = [_]dialect.Keyword{
+    .all,        .analyse,         .analyze,      .and_,         .any,          .array,             .as,           .asc,
+    .asymmetric, .both,            .case,         .cast,         .check,        .collate,           .column,       .constraint,
+    .create,     .current_catalog, .current_date, .current_role, .current_time, .current_timestamp, .current_user, .default,
+    .deferrable, .desc,            .distinct,     .do,           .else_,        .end,               .except,       .false_,
+    .fetch,      .for_,            .foreign,      .from,         .grant,        .group,             .having,       .in_,
+    .initially,  .intersect,       .into,         .lateral,      .leading,      .limit,             .localtime,    .localtimestamp,
+    .not,        .null,            .offset,       .on,           .only,         .or_,               .order,        .placing,
+    .primary,    .references,      .returning,    .select,       .session_user, .some,              .symmetric,    .system_user,
+    .table,      .then,            .to,           .trailing,     .true_,        .union_,            .unique,       .user,
+    .using,      .variadic,        .when,         .where,        .window,       .with,
+};
+
+pub const pg_col_name_keywords = [_]dialect.Keyword{
+    .between,        .bigint,   .bit,           .boolean,   .char,         .character,     .coalesce,
+    .dec,            .decimal,  .exists,        .extract,   .float,        .greatest,      .grouping,
+    .inout,          .int,      .integer,       .interval,  .json_array,   .json_arrayagg, .json_object,
+    .json_objectagg, .least,    .national,      .nchar,     .none,         .normalize,     .nullif,
+    .numeric,        .out,      .overlay,       .position,  .precision,    .real,          .row,
+    .setof,          .smallint, .substring,     .time,      .timestamp,    .treat,         .trim,
+    .values,         .varchar,  .xmlattributes, .xmlconcat, .xmlelement,   .xmlexists,     .xmlforest,
+    .xmlnamespaces,  .xmlparse, .xmlpi,         .xmlroot,   .xmlserialize, .xmltable,
+};
+
+pub const pg_type_func_name_keywords = [_]dialect.Keyword{
+    .authorization,  .binary,      .collation, .concurrently, .cross,
+    .current_schema, .freeze,      .full,      .ilike,        .inner,
+    .is,             .isnull,      .join,      .left,         .like,
+    .natural,        .notnull,     .outer,     .overlaps,     .right,
+    .similar,        .tablesample, .verbose,
+};
+
+/// PostgreSQL hard-reserved keywords for strict
+/// (column-identifier) name positions: the
+/// reserved and type/function-name classes.
+/// Col-name and unreserved keywords fall back to
+/// identifiers there, so ADD and BETWEEN name
+/// columns while LEFT and SELECT do not.
+pub const pg_hard_reserved = pg_reserved_keywords ++
+    pg_type_func_name_keywords;
+
+/// Keywords that may appear in a PostgreSQL type
+/// name: WITH and WITHOUT (TIMESTAMP WITH TIME
+/// ZONE), TO (INTERVAL YEAR TO MONTH), the
+/// col-name keywords that are type names (INT,
+/// TIMESTAMP, VARCHAR, ...), and the
+/// type/function-name class (BINARY, LEFT, ...).
+/// Col-name keywords that are not type names
+/// (BETWEEN, EXTRACT, COALESCE, ...) end a type
+/// name, so `x::int BETWEEN 1 AND 2` keeps its
+/// operator.
+pub const pg_type_words = @import("sqlite.zig").sqlite_type_words ++
+    [_]dialect.Keyword{
+        .to,       .bigint,    .bit,     .boolean,
+        .char,     .character, .dec,     .decimal,
+        .float,    .int,       .integer, .interval,
+        .national, .nchar,     .numeric, .precision,
+        .real,     .smallint,  .time,    .timestamp,
+        .varchar,
+    } ++ pg_type_func_name_keywords;
+
+/// Keywords that stand alone as a PostgreSQL
+/// type name: the col-name type names and the
+/// type/function-name class.
+pub const pg_type_name_keywords = [_]dialect.Keyword{
+    .bigint,   .bit,  .boolean,   .char,     .character, .dec,     .decimal,
+    .float,    .int,  .integer,   .interval, .nchar,     .numeric, .real,
+    .smallint, .time, .timestamp, .varchar,
+} ++ pg_type_func_name_keywords;
 
 /// PostgreSQL bare-alias stop keywords: the SQLite
-/// set plus WITH.
+/// set plus WITH and CREATE. CREATE is reserved
+/// in PostgreSQL and starts the next element of a
+/// CREATE SCHEMA element list, so it never reads
+/// as a bare alias there.
 pub const pg_alias_stop = @import("sqlite.zig").sqlite_alias_stop ++
-    [_]dialect.Keyword{.with};
+    [_]dialect.Keyword{ .with, .create };
+
+/// PostgreSQL table-alias stop keywords: the
+/// SQLite set plus CREATE, for the same reason.
+pub const pg_table_alias_stop = @import("sqlite.zig").sqlite_table_alias_stop ++
+    [_]dialect.Keyword{.create};
 
 /// Explicit PostgreSQL mode.
 pub const postgres: dialect.Desc = .{
@@ -219,15 +301,19 @@ pub const postgres: dialect.Desc = .{
     .max_expr_depth = 1000,
     .height_mode = .plain,
     .bare_compound_arms = false,
-    // Keyword tables: the SQLite base plus the
-    // PostgreSQL reserved calibration. WITH is
-    // reserved in PostgreSQL (CREATE TABLE foo
-    // (with baz) is a syntax error) and cannot be a
-    // bare alias; ORDINALITY is not reserved and
-    // remains an ordinary identifier.
+    // Keyword tables: the PostgreSQL name classes
+    // above. WITH is reserved in PostgreSQL
+    // (CREATE TABLE foo (with baz) is a syntax
+    // error) and cannot be a bare alias;
+    // ORDINALITY is unreserved and remains an
+    // ordinary identifier.
     .hard_reserved = &pg_hard_reserved,
+    .reserved_keywords = &pg_reserved_keywords,
+    .col_name_keywords = &pg_col_name_keywords,
+    .type_func_name_keywords = &pg_type_func_name_keywords,
+    .type_name_keywords = &pg_type_name_keywords,
     .alias_stop = &pg_alias_stop,
-    .table_alias_stop = &@import("sqlite.zig").sqlite_table_alias_stop,
-    .type_words = &@import("sqlite.zig").sqlite_type_words,
+    .table_alias_stop = &pg_table_alias_stop,
+    .type_words = &pg_type_words,
     .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };

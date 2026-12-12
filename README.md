@@ -109,7 +109,9 @@ Each example is a self-contained program in
 | `comment_trivia.zig` | Read comment trivia and print with comments at statement boundaries. |
 | `schema_check.zig` | Derive a schema at compile time and check a query literal against it. |
 | `schema_runtime.zig` | Build a schema from DDL text and check dynamic SQL at runtime. |
+| `postgres_partitioning.zig` | Parse declarative partitioning and IDENTITY sequence options. |
 | `postgres_schema.zig` | Derive a PostgreSQL schema and check queries under prepare-stage typing. |
+| `postgres_ddl_objects.zig` | Parse CREATE FUNCTION, CREATE TYPE, CREATE EXTENSION, and DROP forms. |
 | `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
 | `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 

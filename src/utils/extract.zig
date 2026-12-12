@@ -98,6 +98,25 @@ const Collate = Expr.Collate;
 const In = Expr.In;
 const InSource = Expr.InSource;
 const NamedArg = FunctionCall.Arg.Named;
+const FunctionArg = ast.FunctionArg;
+const CreateFunction = ast.CreateFunction;
+const FunctionOptions = ast.FunctionOptions;
+const TableColumn = ast.FunctionReturns.TableColumn;
+const SetClause = FunctionOptions.SetClause;
+const CreateType = ast.CreateType;
+const CompositeAttr = CreateType.CompositeAttr;
+const RangeOptions = CreateType.RangeOptions;
+const CreateDomain = ast.CreateDomain;
+const DomainConstraint = CreateDomain.DomainConstraint;
+const CreateSchema = ast.CreateSchema;
+const CreateSequence = ast.CreateSequence;
+const CreateExtension = ast.CreateExtension;
+const CreateOperatorClass = ast.CreateOperatorClass;
+const CreateOperatorFamily = ast.CreateOperatorFamily;
+const OperatorElement = CreateOperatorClass.Operator;
+const OperatorFunction = CreateOperatorClass.Function;
+const OperatorPurpose = OperatorElement.Purpose;
+const OperatorName = ast.OperatorName;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -214,6 +233,13 @@ fn dropRole(drop: *const Drop) Role {
         .table, .view => .table_reference,
         .index => .index_reference,
         .trigger => .trigger_reference,
+        .function, .procedure, .aggregate => .function_reference,
+        .type, .domain => .type_name,
+        .schema => .schema_reference,
+        .sequence => .sequence_name,
+        .extension => .extension_name,
+        .cast, .operator => .type_name,
+        .operator_class, .operator_family => .operator_class_reference,
     };
 }
 
@@ -291,6 +317,22 @@ fn nameRole(
     if (P == CreateTable and isField(field, "access_method")) return .{ .role = .access_method };
     if (P == PartitionColumn and isField(field, "name")) return .{ .role = .column_reference };
     if (P == PartitionSpec and isField(field, "strategy") and U == PartitionStrategy and isVariant(variant, "other")) return .{ .role = .partition_strategy };
+    if (P == FunctionArg and isField(field, "name")) return .{ .role = .parameter_definition };
+    if (P == TableColumn and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == FunctionOptions and isField(field, "language")) return .{ .role = .language_name };
+    if (P == CompositeAttr and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == CompositeAttr and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == RangeOptions and isField(field, "collation")) return .{ .role = .collation_reference };
+    if (P == DomainConstraint and isField(field, "name")) return .{ .role = .constraint_definition };
+    if (P == DomainConstraint and isField(field, "kind") and U == DomainConstraint.Kind and isVariant(variant, "collate")) return .{ .role = .collation_reference };
+    if (P == CreateSchema and isField(field, "name")) return .{ .role = .schema_definition };
+    if (P == CreateSchema and isField(field, "authorization")) return .{ .role = .role_reference };
+    if (P == CreateExtension and isField(field, "name")) return .{ .role = .extension_name };
+    if (P == CreateExtension and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == CreateOperatorClass and isField(field, "method")) return .{ .role = .index_method };
+    if (P == CreateOperatorFamily and isField(field, "method")) return .{ .role = .index_method };
+    if (P == OperatorName and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == Drop and isField(field, "method")) return .{ .role = .index_method };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -331,12 +373,29 @@ fn qnRole(
     if (P == In and isField(field, "source") and U == InSource and isVariant(variant, "table")) return .{ .plain = .table_reference };
     if (P == IndexedColumn and isField(field, "opclass")) return .{ .plain = .opclass_reference };
     if (P == CreateTable and isField(field, "inherits")) return .{ .plain = .table_reference };
+    if (P == CreateTable.LikeSource and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == PartitionOf and isField(field, "parent")) return .{ .plain = .table_reference };
     if (P == StorageParam and isField(field, "name")) return .{ .plain = .storage_parameter };
     if (P == SequenceOptions and isField(field, "sequence_name")) return .{ .plain = .sequence_name };
     if (P == SequenceOptions and isField(field, "owned_by") and U == SequenceOptions.OwnedBy and isVariant(variant, "column")) return .{ .plain = .column_reference };
     if (P == AttachPartition and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == DetachPartition and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == CreateFunction and isField(field, "name")) return .{ .definition = .function_definition };
+    if (P == FunctionOptions and isField(field, "support")) return .{ .plain = .function_reference };
+    if (P == SetClause and isField(field, "name")) return .{ .plain = .configuration_parameter };
+    if (P == CreateType and isField(field, "name")) return .{ .definition = .type_definition };
+    if (P == CreateDomain and isField(field, "name")) return .{ .definition = .type_definition };
+    if (P == RangeOptions and isField(field, "subtype_opclass")) return .{ .plain = .opclass_reference };
+    if (P == RangeOptions and isField(field, "canonical")) return .{ .plain = .function_reference };
+    if (P == RangeOptions and isField(field, "subtype_diff")) return .{ .plain = .function_reference };
+    if (P == RangeOptions and isField(field, "multirange_type_name")) return .{ .plain = .type_name };
+    if (P == CreateSequence and isField(field, "name")) return .{ .definition = .sequence_definition };
+    if (P == CreateOperatorClass and isField(field, "name")) return .{ .definition = .operator_class_definition };
+    if (P == CreateOperatorFamily and isField(field, "name")) return .{ .definition = .operator_class_definition };
+    if (P == OperatorFunction and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == OperatorElement and isField(field, "purpose") and U == OperatorPurpose and isVariant(variant, "order_by")) return .{ .plain = .operator_class_reference };
+    if (P == Drop.FunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == Drop.AggregateSignature and isField(field, "name")) return .{ .plain = .function_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

@@ -135,6 +135,29 @@ pub const Role = enum {
     storage_parameter,
     /// A partition strategy name (PARTITION BY name).
     partition_strategy,
+    /// A function or procedure name being defined.
+    function_definition,
+    /// A function argument name being defined.
+    parameter_definition,
+    /// A procedural language name (LANGUAGE).
+    language_name,
+    /// A configuration parameter name (a SET
+    /// clause of a function definition).
+    configuration_parameter,
+    /// A type or domain name being defined.
+    type_definition,
+    /// A sequence name being defined.
+    sequence_definition,
+    /// An extension name.
+    extension_name,
+    /// An operator class or family name being
+    /// defined.
+    operator_class_definition,
+    /// An operator class or family name being
+    /// referenced.
+    operator_class_reference,
+    /// A role name (AUTHORIZATION).
+    role_reference,
 
     /// True for roles that introduce a binding.
     pub fn isDefinition(role: Role) bool {
@@ -149,6 +172,11 @@ pub const Role = enum {
             .constraint_definition,
             .schema_definition,
             .savepoint_definition,
+            .function_definition,
+            .parameter_definition,
+            .type_definition,
+            .sequence_definition,
+            .operator_class_definition,
             => true,
             else => false,
         };
