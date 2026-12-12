@@ -426,9 +426,13 @@ so the checker decides them too:
   rules, `ENCODING` names, duplicate
   `PASSING` variables and `JSON_TABLE` columns, and
   literal path form and variable scope; path semantics
-  beyond the literal form are unchecked. `JSON_SCALAR`
-  and `JSON_SERIALIZE` are not modeled and reject as
-  unknown functions. `INSERT`
+  beyond the literal form are unchecked. The `JSON`
+  constructor validates its input class (string, bytea,
+  and json inputs cast to json; other modeled classes
+  reject) and the `WITH UNIQUE KEYS` string-input rule;
+  `JSON_SERIALIZE` validates its input class and that
+  its `RETURNING` type is a string type or bytea;
+  `JSON_SCALAR` accepts any input class. `INSERT`
   indirection targets resolve their root column under
   the duplicate-target rules; the indirection steps
   are unchecked. `GRANT` and `REVOKE` validate privilege

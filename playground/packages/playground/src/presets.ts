@@ -62,7 +62,7 @@ export const PRESETS: readonly Preset[] = [
   {
     name: "PostgreSQL SQL/JSON",
     dialectId: 1,
-    sql: "SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts;\nSELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt;",
+    sql: "SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts;\nSELECT JSON_SERIALIZE(meta RETURNING bytea), JSON_SCALAR(id) FROM accounts;\nSELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt;",
   },
   {
     name: "DDL and query",

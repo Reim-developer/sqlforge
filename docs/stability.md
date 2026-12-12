@@ -81,12 +81,17 @@ policy is stated here until it is decided; changelog
 entries record each widening either way.
 
 The implemented PostgreSQL surface is gated against
-PostgreSQL 19.0: it covers the agreeing shard of the
-harvested PostgreSQL 19.0 regression statements of the
-files the corpus extractor pins, the base-type form of
-`CREATE TYPE` with its full generic option list, and
-the PostgreSQL 17 SQL/JSON query and table forms and
-`MERGE` match qualifiers. The harvested forms outside
-that surface are the known-gap inventory of
-tools/pg_known_gaps.txt; they reject as specified in
-docs/grammar.md.
+PostgreSQL 19.0, in syntax and prepare-stage verdicts;
+runtime behavior is out of scope. It covers every
+harvested PostgreSQL 19.0 regression statement of the
+files the corpus extractor pins (the known-gap
+inventory of tools/pg_known_gaps.txt is empty), the
+base-type form of `CREATE TYPE` with its full generic
+option list, and the PostgreSQL 17 SQL/JSON query and
+table forms and `MERGE` match qualifiers. That is not
+complete PostgreSQL support: forms outside the
+implemented surface reject as specified in
+docs/grammar.md, and the non-goals named there and in
+docs/schema.md (function bodies unchecked, installation
+properties unchecked with an inventory entry, and the
+remaining unchecked constructs) stand.
