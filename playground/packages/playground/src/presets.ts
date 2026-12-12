@@ -55,6 +55,11 @@ export const PRESETS: readonly Preset[] = [
     sql: "CREATE TABLE accounts (id INT PRIMARY KEY, balance NUMERIC NOT NULL);\nCREATE TABLE staging (id INT, balance NUMERIC);\nMERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (staging.id, staging.balance);\nGRANT SELECT (id, balance) ON accounts TO PUBLIC;",
   },
   {
+    name: "PostgreSQL recursive SEARCH and CYCLE",
+    dialectId: 1,
+    sql: "WITH RECURSIVE walk(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM walk WHERE n < 5) SEARCH DEPTH FIRST BY n SET seq CYCLE n SET cyc USING path SELECT n, seq, cyc, path FROM walk ORDER BY n USING >;",
+  },
+  {
     name: "DDL and query",
     dialectId: 0,
     sql: "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nSELECT id, name FROM people WHERE id = 1;",

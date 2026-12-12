@@ -308,6 +308,8 @@ pub fn makeBinding(self: anytype, key: []const u8, display: []const u8, cols: []
         // module is not modeled and for views whose
         // body columns could not be determined.
         .unknown_columns = if (table) |t| t.unknown_columns or (t.virtual and t.columns.len == 0) else false,
+        .schema_key = if (table) |t| t.schema_key else "",
+        .is_relation = table != null,
     };
 }
 

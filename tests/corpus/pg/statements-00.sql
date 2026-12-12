@@ -14,6 +14,36 @@ SELECT * FROM onek
    WHERE onek.unique1 < 10
    ORDER BY onek.unique1;
 --#
+-- source: select.sql:15
+SELECT onek.unique1, onek.stringu1 FROM onek
+   WHERE onek.unique1 < 20
+   ORDER BY unique1 using >;
+--#
+-- source: select.sql:22
+SELECT onek.unique1, onek.stringu1 FROM onek
+   WHERE onek.unique1 > 980
+   ORDER BY stringu1 using <;
+--#
+-- source: select.sql:30
+SELECT onek.unique1, onek.string4 FROM onek
+   WHERE onek.unique1 > 980
+   ORDER BY string4 using <, unique1 using >;
+--#
+-- source: select.sql:38
+SELECT onek.unique1, onek.string4 FROM onek
+   WHERE onek.unique1 > 980
+   ORDER BY string4 using >, unique1 using <;
+--#
+-- source: select.sql:46
+SELECT onek.unique1, onek.string4 FROM onek
+   WHERE onek.unique1 < 20
+   ORDER BY unique1 using >, string4 using <;
+--#
+-- source: select.sql:54
+SELECT onek.unique1, onek.string4 FROM onek
+   WHERE onek.unique1 < 20
+   ORDER BY unique1 using <, string4 using >;
+--#
 -- source: select.sql:65
 ANALYZE onek2;
 --#
@@ -29,6 +59,11 @@ SET enable_sort TO off;
 -- source: select.sql:74
 SELECT onek2.* FROM onek2 WHERE onek2.unique1 < 10;
 --#
+-- source: select.sql:79
+SELECT onek2.unique1, onek2.stringu1 FROM onek2
+    WHERE onek2.unique1 < 20
+    ORDER BY unique1 using >;
+--#
 -- source: select.sql:86
 SELECT onek2.unique1, onek2.stringu1 FROM onek2
    WHERE onek2.unique1 > 980;
@@ -41,6 +76,12 @@ RESET enable_bitmapscan;
 --#
 -- source: select.sql:91
 RESET enable_sort;
+--#
+-- source: select.sql:100
+SELECT p.name, p.age FROM person* p;
+--#
+-- source: select.sql:109
+SELECT p.name, p.age FROM person* p ORDER BY age using >, name;
 --#
 -- source: select.sql:114
 select foo from (select 1 offset 0) as foo;
@@ -82,6 +123,9 @@ CREATE TEMP TABLE nocols();
 --#
 -- source: select.sql:148
 INSERT INTO nocols DEFAULT VALUES;
+--#
+-- source: select.sql:149
+SELECT * FROM nocols n, LATERAL (VALUES(n.*)) v;
 --#
 -- source: select.sql:155
 CREATE TEMP TABLE foo (f1 int);
@@ -150,6 +194,13 @@ select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
 --#
 -- source: select.sql:210
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'B';
+--#
+-- source: select.sql:212
+explain (costs off)
+select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update;
+--#
+-- source: select.sql:214
+select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update;
 --#
 -- source: select.sql:216
 explain (costs off)
@@ -2226,6 +2277,10 @@ UPDATE update_test t SET b = t.b + 10 WHERE t.a = 10;
 UPDATE update_test SET a=v.i FROM (VALUES(100, 20)) AS v(i, j)
   WHERE update_test.b = v.j;
 --#
+-- source: update.sql:44
+UPDATE update_test SET a = v.* FROM (VALUES(100, 20)) AS v(i, j)
+  WHERE update_test.b = v.j;
+--#
 -- source: update.sql:51
 INSERT INTO update_test SELECT a,b+1,c FROM update_test;
 --#
@@ -2254,6 +2309,14 @@ UPDATE update_test SET (b,a) = (select a+1,b from update_test);
 -- source: update.sql:74
 UPDATE update_test SET (b,a) = (select a+1,b from update_test where a = 1000)
   WHERE a = 11;
+--#
+-- source: update.sql:78
+UPDATE update_test SET (a,b) = ROW(v.*) FROM (VALUES(21, 100)) AS v(i, j)
+  WHERE update_test.a = v.i;
+--#
+-- source: update.sql:81
+UPDATE update_test SET (a,b) = (v.*) FROM (VALUES(21, 101)) AS v(i, j)
+  WHERE update_test.a = v.i;
 --#
 -- source: update.sql:86
 UPDATE update_test AS t SET b = update_test.b + 10 WHERE t.a = 10;
@@ -2652,49 +2715,3 @@ CREATE TRIGGER d15_delete_trig
 -- source: update.sql:460
 CREATE TRIGGER d15_update_trig
   AFTER UPDATE ON part_d_15_20 for each statement execute procedure trigfunc();
---#
--- source: update.sql:462
-CREATE TRIGGER d15_insert_trig
-  AFTER INSERT ON part_d_15_20 for each statement execute procedure trigfunc();
---#
--- source: update.sql:467
-UPDATE range_parted set c = c - 50 WHERE c > 97;
---#
--- source: update.sql:470
-DROP TRIGGER parent_delete_trig ON range_parted;
---#
--- source: update.sql:471
-DROP TRIGGER parent_update_trig ON range_parted;
---#
--- source: update.sql:472
-DROP TRIGGER parent_insert_trig ON range_parted;
---#
--- source: update.sql:473
-DROP TRIGGER c1_delete_trig ON part_c_1_100;
---#
--- source: update.sql:474
-DROP TRIGGER c1_update_trig ON part_c_1_100;
---#
--- source: update.sql:475
-DROP TRIGGER c1_insert_trig ON part_c_1_100;
---#
--- source: update.sql:476
-DROP TRIGGER d1_delete_trig ON part_d_1_15;
---#
--- source: update.sql:477
-DROP TRIGGER d1_update_trig ON part_d_1_15;
---#
--- source: update.sql:478
-DROP TRIGGER d1_insert_trig ON part_d_1_15;
---#
--- source: update.sql:479
-DROP TRIGGER d15_delete_trig ON part_d_15_20;
---#
--- source: update.sql:480
-DROP TRIGGER d15_update_trig ON part_d_15_20;
---#
--- source: update.sql:481
-DROP TRIGGER d15_insert_trig ON part_d_15_20;
---#
--- source: update.sql:488
-insert into range_parted values ('c', 9);

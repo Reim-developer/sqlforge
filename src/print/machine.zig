@@ -36,6 +36,7 @@ const printTypeName = printer_core.printTypeName;
 const enumText = printer_core.enumText;
 const printOptParenList = printer_core.printOptParenList;
 const printOrderNulls = printer_core.printOrderNulls;
+const printOrderSuffix = printer_core.printOrderSuffix;
 const printLiteral = expr_mod.printLiteral;
 const printParameter = expr_mod.printParameter;
 const printStringLiteral = expr_mod.printStringLiteral;
@@ -229,7 +230,7 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
         },
         .order_item_done => {
             const item = f.q.order_by.constItems()[f.index];
-            try printOrderNulls(w, item.order, item.nulls);
+            try printOrderSuffix(w, ctx, item);
             f.index += 1;
             f.stage = if (f.index < f.q.order_by.len) .order_item else .limit_count;
         },
@@ -261,6 +262,30 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
             }
         },
         .close => {
+            // Locking clauses print in the
+            // canonical slot after ORDER BY and
+            // LIMIT; both written slots parse to
+            // the same clauses.
+            for (f.q.locking) |clause| {
+                try w.writeAll(switch (clause.strength) {
+                    .update => " FOR UPDATE",
+                    .no_key_update => " FOR NO KEY UPDATE",
+                    .share => " FOR SHARE",
+                    .key_share => " FOR KEY SHARE",
+                });
+                if (clause.of.len > 0) {
+                    try w.writeAll(" OF ");
+                    for (clause.of.constItems(), 0..) |name, i| {
+                        if (i > 0) try w.writeAll(", ");
+                        try printName(w, ctx, name);
+                    }
+                }
+                try w.writeAll(switch (clause.wait) {
+                    .blocking => "",
+                    .nowait => " NOWAIT",
+                    .skip_locked => " SKIP LOCKED",
+                });
+            }
             if (f.paren) try w.writeByte(')');
             popFrame(ctx);
         },
@@ -326,6 +351,32 @@ fn stepCte(w: *Writer, ctx: Ctx, f: *CteFrame) Writer.Error!void {
         },
         .body_done => {
             try w.writeByte(')');
+            if (f.cte.search) |search| {
+                try w.writeAll(if (search.depth) " SEARCH DEPTH FIRST BY " else " SEARCH BREADTH FIRST BY ");
+                for (search.columns.constItems(), 0..) |name, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try printName(w, ctx, name);
+                }
+                try w.writeAll(" SET ");
+                try printName(w, ctx, search.set_name);
+            }
+            if (f.cte.cycle) |cycle| {
+                try w.writeAll(" CYCLE ");
+                for (cycle.columns.constItems(), 0..) |name, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try printName(w, ctx, name);
+                }
+                try w.writeAll(" SET ");
+                try printName(w, ctx, cycle.set_name);
+                if (cycle.mark) |mark| {
+                    try w.writeAll(" TO ");
+                    try expr_mod.writeExpr(w, ctx, mark, 0);
+                    try w.writeAll(" DEFAULT ");
+                    try expr_mod.writeExpr(w, ctx, cycle.default_mark.?, 0);
+                }
+                try w.writeAll(" USING ");
+                try printName(w, ctx, cycle.using_name);
+            }
             popFrame(ctx);
         },
     }
@@ -1124,6 +1175,20 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.index = 0;
             f.stage = .case_when;
         },
+        .at_time_zone => |a| {
+            try w.writeAll(" AT TIME ZONE ");
+            f.stage = .close;
+            // The zone operand binds tighter than
+            // the operator itself on reparse: a
+            // nested AT TIME ZONE zone and looser
+            // forms parenthesize.
+            try pushFrame(ctx, .{ .expr = .{ .e = a.zone, .ctx_bp = ast.bp.at_time_zone + 1 } });
+        },
+        .overlaps => |o| {
+            try w.writeAll(" OVERLAPS ");
+            f.stage = .close;
+            try pushFrame(ctx, .{ .expr = .{ .e = o.right, .ctx_bp = ast.bp.above_comparison } });
+        },
         else => unreachable,
     }
 }
@@ -1418,6 +1483,24 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .second_done;
             try pushFrame(ctx, .{ .expr = .{ .e = q.left, .ctx_bp = ast.bp.above_comparison } });
         },
+        .at_time_zone => |a| {
+            f.stage = .second_done;
+            // The left operand reparses at the
+            // operator level: tighter postfix forms
+            // stand bare, looser forms parenthesize,
+            // and a chained AT TIME ZONE stands bare
+            // as the left-associative form.
+            try pushFrame(ctx, .{ .expr = .{ .e = a.expr, .ctx_bp = ast.bp.at_time_zone } });
+        },
+        .overlaps => |o| {
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = o.left, .ctx_bp = ast.bp.above_comparison } });
+        },
+        .row_star => |qn| {
+            try printQualifiedName(w, ctx, qn);
+            try w.writeAll(".*");
+            f.stage = .close;
+        },
     }
 }
 
@@ -1543,7 +1626,7 @@ fn stepOrder(w: *Writer, ctx: Ctx, f: *OrderFrame) Writer.Error!void {
         },
         .item_done => {
             const item = f.items[f.index];
-            try printOrderNulls(w, item.order, item.nulls);
+            try printOrderSuffix(w, ctx, item);
             f.index += 1;
             f.stage = .item;
         },

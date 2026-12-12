@@ -146,7 +146,13 @@ pub fn exprBp(ctx: Ctx, e: *const Expr) u8 {
     return switch (e.kind) {
         .binary => |b| dialect_mod.bindingPowerForMode(ctx.mode, b.op),
         .unary => |u| if (u.op == .not_) ast.bp.not_operand else dialect_mod.unaryMinusBpForMode(ctx.mode),
-        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified => ast.bp.comparison,
+        .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified, .overlaps => ast.bp.comparison,
+        .at_time_zone => ast.bp.at_time_zone,
+        // A whole-row value prints bare; a field or
+        // subscript base parenthesizes it through
+        // the postfix context, as PostgreSQL
+        // requires `(t.*).a`.
+        .row_star => 89,
         else => ast.bp.primary,
     };
 }

@@ -56,7 +56,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
         }
     };
     switch (kind) {
-        .literal, .parameter, .default, .typed_literal, .column => {},
+        .literal, .parameter, .default, .typed_literal, .column, .row_star => {},
         .unary => |u| child.see(u.expr, &h),
         .binary => |b| {
             child.see(b.left, &h);
@@ -138,6 +138,14 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             child.see(q.left, &h);
             child.see(q.right, &h);
         },
+        .at_time_zone => |a| {
+            child.see(a.expr, &h);
+            child.see(a.zone, &h);
+        },
+        .overlaps => |o| {
+            child.see(o.left, &h);
+            child.see(o.right, &h);
+        },
     }
     h += 1;
     return .{ .h = h, .w = h };
@@ -161,7 +169,7 @@ pub const Heights = struct { h: u32, w: u32 };
 
 fn kindHeights(kind: Expr.Kind) Heights {
     return switch (kind) {
-        .literal, .parameter, .default, .typed_literal => .{ .h = 1, .w = 1 },
+        .literal, .parameter, .default, .typed_literal, .row_star => .{ .h = 1, .w = 1 },
         // A qualified column carries one extra unit:
         // SQLite builds it as a dot node whose height
         // survives resolution to a column reference.
@@ -267,6 +275,8 @@ fn kindHeights(kind: Expr.Kind) Heights {
         .field => |f| plus1(f.base),
         .collate => |c| .{ .h = c.expr.depth, .w = c.expr.wheight },
         .quantified => |q| plus1Pair(q.left, q.right),
+        .at_time_zone => |a| plus1Pair(a.expr, a.zone),
+        .overlaps => |o| plus1Pair(o.left, o.right),
     };
 }
 

@@ -320,6 +320,8 @@ pub const QueryFrame = struct {
     saved_aliases: []const AliasEntry = &.{},
     order_scope: *Scope = undefined,
     cur_expr: *const Expr = undefined,
+    order_has_window: bool = false,
+    cur_term: ast.OrderItem = undefined,
 };
 
 fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
@@ -411,17 +413,21 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
                             .collation = rc.collation,
                             .collation_span = rc.collation_span,
                         });
+                        try self.validateOrderUsing(term, .{ .class = rc.class, .nullable = rc.nullable });
                     }
                     return;
                 }
             }
             f.cur_expr = term.expr;
+            f.cur_term = term;
             f.stage = .order_expr_done;
             try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.order_scope, .ectx = .{ .allow_agg = true, .allow_window = true, .alias_mode = .first } } });
         },
         .order_expr_done => {
             const info = self.takeInfo();
+            if (info.has_window) f.order_has_window = true;
             try self.validateCollationUse(info);
+            try self.validateOrderUsing(f.cur_term, info);
             if (f.outcome.group) |group| {
                 try self.checkGrouped(f.cur_expr, info, group, "ORDER BY");
             } else if (f.outcome.has_agg and self.dialect.grouped_columns_required) {
@@ -458,11 +464,13 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
                     return;
                 }
             }
+            try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
             self.res_outcome = f.outcome;
             popFrame(self);
         },
         .limit_offset_done => {
             try limitTail(self, f.cur_expr, self.takeInfo(), "OFFSET");
+            try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
             self.res_outcome = f.outcome;
             popFrame(self);
         },
@@ -625,6 +633,9 @@ pub const CteFrame = struct {
     recursive: bool,
     key: []const u8 = "",
     cols_len: usize = 0,
+    base_len: usize = 0,
+    added: []const ColInfo = &.{},
+    shape_ok: bool = true,
 };
 
 fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
@@ -640,6 +651,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                     return;
                 }
             }
+            f.shape_ok = try self.validateSearchCycleShape(f.cte, f.recursive);
             // Data-modifying CTE bodies
             // (PostgreSQL): validate the DML
             // statement and expose its RETURNING
@@ -686,6 +698,11 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                             .nullable = true,
                         });
                     }
+                    f.base_len = cols.len;
+                    if (f.shape_ok) {
+                        f.added = try self.searchCycleCols(f.cte, cols.constItems());
+                        for (f.added) |col| try cols.append(self.alloc, col);
+                    }
                     f.cols_len = cols.len;
                     try f.scope.ctes.append(self.alloc, .{
                         .key = f.key,
@@ -731,6 +748,11 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                     });
                 }
             }
+            f.base_len = cols.len;
+            if (f.shape_ok) {
+                f.added = try self.searchCycleCols(f.cte, cols.constItems());
+                for (f.added) |col| try cols.append(self.alloc, col);
+            }
             f.cols_len = cols.len;
             try f.scope.ctes.append(self.alloc, .{
                 .key = f.key,
@@ -743,8 +765,8 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
         .query_done => {
             const outcome = self.takeOutcome();
             if (f.recursive) {
-                if (outcome.cols.len != f.cols_len) {
-                    try self.fail(f.cte.span, .arity_mismatch, self.nameText(f.cte.name), "recursive CTE column count mismatch: {d} vs {d}", .{ f.cols_len, outcome.cols.len });
+                if (outcome.cols.len != f.base_len) {
+                    try self.fail(f.cte.span, .arity_mismatch, self.nameText(f.cte.name), "recursive CTE column count mismatch: {d} vs {d}", .{ f.base_len, outcome.cols.len });
                 }
                 popFrame(self);
                 return;
@@ -903,6 +925,14 @@ fn stepCoreItems(self: anytype, f: *CoreFrame) CheckError!void {
                     try f.items_state.addQualifiedStar(self, qn, f.scope, item.span);
                 },
                 .expr => |aliased| {
+                    // A whole-row value as a select
+                    // item expands like the qualified
+                    // star; an alias does not rename
+                    // the expanded columns.
+                    if (aliased.expr.kind == .row_star) {
+                        try f.items_state.addQualifiedStar(self, aliased.expr.kind.row_star, f.scope, aliased.expr.span);
+                        return;
+                    }
                     f.cur_aliased = aliased;
                     f.stage = .item_expr_done;
                     try pushFrame(self, .{ .expr = .{ .expr = aliased.expr, .scope = f.scope, .ectx = with_agg } });
@@ -1121,6 +1151,12 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
                 .group = group_ptr,
                 .has_agg = f.items.has_agg or f.windows_have_agg or
                     (f.having_info != null and f.having_info.?.has_agg),
+                .has_window = blk: {
+                    for (f.items.infos) |info| {
+                        if (info.has_window) break :blk true;
+                    }
+                    break :blk false;
+                },
                 .distinct_on_keys = try self.finish([]const u8, 4, &f.distinct_on_keys),
                 .item_keys = try self.finish([]const u8, 8, &item_keys),
             };
@@ -1175,6 +1211,8 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                                 try self.fail(t.name.span, .constraint_violation, cte.display, "WITH query {s} does not have a RETURNING clause", .{cte.display});
                             }
                             try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
+                            if (t.tablesample) |sample|
+                                try self.validateTableSample(sample, null, true, f.query_scope);
                             var binding = try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null);
                             if (t.alias == null) binding.name_span = t.name.span;
                             try f.scope.bindings.append(self.alloc, binding);
@@ -1197,6 +1235,8 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                         popFrame(self);
                         return;
                     };
+                    if (t.tablesample) |sample|
+                        try self.validateTableSample(sample, table, false, f.query_scope);
                     const cols = try self.tableCols(table);
                     const display = self.nameText(parts[parts.len - 1]);
                     var binding = try self.bindingFromCols(cols, t.alias, table.key, display, table);
@@ -1362,6 +1402,7 @@ fn spineChild(expr: *const Expr) ?*const Expr {
         .subscript => |s| s.base,
         .field => |f| f.base,
         .quantified => |q| q.left,
+        .at_time_zone => |a| a.expr,
         else => null,
     };
 }
@@ -1382,6 +1423,7 @@ pub const ExprFrame = struct {
         spine_sub_next,
         spine_sub_done,
         spine_quant_right_done,
+        spine_at_done,
         spine_quant_subq_done,
         spine_passthrough_done,
         unary_done,
@@ -1427,7 +1469,7 @@ fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
         .start => try stepExprStart(self, f),
         .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done => try stepExprDone(self, f),
-        .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done => try stepExprSpine(self, f),
+        .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done, .spine_at_done => try stepExprSpine(self, f),
     }
 }
 
@@ -1493,7 +1535,7 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     try pushFrame(self, .{ .func = .{ .span = f.expr.span, .call = call, .scope = f.scope, .ectx = f.ectx } });
                 },
                 .extract => |e| try pushChild(self, f, e.source, .extract_done),
-                .substring, .trim, .position, .overlay, .row => {
+                .substring, .trim, .position, .overlay, .row, .overlaps => {
                     f.info = .{ .class = .any, .nullable = false };
                     f.seq_i = 0;
                     f.seq_first = true;
@@ -1556,7 +1598,38 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                 // this switch exhaustive, so a new
                 // Expr.Kind variant fails compilation
                 // here instead of reaching unreachable.
-                .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified => unreachable,
+                .row_star => |qn| {
+                    const parts = qn.parts.constItems();
+                    const binding = findBinding(f.scope, try self.nameKey(parts[parts.len - 1])) orelse {
+                        const display = try self.qualifiedText(qn);
+                        try self.fail(qn.span, .unknown_table, display, "missing FROM-clause entry for table: {s}", .{display});
+                        finishExpr(self, .{ .class = .other, .nullable = true });
+                        return;
+                    };
+                    if (parts.len > 1 and self.dialect.qualified_star_single_name) {
+                        const schema_key = try self.nameKey(parts[parts.len - 2]);
+                        const want = if (std.mem.eql(u8, schema_key, self.dialect.main_schema)) "" else schema_key;
+                        if (parts.len > 2 or !binding.is_relation or
+                            !std.mem.eql(u8, binding.schema_key, want))
+                        {
+                            const display = try self.qualifiedText(qn);
+                            try self.fail(qn.span, .unknown_table, display, "invalid reference to FROM-clause entry for table: {s}", .{display});
+                            finishExpr(self, .{ .class = .other, .nullable = true });
+                            return;
+                        }
+                    }
+                    try self.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
+                    var info: ExprInfo = .{ .class = .other, .nullable = true };
+                    for (binding.cols, 0..) |col, i| {
+                        if (col.hidden or col.aux) continue;
+                        try info.refs.append(self.alloc, .{
+                            .resolved = context_mod.bindingCol(binding, i),
+                            .in_agg = f.ectx.in_agg_arg,
+                        });
+                    }
+                    finishExpr(self, info);
+                },
+                .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified, .at_time_zone => unreachable,
             }
         },
         else => unreachable,
@@ -1850,8 +1923,30 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 // Non-spine forms never reach the spine
                 // stepper; the explicit list keeps the
                 // switch exhaustive over Expr.Kind.
-                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default => unreachable,
+                .at_time_zone => |a| try pushChild(self, f, a.zone, .spine_at_done),
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star => unreachable,
             }
+        },
+        .spine_at_done => {
+            const frame = curSpine(f);
+            const zone = self.takeInfo();
+            if (self.dialect.operator_typing == .strict) {
+                const left_ok = f.a.class == .datetime or f.a.class == .any or
+                    f.a.is_param or isNullLiteral(f.a) or
+                    (f.a.literal != null and f.a.literal.?.is_string);
+                if (!left_ok)
+                    try self.fail(frame.span, .type_mismatch, "", "AT TIME ZONE operand must be datetime, found {s}", .{className(f.a.class)});
+                const zone_ok = zone.class == .text or zone.class == .interval or
+                    zone.class == .any or zone.is_param or isNullLiteral(zone) or
+                    (zone.literal != null and zone.literal.?.is_string);
+                if (!zone_ok)
+                    try self.fail(frame.span, .type_mismatch, "", "AT TIME ZONE zone must be text or interval, found {s}", .{className(zone.class)});
+            }
+            const nullable = f.a.nullable or zone.nullable;
+            try f.a.mergeRefs(self.alloc, zone);
+            f.a.reclassify(.datetime);
+            f.a.nullable = nullable;
+            f.stage = .spine_next;
         },
         .spine_bin_right_done => {
             const frame = curSpine(f);
@@ -2032,6 +2127,18 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
             }
             f.info.reclassify(.text);
         },
+        .overlaps => {
+            if (strict) {
+                for (infos) |endpoint| {
+                    const ok = endpoint.class == .datetime or endpoint.class == .interval or
+                        endpoint.class == .any or endpoint.is_param or isNullLiteral(endpoint) or
+                        (endpoint.literal != null and endpoint.literal.?.is_string);
+                    if (!ok)
+                        try self.fail(f.expr.span, .type_mismatch, "", "OVERLAPS endpoint must be datetime or interval, found {s}", .{className(endpoint.class)});
+                }
+            }
+            f.info.reclassify(.boolean);
+        },
         .array => |a| {
             if (!strict) {
                 try self.noteUnchecked(f.expr.span, "array value type");
@@ -2135,11 +2242,22 @@ fn seqTotal(expr: *const Expr) usize {
         .position => 2,
         .overlay => 4,
         .row => |elems| elems.len,
+        .overlaps => 4,
         .array => |a| a.elements.len,
         // Only sequential-child forms reach here;
         // the explicit list keeps the switch
         // exhaustive over Expr.Kind.
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star => unreachable,
+    };
+}
+
+fn overlapsEndpoint(expr: *const Expr, index: usize) *Expr {
+    const side = if (index < 2) expr.kind.overlaps.left else expr.kind.overlaps.right;
+    const slot = index % 2;
+    return switch (side.kind) {
+        .row => |elems| elems.constItems()[slot],
+        .function_call => |call| call.args.constItems()[slot].expr,
+        else => unreachable,
     };
 }
 
@@ -2165,8 +2283,9 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
             else => o.for_,
         },
         .row => |elems| elems.constItems()[index],
+        .overlaps => overlapsEndpoint(expr, index),
         .array => |a| a.elements.constItems()[index],
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star => unreachable,
     };
 }
 
@@ -2784,7 +2903,9 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.scope, .ectx = f.arg_ectx } });
         },
         .order_done => {
-            try f.info.mergeRefs(self.alloc, self.takeInfo());
+            const oi = self.takeInfo();
+            try self.validateOrderUsing(f.call.order_by.constItems()[f.index], oi);
+            try f.info.mergeRefs(self.alloc, oi);
             f.index += 1;
             f.stage = .order_next;
         },
@@ -3195,6 +3316,7 @@ fn stepWindow(self: anytype, f: *WindowFrame) CheckError!void {
         .order_done => {
             const ei = self.takeInfo();
             try self.validateCollationUse(ei);
+            try self.validateOrderUsing(f.window.order_by.constItems()[f.index], ei);
             try f.info.mergeRefs(self.alloc, ei);
             f.index += 1;
             f.stage = .order_next;

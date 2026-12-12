@@ -6,42 +6,8 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=2094 agree=2001 gaps=93 duplicates=553
+# harvest=2094 agree=2065 gaps=29 duplicates=553
 # excluded={'copy-file-or-program': 2, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
-
-## sqlforge-rejects-pg-accepts / with: 34 case(s)
-# with.sql:327: WITH RECURSIVE t(id, path) AS ( VALUES(1,ARRAY[]::integer[]) UNION ALL SELECT tree.id, t.path || tree.id FROM tree JOIN t ON (tree.parent_id = t.id) ) SELECT t1
-#   postgresql: semantic 42P01 ERROR:  relation "tree" does not exist
-#   sqlforge: 7:24: expected identifier, found '*'
-# with.sql:371: with recursive search_graph(f, t, label) as ( select * from graph0 g union all select g.* from graph0 g, search_graph sg where g.f = sg.t ) search depth first b
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
-# with.sql:380: with recursive search_graph(f, t, label) as ( select * from graph0 g union distinct select g.* from graph0 g, search_graph sg where g.f = sg.t ) search depth fi
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
-# with.sql:399: with recursive search_graph(f, t, label) as ( select * from graph0 g union all select g.* from graph0 g, search_graph sg where g.f = sg.t ) search breadth first
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
-# with.sql:408: with recursive search_graph(f, t, label) as ( select * from graph0 g union distinct select g.* from graph0 g, search_graph sg where g.f = sg.t ) search breadth 
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
-
-## sqlforge-rejects-pg-accepts / create: 19 case(s)
-# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:28: unexpected identifier, expected SELECT
-# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:42: unexpected identifier, expected SELECT
-# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
-#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
-#   sqlforge: 1:47: expected identifier, found identifier
-# insert.sql:95: create rule irule1 as on insert to inserttest2 do also insert into inserttest (f3.if2[1], f3.if2[2]) values (new.f1,new.f2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
-#   sqlforge: 2:29: unexpected '.', expected ')'
-# insert.sql:98: create rule irule2 as on insert to inserttest2 do also insert into inserttest (f4[1].if1, f4[1].if2[2]) values (1,'fool'),(new.f1,new.f2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
-#   sqlforge: 2:29: unexpected '[', expected ')'
 
 ## sqlforge-rejects-pg-accepts / insert: 14 case(s)
 # insert.sql:73: insert into inserttest (f2[1], f2[2]) values (1,2);
@@ -60,57 +26,27 @@
 #   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
 #   sqlforge: 1:27: unexpected '.', expected ')'
 
-## sqlforge-rejects-pg-accepts / select: 11 case(s)
-# select.sql:15: SELECT onek.unique1, onek.stringu1 FROM onek WHERE onek.unique1 < 20 ORDER BY unique1 using >;
-#   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
-#   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
-# select.sql:22: SELECT onek.unique1, onek.stringu1 FROM onek WHERE onek.unique1 > 980 ORDER BY stringu1 using <;
-#   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
-#   sqlforge: 3:22: unexpected identifier, expected ';' or end of input
-# select.sql:30: SELECT onek.unique1, onek.string4 FROM onek WHERE onek.unique1 > 980 ORDER BY string4 using <, unique1 using >;
-#   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
-#   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
-# select.sql:38: SELECT onek.unique1, onek.string4 FROM onek WHERE onek.unique1 > 980 ORDER BY string4 using >, unique1 using <;
-#   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
-#   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
-# select.sql:46: SELECT onek.unique1, onek.string4 FROM onek WHERE onek.unique1 < 20 ORDER BY unique1 using >, string4 using <;
-#   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
-#   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
-
-## sqlforge-rejects-pg-accepts / explain: 10 case(s)
-# select.sql:212: explain (costs off) select unique2 from onek2 where unique2 = 11 and stringu1 < 'B' for update;
-#   postgresql: semantic 42P01 ERROR:  relation "onek2" does not exist
-#   sqlforge: 2:65: unexpected identifier, expected ';' or end of input
-# with.sql:361: explain (verbose, costs off) with recursive search_graph(f, t, label) as ( select * from graph0 g union all select g.* from graph0 g, search_graph sg where g.f 
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 8:3: unexpected identifier, expected SELECT
-# with.sql:389: explain (verbose, costs off) with recursive search_graph(f, t, label) as ( select * from graph0 g union all select g.* from graph0 g, search_graph sg where g.f 
-#   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
-#   sqlforge: 8:3: unexpected identifier, expected SELECT
-# with.sql:418: explain (verbose, costs off) with recursive test as ( select 1 as x union all select x + 1 from test ) search depth first by x set y select * from test limit 5;
+## sqlforge-rejects-pg-accepts / create: 13 case(s)
+# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
 #   postgresql: ok
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
-# with.sql:435: explain (verbose, costs off) with recursive test as ( select 1 as x union all select x + 1 from test ) search breadth first by x set y select * from test limit 
+#   sqlforge: 1:28: unexpected identifier, expected SELECT
+# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
 #   postgresql: ok
-#   sqlforge: 7:3: unexpected identifier, expected SELECT
+#   sqlforge: 1:42: unexpected identifier, expected SELECT
+# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
+#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
+#   sqlforge: 1:47: expected identifier, found identifier
+# insert.sql:95: create rule irule1 as on insert to inserttest2 do also insert into inserttest (f3.if2[1], f3.if2[2]) values (new.f1,new.f2);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
+#   sqlforge: 2:29: unexpected '.', expected ')'
+# insert.sql:98: create rule irule2 as on insert to inserttest2 do also insert into inserttest (f4[1].if1, f4[1].if2[2]) values (1,'fool'),(new.f1,new.f2);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
+#   sqlforge: 2:29: unexpected '[', expected ')'
 
-## sqlforge-rejects-pg-accepts / update: 3 case(s)
-# update.sql:44: UPDATE update_test SET a = v.* FROM (VALUES(100, 20)) AS v(i, j) WHERE update_test.b = v.j;
-#   postgresql: semantic 42P01 ERROR:  relation "update_test" does not exist
-#   sqlforge: 1:30: expected identifier, found '*'
-# update.sql:78: UPDATE update_test SET (a,b) = ROW(v.*) FROM (VALUES(21, 100)) AS v(i, j) WHERE update_test.a = v.i;
-#   postgresql: semantic 42P01 ERROR:  relation "update_test" does not exist
-#   sqlforge: 1:38: expected identifier, found '*'
-# update.sql:81: UPDATE update_test SET (a,b) = (v.*) FROM (VALUES(21, 101)) AS v(i, j) WHERE update_test.a = v.i;
-#   postgresql: semantic 42P01 ERROR:  relation "update_test" does not exist
-#   sqlforge: 1:35: expected identifier, found '*'
-
-## sqlforge-accepts-pg-rejects / with: 1 case(s)
-# with.sql:1382: WITH RECURSIVE cte_basic AS (SELECT 1 a, 'cte_basic val' b) MERGE INTO m USING (select 0 k, 'merge source SubPlan' v) o ON m.k=o.k WHEN MATCHED THEN UPDATE SET 
-#   postgresql: 42601 ERROR:  WITH RECURSIVE is not supported for MERGE statement
-#   sqlforge: ok
-
-## sqlforge-rejects-pg-accepts / merge: 1 case(s)
-# merge.sql:1339: MERGE INTO fs_target t USING generate_series(1,100,2) AS id ON t.a = id WHEN MATCHED THEN UPDATE SET b = b + id, c = 'updated '|| id.*::text WHEN NOT MATCHED TH
-#   postgresql: semantic 42P01 ERROR:  relation "fs_target" does not exist
-#   sqlforge: 5:45: expected identifier, found '*'
+## sqlforge-rejects-pg-accepts / with: 2 case(s)
+# with.sql:1324: WITH t AS ( INSERT INTO withz SELECT i, 'insert' FROM generate_series(0, 16) i ON CONFLICT (k) DO UPDATE SET v = withz.v || ', now update' RETURNING * ) SELECT 
+#   postgresql: semantic 42P01 ERROR:  relation "withz" does not exist
+#   sqlforge: 4:5: unexpected identifier, expected ON CONFLICT after a SELECT source without WHERE
+# merge.sql:90: WITH foo AS ( MERGE INTO target USING source ON (true) WHEN MATCHED THEN DELETE ) SELECT * FROM foo;
+#   postgresql: semantic 0A000 ERROR:  MERGE not supported in WITH query
+#   sqlforge: 2:3: unexpected identifier, expected SELECT

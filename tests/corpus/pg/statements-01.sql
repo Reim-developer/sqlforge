@@ -9,6 +9,52 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:462
+CREATE TRIGGER d15_insert_trig
+  AFTER INSERT ON part_d_15_20 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:467
+UPDATE range_parted set c = c - 50 WHERE c > 97;
+--#
+-- source: update.sql:470
+DROP TRIGGER parent_delete_trig ON range_parted;
+--#
+-- source: update.sql:471
+DROP TRIGGER parent_update_trig ON range_parted;
+--#
+-- source: update.sql:472
+DROP TRIGGER parent_insert_trig ON range_parted;
+--#
+-- source: update.sql:473
+DROP TRIGGER c1_delete_trig ON part_c_1_100;
+--#
+-- source: update.sql:474
+DROP TRIGGER c1_update_trig ON part_c_1_100;
+--#
+-- source: update.sql:475
+DROP TRIGGER c1_insert_trig ON part_c_1_100;
+--#
+-- source: update.sql:476
+DROP TRIGGER d1_delete_trig ON part_d_1_15;
+--#
+-- source: update.sql:477
+DROP TRIGGER d1_update_trig ON part_d_1_15;
+--#
+-- source: update.sql:478
+DROP TRIGGER d1_insert_trig ON part_d_1_15;
+--#
+-- source: update.sql:479
+DROP TRIGGER d15_delete_trig ON part_d_15_20;
+--#
+-- source: update.sql:480
+DROP TRIGGER d15_update_trig ON part_d_15_20;
+--#
+-- source: update.sql:481
+DROP TRIGGER d15_insert_trig ON part_d_15_20;
+--#
+-- source: update.sql:488
+insert into range_parted values ('c', 9);
+--#
 -- source: update.sql:490
 update part_def set a = 'd' where a = 'c';
 --#
@@ -592,6 +638,20 @@ SELECT t1.*, t2.* FROM t AS t1 JOIN t AS t2 ON
 	array_upper(t2.path,1) > 1)
 	ORDER BY t1.id, t2.id;
 --#
+-- source: with.sql:327
+WITH RECURSIVE t(id, path) AS (
+    VALUES(1,ARRAY[]::integer[])
+UNION ALL
+    SELECT tree.id, t.path || tree.id
+    FROM tree JOIN t ON (tree.parent_id = t.id)
+)
+SELECT t1.id, count(t2.*) FROM t AS t1 JOIN t AS t2 ON
+	(t1.path[1] = t2.path[1] AND
+	array_upper(t1.path,1) = 1 AND
+	array_upper(t2.path,1) > 1)
+	GROUP BY t1.id
+	ORDER BY t1.id;
+--#
 -- source: with.sql:341
 WITH RECURSIVE t(id, path) AS (
     VALUES(1,ARRAY[]::integer[])
@@ -612,6 +672,180 @@ insert into graph0 values
 	(2, 3, 'arc 2 -> 3'),
 	(1, 4, 'arc 1 -> 4'),
 	(4, 5, 'arc 4 -> 5');
+--#
+-- source: with.sql:361
+explain (verbose, costs off)
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:371
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:380
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union distinct
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:389
+explain (verbose, costs off)
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search breadth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:399
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search breadth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:408
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union distinct
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search breadth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:418
+explain (verbose, costs off)
+with recursive test as (
+  select 1 as x
+  union all
+  select x + 1
+  from test
+) search depth first by x set y
+select * from test limit 5;
+--#
+-- source: with.sql:427
+with recursive test as (
+  select 1 as x
+  union all
+  select x + 1
+  from test
+) search depth first by x set y
+select * from test limit 5;
+--#
+-- source: with.sql:435
+explain (verbose, costs off)
+with recursive test as (
+  select 1 as x
+  union all
+  select x + 1
+  from test
+) search breadth first by x set y
+select * from test limit 5;
+--#
+-- source: with.sql:444
+with recursive test as (
+  select 1 as x
+  union all
+  select x + 1
+  from test
+) search breadth first by x set y
+select * from test limit 5;
+--#
+-- source: with.sql:453
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by foo, tar set seq
+select * from search_graph;
+--#
+-- source: with.sql:462
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set label
+select * from search_graph;
+--#
+-- source: with.sql:471
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t, f set seq
+select * from search_graph;
+--#
+-- source: with.sql:480
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:491
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	(select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t)
+) search depth first by f, t set seq
+select * from search_graph order by seq;
+--#
+-- source: with.sql:504
+with recursive x(col) as (
+	select 1
+	union
+	(with x as (select * from x)
+	 select * from x)
+) search depth first by col set seq
+select * from x;
+--#
+-- source: with.sql:513
+create temp view v_search as
+with recursive search_graph(f, t, label) as (
+	select * from graph0 g
+	union all
+	select g.*
+	from graph0 g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+select f, t, label from search_graph;
 --#
 -- source: with.sql:523
 select pg_get_viewdef('v_search');
@@ -660,6 +894,229 @@ with recursive search_graph(f, t, label, is_cycle, path) as (
 	where g.f = sg.t and not is_cycle
 )
 select * from search_graph order by path;
+--#
+-- source: with.sql:571
+explain (verbose, costs off)
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle using path
+select * from search_graph;
+--#
+-- source: with.sql:581
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle using path
+select * from search_graph;
+--#
+-- source: with.sql:590
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union distinct
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle to 'Y' default 'N' using path
+select * from search_graph;
+--#
+-- source: with.sql:599
+explain (verbose, costs off)
+with recursive test as (
+  select 0 as x
+  union all
+  select (x + 1) % 10
+  from test
+) cycle x set is_cycle using path
+select * from test;
+--#
+-- source: with.sql:608
+with recursive test as (
+  select 0 as x
+  union all
+  select (x + 1) % 10
+  from test
+) cycle x set is_cycle using path
+select * from test;
+--#
+-- source: with.sql:616
+with recursive test as (
+  select 0 as x
+  union all
+  select (x + 1) % 10
+  from test
+    where not is_cycle  
+) cycle x set is_cycle using path
+select * from test;
+--#
+-- source: with.sql:626
+with recursive
+graph(f, t, label) as (
+  values (1, 2, 'arc 1 -> 2'),
+         (1, 3, 'arc 1 -> 3'),
+         (2, 3, 'arc 2 -> 3'),
+         (1, 4, 'arc 1 -> 4'),
+         (4, 5, 'arc 4 -> 5'),
+         (5, 1, 'arc 5 -> 1')
+),
+search_graph(f, t, label) as (
+        select * from graph g
+        union all
+        select g.*
+        from graph g, search_graph sg
+        where g.f = sg.t
+) cycle f, t set is_cycle to true default false using path
+select f, t, label from search_graph;
+--#
+-- source: with.sql:645
+with recursive a as (
+	select 1 as b
+	union all
+	select * from a
+) cycle b set c using p
+select * from a;
+--#
+-- source: with.sql:653
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set seq
+  cycle f, t set is_cycle using path
+select * from search_graph;
+--#
+-- source: with.sql:663
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) search breadth first by f, t set seq
+  cycle f, t set is_cycle using path
+select * from search_graph;
+--#
+-- source: with.sql:674
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle foo, tar set is_cycle using path
+select * from search_graph;
+--#
+-- source: with.sql:683
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle to true default 55 using path
+select * from search_graph;
+--#
+-- source: with.sql:692
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle to point '(1,1)' default point '(0,0)' using path
+select * from search_graph;
+--#
+-- source: with.sql:701
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set label to true default false using path
+select * from search_graph;
+--#
+-- source: with.sql:710
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle to true default false using label
+select * from search_graph;
+--#
+-- source: with.sql:719
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set foo to true default false using foo
+select * from search_graph;
+--#
+-- source: with.sql:728
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t, f set is_cycle to true default false using path
+select * from search_graph;
+--#
+-- source: with.sql:737
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set foo
+  cycle f, t set foo to true default false using path
+select * from search_graph;
+--#
+-- source: with.sql:747
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) search depth first by f, t set foo
+  cycle f, t set is_cycle to true default false using foo
+select * from search_graph;
+--#
+-- source: with.sql:758
+create temp view v_cycle1 as
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle using path
+select f, t, label from search_graph;
+--#
+-- source: with.sql:768
+create temp view v_cycle2 as
+with recursive search_graph(f, t, label) as (
+	select * from graph g
+	union all
+	select g.*
+	from graph g, search_graph sg
+	where g.f = sg.t
+) cycle f, t set is_cycle to 'Y' default 'N' using path
+select f, t, label from search_graph;
 --#
 -- source: with.sql:778
 select pg_get_viewdef('v_cycle1');
@@ -819,6 +1276,10 @@ WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x ORDER BY 1)
 --#
 -- source: with.sql:931
 WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x LIMIT 10 OFFSET 1)
+  SELECT * FROM x;
+--#
+-- source: with.sql:935
+WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x FOR UPDATE)
   SELECT * FROM x;
 --#
 -- source: with.sql:939
@@ -1236,6 +1697,12 @@ CREATE TABLE m AS SELECT i AS k, (i || ' v')::text v FROM generate_series(1, 16,
 -- source: with.sql:1380
 ALTER TABLE m ADD UNIQUE (k);
 --#
+-- source: with.sql:1382
+WITH RECURSIVE cte_basic AS (SELECT 1 a, 'cte_basic val' b)
+MERGE INTO m USING (select 0 k, 'merge source SubPlan' v) o ON m.k=o.k
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_basic WHERE cte_basic.a = m.k LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
+--#
 -- source: with.sql:1388
 WITH cte_basic AS MATERIALIZED (SELECT 1 a, 'cte_basic val' b)
 MERGE INTO m USING (select 0 k, 'merge source SubPlan' v offset 0) o ON m.k=o.k
@@ -1268,8 +1735,21 @@ MERGE INTO m USING (select 1 k, 'merge source InitPlan' v offset 0) o ON m.k=o.k
 WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_init WHERE a = 1 LIMIT 1)
 WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
 --#
+-- source: with.sql:1418
+WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
+MERGE INTO m USING (select * from merge_source_cte) o ON m.k=o.a
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || merge_source_cte.*::text || ' merge update' FROM merge_source_cte WHERE a = 15)
+WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text || ' merge insert' FROM merge_source_cte));
+--#
 -- source: with.sql:1423
 SELECT * FROM m where k = 15;
+--#
+-- source: with.sql:1426
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
+MERGE INTO m USING (select * from merge_source_cte) o ON m.k=o.a
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || merge_source_cte.*::text || ' merge update' FROM merge_source_cte WHERE a = 15)
+WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text || ' merge insert' FROM merge_source_cte));
 --#
 -- source: with.sql:1432
 DROP TABLE m;
@@ -1634,6 +2114,12 @@ SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
 --#
 -- source: partition_join.sql:103
 SET max_parallel_workers_per_gather = 0;
+--#
+-- source: partition_join.sql:106
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt1 t1 JOIN LATERAL
+			  (SELECT * FROM prt1 t2 TABLESAMPLE SYSTEM (t1.a) REPEATABLE(t1.b)) s
+			  ON t1.a = s.a;
 --#
 -- source: partition_join.sql:113
 EXPLAIN (COSTS OFF)
@@ -2125,6 +2611,12 @@ SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
 SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t2.c AS t2c, t2.b AS t2b, t3.b AS t3b, least(t1.a,t2.a,t3.b) FROM prt1_l t2 JOIN prt2_l t3 ON (t2.a = t3.b AND t2.c = t3.c)) ss
 			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a;
+--#
+-- source: partition_join.sql:420
+EXPLAIN (COSTS OFF)
+SELECT * FROM prt1_l t1 JOIN LATERAL
+			  (SELECT * FROM prt1_l t2 TABLESAMPLE SYSTEM (t1.a) REPEATABLE(t1.b)) s
+			  ON t1.a = s.a AND t1.b = s.b AND t1.c = s.c;
 --#
 -- source: partition_join.sql:427
 EXPLAIN (COSTS OFF)
@@ -3007,183 +3499,3 @@ SELECT table_name, column_name, column_default, is_nullable, is_identity, identi
 --#
 -- source: identity.sql:13
 SELECT sequence_name FROM information_schema.sequences WHERE sequence_name LIKE 'itest%';
---#
--- source: identity.sql:15
-SELECT pg_get_serial_sequence('itest1', 'a');
---#
--- source: identity.sql:19
-CREATE TABLE itest4 (a int, b text);
---#
--- source: identity.sql:20
-ALTER TABLE itest4 ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:21
-ALTER TABLE itest4 ALTER COLUMN a SET NOT NULL;
---#
--- source: identity.sql:23
-ALTER TABLE itest4 ALTER COLUMN a DROP NOT NULL;
---#
--- source: identity.sql:25
-ALTER TABLE itest4 ALTER COLUMN b ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:28
-ALTER TABLE itest4 ALTER COLUMN b SET DEFAULT '';
---#
--- source: identity.sql:31
-CREATE TABLE itest_err_1 (a text generated by default as identity);
---#
--- source: identity.sql:34
-CREATE TABLE itest_err_2 (a int generated always as identity generated by default as identity);
---#
--- source: identity.sql:37
-CREATE TABLE itest_err_3 (a int default 5 generated by default as identity);
---#
--- source: identity.sql:40
-CREATE TABLE itest_err_4 (a serial generated by default as identity);
---#
--- source: identity.sql:42
-INSERT INTO itest1 DEFAULT VALUES;
---#
--- source: identity.sql:44
-INSERT INTO itest2 DEFAULT VALUES;
---#
--- source: identity.sql:46
-INSERT INTO itest3 DEFAULT VALUES;
---#
--- source: identity.sql:48
-INSERT INTO itest4 DEFAULT VALUES;
---#
--- source: identity.sql:51
-SELECT * FROM itest1;
---#
--- source: identity.sql:52
-SELECT * FROM itest2;
---#
--- source: identity.sql:53
-SELECT * FROM itest3;
---#
--- source: identity.sql:54
-SELECT * FROM itest4;
---#
--- source: identity.sql:59
-CREATE TABLE itest5 (a int generated always as identity, b text);
---#
--- source: identity.sql:60
-INSERT INTO itest5 VALUES (1, 'a');
---#
--- source: identity.sql:61
-INSERT INTO itest5 VALUES (DEFAULT, 'a');
---#
--- source: identity.sql:62
-INSERT INTO itest5 VALUES (2, 'b'), (3, 'c');
---#
--- source: identity.sql:63
-INSERT INTO itest5 VALUES (DEFAULT, 'b'), (3, 'c');
---#
--- source: identity.sql:64
-INSERT INTO itest5 VALUES (2, 'b'), (DEFAULT, 'c');
---#
--- source: identity.sql:65
-INSERT INTO itest5 VALUES (DEFAULT, 'b'), (DEFAULT, 'c');
---#
--- source: identity.sql:67
-INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-1, 'aa');
---#
--- source: identity.sql:68
-INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-2, 'bb'), (-3, 'cc');
---#
--- source: identity.sql:69
-INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'dd'), (-4, 'ee');
---#
--- source: identity.sql:70
-INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-5, 'ff'), (DEFAULT, 'gg');
---#
--- source: identity.sql:71
-INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'hh'), (DEFAULT, 'ii');
---#
--- source: identity.sql:73
-INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-1, 'aaa');
---#
--- source: identity.sql:74
-INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-2, 'bbb'), (-3, 'ccc');
---#
--- source: identity.sql:75
-INSERT INTO itest5 OVERRIDING USER VALUE VALUES (DEFAULT, 'ddd'), (-4, 'eee');
---#
--- source: identity.sql:76
-INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-5, 'fff'), (DEFAULT, 'ggg');
---#
--- source: identity.sql:77
-INSERT INTO itest5 OVERRIDING USER VALUE VALUES (DEFAULT, 'hhh'), (DEFAULT, 'iii');
---#
--- source: identity.sql:79
-SELECT * FROM itest5;
---#
--- source: identity.sql:80
-DROP TABLE itest5;
---#
--- source: identity.sql:82
-INSERT INTO itest3 VALUES (DEFAULT, 'a');
---#
--- source: identity.sql:83
-INSERT INTO itest3 VALUES (DEFAULT, 'b'), (DEFAULT, 'c');
---#
--- source: identity.sql:93
-INSERT INTO itest1 VALUES (10, 'xyz');
---#
--- source: identity.sql:98
-INSERT INTO itest1 OVERRIDING SYSTEM VALUE VALUES (20, 'xyz');
---#
--- source: identity.sql:100
-INSERT INTO itest1 OVERRIDING USER VALUE VALUES (30, 'xyz');
---#
--- source: identity.sql:107
-INSERT INTO itest2 VALUES (10, 'xyz');
---#
--- source: identity.sql:109
-INSERT INTO itest2 OVERRIDING SYSTEM VALUE VALUES (20, 'xyz');
---#
--- source: identity.sql:111
-INSERT INTO itest2 OVERRIDING USER VALUE VALUES (30, 'xyz');
---#
--- source: identity.sql:119
-UPDATE itest1 SET a = 101 WHERE a = 1;
---#
--- source: identity.sql:120
-UPDATE itest1 SET a = DEFAULT WHERE a = 2;
---#
--- source: identity.sql:124
-UPDATE itest2 SET a = 101 WHERE a = 1;
---#
--- source: identity.sql:125
-UPDATE itest2 SET a = DEFAULT WHERE a = 2;
---#
--- source: identity.sql:131
-CREATE TABLE itest9 (a int GENERATED ALWAYS AS IDENTITY, b text, c bigint);
---#
--- source: identity.sql:143
-SELECT * FROM itest9 ORDER BY c;
---#
--- source: identity.sql:148
-ALTER TABLE itest4 ALTER COLUMN a DROP IDENTITY;
---#
--- source: identity.sql:150
-ALTER TABLE itest4 ALTER COLUMN a DROP IDENTITY IF EXISTS;
---#
--- source: identity.sql:158
-SELECT sequence_name FROM itest4_a_seq;
---#
--- source: identity.sql:163
-CREATE TABLE itest10 (a int generated by default as identity, b text);
---#
--- source: identity.sql:164
-CREATE TABLE itest11 (a int generated always as identity, b text);
---#
--- source: identity.sql:166
-CREATE VIEW itestv10 AS SELECT * FROM itest10;
---#
--- source: identity.sql:167
-CREATE VIEW itestv11 AS SELECT * FROM itest11;
---#
--- source: identity.sql:169
-INSERT INTO itestv10 DEFAULT VALUES;

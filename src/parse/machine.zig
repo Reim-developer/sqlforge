@@ -78,6 +78,7 @@ pub const QueryFrame = struct {
     stage: enum { start, with_done, body, body_done, order, order_done, limit, limit_done } = .start,
     with: ?ast.With = null,
     q: Query = undefined,
+    locking_before_limit: bool = false,
 };
 
 pub const BodySetFrame = struct {
@@ -318,12 +319,27 @@ fn stepQuery(self: anytype, f: *QueryFrame) Error!void {
             f.stage = .limit;
         },
         .limit => {
+            // Locking clauses (PostgreSQL) stand
+            // either before the whole LIMIT clause
+            // or after it, never both, and always
+            // after ORDER BY.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.for_)) {
+                f.q.locking = try self.parseLockingClauses();
+                f.locking_before_limit = true;
+                f.q.span = f.q.span.join(f.q.locking[f.q.locking.len - 1].span);
+            }
             f.stage = .limit_done;
             try pushFrame(self, .{ .limit = .{} });
         },
         .limit_done => {
             f.q.limit = self.res_limit;
             if (f.q.limit) |l| f.q.span = f.q.span.join(l.span);
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.for_)) {
+                if (f.locking_before_limit)
+                    return self.fail(.unexpected_token, "end of query");
+                f.q.locking = try self.parseLockingClauses();
+                f.q.span = f.q.span.join(f.q.locking[f.q.locking.len - 1].span);
+            }
             try self.finishQueryHeights(&f.q);
             self.res_query = try self.create(Query, f.q);
             popFrame(self);
@@ -837,8 +853,25 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 try pushFrame(self, .{ .call = .{ .name = name } });
                 return;
             }
+            // The inheritance star and TABLESAMPLE
+            // are PostgreSQL forms on a named table
+            // primary: star before the alias,
+            // TABLESAMPLE after it. LATERAL stands
+            // only before a subquery or function, so
+            // a lateral named table rejects at the
+            // clause that follows it in PostgreSQL;
+            // the bare lateral name rejects here.
+            const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
+            const star = pg and self.eat(.star);
             const alias = try self.parseOptionalTableAlias();
-            var ref: ast.TableExpr.TableRef = .{ .only = only, .name = name, .alias = alias };
+            var ref: ast.TableExpr.TableRef = .{ .only = only, .star = star, .name = name, .alias = alias };
+            if (pg and self.atKw(.tablesample)) {
+                if (f.lateral)
+                    return self.fail(.unexpected_token, "subquery or function after LATERAL");
+                ref.tablesample = try self.parseTableSample();
+            } else if (pg and f.lateral) {
+                return self.fail(.unexpected_token, "subquery or function after LATERAL");
+            }
             try self.parseIndexedSuffix(&ref);
             self.res_table = .{
                 .span = name.span,
@@ -1003,11 +1036,30 @@ fn stepCte(self: anytype, f: *CteFrame) Error!void {
         },
         .close => {
             const close = try self.expect(.rparen, "')'");
+            var span = f.name.span.join(close.span);
+            // SEARCH and CYCLE (PostgreSQL) follow
+            // the CTE body, SEARCH before CYCLE.
+            // They parse in any WITH; the checker
+            // decides recursiveness.
+            var search: ?*ast.SearchClause = null;
+            var cycle: ?*ast.CycleClause = null;
+            if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                if (self.atKw(.search)) {
+                    search = try self.parseSearchClause();
+                    span = span.join(search.?.span);
+                }
+                if (self.atKw(.cycle)) {
+                    cycle = try self.parseCycleClause();
+                    span = span.join(cycle.?.span);
+                }
+            }
             self.res_cte = .{
-                .span = f.name.span.join(close.span),
+                .span = span,
                 .name = f.name,
                 .columns = f.columns,
                 .materialized = f.materialized,
+                .search = search,
+                .cycle = cycle,
                 .body = f.body,
             };
             popFrame(self);
@@ -1018,7 +1070,7 @@ fn stepCte(self: anytype, f: *CteFrame) Error!void {
 // -- expression frames ----------------------------------------
 
 pub const BpFrame = struct {
-    stage: enum { start, unary_done, loop, bin_done, is_done, between_low, between_high, in_done, like_pattern, like_escape, quant_query, quant_expr } = .start,
+    stage: enum { start, unary_done, loop, bin_done, is_done, between_low, between_high, in_done, like_pattern, like_escape, quant_query, quant_expr, at_done, overlaps_done } = .start,
     min_bp: u8,
     left: ?*Expr = null,
     pending_op: ast.BinaryOp = .add,
@@ -1096,7 +1148,43 @@ fn stepBp(self: anytype, f: *BpFrame) Error!void {
             f.left = try self.makeExpr(f.left.?.span.join(close.span), .{ .quantified = .{ .op = f.pending_op, .quantifier = f.pending_quantifier, .left = f.left.?, .right = right } });
             f.stage = .loop;
         },
+        .at_done => {
+            const zone = self.res_expr.?;
+            f.left = try self.makeExpr(f.left.?.span.join(zone.span), .{ .at_time_zone = .{ .expr = f.left.?, .zone = zone } });
+            f.stage = .loop;
+        },
+        .overlaps_done => {
+            const right = self.res_expr.?;
+            if (!isOverlapsOperand(self, right))
+                return self.fail(.unexpected_token, "row constructor after OVERLAPS");
+            f.left = try self.makeExpr(f.left.?.span.join(right.span), .{ .overlaps = .{ .left = f.left.?, .right = right } });
+            f.stage = .loop;
+        },
         .loop => try stepBpLoop(self, f),
+    }
+}
+
+/// True for a two-element row value or ROW(...)
+/// call: the operand shape OVERLAPS requires on
+/// both sides. Any other arity rejects in
+/// PostgreSQL at parse analysis.
+fn isOverlapsOperand(self: anytype, e: *const Expr) bool {
+    switch (e.kind) {
+        .row => |items| return items.len == 2,
+        .function_call => |call| {
+            if (call.star or call.distinct or call.order_by.len > 0 or
+                call.filter != null or call.over != null or
+                call.within_group != null) return false;
+            const parts = call.name.parts.constItems();
+            if (parts.len != 1) return false;
+            if (!std.ascii.eqlIgnoreCase(self.interner.str(parts[0].id), "row")) return false;
+            if (call.args.len != 2) return false;
+            for (call.args.constItems()) |arg| {
+                if (arg != .expr) return false;
+            }
+            return true;
+        },
+        else => return false,
     }
 }
 
@@ -1251,6 +1339,37 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
             },
             else => {},
         }
+    }
+    // AT TIME ZONE and OVERLAPS are PostgreSQL
+    // keyword operators. AT triggers only on the
+    // full three-word sequence, so a bare `at`
+    // remains an alias; the zone operand binds at
+    // the operator's own level, so it stops before
+    // concatenation and arithmetic and a chained
+    // AT TIME ZONE associates to the left.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.at) and
+        self.peekKw(1) == .time and self.peekKw(2) == .zone)
+    {
+        if (ast.bp.at_time_zone <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // AT
+        _ = self.advance(); // TIME
+        _ = self.advance(); // ZONE
+        f.stage = .at_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.at_time_zone } });
+        return;
+    }
+    // OVERLAPS takes row-constructor operands at
+    // comparison precedence. A non-row left operand
+    // is a syntax error, not an alias: OVERLAPS is
+    // an operator word in PostgreSQL.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.overlaps)) {
+        if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+        if (!isOverlapsOperand(self, f.left.?))
+            return self.fail(.unexpected_token, "row constructor before OVERLAPS");
+        _ = self.advance(); // OVERLAPS
+        f.stage = .overlaps_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+        return;
     }
     // Operator tokens.
     const op = self.tokenBinaryOp(self.cur()) orelse return bpFinish(self, f);
@@ -1540,6 +1659,30 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
             f.stage = .loop;
         },
         .loop => {
+            // A whole-row value (PostgreSQL `t.*`)
+            // takes no further dot or subscript
+            // unless parenthesized: `t.*.a` and
+            // `t.*[1]` are syntax errors, while
+            // `(t.*).a` is field access. Leaving the
+            // token makes the caller reject it.
+            if (f.base.kind == .row_star and !f.was_paren and
+                (self.at(.dot) or self.at(.lbracket)))
+            {
+                self.res_expr = f.base;
+                popFrame(self);
+                return;
+            }
+            // `(name).*` is a whole-row value.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.base.kind == .column and f.was_paren and
+                self.at(.dot) and self.peek(1).kind == .star)
+            {
+                _ = self.advance(); // dot
+                const star = self.advance();
+                f.base = try self.makeExpr(f.base.span.join(star.span), .{ .row_star = f.base.kind.column });
+                f.was_paren = false;
+                return;
+            }
             // Array subscripts are a PostgreSQL form.
             if (self.at(.lbracket) and @TypeOf(self.*).dialect_desc.pg_fragments) {
                 _ = self.advance();
@@ -2074,6 +2217,17 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
     }
     // Column reference.
     const qn = try self.parseQualifiedName();
+    // A whole-row value `name.*` is a PostgreSQL
+    // form outside the select-list expansion.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.at(.dot) and self.peek(1).kind == .star)
+    {
+        _ = self.advance(); // dot
+        const star = self.advance();
+        self.res_expr = try self.makeExpr(qn.span.join(star.span), .{ .row_star = qn });
+        popFrame(self);
+        return;
+    }
     self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
     popFrame(self);
 }
@@ -2097,6 +2251,15 @@ fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
                 .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
                 .parts = owned,
             };
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.at(.dot) and self.peek(1).kind == .star)
+            {
+                _ = self.advance(); // dot
+                const star = self.advance();
+                self.res_expr = try self.makeExpr(qn.span.join(star.span), .{ .row_star = qn });
+                popFrame(self);
+                return;
+            }
             if (self.at(.lparen)) {
                 if (owned.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
                     // SQLite function names are
@@ -2667,6 +2830,49 @@ pub const SelectItemFrame = struct {
     stage: enum { start, expr_done } = .start,
 };
 
+/// True when the token at `offset` ends a select
+/// item, so a qualified star before it is the
+/// expansion form rather than a whole-row
+/// expression.
+fn starItemEnds(self: anytype, offset: usize) bool {
+    const t = self.peek(offset);
+    switch (t.kind) {
+        .comma, .rparen, .semicolon, .eof => return true,
+        .word => {
+            const kw = lexer.classifyKeyword(t.text) orelse return false;
+            return switch (kw) {
+                .from,
+                .where,
+                .group,
+                .order,
+                .limit,
+                .offset,
+                .fetch,
+                .for_,
+                .union_,
+                .intersect,
+                .except,
+                .returning,
+                .window,
+                .having,
+                .into,
+                .on,
+                .using,
+                .join,
+                .inner,
+                .left,
+                .right,
+                .full,
+                .cross,
+                .natural,
+                => true,
+                else => false,
+            };
+        },
+        else => return false,
+    }
+}
+
 fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
     switch (f.stage) {
         .start => {
@@ -2698,7 +2904,8 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                     break;
                 }
                 if (ok and self.peek(i).kind == .rparen and
-                    self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star)
+                    self.peek(i + 1).kind == .dot and self.peek(i + 2).kind == .star and
+                    starItemEnds(self, i + 3))
                 {
                     _ = self.advance(); // (
                     const qn = try self.parseQualifiedName();
@@ -2714,6 +2921,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
             if (self.atLooseNameStart() or self.at(.string)) {
                 var i: usize = 0;
                 var is_star = false;
+                var star_parts: usize = 0;
                 scan: while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
@@ -2721,9 +2929,19 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                         else => break :scan,
                     }
                     i += 1;
+                    star_parts += 1;
                     if (self.peek(i).kind == .dot) {
                         if (self.peek(i + 1).kind == .star) {
-                            is_star = true;
+                            // The expansion form stands
+                            // only where the item ends:
+                            // `t.* AS x`, `t.* x`, and
+                            // `t.*::text` are whole-row
+                            // expressions with an alias
+                            // or operator. A dotted star
+                            // with several parts is not
+                            // a SQLite form at all.
+                            is_star = starItemEnds(self, i + 2) and
+                                (@TypeOf(self.*).dialect_desc.pg_fragments or star_parts == 1);
                             break :scan;
                         }
                         i += 1;
@@ -3033,7 +3251,7 @@ fn stepOrder(self: anytype, f: *OrderFrame) Error!void {
         .item_done => {
             const e = self.res_expr.?;
             f.item = .{ .span = e.span, .expr = e };
-            try self.parseOrderNulls(&f.item.order, &f.item.nulls);
+            try self.parseOrderTail(&f.item);
             try f.items.append(self.arena, f.item);
             if (self.eat(.comma)) {
                 f.stage = .item;
