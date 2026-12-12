@@ -37,7 +37,7 @@ pub fn parsePgTypeName(self: anytype) Error!ast.TypeName {
 /// argument for the same reason.
 fn atTypeStarterWord(self: anytype) bool {
     const words = [_][]const u8{
-        "double", "time", "timestamp", "interval",
+        "double", "time",      "timestamp", "interval",
         "bit",    "character", "national",
     };
     for (words) |word| {
@@ -444,4 +444,175 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
         }
         break;
     }
+}
+
+/// Parse CREATE TYPE. The TYPE keyword is current
+/// on entry.
+pub fn parseCreateType(self: anytype) Error!Statement {
+    const start = try self.expectKw(.type, "TYPE");
+    var ct: ast.CreateType = .{
+        .span = start.span,
+        .name = try self.parseQualifiedName(),
+        .kind = .shell,
+    };
+    if (!self.eatKw(.as)) {
+        // A shell type, or the unimplemented
+        // base-type form, which the caller rejects
+        // as trailing input.
+        return .{ .span = start.span, .kind = .{ .create_type = ct } };
+    }
+    if (self.eatWord("enum")) {
+        _ = try self.expect(.lparen, "'('");
+        var labels: SmallVector([]const u8, 4) = .{};
+        if (!self.at(.rparen)) {
+            while (true) {
+                if (!atStringLiteral(self)) {
+                    return self.fail(.expected_expression, "enum label string");
+                }
+                try labels.append(self.arena, try decodeAnyString(self, self.advance()));
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+        ct.kind = .{ .enum_ = labels };
+        return .{ .span = start.span, .kind = .{ .create_type = ct } };
+    }
+    if (self.atKw(.range)) {
+        _ = self.advance();
+        _ = try self.expect(.lparen, "'('");
+        var opts: ast.CreateType.RangeOptions = .{ .span = start.span };
+        while (true) {
+            try parseRangeOption(self, &opts);
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+        ct.kind = .{ .range = opts };
+        return .{ .span = start.span, .kind = .{ .create_type = ct } };
+    }
+    _ = try self.expect(.lparen, "'('");
+    var attrs: SmallVector(ast.CreateType.CompositeAttr, 4) = .{};
+    if (!self.at(.rparen)) {
+        attrs = try self.parseCommaList(
+            ast.CreateType.CompositeAttr,
+            4,
+            @TypeOf(self.*).parseCompositeAttr,
+        );
+    }
+    _ = try self.expect(.rparen, "')'");
+    ct.kind = .{ .composite = attrs };
+    return .{ .span = start.span, .kind = .{ .create_type = ct } };
+}
+
+/// Parse one composite-type attribute: a name, a
+/// type, and an optional COLLATE clause.
+pub fn parseCompositeAttr(self: anytype) Error!ast.CreateType.CompositeAttr {
+    const name = try self.parseName();
+    var attr: ast.CreateType.CompositeAttr = .{
+        .span = name.span,
+        .name = name,
+        .type_name = try self.parsePgTypeName(),
+    };
+    if (self.eatKw(.collate)) {
+        attr.collate = try self.parseNameLoose();
+    }
+    return attr;
+}
+
+/// Parse one range-type option. An unknown or
+/// repeated attribute rejects, as in PostgreSQL
+/// (42601).
+fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!void {
+    const attr = try self.parseNameLoose();
+    const text = self.interner.str(attr.id);
+    _ = try self.expect(.eq, "'='");
+    if (std.ascii.eqlIgnoreCase(text, "subtype")) {
+        if (opts.subtype != null) return optionConflict(self);
+        opts.subtype = try self.parsePgTypeName();
+    } else if (std.ascii.eqlIgnoreCase(text, "subtype_opclass")) {
+        if (opts.subtype_opclass != null) return optionConflict(self);
+        opts.subtype_opclass = try self.parseQualifiedName();
+    } else if (std.ascii.eqlIgnoreCase(text, "collation")) {
+        if (opts.collation != null) return optionConflict(self);
+        opts.collation = try self.parseNameLoose();
+    } else if (std.ascii.eqlIgnoreCase(text, "canonical")) {
+        if (opts.canonical != null) return optionConflict(self);
+        opts.canonical = try self.parseQualifiedName();
+    } else if (std.ascii.eqlIgnoreCase(text, "subtype_diff")) {
+        if (opts.subtype_diff != null) return optionConflict(self);
+        opts.subtype_diff = try self.parseQualifiedName();
+    } else if (std.ascii.eqlIgnoreCase(text, "multirange_type_name")) {
+        if (opts.multirange_type_name != null) return optionConflict(self);
+        opts.multirange_type_name = try self.parseQualifiedName();
+    } else {
+        return self.failAt(attr.span, .unexpected_token, "range type attribute");
+    }
+}
+
+/// Parse CREATE DOMAIN. The DOMAIN word is current
+/// on entry.
+pub fn parseCreateDomain(self: anytype) Error!Statement {
+    const start = self.advance(); // DOMAIN
+    var cd: ast.CreateDomain = .{
+        .span = start.span,
+        .name = try self.parseQualifiedName(),
+        .base = undefined,
+    };
+    _ = self.eatKw(.as);
+    cd.base = try self.parsePgTypeName();
+    var constraints: SmallVector(ast.CreateDomain.DomainConstraint, 2) = .{};
+    while (true) {
+        var cname: ?Name = null;
+        if (self.eatKw(.constraint)) {
+            cname = try self.parseName();
+        }
+        const span = self.cur().span;
+        var kind: ast.CreateDomain.DomainConstraint.Kind = undefined;
+        if (self.atKw(.not) and self.peekKw(1) == .null) {
+            _ = self.advance();
+            _ = self.advance();
+            kind = .not_null;
+        } else if (self.eatKw(.null)) {
+            kind = .null_;
+        } else if (self.eatKw(.check)) {
+            _ = try self.expect(.lparen, "'('");
+            const e = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            kind = .{ .check = e };
+        } else if (self.eatKw(.default)) {
+            // The domain default is a b_expr: it
+            // binds tighter than AND and OR.
+            kind = .{ .default = try self.parseExprBp(ast.bp.and_ + 1) };
+        } else if (self.eatKw(.collate)) {
+            kind = .{ .collate = try self.parseNameLoose() };
+        } else if (self.atKw(.deferrable) or
+            (self.atKw(.not) and self.peekKw(1) == .deferrable))
+        {
+            var deferrable: ast.ColumnConstraint.Deferrable = .{};
+            if (self.eatKw(.not)) deferrable.not_deferrable = true;
+            _ = try self.expectKw(.deferrable, "DEFERRABLE");
+            if (self.eatKw(.initially)) {
+                if (self.eatKw(.deferred)) {
+                    deferrable.initially = true;
+                } else {
+                    _ = try self.expectKw(.immediate, "IMMEDIATE");
+                    deferrable.initially = false;
+                }
+            }
+            kind = .{ .deferrable = deferrable };
+        } else {
+            if (cname != null) {
+                // A bare CONSTRAINT name has no body
+                // in a domain; PostgreSQL rejects it.
+                return self.fail(.unexpected_token, "domain constraint");
+            }
+            break;
+        }
+        try constraints.append(self.arena, .{
+            .span = span,
+            .name = cname,
+            .kind = kind,
+        });
+    }
+    cd.constraints = constraints;
+    return .{ .span = start.span, .kind = .{ .create_domain = cd } };
 }

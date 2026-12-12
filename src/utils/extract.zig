@@ -103,6 +103,11 @@ const CreateFunction = ast.CreateFunction;
 const FunctionOptions = ast.FunctionOptions;
 const TableColumn = ast.FunctionReturns.TableColumn;
 const SetClause = FunctionOptions.SetClause;
+const CreateType = ast.CreateType;
+const CompositeAttr = CreateType.CompositeAttr;
+const RangeOptions = CreateType.RangeOptions;
+const CreateDomain = ast.CreateDomain;
+const DomainConstraint = CreateDomain.DomainConstraint;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -299,6 +304,11 @@ fn nameRole(
     if (P == FunctionArg and isField(field, "name")) return .{ .role = .parameter_definition };
     if (P == TableColumn and isField(field, "name")) return .{ .role = .column_definition };
     if (P == FunctionOptions and isField(field, "language")) return .{ .role = .language_name };
+    if (P == CompositeAttr and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == CompositeAttr and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == RangeOptions and isField(field, "collation")) return .{ .role = .collation_reference };
+    if (P == DomainConstraint and isField(field, "name")) return .{ .role = .constraint_definition };
+    if (P == DomainConstraint and isField(field, "kind") and U == DomainConstraint.Kind and isVariant(variant, "collate")) return .{ .role = .collation_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -348,6 +358,12 @@ fn qnRole(
     if (P == CreateFunction and isField(field, "name")) return .{ .definition = .function_definition };
     if (P == FunctionOptions and isField(field, "support")) return .{ .plain = .function_reference };
     if (P == SetClause and isField(field, "name")) return .{ .plain = .configuration_parameter };
+    if (P == CreateType and isField(field, "name")) return .{ .definition = .type_definition };
+    if (P == CreateDomain and isField(field, "name")) return .{ .definition = .type_definition };
+    if (P == RangeOptions and isField(field, "subtype_opclass")) return .{ .plain = .opclass_reference };
+    if (P == RangeOptions and isField(field, "canonical")) return .{ .plain = .function_reference };
+    if (P == RangeOptions and isField(field, "subtype_diff")) return .{ .plain = .function_reference };
+    if (P == RangeOptions and isField(field, "multirange_type_name")) return .{ .plain = .type_name };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

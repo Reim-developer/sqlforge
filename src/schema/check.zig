@@ -187,6 +187,16 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
                 "CREATE FUNCTION");
             return &.{};
         },
+        .create_type => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE TYPE");
+            return &.{};
+        },
+        .create_domain => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "CREATE DOMAIN");
+            return &.{};
+        },
         .drop => |*drop| {
             self.statement_kind = .ddl;
             try self.checkDrop(drop);

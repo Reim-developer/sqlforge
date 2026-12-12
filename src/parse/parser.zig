@@ -314,6 +314,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseSignatureArg = objects_mod.parseSignatureArg;
         pub const parseReturnsTableColumn = objects_mod.parseReturnsTableColumn;
         pub const parseCreateFunction = objects_mod.parseCreateFunction;
+        pub const parseCreateType = objects_mod.parseCreateType;
+        pub const parseCompositeAttr = objects_mod.parseCompositeAttr;
+        pub const parseCreateDomain = objects_mod.parseCreateDomain;
 
         pub fn init(
             arena: std.mem.Allocator,

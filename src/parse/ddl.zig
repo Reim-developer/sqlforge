@@ -814,6 +814,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
     if (pg and !temp and !unlogged and !scoped) {
         if (self.atKw(.function)) return try self.parseCreateFunction(false, false);
         if (self.atKw(.procedure)) return try self.parseCreateFunction(false, true);
+        if (self.atKw(.type)) return try self.parseCreateType();
+        if (self.atWord("domain")) return try self.parseCreateDomain();
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.atKw(.virtual)) {

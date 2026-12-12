@@ -144,6 +144,8 @@ pub const Role = enum {
     /// A configuration parameter name (a SET
     /// clause of a function definition).
     configuration_parameter,
+    /// A type or domain name being defined.
+    type_definition,
 
     /// True for roles that introduce a binding.
     pub fn isDefinition(role: Role) bool {
@@ -160,6 +162,7 @@ pub const Role = enum {
             .savepoint_definition,
             .function_definition,
             .parameter_definition,
+            .type_definition,
             => true,
             else => false,
         };

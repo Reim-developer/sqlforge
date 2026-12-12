@@ -330,6 +330,8 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_virtual_table => |*vt| try printCreateVirtualTable(w, ctx, vt),
         .create_trigger => |*ct| try printCreateTrigger(w, ctx, ct),
         .create_function => |*cf| try printCreateFunction(w, ctx, cf),
+        .create_type => |*ct| try printCreateType(w, ctx, ct),
+        .create_domain => |*cd| try printCreateDomain(w, ctx, cd),
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
         .begin => |*b| try printBegin(w, ctx, b),
@@ -830,6 +832,103 @@ fn printCreateFunction(w: *Writer, ctx: Ctx, cf: *const ast.CreateFunction) Writ
     }
     for (opts.set_clauses.constItems()) |*clause| {
         try printFunctionSetClause(w, ctx, clause);
+    }
+}
+
+fn printCompositeAttr(w: *Writer, ctx: Ctx, attr: *const ast.CreateType.CompositeAttr) Writer.Error!void {
+    try printName(w, ctx, attr.name);
+    try w.writeByte(' ');
+    try printTypeName(w, ctx, &attr.type_name);
+    try printOptKeywordName(w, ctx, " COLLATE ", attr.collate);
+}
+
+fn printEnumLabel(w: *Writer, ctx: Ctx, label: *const []const u8) Writer.Error!void {
+    _ = ctx;
+    try printStringLiteral(w, label.*);
+}
+
+fn printCreateType(w: *Writer, ctx: Ctx, ct: *const ast.CreateType) Writer.Error!void {
+    try w.writeAll("CREATE TYPE ");
+    try printQualifiedName(w, ctx, ct.name);
+    switch (ct.kind) {
+        .shell => {},
+        .composite => |attrs| {
+            try printParenList(w, ctx, " AS (", attrs, printCompositeAttr);
+        },
+        .enum_ => |labels| {
+            try printParenList(w, ctx, " AS ENUM (", labels, printEnumLabel);
+        },
+        .range => |*opts| {
+            try w.writeAll(" AS RANGE (");
+            var joiner: Joiner = .{ .sep = ", " };
+            if (opts.subtype) |*ty| {
+                try joiner.next(w);
+                try w.writeAll("subtype = ");
+                try printTypeName(w, ctx, ty);
+            }
+            if (opts.subtype_opclass) |qn| {
+                try joiner.next(w);
+                try w.writeAll("subtype_opclass = ");
+                try printQualifiedName(w, ctx, qn);
+            }
+            if (opts.collation) |name| {
+                try joiner.next(w);
+                try w.writeAll("collation = ");
+                try printName(w, ctx, name);
+            }
+            if (opts.canonical) |qn| {
+                try joiner.next(w);
+                try w.writeAll("canonical = ");
+                try printQualifiedName(w, ctx, qn);
+            }
+            if (opts.subtype_diff) |qn| {
+                try joiner.next(w);
+                try w.writeAll("subtype_diff = ");
+                try printQualifiedName(w, ctx, qn);
+            }
+            if (opts.multirange_type_name) |qn| {
+                try joiner.next(w);
+                try w.writeAll("multirange_type_name = ");
+                try printQualifiedName(w, ctx, qn);
+            }
+            try w.writeByte(')');
+        },
+    }
+}
+
+fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.DomainConstraint) Writer.Error!void {
+    if (c.name) |name| {
+        try w.writeAll("CONSTRAINT ");
+        try printName(w, ctx, name);
+        try w.writeByte(' ');
+    }
+    switch (c.kind) {
+        .not_null => try w.writeAll("NOT NULL"),
+        .null_ => try w.writeAll("NULL"),
+        .check => |e| try printKeywordParenExpr(w, ctx, "CHECK (", e),
+        .default => |e| {
+            try w.writeAll("DEFAULT ");
+            try writeExpr(w, ctx, e, 0);
+        },
+        .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
+        .deferrable => |d| {
+            if (d.not_deferrable) try w.writeAll("NOT ");
+            try w.writeAll("DEFERRABLE");
+            if (d.initially) |deferred| {
+                try w.writeAll(if (deferred) " INITIALLY DEFERRED" else " INITIALLY IMMEDIATE");
+            }
+        },
+    }
+}
+
+fn printCreateDomain(w: *Writer, ctx: Ctx, cd: *const ast.CreateDomain) Writer.Error!void {
+    try w.writeAll("CREATE DOMAIN ");
+    try printQualifiedName(w, ctx, cd.name);
+    try w.writeAll(" AS ");
+    try printTypeName(w, ctx, &cd.base);
+    for (cd.constraints.constItems()) |*c| {
+        try w.writeByte(' ');
+        try printDomainConstraint(w, ctx, c);
     }
 }
 

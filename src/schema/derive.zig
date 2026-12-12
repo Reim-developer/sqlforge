@@ -261,6 +261,8 @@ pub fn deriveCore(
                 else
                     "CREATE FUNCTION");
             },
+            .create_type => try ctx.noteUnchecked(stmt.span, "CREATE TYPE"),
+            .create_domain => try ctx.noteUnchecked(stmt.span, "CREATE DOMAIN"),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},

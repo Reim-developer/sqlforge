@@ -843,6 +843,83 @@ pub const CreateFunction = struct {
     options: FunctionOptions = .{},
 };
 
+/// CREATE TYPE (a PostgreSQL form): composite,
+/// enum, range, and shell types. The base-type
+/// form (INPUT/OUTPUT functions) is not
+/// implemented and rejects with a diagnostic.
+pub const CreateType = struct {
+    span: Span,
+    name: QualifiedName,
+    /// The type form.
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// CREATE TYPE name (a shell type).
+        shell,
+        /// CREATE TYPE name AS (attr type, ...).
+        composite: SmallVector(CompositeAttr, 4),
+        /// CREATE TYPE name AS ENUM (label, ...).
+        enum_: SmallVector([]const u8, 4),
+        /// CREATE TYPE name AS RANGE (options).
+        range: RangeOptions,
+    };
+
+    /// One composite-type attribute.
+    pub const CompositeAttr = struct {
+        span: Span,
+        name: Name,
+        type_name: TypeName,
+        collate: ?Name = null,
+    };
+
+    /// Range-type options. Each option occurs at
+    /// most once; PostgreSQL rejects an unknown or
+    /// repeated attribute with a syntax-class error
+    /// (42601).
+    pub const RangeOptions = struct {
+        span: Span,
+        /// SUBTYPE = type.
+        subtype: ?TypeName = null,
+        /// SUBTYPE_OPCLASS = operator class.
+        subtype_opclass: ?QualifiedName = null,
+        /// COLLATION = collation.
+        collation: ?Name = null,
+        /// CANONICAL = function.
+        canonical: ?QualifiedName = null,
+        /// SUBTYPE_DIFF = function.
+        subtype_diff: ?QualifiedName = null,
+        /// MULTIRANGE_TYPE_NAME = type name.
+        multirange_type_name: ?QualifiedName = null,
+    };
+};
+
+/// CREATE DOMAIN (a PostgreSQL form). Constraints
+/// keep written order.
+pub const CreateDomain = struct {
+    span: Span,
+    name: QualifiedName,
+    /// The base type.
+    base: TypeName,
+    constraints: SmallVector(DomainConstraint, 2) = .{},
+
+    /// One domain constraint.
+    pub const DomainConstraint = struct {
+        span: Span,
+        name: ?Name = null,
+        /// The constraint form.
+        kind: Kind,
+
+        pub const Kind = union(enum) {
+            not_null,
+            null_,
+            check: *Expr,
+            default: *Expr,
+            collate: Name,
+            deferrable: ColumnConstraint.Deferrable,
+        };
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -871,6 +948,10 @@ pub const Statement = struct {
         create_trigger: CreateTrigger,
         /// CREATE FUNCTION or CREATE PROCEDURE.
         create_function: CreateFunction,
+        /// CREATE TYPE.
+        create_type: CreateType,
+        /// CREATE DOMAIN.
+        create_domain: CreateDomain,
         /// DROP TABLE, INDEX, VIEW, or TRIGGER.
         drop: Drop,
         /// ALTER TABLE.
