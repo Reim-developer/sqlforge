@@ -319,13 +319,13 @@ pub fn fnReturnClass(self: anytype, f: BuiltinFn, args: []const ExprInfo) TypeCl
         .sum_promote => {
             if (args.len == 0) return .any;
             return switch (args[0].class) {
-                .integer => if (self.dialect.strict_types) .numeric else .integer,
+                .integer => if (self.dialect.function_catalog == .pg_catalog) .numeric else .integer,
                 .real => .real,
                 .numeric => .numeric,
                 else => .any,
             };
         },
-        .dialect_random => return if (self.dialect.strict_types) .real else .integer,
+        .dialect_random => return if (self.dialect.function_catalog == .pg_catalog) .real else .integer,
     }
 }
 
@@ -347,4 +347,236 @@ pub fn fnNullable(self: anytype, f: BuiltinFn, args: []const ExprInfo) bool {
             return false;
         },
     }
+}
+
+// ---- PostgreSQL catalog matching ----
+
+const pg_catalog = @import("pg_catalog.zig");
+
+/// A matched pg_catalog signature and its result shape.
+pub const PgFnMatch = struct {
+    sig: *const pg_catalog.PgFn,
+    class: TypeClass,
+    element_class: TypeClass = .any,
+    nullable: bool = true,
+};
+
+/// Which kinds of pg_catalog signature share a name.
+/// The function frame needs the aggregate/window
+/// determination before argument expressions are
+/// checked, because it decides their context.
+pub const PgFnKinds = struct {
+    exists: bool = false,
+    aggregate: bool = false,
+    normal: bool = false,
+    window_only: bool = false,
+    ordered_set: bool = false,
+};
+
+pub fn pgFunctionKinds(self: anytype, name: []const u8, arg_count: usize, within_group: bool) PgFnKinds {
+    _ = self;
+    var kinds = PgFnKinds{};
+    var any_window = false;
+    var any_non_window = false;
+    for (pg_catalog.lookupFunctions(name)) |*sig| {
+        kinds.exists = true;
+        switch (sig.kind) {
+            .aggregate => {
+                any_non_window = true;
+                if (arityPlausible(sig, arg_count)) kinds.aggregate = true;
+            },
+            .ordered_set, .hypothetical => {
+                any_non_window = true;
+                kinds.ordered_set = true;
+                if (within_group) kinds.aggregate = true;
+            },
+            .normal => {
+                any_non_window = true;
+                if (arityPlausible(sig, arg_count)) kinds.normal = true;
+            },
+            .window => any_window = true,
+        }
+    }
+    kinds.window_only = any_window and !any_non_window;
+    // A name with both aggregate and normal signatures
+    // at this arity is read as scalar; aggregate-only
+    // names put their arguments in row context.
+    if (kinds.normal and !within_group) kinds.aggregate = false;
+    return kinds;
+}
+
+fn arityPlausible(sig: *const pg_catalog.PgFn, arg_count: usize) bool {
+    const fixed = directParams(sig).len;
+    if (arg_count < sig.min_args) return false;
+    if (sig.variadic_element != null) return true;
+    return arg_count <= fixed;
+}
+
+fn directParams(sig: *const pg_catalog.PgFn) []const TypeClass {
+    if (sig.kind == .ordered_set and sig.arg_classes.len > 0) {
+        return sig.arg_classes[0 .. sig.arg_classes.len - 1];
+    }
+    return sig.arg_classes;
+}
+
+fn argScore(param: TypeClass, arg: ExprInfo) i32 {
+    if (param == .any) return 0;
+    if (arg.class == .any or arg.is_param or isNullLiteral(arg)) return 1;
+    if (arg.literal != null and arg.literal.?.is_string) return 2;
+    if (arg.class == param) return 4;
+    if (arg.class.isNumericFamily() and param.isNumericFamily()) return 3;
+    if ((param == .money and arg.class.isNumericFamily()) or
+        (arg.class == .money and param.isNumericFamily())) return 3;
+    return 2;
+}
+
+/// Match a call against the pg_catalog signatures of
+/// `name` (already folded). `arg_names` is parallel to
+/// `args`: null for a positional argument, the folded
+/// parameter name for named notation. `wg_args` is
+/// null without WITHIN GROUP, else the ORDER BY
+/// expression infos inside it. Null means no signature
+/// matches: PostgreSQL reports that uniformly as
+/// "function does not exist".
+pub fn matchPgFunction(
+    self: anytype,
+    name: []const u8,
+    args: []const ExprInfo,
+    arg_names: []const ?[]const u8,
+    wg_args: ?[]const ExprInfo,
+) ?PgFnMatch {
+    var best: ?PgFnMatch = null;
+    var best_score: i32 = -1;
+    for (pg_catalog.lookupFunctions(name)) |*sig| {
+        if (wg_args != null) {
+            if (sig.kind != .ordered_set and sig.kind != .hypothetical) continue;
+        } else if (sig.kind == .ordered_set or sig.kind == .hypothetical) continue;
+        const params = directParams(sig);
+        const variadic = sig.variadic_element;
+        // Map each supplied argument to a parameter
+        // index. Indices at or past params.len are
+        // variadic positions.
+        var seen: [128]bool = @splat(false);
+        var positional: usize = 0;
+        var score: i32 = 0;
+        var ok = true;
+        for (args, 0..) |arg, i| {
+            var idx: usize = undefined;
+            if (arg_names[i]) |aname| {
+                idx = params.len + 1;
+                for (sig.arg_names, 0..) |pname, pi| {
+                    if (pname.len > 0 and std.mem.eql(u8, pname, aname)) {
+                        idx = pi;
+                        break;
+                    }
+                }
+                if (idx == params.len + 1) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                idx = positional;
+                positional += 1;
+            }
+            if (idx < params.len) {
+                if (seen[idx]) {
+                    ok = false;
+                    break;
+                }
+                seen[idx] = true;
+                if (!self.argCompat(params[idx], sig.arg_elements[idx], arg)) {
+                    ok = false;
+                    break;
+                }
+                score += argScore(params[idx], arg);
+            } else if (variadic) |velem| {
+                // The variadic parameter itself is named
+                // at index params.len; a named supply of
+                // it still counts as one element here.
+                if (!self.argCompat(velem, .any, arg)) {
+                    ok = false;
+                    break;
+                }
+                score += argScore(velem, arg);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        // Every required parameter must be supplied.
+        // Defaults cover only the trailing parameters.
+        var req: usize = 0;
+        while (req < sig.min_args and req < params.len) : (req += 1) {
+            if (!seen[req]) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        if (wg_args) |wg| {
+            if (sig.kind == .hypothetical) {
+                // Hypothetical-set aggregates: the direct
+                // arguments are the hypothetical row and
+                // must match the ordering columns in count
+                // and type.
+                if (args.len != wg.len) continue;
+                var pair_ok = true;
+                for (args, wg) |arg, ord| {
+                    if (!self.compareCompat(arg, ord)) pair_ok = false;
+                }
+                if (!pair_ok) continue;
+            } else {
+                // Ordered-set aggregates: the aggregated
+                // type is the last listed parameter; the
+                // first ORDER BY expression must be
+                // assignable to it.
+                if (sig.arg_classes.len == 0 or wg.len == 0) continue;
+                const agg_param = sig.arg_classes[sig.arg_classes.len - 1];
+                const agg_elem = sig.arg_elements[sig.arg_elements.len - 1];
+                if (!self.argCompat(agg_param, agg_elem, wg[0])) continue;
+                score += argScore(agg_param, wg[0]);
+            }
+        }
+        if (score <= best_score) continue;
+        var class = sig.ret_class;
+        var element = sig.ret_element;
+        switch (sig.ret) {
+            .fixed => {},
+            .first_arg => {
+                if (args.len > 0) {
+                    if (sig.ret_set and args[0].class == .array) {
+                        class = args[0].element_class;
+                        element = .any;
+                    } else {
+                        class = args[0].class;
+                        element = args[0].element_class;
+                    }
+                } else if (wg_args != null and wg_args.?.len > 0) {
+                    class = wg_args.?[0].class;
+                    element = wg_args.?[0].element_class;
+                }
+            },
+            .array_of_first => {
+                class = .array;
+                if (args.len > 0) {
+                    element = if (args[0].class == .array) args[0].element_class else args[0].class;
+                }
+            },
+        }
+        var nullable = true;
+        if (sig.kind == .aggregate or sig.kind == .ordered_set or sig.kind == .hypothetical) {
+            nullable = !std.mem.eql(u8, name, "count");
+        } else if (sig.strict) {
+            nullable = false;
+            for (args) |arg| {
+                if (arg.nullable) nullable = true;
+            }
+        } else {
+            nullable = false;
+        }
+        best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable };
+        best_score = score;
+    }
+    return best;
 }

@@ -63,7 +63,6 @@ pub fn fromDdlWithDiagnostic(
     out_report: *Report,
 ) DeriveError!Schema {
     out_report.* = emptyReport();
-    if (dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     arena.* = std.heap.ArenaAllocator.init(alloc);
     const a = arena.allocator();
@@ -382,7 +381,7 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 for (drop.names.constItems()) |qn| {
                     const parts = qn.parts.constItems();
                     const key = try ctx.nameKey(parts[parts.len - 1]);
-                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), dialect_mod.temp_schema_name);
+                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), ctx.dialect.temp_schema);
                     var kept: mem.SmallVector(Table, 4) = .{};
                     for (state.tables.constItems()) |t| {
                         const matches = std.mem.eql(u8, t.key, key) and (parts.len != 2 or t.temp == drop_temp);
@@ -393,6 +392,19 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                         }
                     }
                     state.tables = kept;
+                    if (drop.behavior == .cascade) {
+                        // Dependent views and partitions
+                        // drop with the relation.
+                        var kept2: mem.SmallVector(Table, 4) = .{};
+                        for (state.tables.constItems()) |t| {
+                            var depends = std.mem.eql(u8, t.partition_parent_key, key);
+                            for (t.view_refs) |ref| {
+                                if (std.mem.eql(u8, ref.table, key)) depends = true;
+                            }
+                            if (!depends) try kept2.append(alloc, t);
+                        }
+                        state.tables = kept2;
+                    }
                     var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
                     for (state.indexes.constItems()) |idx| {
                         if (!std.mem.eql(u8, idx.table_key, key)) try kept_indexes.append(alloc, idx);
@@ -417,7 +429,29 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .alter_table => |*alter| {
             const parts = alter.name.parts.constItems();
             const key = try ctx.nameKey(parts[parts.len - 1]);
+            const diags_before = ctx.diags.len;
             if (try ctx.applyAlter(alter)) |mutated| {
+                if (ctx.diags.len == diags_before) {
+                    for (alter.actions.constItems()) |action| {
+                        switch (action) {
+                            .attach_partition => |attach| {
+                                const cparts = attach.name.parts.constItems();
+                                const ckey = try ctx.nameKey(cparts[cparts.len - 1]);
+                                for (state.tables.items()) |*t| {
+                                    if (std.mem.eql(u8, t.key, ckey)) t.partition_parent_key = mutated.key;
+                                }
+                            },
+                            .detach_partition => |detach| {
+                                const cparts = detach.name.parts.constItems();
+                                const ckey = try ctx.nameKey(cparts[cparts.len - 1]);
+                                for (state.tables.items()) |*t| {
+                                    if (std.mem.eql(u8, t.key, ckey)) t.partition_parent_key = "";
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                }
                 for (state.tables.items()) |*t| {
                     if (!std.mem.eql(u8, t.key, key)) continue;
                     // Remap renamed columns and the
@@ -480,6 +514,9 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                         for (state.tables.items()) |*other| {
                             other.view_refs = try remapIdentityTable(alloc, other.view_refs, key, mutated.key);
                             other.fk_refs = try remapIdentityTable(alloc, other.fk_refs, key, mutated.key);
+                            if (std.mem.eql(u8, other.partition_parent_key, key)) {
+                                other.partition_parent_key = mutated.key;
+                            }
                         }
                     }
                 }

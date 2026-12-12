@@ -49,6 +49,7 @@ pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const 
                 .key = try self.nameKey(col),
                 .class = src.class,
                 .nullable = src.nullable,
+                .element_class = src.element_class,
             });
         }
     } else {
@@ -74,6 +75,7 @@ pub fn resultAliases(self: anytype, cols: []const ResultColumn) CheckError![]con
                 .nullable = c.nullable,
                 .collation = c.collation,
                 .collation_span = c.collation_span,
+                .element_class = c.element_class,
             },
         });
     }
@@ -87,24 +89,74 @@ pub fn checkLimitExpr(self: anytype, expr: *const Expr, scope: *Scope, what: []c
         return;
     }
     // SQLite coerces the LIMIT/OFFSET value at runtime
-    // (text to 0, reals truncated); only strict dialects
-    // require an integer-typed expression.
-    if (self.dialect.strict_types and info.class != .integer and info.class != .any and !info.is_param) {
-        try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
+    // (text to 0, reals truncated). PostgreSQL requires
+    // a numeric-typed expression: integer, numeric, and
+    // real values are accepted (and truncated), an
+    // unknown string literal must be valid integer
+    // input, and boolean or text values are rejected.
+    if (self.dialect.limit_typing == .strict and !info.is_param and
+        !context_mod.isNullLiteral(info))
+    {
+        const ok = switch (info.class) {
+            .integer, .numeric, .real, .any => true,
+            .text => if (info.literal) |lit|
+                lit.is_string and context_mod.parsesAsIntegerLiteral(lit.text)
+            else
+                false,
+            else => false,
+        };
+        if (!ok) {
+            try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
+        }
     }
 }
 
 pub fn resultColumnName(self: anytype, item: ast.SelectItem.AliasedExpr, info: ExprInfo) []const u8 {
     if (item.alias) |alias| return self.nameText(alias);
     if (info.col_ref) |r| return r.display;
-    if (self.dialect.strict_types) {
-        if (item.expr.kind == .function_call) {
-            const parts = item.expr.kind.function_call.name.parts.constItems();
-            return self.nameText(parts[parts.len - 1]);
-        }
-        return "?column?";
+    if (self.dialect.result_naming == .postgres) {
+        return pgResultName(self, item.expr);
     }
     return item.expr.span.slice(self.source);
+}
+
+/// PostgreSQL result column naming for an unaliased
+/// expression: function and special-form names, the
+/// inner name through casts, collations, and subscripts,
+/// and ?column? for everything else.
+fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
+    switch (expr.kind) {
+        .column => |qn| return self.nameText(qn.parts.constItems()[qn.parts.len - 1]),
+        .function_call => |call| {
+            const parts = call.name.parts.constItems();
+            return self.nameText(parts[parts.len - 1]);
+        },
+        .case_ => return "case",
+        .array => return "array",
+        .extract => return "extract",
+        .substring => return "substring",
+        .position => return "position",
+        .overlay => return "overlay",
+        .trim => |t| return switch (t.mode) {
+            .both => "btrim",
+            .leading => "ltrim",
+            .trailing => "rtrim",
+        },
+        .cast => |c| {
+            const inner = pgResultName(self, c.expr);
+            if (!std.mem.eql(u8, inner, "?column?")) return inner;
+            const names = c.type_name.names.constItems();
+            return self.nameText(names[names.len - 1]);
+        },
+        .typed_literal => |t| {
+            const names = t.type_name.names.constItems();
+            return self.nameText(names[names.len - 1]);
+        },
+        .collate => |c| return pgResultName(self, c.expr),
+        .subscript => |sub| return pgResultName(self, sub.base),
+        .field => |f| return self.nameText(f.name),
+        else => return "?column?",
+    }
 }
 
 pub fn expandStar(
@@ -150,6 +202,7 @@ pub fn expandStar(
                 .name = c.name,
                 .class = c.class,
                 .nullable = c.nullable or b.nullable_side,
+                .element_class = c.element_class,
             });
             try col_refs.append(self.alloc, bindingCol(b, ci));
             try col_info.append(self.alloc, null);

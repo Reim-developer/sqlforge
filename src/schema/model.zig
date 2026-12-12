@@ -13,6 +13,15 @@ pub const TypeClass = dialect_mod.TypeClass;
 pub const Span = span_mod.Span;
 pub const SmallVector = mem.SmallVector;
 
+/// How a column is generated, when it is.
+pub const GeneratedKind = enum {
+    none,
+    stored,
+    virtual,
+    identity_always,
+    identity_by_default,
+};
+
 /// One column of a table or view.
 pub const Column = struct {
     /// Display name as written in the DDL.
@@ -27,8 +36,15 @@ pub const Column = struct {
     nullable: bool = true,
     primary_key: bool = false,
     /// Generated columns (GENERATED ... AS, IDENTITY) reject
-    /// direct writes.
+    /// direct writes of non-DEFAULT values.
     generated: bool = false,
+    /// The generation form, when generated.
+    generated_kind: GeneratedKind = .none,
+    /// False for view columns that are not simple base-table
+    /// column references (PostgreSQL auto-updatable views).
+    updatable: bool = true,
+    /// Element class when `class` is array.
+    element_class: TypeClass = .any,
     has_default: bool = false,
     /// Hidden columns (virtual-table auxiliary columns)
     /// do not appear in star expansion or implicit
@@ -108,6 +124,23 @@ pub const Table = struct {
     fk_refs: []const Identity = &.{},
     /// The relation rejects modification (dbstat).
     read_only: bool = false,
+    /// Named constraints (primary key, unique, check,
+    /// foreign key), for ON CONFLICT ON CONSTRAINT and
+    /// DROP CONSTRAINT resolution.
+    constraints: []const Constraint = &.{},
+    /// True for a partitioned table (PARTITION BY).
+    partitioned: bool = false,
+    /// The partitioning strategy, when partitioned.
+    partition_strategy: PartitionStrategy = .none,
+    /// Partition key column match keys, in key order.
+    /// Empty when a key item is an expression.
+    partition_key_cols: []const []const u8 = &.{},
+    /// Match key of the partitioned parent, when this
+    /// table is a partition of one.
+    partition_parent_key: []const u8 = "",
+    /// True for a PostgreSQL auto-updatable view: DML is
+    /// permitted, subject to per-column updatability.
+    view_updatable: bool = false,
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -130,6 +163,35 @@ pub const Table = struct {
         }
         return pk_count == 1 and int_pk;
     }
+};
+
+/// The partitioning strategy of a partitioned table.
+pub const PartitionStrategy = enum { none, range, list, hash };
+
+/// One named table constraint.
+/// The kind of a named table constraint.
+pub const ConstraintKind = enum { primary_key, unique, check, foreign_key };
+
+pub const Constraint = struct {
+    name: []const u8,
+    key: []const u8,
+    kind: ConstraintKind,
+    /// Column match keys, for key constraints.
+    columns: []const []const u8 = &.{},
+    deferrable: bool = false,
+};
+
+/// One simple bound extracted from a partial-index or
+/// inference predicate: `column op constant`, for
+/// PostgreSQL predicate-implication matching.
+/// The operator of a predicate bound.
+pub const PredicateBoundOp = enum { lt, le, gt, ge, eq, is_not_null };
+
+pub const PredicateBound = struct {
+    column_key: []const u8,
+    op: PredicateBoundOp,
+    /// Constant text (numeric or quoted string content).
+    value: []const u8 = "",
 };
 
 /// One modeled index: its name, owning table, and
@@ -169,6 +231,18 @@ pub const Index = struct {
     /// the index definition (empty when none was
     /// written, parallel to `columns`).
     collates: []const []const u8 = &.{},
+    /// Per-position operator class names (empty when
+    /// none was written, parallel to `columns`).
+    opclasses: []const []const u8 = &.{},
+    /// The index access method name, empty for the
+    /// default method.
+    method: []const u8 = "",
+    /// Simple bounds of the partial-index predicate,
+    /// for PostgreSQL inference implication.
+    predicate_bounds: []const PredicateBound = &.{},
+    /// The predicate is a conjunction of exactly the
+    /// extracted bounds (no other conjuncts).
+    predicate_bounds_complete: bool = false,
 };
 
 /// One modeled trigger: its name, owning table,
@@ -262,7 +336,7 @@ pub const DiagnosticKind = enum {
     ordinal_out_of_range,
     /// A scalar subquery returns more than one column.
     subquery_arity,
-    /// A subquery in FROM or a table function has no alias. Never emitted under SQLite.
+    /// A subquery in FROM or a table function has no alias where the dialect requires one.
     missing_alias,
     /// A DDL or DML statement violates a structural constraint; the message names it.
     constraint_violation,
@@ -315,6 +389,12 @@ pub const ResultColumn = struct {
     /// deduplicated.
     collation: ?[]const u8 = null,
     collation_span: Span = .{ .start = 0, .len = 0 },
+    /// Element class when `class` is array.
+    element_class: TypeClass = .any,
+    /// The producing expression was a string literal with
+    /// this decoded text, so a typed join (set operation)
+    /// can validate the literal against the other side.
+    string_literal: ?[]const u8 = null,
 };
 
 /// Outcome classification of a check.
@@ -468,10 +548,12 @@ pub const Builder = struct {
         nullable: bool = true,
         primary_key: bool = false,
         generated: bool = false,
+        generated_kind: GeneratedKind = .none,
         has_default: bool = false,
         hidden: bool = false,
         unique: bool = false,
         collation: []const u8 = "",
+        element_class: TypeClass = .any,
     };
 
     pub const Error = error{ DuplicateTable, DuplicateColumn, OutOfMemory };
@@ -565,13 +647,15 @@ pub const Builder = struct {
                 .class = class,
                 .nullable = spec.nullable,
                 .primary_key = spec.primary_key,
-                .generated = spec.generated,
+                .generated = spec.generated or spec.generated_kind != .none,
+                .generated_kind = spec.generated_kind,
                 .has_default = spec.has_default,
                 .hidden = spec.hidden,
                 .collation = spec.collation,
+                .element_class = spec.element_class,
             });
             if (spec.unique) {
-                const set = try self.alloc.dupe([]const u8, &.{try self.alloc.dupe(u8, ckey)});
+                const set = try mem.finishSlice(self.alloc, []const u8, &.{try self.alloc.dupe(u8, ckey)});
                 try unique_sets.append(self.alloc, set);
             }
         }

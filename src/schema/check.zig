@@ -76,9 +76,6 @@ pub fn check(
     sql: []const u8,
     options: Options,
 ) CheckError!Report {
-    // The PostgreSQL schema dialect is reserved but
-    // not implemented.
-    if (schema.dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -223,7 +220,7 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
                     try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
                 } else if (self.findTable(key)) |table| {
                     try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
-                } else if (std.mem.eql(u8, key, "binary") or std.mem.eql(u8, key, "nocase") or std.mem.eql(u8, key, "rtrim")) {
+                } else if (self.dialect.collation_mode == .sqlite_at_use and (std.mem.eql(u8, key, "binary") or std.mem.eql(u8, key, "nocase") or std.mem.eql(u8, key, "rtrim"))) {
                     try self.recordResolution(qn.span, .collation, .resolved, display, "", 0);
                 } else {
                     try self.fail(qn.span, .unknown_index, display, "no such index: {s}", .{display});
@@ -268,7 +265,6 @@ pub fn checkStatement(
     stmt: *const Statement,
     options: Options,
 ) CheckError!Report {
-    if (schema.dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);
@@ -355,6 +351,15 @@ fn runCheckInner(
     ctx.resolution_log = log;
     ctx.resolution_log_alloc = log_alloc;
     const result_columns = try checkStatementKind(&ctx, stmt);
+    if (dialect.param_gap_reject and ctx.param_max > 0) {
+        var n: u32 = 1;
+        while (n <= ctx.param_max and n <= 256) : (n += 1) {
+            if (ctx.param_seen & (@as(u256, 1) << @intCast(n - 1)) == 0) {
+                try ctx.fail(ctx.param_span, .constraint_violation, "", "could not determine data type of parameter ${d}", .{n});
+                break;
+            }
+        }
+    }
     return .{
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -377,7 +382,6 @@ pub fn checkStatementWithResolutions(
     options: Options,
     log: *SmallVector(Resolution, 8),
 ) CheckError!Report {
-    if (schema.dialect.mode == .postgres) return error.NotImplemented;
     const arena = try alloc.create(std.heap.ArenaAllocator);
     errdefer alloc.destroy(arena);
     arena.* = std.heap.ArenaAllocator.init(alloc);

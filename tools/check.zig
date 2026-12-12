@@ -2,7 +2,8 @@
 //! sqlforge parses it, 1 with a rendered diagnostic when it does
 //! not. With --multi, parses all statements instead of exactly
 //! one. With --schema <ddl-file>, derives a schema from the
-//! DDL file (SQLite dialect) and schema-checks the stdin SQL,
+//! DDL file (SQLite dialect unless --dialect postgres
+//! is given) and schema-checks the stdin SQL,
 //! printing the verdict, result columns, diagnostics, and
 //! unchecked constructs.
 //! one. With --batch, reads statements separated by lines
@@ -93,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (schema_ddl_path) |ddl_path| {
-        return schemaCheck(init, alloc, ddl_path, source);
+        return schemaCheck(init, alloc, ddl_path, source, mode orelse .sqlite);
     }
     const dialect_mode = mode orelse {
         std.debug.print("--dialect is required (sqlite or postgres)\n", .{});
@@ -145,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
 ///   DIAG <kind> <message> (one per diagnostic)
 ///   UNCHECKED <construct> (one per unchecked construct)
 /// Exit 0 when the verdict is OK, 1 otherwise.
-fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []const u8, source: []const u8) !void {
+fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []const u8, source: []const u8, mode: sqlforge.Dialect) !void {
     var out_buf: [8192]u8 = undefined;
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
     const w = &out.interface;
@@ -160,7 +161,7 @@ fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []con
         .result_columns = &.{},
         .statement_kind = .ddl,
     };
-    var derived = schema.fromDdlWithDiagnostic(alloc, ddl, schema.sqlite, &derive_report) catch |err| switch (err) {
+    var derived = schema.fromDdlWithDiagnostic(alloc, ddl, if (mode == .postgres) schema.postgres else schema.sqlite, &derive_report) catch |err| switch (err) {
         error.OutOfMemory, error.NotImplemented => return err,
         error.DeriveFailed => {
             try w.writeAll("DDL-REJECT\n");

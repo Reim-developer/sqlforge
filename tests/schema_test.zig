@@ -126,16 +126,35 @@ test "compound arm clauses are misplaced" {
     defer ok.deinit();
 }
 
-test "postgres schema dialect returns NotImplemented" {
-    try std.testing.expectError(
-        error.NotImplemented,
-        schema.fromDdl(alloc, people_ddl_pg, schema.postgres),
-    );
-    var report: schema.Report = undefined;
-    try std.testing.expectError(
-        error.NotImplemented,
-        schema.fromDdlWithDiagnostic(alloc, people_ddl_pg, schema.postgres, &report),
-    );
+test "postgres schema dialect derives and checks" {
+    var s = try schema.fromDdl(alloc, people_ddl_pg, schema.postgres);
+    defer s.deinit();
+    const people = s.table("people").?;
+    try std.testing.expectEqual(schema.TypeClass.boolean, people.column("active").?.class);
+    try std.testing.expectEqual(schema.TypeClass.datetime, people.column("created").?.class);
+    try std.testing.expectEqual(schema.TypeClass.blob, people.column("data").?.class);
+    var ok = try checkOk(&s, "SELECT id, name FROM people WHERE active AND age > 18");
+    defer ok.deinit();
+    try expectCols(&ok, &.{ "id", "name" });
+    // PostgreSQL prepare typing: text does not compare
+    // with integer, and unknown functions reject.
+    try checkFails(&s, "SELECT id FROM people WHERE name = 1", .type_mismatch);
+    try checkFails(&s, "SELECT nosuchfn(name) FROM people", .unknown_function);
+    try checkFails(&s, "INSERT INTO people (id, name) VALUES ('abc', 'x')", .type_mismatch);
+    // NOT NULL omission is a runtime matter, not prepare.
+    var omitted = try checkOk(&s, "INSERT INTO people (age) VALUES (36)");
+    defer omitted.deinit();
+}
+
+const PgS = schema.comptimeSchemaWith(people_ddl_pg, .{ .dialect = schema.postgres });
+
+test "postgres comptime schema derives and checks" {
+    const Q = PgS.check("SELECT id, name FROM people WHERE active");
+    try std.testing.expectEqual(@as(usize, 2), Q.result_columns.len);
+    try std.testing.expectEqual(schema.TypeClass.integer, Q.result_columns[0].class);
+    const outcome = PgS.tryCheck("SELECT name = 1 FROM people");
+    try std.testing.expect(outcome.diagnostics.len > 0);
+    try std.testing.expectEqual(schema.DiagnosticKind.type_mismatch, outcome.diagnostics[0].kind);
 }
 
 test "derivation rejects duplicate columns and tables" {

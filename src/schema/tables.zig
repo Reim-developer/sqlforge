@@ -94,7 +94,7 @@ pub fn bindingFromCols(self: anytype, cols: []const ColInfo, alias: ?ast.TableAl
 /// this form in SQLite). Returns false when the name
 /// is not a table-valued function.
 pub fn bindEponymousTvf(self: anytype, name_key: []const u8, qn: ast.QualifiedName, alias: ?ast.TableAlias, span: Span, scope: *Scope) CheckError!bool {
-    if (self.dialect.strict_types) return false;
+    if (self.dialect.table_function_mode != .sqlite_registry) return false;
     const is_json = std.mem.eql(u8, name_key, "json_each") or std.mem.eql(u8, name_key, "json_tree");
     const is_pragma = std.mem.startsWith(u8, name_key, "pragma_");
     if (!is_json and !is_pragma) return false;
@@ -267,7 +267,7 @@ fn isKnownPragma(pragma_name: []const u8) bool {
     return lookupPragma(pragma_name) != null;
 }
 
-pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: *const ast.FunctionCall, alias: ?ast.TableAlias, scope: *Scope) CheckError!void {
+pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: *const ast.FunctionCall, alias: ?ast.TableAlias, with_ordinality: bool, scope: *Scope) CheckError!void {
     const parts = call.name.parts.constItems();
     const display = try self.qualifiedText(call.name);
     const name_key = try self.nameKey(parts[parts.len - 1]);
@@ -275,42 +275,25 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
 
     // Arguments are ordinary expressions; lateral
     // references to preceding bindings are permitted.
+    var arg_infos: SmallVector(ExprInfo, 4) = .{};
+    var arg_names: SmallVector(?[]const u8, 4) = .{};
     for (call.args.constItems()) |arg| {
         const e = switch (arg) {
-            .expr => |x| x,
-            .named => |n| n.value,
+            .expr => |x| blk: {
+                try arg_names.append(self.alloc, null);
+                break :blk x;
+            },
+            .named => |n| blk: {
+                try arg_names.append(self.alloc, try self.nameKey(n.name));
+                break :blk n.value;
+            },
         };
-        _ = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
+        const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
+        try arg_infos.append(self.alloc, info);
     }
 
-    if (self.dialect.strict_types) {
-        // Strict dialects model table functions
-        // loosely: columns are unknown unless an alias
-        // column list names them.
-        try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
-        var binding = self.makeBinding("", "", &.{}, null);
-        binding.unknown_columns = true;
-        if (alias) |a| {
-            binding.key = try self.nameKey(a.name);
-            binding.display = self.nameText(a.name);
-            if (a.columns.len > 0) {
-                var cols: SmallVector(ColInfo, 8) = .{};
-                for (a.columns.constItems()) |col| {
-                    try cols.append(self.alloc, .{
-                        .name = self.nameText(col),
-                        .key = try self.nameKey(col),
-                        .class = .any,
-                        .nullable = true,
-                    });
-                }
-                binding.cols = try self.finish(ColInfo, 8, &cols);
-                binding.unknown_columns = false;
-            }
-        }
-        if (binding.unknown_columns) {
-            try self.noteUnchecked(table_expr.span, "table function columns");
-        }
-        try scope.bindings.append(self.alloc, binding);
+    if (self.dialect.table_function_mode == .pg_catalog) {
+        try bindPgTableFunction(self, table_expr, call, alias, with_ordinality, scope, arg_infos.constItems(), arg_names.constItems());
         return;
     }
 
@@ -403,6 +386,126 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
     }
     const finished = try self.finish(ColInfo, 8, &cols);
     try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, "", "", null));
+}
+
+/// PostgreSQL FROM function: any pg_catalog function
+/// may appear; aggregates and window functions may
+/// not. A scalar or set-returning result binds one
+/// column named for the function. Record results bind
+/// unknown columns, named by an alias column list
+/// when one is present.
+fn bindPgTableFunction(
+    self: anytype,
+    table_expr: *const ast.TableExpr,
+    call: *const ast.FunctionCall,
+    alias: ?ast.TableAlias,
+    with_ordinality: bool,
+    scope: *Scope,
+    arg_infos: []const ExprInfo,
+    arg_names: []const ?[]const u8,
+) CheckError!void {
+    const parts = call.name.parts.constItems();
+    const name_text = self.nameText(parts[parts.len - 1]);
+    const fn_name = try std.ascii.allocLowerString(self.alloc, name_text);
+    var qualifier_failed = false;
+    if (parts.len > 1) {
+        const schema_key = try self.nameKey(parts[parts.len - 2]);
+        if (std.mem.eql(u8, schema_key, "pg_catalog")) {
+            // Resolves in the catalog.
+        } else if (self.dialect.isKnownSchema(schema_key) or self.dialect.isCatalogSchema(schema_key)) {
+            qualifier_failed = true;
+        } else {
+            qualifier_failed = true;
+            try self.fail(call.name.span, .unknown_schema, schema_key, "schema does not exist: {s}", .{schema_key});
+        }
+    }
+    const match = if (qualifier_failed) null else self.matchPgFunction(fn_name, arg_infos, arg_names, null);
+    if (match == null) {
+        switch (self.options.unknown_functions) {
+            .unchecked => {
+                try self.noteUnchecked(table_expr.span, "unknown function");
+                try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+                var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+                binding.unknown_columns = true;
+                if (alias) |a| {
+                    binding.key = try self.nameKey(a.name);
+                    binding.display = self.nameText(a.name);
+                }
+                try scope.bindings.append(self.alloc, binding);
+                return;
+            },
+            .@"error" => {
+                try self.fail(call.name.span, .unknown_function, name_text, "function does not exist: {s}", .{name_text});
+                try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
+                var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+                binding.unknown_columns = true;
+                try scope.bindings.append(self.alloc, binding);
+                return;
+            },
+        }
+    }
+    const m = match.?;
+    try self.recordResolution(call.name.span, .function, .resolved, name_text, "", 0);
+    if (m.sig.kind == .aggregate or m.sig.kind == .ordered_set or m.sig.kind == .hypothetical) {
+        try self.fail(table_expr.span, .aggregate_misuse, name_text, "aggregate functions are not allowed in FROM: {s}", .{name_text});
+    }
+    if (m.sig.kind == .window) {
+        try self.fail(table_expr.span, .aggregate_misuse, name_text, "window function requires OVER: {s}", .{name_text});
+    }
+    if (m.class == .other or m.class == .any) {
+        // Record or unmodeled result: columns are
+        // unknown unless the alias list names them.
+        var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+        binding.unknown_columns = true;
+        if (alias) |a| {
+            binding.key = try self.nameKey(a.name);
+            binding.display = self.nameText(a.name);
+            if (a.columns.len > 0) {
+                var cols: SmallVector(ColInfo, 8) = .{};
+                for (a.columns.constItems()) |col| {
+                    try cols.append(self.alloc, .{
+                        .name = self.nameText(col),
+                        .key = try self.nameKey(col),
+                        .class = .any,
+                        .nullable = true,
+                    });
+                }
+                binding.cols = try self.finish(ColInfo, 8, &cols);
+                binding.unknown_columns = false;
+            }
+        }
+        if (binding.unknown_columns) {
+            try self.noteUnchecked(table_expr.span, "table function columns");
+        }
+        try scope.bindings.append(self.alloc, binding);
+        return;
+    }
+    var cols: SmallVector(ColInfo, 8) = .{};
+    try cols.append(self.alloc, .{
+        .name = fn_name,
+        .key = try self.rawKey(fn_name),
+        .class = m.class,
+        .nullable = m.nullable,
+        .element_class = m.element_class,
+    });
+    if (with_ordinality) {
+        try cols.append(self.alloc, .{
+            .name = "ordinality",
+            .key = try self.rawKey("ordinality"),
+            .class = .integer,
+            .nullable = false,
+        });
+    }
+    if (alias) |a| {
+        if (a.columns.len == 0 and cols.len > 0) {
+            // A bare alias renames the single function
+            // result column in PostgreSQL.
+            cols.items()[0].name = self.nameText(a.name);
+            cols.items()[0].key = try self.nameKey(a.name);
+        }
+    }
+    const finished = try self.finish(ColInfo, 8, &cols);
+    try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, fn_name, name_text, null));
 }
 
 pub fn mergeUsingColumn(self: anytype, scope: *Scope, col: Name, left_start: usize, right_start: usize, right_end: usize) CheckError!void {

@@ -43,6 +43,7 @@ const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
+const pg_catalog = @import("pg_catalog.zig");
 
 const Span = span_mod.Span;
 const SmallVector = mem.SmallVector;
@@ -111,6 +112,360 @@ pub fn validDateLiteral(text: []const u8) bool {
     return day >= 1 and day <= days_in_month[month - 1];
 }
 
+/// True when the string literal text is a valid integer
+/// input (PostgreSQL integer input syntax: optional sign,
+/// decimal or 0x/0o/0b digits, underscores between digits).
+pub fn parsesAsIntegerLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len == 0) return false;
+    var i: usize = 0;
+    if (t[i] == '+' or t[i] == '-') i += 1;
+    if (i >= t.len) return false;
+    var base: u8 = 10;
+    if (t[i] == '0' and i + 1 < t.len) {
+        switch (t[i + 1]) {
+            'x', 'X' => base = 16,
+            'o', 'O' => base = 8,
+            'b', 'B' => base = 2,
+            else => {},
+        }
+        if (base != 10) i += 2;
+    }
+    if (i >= t.len) return false;
+    var digits: usize = 0;
+    var prev_underscore = true;
+    while (i < t.len) : (i += 1) {
+        const c = t[i];
+        if (c == '_') {
+            if (prev_underscore) return false;
+            prev_underscore = true;
+            continue;
+        }
+        const ok = switch (base) {
+            16 => std.ascii.isHex(c),
+            8 => c >= '0' and c <= '7',
+            2 => c == '0' or c == '1',
+            else => std.ascii.isDigit(c),
+        };
+        if (!ok) return false;
+        digits += 1;
+        prev_underscore = false;
+    }
+    return digits > 0 and !prev_underscore;
+}
+
+/// True when the string literal text is a valid float or
+/// numeric input, including the inf/nan spellings.
+pub fn parsesAsRealLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len == 0) return false;
+    const words = [_][]const u8{
+        "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity", "nan",
+    };
+    for (words) |w| {
+        if (std.ascii.eqlIgnoreCase(t, w)) return true;
+    }
+    // Underscores between digits are accepted by the
+    // numeric input functions.
+    var buf: [128]u8 = undefined;
+    if (t.len > buf.len) return parsesAsNumber(t);
+    var n: usize = 0;
+    for (t) |c| {
+        if (c == '_') continue;
+        buf[n] = c;
+        n += 1;
+    }
+    if (std.fmt.parseFloat(f64, buf[0..n])) |_| return true else |_| {}
+    return false;
+}
+
+/// True when the text is a recognizable PostgreSQL
+/// date/time input. The recognizer is deliberately
+/// permissive about formats PostgreSQL accepts (ISO,
+/// compact, month names, special values) and rejects
+/// plain words and out-of-range calendar fields, which
+/// are the prepare-stage failures.
+pub fn validDatetimeLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len == 0) return false;
+    const specials = [_][]const u8{
+        "epoch",    "infinity",  "-infinity", "now", "today",
+        "tomorrow", "yesterday", "allballs",
+    };
+    for (specials) |w| {
+        if (std.ascii.eqlIgnoreCase(t, w)) return true;
+    }
+    if (!validDateLiteral(t)) return false;
+    // A time-only value: HH:MM[:SS[.fraction]] with an
+    // optional zone. Ranges are checked loosely (24:00
+    // is valid PostgreSQL time input).
+    if (isTimeOnly(t)) return true;
+    // Otherwise a date part must lead: digits with a
+    // separator, compact digits, or a month name.
+    var i: usize = 0;
+    var saw_digit = false;
+    var saw_month = false;
+    const months = [_][]const u8{
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec",
+    };
+    while (i < t.len) : (i += 1) {
+        const c = t[i];
+        if (std.ascii.isDigit(c)) {
+            saw_digit = true;
+        } else if (std.ascii.isAlphabetic(c)) {
+            // Read one word; it must be a month name, a
+            // zone abbreviation, or a BC/AD marker.
+            var j = i;
+            while (j < t.len and std.ascii.isAlphabetic(t[j])) j += 1;
+            const word = t[i..j];
+            var known = false;
+            for (months) |m| {
+                if (word.len >= 3 and std.ascii.eqlIgnoreCase(word[0..3], m)) {
+                    known = true;
+                    saw_month = true;
+                }
+            }
+            const zones = [_][]const u8{
+                "utc", "gmt", "z",    "bc",  "ad",  "am",  "pm",
+                "est", "edt", "cst",  "cdt", "mst", "mdt", "pst",
+                "pdt", "cet", "cest", "ist", "jst",
+            };
+            for (zones) |z| {
+                if (std.ascii.eqlIgnoreCase(word, z)) known = true;
+            }
+            if (!known) return false;
+            i = j - 1;
+        } else if (c == '-' or c == '/' or c == '.' or c == ' ' or
+            c == ':' or c == '+' or c == 'T' or c == 't')
+        {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return saw_digit or saw_month;
+}
+
+fn isTimeOnly(t: []const u8) bool {
+    // HH:MM with optional seconds, fraction, and zone.
+    if (t.len < 4) return false;
+    var i: usize = 0;
+    var fields: usize = 0;
+    while (i < t.len and fields < 3) {
+        var digits: usize = 0;
+        while (i < t.len and std.ascii.isDigit(t[i])) : (i += 1) digits += 1;
+        if (digits == 0 or digits > 2) return false;
+        fields += 1;
+        if (i < t.len and t[i] == ':') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if (fields < 2) return false;
+    if (i < t.len and t[i] == '.') {
+        i += 1;
+        var frac: usize = 0;
+        while (i < t.len and std.ascii.isDigit(t[i])) : (i += 1) frac += 1;
+        if (frac == 0) return false;
+    }
+    const rest = std.mem.trim(u8, t[i..], " \t");
+    if (rest.len == 0) return true;
+    if (rest[0] == '+' or rest[0] == '-') {
+        for (rest[1..]) |c| {
+            if (!std.ascii.isDigit(c) and c != ':') return false;
+        }
+        return true;
+    }
+    for (rest) |c| {
+        if (!std.ascii.isAlphabetic(c)) return false;
+    }
+    return true;
+}
+
+/// True when the text is a recognizable PostgreSQL
+/// interval input: number/unit pairs, HH:MM:SS forms, or
+/// ISO 8601 duration forms. Plain words are rejected.
+pub fn validIntervalLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len == 0) return false;
+    if (t[0] == 'P' or t[0] == 'p') {
+        // ISO 8601 duration: P... with digits and unit
+        // letters; a bare P is invalid.
+        if (t.len < 2) return false;
+        for (t[1..]) |c| {
+            if (!std.ascii.isDigit(c) and !std.ascii.isAlphabetic(c) and
+                c != '.' and c != '-' and c != '+') return false;
+        }
+        return true;
+    }
+    var i: usize = 0;
+    var saw_number = false;
+    const units = [_][]const u8{
+        "year",    "years",  "yr",          "yrs",          "y",         "month",       "months",
+        "mon",     "mons",   "week",        "weeks",        "w",         "day",         "days",
+        "d",       "hour",   "hours",       "hr",           "hrs",       "h",           "minute",
+        "minutes", "min",    "mins",        "m",            "second",    "seconds",     "sec",
+        "secs",    "s",      "millisecond", "milliseconds", "ms",        "microsecond", "microseconds",
+        "us",      "decade", "decades",     "century",      "centuries", "millennium",  "millennia",
+        "ago",
+    };
+    while (i < t.len) {
+        const c = t[i];
+        if (std.ascii.isDigit(c) or c == '.' or c == '+' or c == '-' or c == ':') {
+            if (std.ascii.isDigit(c)) saw_number = true;
+            i += 1;
+        } else if (std.ascii.isAlphabetic(c)) {
+            var j = i;
+            while (j < t.len and std.ascii.isAlphabetic(t[j])) j += 1;
+            const word = t[i..j];
+            var known = false;
+            for (units) |u| {
+                if (std.ascii.eqlIgnoreCase(word, u)) known = true;
+            }
+            if (!known) return false;
+            i = j;
+        } else if (c == ' ' or c == '\t') {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    return saw_number;
+}
+
+/// True when the text is valid JSON (balanced structure
+/// with JSON tokens; a lightweight recognizer, not a
+/// full parser).
+pub fn validJsonLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t\n\r");
+    if (t.len == 0) return false;
+    var depth: i32 = 0;
+    var i: usize = 0;
+    var in_string = false;
+    while (i < t.len) : (i += 1) {
+        const c = t[i];
+        if (in_string) {
+            if (c == '\\') {
+                i += 1;
+            } else if (c == '"') {
+                in_string = false;
+            }
+            continue;
+        }
+        switch (c) {
+            '"' => in_string = true,
+            '{', '[' => depth += 1,
+            '}', ']' => {
+                depth -= 1;
+                if (depth < 0) return false;
+            },
+            else => {},
+        }
+    }
+    if (in_string or depth != 0) return false;
+    const first = t[0];
+    if (first == '{' or first == '[' or first == '"') return true;
+    if (std.ascii.isDigit(first) or first == '-') return parsesAsRealLiteral(t);
+    return std.mem.eql(u8, t, "true") or std.mem.eql(u8, t, "false") or
+        std.mem.eql(u8, t, "null");
+}
+
+/// True when the text is a valid UUID input.
+pub fn validUuidLiteral(text: []const u8) bool {
+    var t = std.mem.trim(u8, text, " \t");
+    if (t.len >= 2 and t[0] == '{' and t[t.len - 1] == '}') {
+        t = t[1 .. t.len - 1];
+    }
+    var hex: usize = 0;
+    for (t) |c| {
+        if (std.ascii.isHex(c)) {
+            hex += 1;
+        } else if (c != '-') {
+            return false;
+        }
+    }
+    return hex == 32;
+}
+
+/// True when the text is a valid bytea input. The escape
+/// format accepts most text; the hex format must be
+/// well-formed hex.
+pub fn validByteaLiteral(text: []const u8) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (std.mem.startsWith(u8, t, "\\x")) {
+        const hex = t[2..];
+        if (hex.len % 2 != 0) return false;
+        for (hex) |c| {
+            if (!std.ascii.isHex(c)) return false;
+        }
+    }
+    return true;
+}
+
+/// True when the text is a valid array input for the
+/// element class: brace form with elements valid for the
+/// element class (quoted elements unquote first).
+pub fn validArrayLiteral(text: []const u8, element: TypeClass) bool {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len < 2 or t[0] != '{' or t[t.len - 1] != '}') return false;
+    const inner = std.mem.trim(u8, t[1 .. t.len - 1], " \t");
+    if (inner.len == 0) return true;
+    var depth: i32 = 0;
+    var in_quote = false;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= inner.len) : (i += 1) {
+        if (i == inner.len or (inner[i] == ',' and depth == 0 and !in_quote)) {
+            var elem = std.mem.trim(u8, inner[start..i], " \t");
+            start = i + 1;
+            if (elem.len >= 2 and elem[0] == '"' and elem[elem.len - 1] == '"') {
+                elem = elem[1 .. elem.len - 1];
+            } else if (std.ascii.eqlIgnoreCase(elem, "null")) {
+                continue;
+            } else if (elem.len > 0 and elem[0] == '{') {
+                if (!validArrayLiteral(elem, element)) return false;
+                continue;
+            }
+            if (!literalValidForClass(element, elem, .any)) return false;
+            continue;
+        }
+        const c = inner[i];
+        if (in_quote) {
+            if (c == '\\') i += 1;
+            if (c == '"') in_quote = false;
+        } else if (c == '"') {
+            in_quote = true;
+        } else if (c == '{') {
+            depth += 1;
+        } else if (c == '}') {
+            depth -= 1;
+        }
+    }
+    return true;
+}
+
+/// True when a string literal is valid input for the
+/// class. Text, any, and other accept every literal;
+/// the typed classes validate their input syntax,
+/// mirroring PostgreSQL prepare-stage coercion of
+/// unknown literals.
+pub fn literalValidForClass(class: TypeClass, text: []const u8, element: TypeClass) bool {
+    return switch (class) {
+        .text, .any, .other => true,
+        .integer => parsesAsIntegerLiteral(text),
+        .real, .numeric, .money => parsesAsRealLiteral(text),
+        .boolean => parsesAsBool(text),
+        .datetime => validDatetimeLiteral(text),
+        .interval => validIntervalLiteral(text),
+        .json => validJsonLiteral(text),
+        .uuid => validUuidLiteral(text),
+        .blob => validByteaLiteral(text),
+        .array => validArrayLiteral(text, element),
+    };
+}
+
 /// Join two classes for CASE results, set operations, and
 /// coalesce. Returns null when the classes cannot join.
 pub fn joinClasses(dialect: Dialect, a: TypeClass, b: TypeClass) ?TypeClass {
@@ -120,15 +475,17 @@ pub fn joinClasses(dialect: Dialect, a: TypeClass, b: TypeClass) ?TypeClass {
     if (a == .any) return b;
     if (b == .any) return a;
     if (a.isNumericFamily() and b.isNumericFamily()) return numericJoin(a, b);
-    const a_texty = a == .text or a == .datetime;
-    const b_texty = b == .text or b == .datetime;
-    if (a_texty and b_texty) return .text;
-    if (!dialect.strict_types) {
+    if (dialect.comparison_typing == .affinity) {
         // Affinity dialects coerce freely at runtime.
+        const a_texty = a == .text or a == .datetime;
+        const b_texty = b == .text or b == .datetime;
         if (a_texty or b_texty) return .text;
         if (a == .boolean or b == .boolean) return .integer;
         return .any;
     }
+    // Strict typing: no implicit join across families.
+    // A string literal adapts to the other side; callers
+    // with literal information handle that case.
     return null;
 }
 
@@ -165,6 +522,10 @@ pub const ColInfo = struct {
     class: TypeClass,
     nullable: bool,
     generated: bool = false,
+    generated_kind: model.GeneratedKind = .none,
+    updatable: bool = true,
+    declared: []const u8 = "",
+    element_class: TypeClass = .any,
     primary_key: bool = false,
     has_default: bool = false,
     /// Hidden from unqualified resolution and star expansion
@@ -207,6 +568,10 @@ pub const CteBinding = struct {
     key: []const u8,
     display: []const u8,
     cols: []const ColInfo,
+    /// A data-modifying CTE without RETURNING: naming
+    /// it in FROM is an error, leaving it unreferenced
+    /// is not (PostgreSQL).
+    no_returning: bool = false,
 };
 
 pub const Scope = struct {
@@ -223,6 +588,8 @@ pub const Resolved = struct {
     generated: bool,
     primary_key: bool,
     display: []const u8,
+    element_class: TypeClass = .any,
+    declared: []const u8 = "",
     /// Display name of the binding the column was
     /// resolved through (table name or alias).
     binding_display: []const u8 = "",
@@ -269,6 +636,11 @@ pub const ExprInfo = struct {
     /// accepted even with an unknown name.
     collation: ?[]const u8 = null,
     collation_span: Span = .{ .start = 0, .len = 0 },
+    /// Element class when `class` is array.
+    element_class: TypeClass = .any,
+    /// Declared type text when known (column or cast),
+    /// for datetime subtype rules.
+    declared: []const u8 = "",
     refs: SmallVector(RefUse, 2) = .{},
 
     pub fn mergeRefs(self: *ExprInfo, alloc: std.mem.Allocator, other: ExprInfo) CheckError!void {
@@ -319,6 +691,11 @@ pub const ExprCtx = struct {
     allow_window: bool,
     in_agg_arg: bool = false,
     alias_mode: AliasMode = .none,
+    /// Set-returning functions are rejected in this
+    /// context (PostgreSQL WHERE and kin). Default
+    /// true preserves SQLite, which has no such rule
+    /// in the checker.
+    allow_set_returning: bool = true,
 };
 
 /// One output alias visible to GROUP BY / HAVING / ORDER BY.
@@ -377,6 +754,13 @@ pub const QueryOutcome = struct {
     /// Grouping context for ORDER BY validation.
     group: ?*const GroupCtx = null,
     has_agg: bool = false,
+    /// Structural keys of DISTINCT ON expressions, for
+    /// the PostgreSQL ordering rule.
+    distinct_on_keys: []const []const u8 = &.{},
+    /// Structural keys of select-item expressions, in
+    /// result order where known (ordinal ORDER BY
+    /// matching for DISTINCT ON).
+    item_keys: []const []const u8 = &.{},
 };
 
 /// The finished select-items result: result columns,
@@ -430,6 +814,8 @@ pub const ItemsState = struct {
             .nullable = info.nullable,
             .collation = info.collation,
             .collation_span = info.collation_span,
+            .element_class = info.element_class,
+            .string_literal = if (info.literal) |lit| if (lit.is_string) lit.text else null else null,
         });
         try self.col_info.append(ctx.alloc, self.infos.len);
         try self.col_refs.append(ctx.alloc, info.col_ref);
@@ -526,6 +912,8 @@ pub fn bindingCol(binding: *const Binding, col_index: usize) Resolved {
         .generated = c.generated,
         .primary_key = c.primary_key,
         .display = c.name,
+        .element_class = c.element_class,
+        .declared = c.declared,
         .binding_display = binding.display,
     };
 }
@@ -589,6 +977,12 @@ pub fn Ctx(comptime InternerT: type) type {
         /// machine: a completed expression frame
         /// leaves its info here for its parent frame.
         res_info: ?ExprInfo = null,
+        /// Highest $n parameter index seen and the set
+        /// of indexes seen (bit n-1), for PostgreSQL
+        /// parameter-gap validation.
+        param_max: u32 = 0,
+        param_seen: u256 = 0,
+        param_span: Span = .{ .start = 0, .len = 0 },
 
         const Self = @This();
 
@@ -692,25 +1086,167 @@ pub fn Ctx(comptime InternerT: type) type {
             return self.finish(u8, 32, &out);
         }
 
+        /// What a type name resolves to.
+        pub const TypeInfo = struct {
+            class: TypeClass = .any,
+            element_class: TypeClass = .any,
+            /// Declared-type text (words joined, lowercased).
+            declared: []const u8 = "",
+            /// False when the name did not resolve (a
+            /// diagnostic was already emitted).
+            known: bool = true,
+        };
+
         pub fn typeNameClass(self: *Self, ty: ast.TypeName) CheckError!TypeClass {
-            if (ty.array_dims.len > 0) {
-                try self.noteUnchecked(ty.span, "array type");
-                try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
-                return .any;
-            }
+            return (try self.typeNameInfo(ty, .column)).class;
+        }
+
+        /// Resolve a type name. `purpose` distinguishes
+        /// column types (pseudo-types rejected) from cast
+        /// targets.
+        pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast }) CheckError!TypeInfo {
             const text = try self.typeNameText(ty);
-            if (self.dialect.class_of_declared(text)) |class| {
+            if (self.dialect.type_catalog == .affinity) {
+                if (ty.array_dims.len > 0) {
+                    try self.noteUnchecked(ty.span, "array type");
+                    try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
+                    return .{ .class = .any, .declared = text };
+                }
+                const class = self.dialect.class_of_declared(text) orelse .numeric;
                 try self.recordResolution(ty.span, .type_name, .resolved, text, "", 0);
-                return class;
+                return .{ .class = class, .declared = text };
             }
-            if (self.dialect.strict_types) {
-                try self.fail(ty.span, .unknown_type, text, "unknown type: {s}", .{text});
+            // PostgreSQL catalog resolution. A multiword
+            // spelling (double precision, timestamp with
+            // time zone) matches as a whole first; then a
+            // schema qualifier is split off.
+            var base_text = text;
+            var qualifier: ?[]const u8 = null;
+            if (std.mem.startsWith(u8, text, "interval ")) {
+                // Interval field restrictions: interval
+                // year, interval year to month, and kin.
+                const fields = text["interval ".len..];
+                const known = [_][]const u8{
+                    "year",             "month",       "day",           "hour",          "minute",         "second",
+                    "year to month",    "day to hour", "day to minute", "day to second", "hour to minute", "hour to second",
+                    "minute to second",
+                };
+                var field_ok = false;
+                for (known) |k| {
+                    if (std.mem.eql(u8, fields, k)) field_ok = true;
+                }
+                if (field_ok) base_text = "interval";
+            }
+            if (!std.mem.eql(u8, base_text, "interval") and
+                self.dialect.class_of_declared(text) == null and
+                pg_catalog.lookupType(text) == null and ty.names.len > 1)
+            {
+                const first = try self.nameKey(ty.names.constItems()[0]);
+                // Rebuild the remainder text.
+                var rest: SmallVector(u8, 32) = .{};
+                for (ty.names.constItems()[1..], 0..) |n, i| {
+                    if (i > 0) try rest.append(self.alloc, ' ');
+                    for (self.nameText(n)) |c| try rest.append(self.alloc, std.ascii.toLower(c));
+                }
+                qualifier = first;
+                base_text = try self.finish(u8, 32, &rest);
+            }
+            if (qualifier) |q| {
+                if (self.dialect.isKnownSchema(q)) {
+                    // A user-defined type in a modeled
+                    // schema: valid, unmodeled.
+                    try self.noteUnchecked(ty.span, "user-defined type");
+                    try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
+                    return .{ .class = .other, .declared = base_text };
+                }
+                if (!self.dialect.isCatalogSchema(q)) {
+                    try self.fail(ty.span, .unknown_schema, q, "schema does not exist: {s}", .{q});
+                    try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                    return .{ .class = .any, .declared = base_text, .known = false };
+                }
+            }
+            var class: ?TypeClass = self.dialect.class_of_declared(base_text);
+            var pseudo = false;
+            if (class == null) {
+                if (pg_catalog.lookupType(base_text)) |t| {
+                    class = t.class;
+                    pseudo = t.pseudo;
+                }
+            }
+            if (class == null) {
+                if (self.dialect.unknown_type_reject) {
+                    try self.fail(ty.span, .unknown_type, base_text, "unknown type: {s}", .{base_text});
+                    try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                    return .{ .class = .any, .declared = base_text, .known = false };
+                }
+                class = .numeric;
+            }
+            if (pseudo and purpose == .column) {
+                try self.fail(ty.span, .unknown_type, base_text, "type {s} is a pseudo-type and cannot be a column type", .{base_text});
                 try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
-                return .any;
+                return .{ .class = .any, .declared = base_text, .known = false };
             }
-            // Affinity dialects classify every type name.
-            try self.recordResolution(ty.span, .type_name, .resolved, text, "", 0);
-            return .numeric;
+            try self.validateTypeParams(ty, base_text);
+            if (class.? == .other) {
+                try self.noteUnchecked(ty.span, "unmodeled type");
+            }
+            try self.recordResolution(ty.span, .type_name, .resolved, base_text, "", 0);
+            if (ty.array_dims.len > 0) {
+                return .{ .class = .array, .element_class = class.?, .declared = base_text };
+            }
+            return .{ .class = class.?, .declared = base_text };
+        }
+
+        /// PostgreSQL type-parameter bounds: lengths at
+        /// least 1, numeric precision 1..1000, float
+        /// precision 1..53, datetime precision at least 0
+        /// (values above 6 round to 6), and
+        /// no parameters on types that take none.
+        fn validateTypeParams(self: *Self, ty: ast.TypeName, base: []const u8) CheckError!void {
+            if (ty.params.len == 0) return;
+            const params = ty.params.constItems();
+            const length_types = [_][]const u8{ "varchar", "character varying", "char", "character", "bpchar", "bit", "varbit", "bit varying" };
+            for (length_types) |n| {
+                if (std.mem.eql(u8, base, n)) {
+                    const max_len: i64 = if (std.mem.eql(u8, base, "bit") or
+                        std.mem.eql(u8, base, "varbit") or
+                        std.mem.eql(u8, base, "bit varying")) 83886080 else 10485760;
+                    if (params.len != 1 or params[0] < 1 or params[0] > max_len) {
+                        try self.fail(ty.span, .invalid_literal, base, "length for type {s} must be between 1 and {d}", .{ base, max_len });
+                    }
+                    return;
+                }
+            }
+            if (std.mem.eql(u8, base, "numeric") or std.mem.eql(u8, base, "decimal")) {
+                if (params.len > 2 or params[0] < 1 or params[0] > 1000 or
+                    (params.len == 2 and (params[1] < -1000 or params[1] > 1000)))
+                {
+                    try self.fail(ty.span, .invalid_literal, base, "numeric precision must be between 1 and 1000", .{});
+                }
+                return;
+            }
+            if (std.mem.eql(u8, base, "float")) {
+                if (params.len != 1 or params[0] < 1 or params[0] > 53) {
+                    try self.fail(ty.span, .invalid_literal, base, "precision for type float must be between 1 and 53", .{});
+                }
+                return;
+            }
+            const precision_types = [_][]const u8{
+                "time",      "time with time zone",      "time without time zone",      "timetz",
+                "timestamp", "timestamp with time zone", "timestamp without time zone", "timestamptz",
+                "interval",
+            };
+            for (precision_types) |n| {
+                if (std.mem.eql(u8, base, n)) {
+                    // PostgreSQL accepts a precision
+                    // above 6 and rounds it to 6.
+                    if (params.len != 1 or params[0] < 0) {
+                        try self.fail(ty.span, .invalid_literal, base, "precision for type {s} must be at least 0", .{base});
+                    }
+                    return;
+                }
+            }
+            try self.fail(ty.span, .invalid_literal, base, "type {s} takes no type parameters", .{base});
         }
 
         // -- diagnostics ---------------------------------------------
@@ -810,6 +1346,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const lookupUnqualified = resolve_mod.lookupUnqualified;
         pub const collectRef = resolve_mod.collectRef;
         pub const rowidCol = resolve_mod.rowidCol;
+        pub const systemCol = resolve_mod.systemCol;
         pub const findAlias = resolve_mod.findAlias;
         pub const resolveColumn = resolve_mod.resolveColumn;
 
@@ -819,7 +1356,14 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const compareCompat = compat_mod.compareCompat;
         pub const checkComparison = compat_mod.checkComparison;
         pub const validateCollationUse = compat_mod.validateCollationUse;
+        pub const validateCollationImmediate = compat_mod.validateCollationImmediate;
         pub const assignCompat = compat_mod.assignCompat;
+        pub const assignCompatElem = compat_mod.assignCompatElem;
+        pub const checkJoinPair = compat_mod.checkJoinPair;
+        pub const argCompat = compat_mod.argCompat;
+        pub const castCompat = compat_mod.castCompat;
+        pub const castCompatDeclared = compat_mod.castCompatDeclared;
+        pub const autoCastCompat = compat_mod.autoCastCompat;
         pub const checkAssignable = compat_mod.checkAssignable;
         pub const booleanOk = compat_mod.booleanOk;
         pub const checkBooleanOperand = compat_mod.checkBooleanOperand;
@@ -834,8 +1378,13 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const joinCaseResult = expr_mod.joinCaseResult;
         pub const checkWindowSpec = machine_mod.checkWindowSpec;
         pub const checkLikeOperator = expr_mod.checkLikeOperator;
+        pub const combineDatetimeArithmetic = expr_mod.combineDatetimeArithmetic;
+        pub const checkJsonOperand = expr_mod.checkJsonOperand;
+        pub const checkTextOperand = expr_mod.checkTextOperand;
         pub const fnReturnClass = builtins_mod.fnReturnClass;
         pub const fnNullable = builtins_mod.fnNullable;
+        pub const matchPgFunction = builtins_mod.matchPgFunction;
+        pub const pgFunctionKinds = builtins_mod.pgFunctionKinds;
 
         pub const checkQuery = machine_mod.checkQuery;
 
@@ -957,6 +1506,10 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const effectiveExprCollation = ddl_mod.effectiveExprCollation;
 
         pub const checkCreateTrigger = ddl_mod.checkCreateTrigger;
+        pub const validateSelectInto = ddl_mod.validateSelectInto;
+        pub const extractPredicateBounds = ddl_mod.extractPredicateBounds;
+        pub const PredicateBounds = ddl_mod.PredicateBounds;
+        pub const validatePartitionBound = ddl_mod.validatePartitionBound;
 
         pub const checkDrop = ddl_mod.checkDrop;
 
