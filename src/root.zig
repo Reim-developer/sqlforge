@@ -25,6 +25,7 @@ pub const print_mod = @import("printer");
 pub const interner = @import("interner");
 pub const schema = @import("schema");
 pub const utils = @import("utils");
+pub const json = @import("json");
 pub const dialect = @import("dialect");
 pub const walk = ast.walk;
 

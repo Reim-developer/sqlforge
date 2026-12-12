@@ -26,7 +26,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
 
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
-        mods.span, mods.mem, mods.interner, mods.diag, mods.lex, mods.ast, mods.dialect, mods.parser, mods.printer, mods.schema, mods.utils, mod,
+        mods.span, mods.mem, mods.interner, mods.diag, mods.lex, mods.ast, mods.dialect, mods.parser, mods.printer, mods.schema, mods.utils, mods.json, mod,
     };
     for (unit_modules) |unit_mod| {
         const t = b.addTest(.{ .root_module = unit_mod });
@@ -40,6 +40,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
         "tests/fuzz_test.zig",
         "tests/schema_test.zig",
         "tests/utils_test.zig",
+        "tests/json_test.zig",
         "tests/regressions.zig",
         "tests/leak_probe_test.zig",
     };
@@ -87,7 +88,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
     // Playground bridge tests: the wire model and its
     // reflective builder, compiled natively (the wasm
     // entry module itself is freestanding-only).
-    const bridge_run = addTestRun(b, target, optimize, mod, "playground/packages/wasm-bridge/zig/serialize.zig");
+    const bridge_run = addTestRun(b, target, optimize, mod, "playground/packages/wasm-bridge/zig/model.zig");
     b.step("test-playground-bridge", "Run the playground bridge tests").dependOn(&bridge_run.step);
     test_step.dependOn(&bridge_run.step);
 
