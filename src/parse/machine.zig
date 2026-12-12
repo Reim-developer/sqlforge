@@ -511,6 +511,21 @@ fn stepBodyPrimary(self: anytype, f: *BodyPrimaryFrame) Error!void {
     }
 }
 
+/// True when the current token ends an empty
+/// PostgreSQL select list: a clause keyword or a
+/// statement boundary.
+fn atEmptySelectListEnd(self: anytype) bool {
+    switch (self.cur().kind) {
+        .rparen, .semicolon, .eof => return true,
+        else => {},
+    }
+    const kw = self.curKw() orelse return false;
+    return switch (kw) {
+        .from, .where, .group, .having, .window, .order, .limit, .offset, .fetch, .union_, .intersect, .except, .into, .for_ => true,
+        else => false,
+    };
+}
+
 fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
     switch (f.stage) {
         .start => {
@@ -530,6 +545,17 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             f.stage = .items_item;
         },
         .items_item => {
+            // PostgreSQL admits an empty select
+            // list (SELECT FROM t); DISTINCT does
+            // not admit it.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.core.items.len == 0 and f.core.distinct == .all and
+                atEmptySelectListEnd(self))
+            {
+                f.core.span = f.start_span;
+                f.stage = .from;
+                return;
+            }
             f.stage = .items_item_done;
             try pushFrame(self, .{ .select_item = .{} });
         },

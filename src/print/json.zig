@@ -122,6 +122,23 @@ fn pushExpr(ctx: Ctx, f: *JsonFrame, e: *const ast.Expr, stage: @TypeOf(f.stage)
     try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
 }
 
+/// True when a pair key needs parentheses to
+/// re-parse before the VALUE separator: only a
+/// primary expression stands bare there.
+fn keyNeedsParens(pair: JsonExpr.Pair) bool {
+    if (!pair.value_form) return false;
+    return switch (pair.key.kind) {
+        .literal, .column, .parameter, .function_call, .typed_literal, .case_, .array, .exists, .subquery, .row, .json => false,
+        else => true,
+    };
+}
+
+fn pushPairKey(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
+    const pair = pairsOf(f)[f.index];
+    if (keyNeedsParens(pair)) try w.writeByte('(');
+    try pushExpr(ctx, f, pair.key, .pair_key_done);
+}
+
 fn pairsOf(f: *JsonFrame) []const JsonExpr.Pair {
     return switch (f.j.kind) {
         .object => |o| o.pairs,
@@ -135,6 +152,7 @@ pub fn stepJson(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
         .start => try stepJsonStart(w, ctx, f),
         .pair_key_done => {
             const pair = pairsOf(f)[f.index];
+            if (keyNeedsParens(pair)) try w.writeByte(')');
             try w.writeAll(if (pair.value_form) " VALUE " else ": ");
             try pushExpr(ctx, f, pair.value, .pair_value_done);
         },
@@ -144,7 +162,7 @@ pub fn stepJson(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
             f.index += 1;
             if (f.index < pairsOf(f).len) {
                 try w.writeAll(", ");
-                try pushExpr(ctx, f, pairsOf(f)[f.index].key, .pair_key_done);
+                try pushPairKey(w, ctx, f);
                 return;
             }
             f.stage = .tail;
@@ -245,7 +263,7 @@ fn stepJsonStart(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
                 f.stage = .tail;
                 return;
             }
-            try pushExpr(ctx, f, pairsOf(f)[0].key, .pair_key_done);
+            try pushPairKey(w, ctx, f);
         },
         .array => |a| {
             if (a.query) |q| {

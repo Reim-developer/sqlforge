@@ -266,6 +266,10 @@ pub const JsonFrame = struct {
     passing: SmallVector(JsonExpr.Passing, 2) = .{},
     pending_key: ?*Expr = null,
     pending_value_form: bool = false,
+    /// Token position where the pending key
+    /// started; a parenthesized key is a primary
+    /// for the VALUE separator.
+    key_start_pos: usize = 0,
     context: ?*Expr = null,
     context_format: ?JsonExpr.Format = null,
     path: ?*Expr = null,
@@ -316,6 +320,7 @@ pub fn stepJson(self: anytype, f: *JsonFrame) Error!void {
                 .format = try eatFormat(self),
             });
             if (f.kind == .object and self.eat(.comma)) {
+                f.key_start_pos = self.pos;
                 try pushExpr(self, f, .key_done);
                 return;
             }
@@ -450,9 +455,13 @@ fn stepJsonStart(self: anytype, f: *JsonFrame) Error!void {
                 f.stage = .tail;
                 return;
             }
+            f.key_start_pos = self.pos;
             try pushExpr(self, f, .key_done);
         },
-        .object_agg => try pushExpr(self, f, .key_done),
+        .object_agg => {
+            f.key_start_pos = self.pos;
+            try pushExpr(self, f, .key_done);
+        },
         .array => {
             if (self.at(.rparen) or self.atKw(.returning)) {
                 f.stage = .tail;
@@ -487,7 +496,7 @@ fn stepJsonKeyDone(self: anytype, f: *JsonFrame) Error!void {
         return;
     }
     if (self.atWord("value")) {
-        if (!valueFormKey(key, self.source[key.span.start] == '(')) {
+        if (!valueFormKey(key, self.tokens[f.key_start_pos].kind == .lparen)) {
             return self.fail(.unexpected_token, "':'");
         }
         _ = self.advance(); // VALUE
