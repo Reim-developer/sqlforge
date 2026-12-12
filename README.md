@@ -126,7 +126,12 @@ echo "SELECT id, name FROM people WHERE age > 18;" | sqlforge ast --type sqlite
 ```
 
 The dialect flag is required; parse failures write a
-diagnostic JSON document to stdout and exit 1. See
+diagnostic JSON document to stdout and exit 1. The CLI
+carries its own version (`sqlforge --version`),
+independent of the library version. CI builds and
+tests it on Linux, macOS, and Windows and uploads
+cross-compiled binaries as workflow artifacts; these
+are build outputs, not releases. See
 [docs/cli.md](docs/cli.md).
 
 ## Verification
