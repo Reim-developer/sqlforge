@@ -12,6 +12,32 @@ CLI is an optional build step: library consumers do
 not build it and do not fetch its argument-parsing
 dependency (zig-clap).
 
+## Versioning and platforms
+
+The CLI carries its own version, reported by
+`sqlforge --version`:
+
+```sh
+$ sqlforge --version
+sqlforge 0.1.0
+```
+
+The CLI version, the library version, and the JSON
+document schema version (`version` in the output
+document) evolve independently: a change to one does
+not imply a change to the others. While the CLI major
+version is 0, a minor CLI release may change the
+surface documented here; see
+[stability.md](stability.md).
+
+CI builds and tests the CLI natively on Linux, macOS,
+and Windows, and cross-compiles it for
+`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-macos`,
+`aarch64-macos`, and `x86_64-windows-gnu`. The
+cross-compiled binaries are uploaded as workflow
+artifacts on each CI run; they are build outputs, not
+releases.
+
 ## ast
 
 ```sh

@@ -31,8 +31,6 @@ jobs:
           version: 0.17.0
       - name: Build the playground WebAssembly module
         run: zig build playground-wasm
-      - name: Generate the API reference
-        run: zig build docs
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.10

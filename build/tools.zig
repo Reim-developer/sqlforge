@@ -159,7 +159,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
 
         const version = b.addRunArtifact(cli_exe);
         version.addArgs(&.{"--version"});
-        version.expectStdOutMatch("sqlforge ");
+        version.expectStdOutMatch("sqlforge 0.1.0");
         cli_test_step.dependOn(&version.step);
 
         return cli_test_step;

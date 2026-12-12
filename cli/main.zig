@@ -11,8 +11,8 @@
 
 const std = @import("std");
 const clap = @import("clap");
-const sqlforge = @import("sqlforge");
 const ast = @import("ast.zig");
+const cli_version = @import("version.zig");
 
 const Command = enum { ast };
 
@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (res.args.version != 0) {
-        try w.print("sqlforge {s}\n", .{sqlforge.version});
+        try w.print("sqlforge {s}\n", .{cli_version.version});
         try w.flush();
         return;
     }
@@ -79,6 +79,7 @@ fn usage(io: std.Io) !void {
 }
 
 test {
+    _ = cli_version;
     _ = ast;
     _ = @import("input.zig");
     _ = @import("emit.zig");
