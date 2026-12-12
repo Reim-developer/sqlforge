@@ -276,8 +276,23 @@ function printExtensions(): Extension[] {
   ];
 }
 
+// Deep links from the examples page carry the SQL and
+// dialect in the query string:
+// ?sql=<url-encoded SQL>&dialect=sqlite|postgres
+// The linked SQL replaces the default preset; running it
+// is still an explicit action.
+function applyDeepLink(): void {
+  const params = new URLSearchParams(globalThis.location.search);
+  const sql = params.get("sql");
+  if (sql === null || sql.length === 0) return;
+  sqlText.value = sql;
+  dialectId.value = params.get("dialect") === "postgres" ? 1 : 0;
+  presetIndex.value = -1;
+}
+
 onMounted(() => {
   if (editorHost.value === null) return;
+  applyDeepLink();
   editor = new EditorView({
     parent: editorHost.value,
     doc: sqlText.value,
@@ -447,6 +462,7 @@ function setAllDetails(open: boolean): void {
           v-model="presetIndex"
           data-testid="preset-select"
         >
+          <option :value="-1" disabled>Linked example</option>
           <option
             v-for="(preset, index) in PRESETS"
             :key="preset.name"
