@@ -186,6 +186,47 @@ test("API module pages have no horizontal scrollbar", async ({ page }) => {
   await page.screenshot({ path: "test-results/site-api-module-polish.png" });
 });
 
+test("index kind badges never break mid-word", async ({ page }) => {
+  await page.goto("reference/api/ast/");
+  const badges = page.locator(".api-kind-badge");
+  await expect(badges.first()).toBeVisible();
+  // Full kind name is the accessible label and title;
+  // the visible label is the compact badge text.
+  const fn = page.locator('.api-kind-badge[data-kind="function"]').first();
+  await expect(fn).toHaveText("fn");
+  await expect(fn).toHaveAttribute("aria-label", "function");
+  await expect(fn).toHaveAttribute("title", "function");
+  const check = async () =>
+    page.evaluate(() => {
+      const bad: string[] = [];
+      for (const el of document.querySelectorAll(".api-kind-badge")) {
+        const style = getComputedStyle(el);
+        if (style.whiteSpace !== "nowrap") bad.push("badge wraps");
+        if (el.scrollWidth > el.clientWidth + 1) {
+          bad.push(
+            `badge ${String(el.scrollWidth)}>${String(el.clientWidth)}`,
+          );
+        }
+        // One line tall: a mid-word break would double it.
+        const line = parseFloat(style.lineHeight);
+        if (el.getBoundingClientRect().height > line * 1.6) {
+          bad.push("badge two lines");
+        }
+      }
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) bad.push("page scrolls");
+      return bad;
+    });
+  expect(await check()).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  expect(await check()).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.reload();
+  await page.locator("h2#index").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/site-api-index-badges.png" });
+});
+
 test("code surfaces use JetBrains Mono, preloaded and self-hosted", async ({
   page,
 }) => {
