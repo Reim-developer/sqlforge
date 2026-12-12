@@ -9,6 +9,7 @@ on:
       - "src/**"
       - "build.zig"
       - ".github/workflows/pages.yml"
+      - "tools/api-extract/**"
   workflow_dispatch:
 
 permissions:
