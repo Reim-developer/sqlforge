@@ -68,6 +68,10 @@ const LockingClause = ast.LockingClause;
 const SearchClause = ast.SearchClause;
 const CycleClause = ast.CycleClause;
 const TableSample = ast.TableSample;
+const JsonExpr = ast.JsonExpr;
+const JsonTable = ast.JsonTable;
+const InsertTarget = ast.InsertTarget;
+const OfType = ast.OfType;
 
 const AliasedExpr = SelectItem.AliasedExpr;
 const TableRef = TableExpr.TableRef;
@@ -339,6 +343,16 @@ fn nameRole(
     if (P == TableAlias and isField(field, "columns")) return .{ .role = .column_definition };
     if (P == Insert and isField(field, "alias")) return .{ .role = .alias_definition };
     if (P == Insert and isField(field, "columns")) return .{ .role = .column_target };
+    if (P == InsertTarget and isField(field, "name")) return .{ .role = .column_target };
+    if (P == InsertTarget and isField(field, "path") and isVariant(variant, "field")) return .{ .role = .field_reference };
+    if (P == JsonExpr.Passing and isField(field, "name")) return .{ .role = .parameter_definition };
+    if (P == JsonTable and isField(field, "path_name")) return .{ .role = .alias_definition };
+    if (P == JsonTable and isField(field, "columns") and isVariant(variant, "ordinality")) return .{ .role = .column_definition };
+    if (P == JsonTable.Regular and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == JsonTable.Exists and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == JsonTable.Nested and isField(field, "path_name")) return .{ .role = .alias_definition };
+    if (P == JsonTable.Nested and isField(field, "columns") and isVariant(variant, "ordinality")) return .{ .role = .column_definition };
+    if (P == CreateTrigger.Referencing and isField(field, "name")) return .{ .role = .alias_definition };
     if (P == MergeInsertAction and isField(field, "columns")) return .{ .role = .column_target };
     if (P == Assignment and isField(field, "columns")) return .{ .role = .column_target };
     if (P == AliasedExpr and isField(field, "alias")) return .{ .role = .alias_definition };
@@ -561,6 +575,7 @@ fn qnRole(
     if (P == CreateTable and isField(field, "inherits")) return .{ .plain = .table_reference };
     if (P == CreateTable.LikeSource and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == PartitionOf and isField(field, "parent")) return .{ .plain = .table_reference };
+    if (P == OfType and isField(field, "type_name")) return .{ .plain = .type_name };
     if (P == StorageParam and isField(field, "name")) return .{ .plain = .storage_parameter };
     if (P == SequenceOptions and isField(field, "sequence_name")) return .{ .plain = .sequence_name };
     if (P == SequenceOptions and isField(field, "owned_by") and U == SequenceOptions.OwnedBy and isVariant(variant, "column")) return .{ .plain = .column_reference };

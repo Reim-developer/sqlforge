@@ -132,7 +132,7 @@ test "146: JSON_TABLE parses, prints, and checks" {
     try roundTrips("SELECT jt.a FROM t, LATERAL JSON_TABLE(t.j, '$' COLUMNS (a int)) AS jt");
     try rejectsPostgres("SELECT * FROM JSON_TABLE(j, '$' COLUMNS ()) AS jt");
     try rejectsSqlite("SELECT * FROM JSON_TABLE(j, '$' COLUMNS (a int)) AS jt");
-    try testing.expectEqual(.ok, try status(base_ddl, "SELECT jt.a FROM t, JSON_TABLE(t.j, '$' COLUMNS (a int)) jt"));
+    try testing.expectEqual(.ok_with_unchecked, try status(base_ddl, "SELECT jt.a FROM t, JSON_TABLE(t.j, '$' COLUMNS (a int)) jt"));
     try testing.expectEqual(.failed, try status(base_ddl, "SELECT a FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (a int, a text)) jt"));
     try testing.expectEqual(.failed, try status(base_ddl, "SELECT a FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (a int, NESTED PATH '$.d' COLUMNS (a text))) jt"));
     try testing.expectEqual(.failed, try status(base_ddl, "SELECT a FROM JSON_TABLE('{}'::jsonb, 'nope' COLUMNS (a int)) jt"));
@@ -144,7 +144,7 @@ test "146: INSERT indirection targets" {
     try roundTrips("INSERT INTO t (a[1:2]) VALUES (ARRAY[1, 2])");
     try roundTrips("MERGE INTO t USING w ON t.k = w.k WHEN NOT MATCHED THEN INSERT (a[1]) VALUES (1)");
     try rejectsSqlite("INSERT INTO t (a[1]) VALUES (1)");
-    try testing.expectEqual(.ok, try status(base_ddl, "INSERT INTO t (a[1], a[2]) VALUES (1, 2)"));
+    try testing.expectEqual(.ok_with_unchecked, try status(base_ddl, "INSERT INTO t (a[1], a[2]) VALUES (1, 2)"));
     try testing.expectEqual(.failed, try status(base_ddl, "INSERT INTO t (a, a[1]) VALUES (ARRAY[1], 2)"));
     try testing.expectEqual(.failed, try status(base_ddl, "INSERT INTO t (a[1], a) VALUES (1, ARRAY[2])"));
     try testing.expectEqual(.failed, try status(base_ddl, "INSERT INTO t (nope[1]) VALUES (1)"));
