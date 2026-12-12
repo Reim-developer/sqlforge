@@ -452,3 +452,100 @@
 .api-tools input {
   min-width: 0;
 }
+
+/* Index declaration names and header labels never
+   break mid-word at any width; the summary column
+   absorbs the squeeze and wraps instead. */
+.sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) th,
+.sl-markdown-content:has(.api-tools)
+  table:has(.api-kind-badge)
+  td:nth-child(1)
+  a,
+.sl-markdown-content:has(.api-tools)
+  table:has(.api-kind-badge)
+  td:nth-child(1)
+  code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* Narrow index layout: the three-column table would
+   squeeze the declaration column until names shatter
+   mid-word. Rows stack instead - declaration and kind
+   badge share the first line, the summary takes the
+   full width below - so names and header labels stay
+   on one line and nothing scrolls sideways. */
+@media (max-width: 40rem) {
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge),
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) thead,
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) tbody {
+    display: block;
+  }
+
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) thead tr,
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) tbody tr {
+    align-items: center;
+  }
+
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) th,
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) td {
+    min-width: 0;
+    padding: 0.55rem 0.75rem;
+  }
+
+  /* The summary header has no column to head once rows
+     stack; declaration and kind keep theirs, one line
+     each. */
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    th:nth-child(3) {
+    display: none;
+  }
+
+  .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) th,
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(1),
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(1)
+    a,
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(1)
+    code {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    th:nth-child(2),
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(2) {
+    width: auto;
+    text-align: right;
+  }
+
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(3) {
+    grid-column: 1 / -1;
+    padding-top: 0;
+    overflow-wrap: break-word;
+  }
+
+  .sl-markdown-content:has(.api-tools)
+    table:has(.api-kind-badge)
+    td:nth-child(3):empty {
+    display: none;
+  }
+}
