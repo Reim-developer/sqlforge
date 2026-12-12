@@ -807,7 +807,7 @@ fn lineOf(file: *File, offset: usize) usize {
 
 fn normalizePath(arena: Allocator, path: []const u8) ![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, path, '/');
+    var it = std.mem.tokenizeAny(u8, path, "/\\");
     while (it.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
         if (std.mem.eql(u8, part, "..")) {

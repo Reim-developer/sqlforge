@@ -90,7 +90,12 @@ export function extractModules(repoRoot) {
     args.push("--named", `${name}=${root}`);
   }
   const stdout = execFileSync(
-    join(repoRoot, "zig-out", "bin", "api-extract"),
+    join(
+      repoRoot,
+      "zig-out",
+      "bin",
+      process.platform === "win32" ? "api-extract.exe" : "api-extract",
+    ),
     args,
     { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 },
   );
