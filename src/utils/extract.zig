@@ -64,6 +64,10 @@ const WindowDef = ast.WindowDef;
 const SelectItem = ast.SelectItem;
 const SelectCore = ast.SelectCore;
 const TableExpr = ast.TableExpr;
+const LockingClause = ast.LockingClause;
+const SearchClause = ast.SearchClause;
+const CycleClause = ast.CycleClause;
+const TableSample = ast.TableSample;
 
 const AliasedExpr = SelectItem.AliasedExpr;
 const TableRef = TableExpr.TableRef;
@@ -324,6 +328,12 @@ fn nameRole(
     if (P == CreateTable and isField(field, "tablespace")) return .{ .role = .tablespace_name };
     if (P == Cte and isField(field, "name")) return .{ .role = .cte_definition };
     if (P == Cte and isField(field, "columns")) return .{ .role = .column_definition };
+    if (P == LockingClause and isField(field, "of")) return .{ .role = .table_reference };
+    if (P == SearchClause and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == SearchClause and isField(field, "set_name")) return .{ .role = .column_definition };
+    if (P == CycleClause and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == CycleClause and isField(field, "set_name")) return .{ .role = .column_definition };
+    if (P == CycleClause and isField(field, "using_name")) return .{ .role = .column_definition };
     if (P == CreateView and isField(field, "columns")) return .{ .role = .column_definition };
     if (P == TableAlias and isField(field, "name")) return .{ .role = .alias_definition };
     if (P == TableAlias and isField(field, "columns")) return .{ .role = .column_definition };
@@ -544,6 +554,8 @@ fn qnRole(
     if (P == Execute and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == SelectItem and isField(field, "kind") and U == SelectItem.Kind and isVariant(variant, "qualified_star")) return .{ .plain = .table_reference };
     if (P == Expr and isField(field, "kind") and U == Expr.Kind and isVariant(variant, "column")) return .{ .plain = .column_reference };
+    if (P == Expr and isField(field, "kind") and U == Expr.Kind and isVariant(variant, "row_star")) return .{ .plain = .table_reference };
+    if (P == TableSample and isField(field, "method")) return .{ .plain = .tablesample_method };
     if (P == In and isField(field, "source") and U == InSource and isVariant(variant, "table")) return .{ .plain = .table_reference };
     if (P == IndexedColumn and isField(field, "opclass")) return .{ .plain = .opclass_reference };
     if (P == CreateTable and isField(field, "inherits")) return .{ .plain = .table_reference };

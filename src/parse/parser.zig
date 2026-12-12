@@ -213,6 +213,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atSubqueryStart = query_mod.atSubqueryStart;
         pub const parseOrderBy = query_mod.parseOrderBy;
         pub const parseOrderItem = query_mod.parseOrderItem;
+        pub const parseOrderTail = query_mod.parseOrderTail;
+        pub const parseLockingClauses = query_mod.parseLockingClauses;
+        pub const parseSearchClause = query_mod.parseSearchClause;
+        pub const parseCycleClause = query_mod.parseCycleClause;
+        pub const parseTableSample = query_mod.parseTableSample;
         pub const parseWith = query_mod.parseWith;
         pub const parseNameList = query_mod.parseNameList;
         pub const parseNameListOrString = query_mod.parseNameListOrString;
@@ -910,6 +915,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 const with = try self.parseWith();
                 // After WITH, only DML and query handlers are valid.
                 if (self.curKw()) |kw| {
+                    // WITH RECURSIVE is not supported
+                    // for MERGE in PostgreSQL.
+                    if (kw == .merge and with.recursive and
+                        dialect_desc.pg_fragments)
+                        return self.fail(.unexpected_token, "SELECT, INSERT, UPDATE, or DELETE after WITH RECURSIVE");
                     switch (kw) {
                         .insert, .replace, .update, .delete, .merge => {
                             // SQLite trigger bodies allow WITH

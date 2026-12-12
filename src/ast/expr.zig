@@ -189,6 +189,9 @@ pub const bp = struct {
     pub const pow: u8 = 75;
     /// `||`, `->`, `->>` at the SQLite level.
     pub const concat: u8 = 80;
+    /// `AT TIME ZONE` (PostgreSQL): above `^` and
+    /// concatenation, below the unary operand floor.
+    pub const at_time_zone: u8 = 82;
     /// Unary operand floor for prefix operators other
     /// than minus/plus (whose floor is dialect-resolved).
     pub const unary_operand: u8 = 85;
@@ -303,6 +306,12 @@ pub const Expr = struct {
         quantified: Quantified,
         /// The DEFAULT keyword in VALUES rows and SET assignments.
         default,
+        /// Superset variant; never produced by the SQLite parser.
+        at_time_zone: AtTimeZone,
+        /// Superset variant; never produced by the SQLite parser.
+        overlaps: Overlaps,
+        /// Superset variant; never produced by the SQLite parser.
+        row_star: QualifiedName,
     };
 
     /// Payload of `unary`.
@@ -381,6 +390,11 @@ pub const Expr = struct {
     pub const Collate = struct { expr: *Expr, name: Name };
     /// Payload of `typed_literal`; `value` is the decoded string.
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
+    /// Payload of `at_time_zone`.
+    pub const AtTimeZone = struct { expr: *Expr, zone: *Expr };
+    /// Payload of `overlaps`; each side is a
+    /// two-element row value or `ROW(...)` call.
+    pub const Overlaps = struct { left: *Expr, right: *Expr };
     /// `left op ANY|ALL|SOME (right)` quantified comparison.
     pub const Quantified = struct {
         op: BinaryOp,
@@ -467,6 +481,10 @@ pub const OrderItem = struct {
     order: ?enum { asc, desc } = null,
     /// NULLS ordering; null when unwritten.
     nulls: ?enum { first, last } = null,
+    /// `USING operator` ordering operator
+    /// (PostgreSQL); boxed so OrderItem stays
+    /// small. Null when unwritten.
+    using_op: ?*ast.OperatorName = null,
 };
 
 /// A LIMIT/OFFSET pair. A null count means ALL (or OFFSET only).

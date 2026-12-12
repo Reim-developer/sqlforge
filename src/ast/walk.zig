@@ -940,6 +940,8 @@ const spine_variants = [_]struct { vname: []const u8, fname: []const u8 }{
     .{ .vname = "field", .fname = "base" },
     .{ .vname = "collate", .fname = "expr" },
     .{ .vname = "quantified", .fname = "left" },
+    .{ .vname = "at_time_zone", .fname = "expr" },
+    .{ .vname = "overlaps", .fname = "left" },
 };
 
 /// The spine child of an expression: the operand the

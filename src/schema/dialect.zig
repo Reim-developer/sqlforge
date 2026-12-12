@@ -298,6 +298,22 @@ pub const Dialect = struct {
     /// A recursive CTE's explicit column list takes its
     /// classes from the anchor branch.
     cte_recursive_anchor_types: bool,
+    /// Locking clauses (FOR UPDATE and kin) are
+    /// validated: target relations, OF names, and
+    /// the aggregate/distinct/grouping exclusions.
+    locking_validation: bool,
+    /// Recursive SEARCH and CYCLE clauses are
+    /// validated and their added columns modeled.
+    recursive_search_cycle_validation: bool,
+    /// TABLESAMPLE methods, arity, argument scope,
+    /// and target kind are validated.
+    tablesample_validation: bool,
+    /// ORDER BY USING operators are validated as
+    /// ordering operators for the ordered type.
+    order_using_validation: bool,
+    /// A qualified star names one FROM binding:
+    /// `schema.table.*` is not a binding reference.
+    qualified_star_single_name: bool,
     /// STRICT-table datatype rules apply (SQLite).
     strict_table_rules: bool,
     /// Output aliases are visible in HAVING as a fallback
@@ -626,6 +642,11 @@ pub const sqlite: Dialect = .{
     .catalog_schemas_unchecked = false,
     .function_qualifier_catalog_only = false,
     .cte_recursive_anchor_types = false,
+    .locking_validation = false,
+    .recursive_search_cycle_validation = false,
+    .tablesample_validation = false,
+    .order_using_validation = false,
+    .qualified_star_single_name = false,
     .strict_table_rules = true,
     .aliases_in_having = true,
     .aliases_in_where = true,
@@ -714,6 +735,11 @@ pub const postgres: Dialect = .{
     .catalog_schemas_unchecked = true,
     .function_qualifier_catalog_only = true,
     .cte_recursive_anchor_types = true,
+    .locking_validation = true,
+    .recursive_search_cycle_validation = true,
+    .tablesample_validation = true,
+    .order_using_validation = true,
+    .qualified_star_single_name = true,
     .strict_table_rules = false,
     .aliases_in_having = false,
     .aliases_in_where = false,

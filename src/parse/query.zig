@@ -72,8 +72,205 @@ pub fn parseOrderBy(self: anytype) Error!SmallVector(ast.OrderItem, 2) {
 pub fn parseOrderItem(self: anytype) Error!ast.OrderItem {
     const e = try self.parseExpr();
     var item: ast.OrderItem = .{ .span = e.span, .expr = e };
-    try self.parseOrderNulls(&item.order, &item.nulls);
+    try self.parseOrderTail(&item);
     return item;
+}
+
+/// The ORDER BY item tail shared by every ordering
+/// position (query, aggregate, window, UPDATE, and
+/// DELETE ordering): an optional PostgreSQL
+/// `USING operator`, or ASC/DESC, then optional
+/// NULLS FIRST/LAST. USING excludes ASC/DESC and
+/// precedes NULLS, as in PostgreSQL. Indexed
+/// columns keep the plain sort/nulls tail: an
+/// index element takes no USING operator.
+pub fn parseOrderTail(self: anytype, item: *ast.OrderItem) Error!void {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.using)) {
+        _ = self.advance(); // USING
+        const op = if (self.atKw(.operator) and self.peek(1).kind == .lparen) blk: {
+            _ = self.advance(); // OPERATOR
+            _ = try self.expect(.lparen, "'('");
+            const inner = try self.parseOperatorName();
+            _ = try self.expect(.rparen, "')'");
+            break :blk inner;
+        } else blk: {
+            const bare = try self.parseOperatorName();
+            // A schema-qualified operator needs the
+            // OPERATOR(...) wrapper in this position.
+            if (bare.schema != null)
+                return self.fail(.unexpected_token, "operator");
+            break :blk bare;
+        };
+        item.using_op = try self.create(ast.OperatorName, op);
+        item.span = item.span.join(op.span);
+        if (self.atKw(.asc) or self.atKw(.desc))
+            return self.fail(.unexpected_token, "NULLS, ',' or end of ordering");
+        try self.parseOrderNulls(&item.order, &item.nulls);
+        return;
+    }
+    try self.parseOrderNulls(&item.order, &item.nulls);
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.using))
+        return self.fail(.unexpected_token, "',' or end of ordering");
+}
+
+/// Parse one or more PostgreSQL locking clauses:
+/// `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`,
+/// or `FOR KEY SHARE`, each with an optional
+/// `OF table [, ...]` list of unqualified relation
+/// names and an optional NOWAIT or SKIP LOCKED.
+pub fn parseLockingClauses(self: anytype) Error![]ast.LockingClause {
+    var list: SmallVector(ast.LockingClause, 2) = .{};
+    while (self.atKw(.for_)) {
+        const start = self.advance(); // FOR
+        var clause: ast.LockingClause = .{
+            .span = start.span,
+            .strength = undefined,
+        };
+        if (self.eatKw(.update)) {
+            clause.strength = .update;
+        } else if (self.eatKw(.share)) {
+            clause.strength = .share;
+        } else if (self.eatKw(.no)) {
+            _ = try self.expectKw(.key, "KEY");
+            _ = try self.expectKw(.update, "UPDATE");
+            clause.strength = .no_key_update;
+        } else if (self.eatKw(.key)) {
+            _ = try self.expectKw(.share, "SHARE");
+            clause.strength = .key_share;
+        } else {
+            return self.fail(.unexpected_token, "UPDATE, NO KEY UPDATE, SHARE, or KEY SHARE");
+        }
+        if (self.eatKw(.of)) {
+            while (true) {
+                const name = try self.parseColId();
+                // OF names are unqualified relation
+                // names; a qualified name rejects.
+                if (self.at(.dot))
+                    return self.fail(.unexpected_token, "unqualified relation name");
+                try clause.of.append(self.arena, name);
+                clause.span = start.span.join(name.span);
+                if (!self.eat(.comma)) break;
+            }
+        }
+        if (self.eatKw(.nowait)) {
+            clause.wait = .nowait;
+        } else if (self.eatKw(.skip)) {
+            _ = try self.expectKw(.locked, "LOCKED");
+            clause.wait = .skip_locked;
+        }
+        try list.append(self.arena, clause);
+    }
+    return try self.finishList(ast.LockingClause, 2, &list);
+}
+
+/// Parse a recursive CTE SEARCH clause. The SEARCH
+/// keyword is current on entry.
+pub fn parseSearchClause(self: anytype) Error!*ast.SearchClause {
+    const start = try self.expectKw(.search, "SEARCH");
+    const depth = if (self.eatKw(.depth))
+        true
+    else if (self.eatKw(.breadth))
+        false
+    else
+        return self.fail(.unexpected_token, "BREADTH or DEPTH");
+    _ = try self.expectKw(.first, "FIRST");
+    _ = try self.expectKw(.by, "BY");
+    const columns = try self.parseCommaList(Name, 2, @TypeOf(self.*).parseColId);
+    _ = try self.expectKw(.set, "SET");
+    const set_name = try self.parseColId();
+    return try self.create(ast.SearchClause, .{
+        .span = start.span.join(set_name.span),
+        .depth = depth,
+        .columns = columns,
+        .set_name = set_name,
+    });
+}
+
+/// Parse one CYCLE mark value: a literal or typed
+/// literal only, as in PostgreSQL. A sign, a
+/// parenthesized value, or a cast rejects.
+fn parseCycleMark(self: anytype) Error!*Expr {
+    const t = self.cur();
+    switch (t.kind) {
+        .number => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
+        },
+        .string, .e_string, .dollar_string => {
+            _ = self.advance();
+            const value = switch (t.kind) {
+                .string => try self.decodeString(t),
+                .e_string => try self.decodeEString(t),
+                else => try self.decodeDollarString(t),
+            };
+            return try self.makeExpr(t.span, .{ .literal = .{ .string = value } });
+        },
+        .bit_string => {
+            _ = self.advance();
+            return try self.makeExpr(t.span, .{ .literal = .{ .bit_string = try self.dupe(t.text[2 .. t.text.len - 1]) } });
+        },
+        .word => {
+            if (self.eatKw(.true_))
+                return try self.makeExpr(t.span, .{ .literal = .true_ });
+            if (self.eatKw(.false_))
+                return try self.makeExpr(t.span, .{ .literal = .false_ });
+            if (self.eatKw(.null))
+                return try self.makeExpr(t.span, .{ .literal = .null });
+            if (try self.tryParseTypedLiteral()) |e| return e;
+            return self.fail(.expected_expression, "literal");
+        },
+        else => return self.fail(.expected_expression, "literal"),
+    }
+}
+
+/// Parse a recursive CTE CYCLE clause. The CYCLE
+/// keyword is current on entry.
+pub fn parseCycleClause(self: anytype) Error!*ast.CycleClause {
+    const start = try self.expectKw(.cycle, "CYCLE");
+    const columns = try self.parseCommaList(Name, 2, @TypeOf(self.*).parseColId);
+    _ = try self.expectKw(.set, "SET");
+    const set_name = try self.parseColId();
+    var mark: ?*Expr = null;
+    var default_mark: ?*Expr = null;
+    if (self.eatKw(.to)) {
+        mark = try parseCycleMark(self);
+        _ = try self.expectKw(.default, "DEFAULT");
+        default_mark = try parseCycleMark(self);
+    }
+    _ = try self.expectKw(.using, "USING");
+    const using_name = try self.parseColId();
+    return try self.create(ast.CycleClause, .{
+        .span = start.span.join(using_name.span),
+        .columns = columns,
+        .set_name = set_name,
+        .mark = mark,
+        .default_mark = default_mark,
+        .using_name = using_name,
+    });
+}
+
+/// Parse a TABLESAMPLE clause. The TABLESAMPLE
+/// keyword is current on entry.
+pub fn parseTableSample(self: anytype) Error!*ast.TableSample {
+    const start = try self.expectKw(.tablesample, "TABLESAMPLE");
+    const method = try self.parseQualifiedName();
+    _ = try self.expect(.lparen, "'('");
+    const args = try self.parseCommaList(*Expr, 2, @TypeOf(self.*).parseExpr);
+    const close = try self.expect(.rparen, "')'");
+    var repeatable: ?*Expr = null;
+    var span = start.span.join(close.span);
+    if (self.eatKw(.repeatable)) {
+        _ = try self.expect(.lparen, "'('");
+        repeatable = try self.parseExpr();
+        const seed_close = try self.expect(.rparen, "')'");
+        span = start.span.join(seed_close.span);
+    }
+    return try self.create(ast.TableSample, .{
+        .span = span,
+        .method = method,
+        .args = args,
+        .repeatable = repeatable,
+    });
 }
 
 pub fn parseWith(self: anytype) Error!ast.With {
@@ -152,6 +349,14 @@ pub fn finishQueryHeights(self: anytype, q: *Query) Error!void {
                     h.e = maxU(h.e, inner.wheight);
                     h.s = maxU(h.s, inner.side_height);
                 },
+                else => {},
+            }
+            if (cte.cycle) |cycle| {
+                if (cycle.mark) |mark| h.e = maxU(h.e, mark.wheight);
+                if (cycle.default_mark) |mark| h.e = maxU(h.e, mark.wheight);
+            }
+            switch (cte.body) {
+                .query => {},
                 // Data-modifying CTE bodies are a
                 // PostgreSQL form; their expressions
                 // are bounded individually at
@@ -337,7 +542,15 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
                 cur = join.left;
                 k += 1;
             },
-            .table => break,
+            .table => |ref| {
+                if (ref.tablesample) |sample| {
+                    for (sample.args.constItems()) |arg|
+                        h.e = maxU(h.e, arg.wheight);
+                    if (sample.repeatable) |seed|
+                        h.e = maxU(h.e, seed.wheight);
+                }
+                break;
+            },
             .subquery => |sub| {
                 h.e = maxU(h.e, sub.query.wheight);
                 h.s = maxU(h.s, sub.query.side_height);

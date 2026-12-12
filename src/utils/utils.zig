@@ -145,6 +145,8 @@ pub const Role = enum {
     savepoint_reference,
     /// A table access method name (USING method).
     access_method,
+    /// A TABLESAMPLE method name.
+    tablesample_method,
     /// A sequence name (SEQUENCE NAME, OWNED BY).
     sequence_name,
     /// A storage parameter name in WITH (...).

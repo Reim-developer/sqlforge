@@ -41,6 +41,12 @@ pub const Cte = struct {
     columns: SmallVector(Name, 4) = .{},
     /// MATERIALIZED hint; null when unwritten.
     materialized: ?bool = null,
+    /// Recursive SEARCH clause (PostgreSQL);
+    /// boxed. Null when unwritten.
+    search: ?*SearchClause = null,
+    /// Recursive CYCLE clause (PostgreSQL);
+    /// boxed. Null when unwritten.
+    cycle: ?*CycleClause = null,
     /// The CTE body.
     body: Body,
 
@@ -63,6 +69,49 @@ pub const Cte = struct {
     }
 };
 
+/// A recursive CTE SEARCH clause (PostgreSQL):
+/// `SEARCH BREADTH|DEPTH FIRST BY columns SET name`.
+pub const SearchClause = struct {
+    span: Span,
+    /// True for DEPTH FIRST, false for BREADTH FIRST.
+    depth: bool,
+    columns: SmallVector(Name, 2),
+    set_name: Name,
+};
+
+/// A recursive CTE CYCLE clause (PostgreSQL):
+/// `CYCLE columns SET name [TO mark DEFAULT
+/// default] USING path`. The mark and default
+/// values are literals as written.
+pub const CycleClause = struct {
+    span: Span,
+    columns: SmallVector(Name, 2),
+    set_name: Name,
+    mark: ?*Expr = null,
+    default_mark: ?*Expr = null,
+    using_name: Name,
+};
+
+/// One locking clause (PostgreSQL): `FOR strength
+/// [OF tables] [NOWAIT | SKIP LOCKED]`.
+pub const LockingClause = struct {
+    span: Span,
+    strength: enum { update, no_key_update, share, key_share },
+    /// OF table list; empty when unwritten.
+    of: SmallVector(Name, 2) = .{},
+    wait: enum { blocking, nowait, skip_locked } = .blocking,
+};
+
+/// A TABLESAMPLE clause (PostgreSQL):
+/// `TABLESAMPLE method (arguments)
+/// [REPEATABLE (seed)]`.
+pub const TableSample = struct {
+    span: Span,
+    method: QualifiedName,
+    args: SmallVector(*Expr, 2),
+    repeatable: ?*Expr = null,
+};
+
 /// A query: optional WITH, a body, and trailing ORDER BY / LIMIT.
 pub const Query = struct {
     span: Span,
@@ -73,6 +122,10 @@ pub const Query = struct {
     order_by: SmallVector(OrderItem, 2) = .{},
     /// Trailing LIMIT, if present.
     limit: ?Limit = null,
+    /// Locking clauses (PostgreSQL), in written
+    /// order. A slice, not an inline vector:
+    /// Query already carries the order list.
+    locking: []LockingClause = &.{},
     /// Internal height accounting, not grammar
     /// structure: expression heights under the
     /// dialect descriptor's height mode, computed by
@@ -253,6 +306,9 @@ pub const TableExpr = struct {
         indexed_by: ?Name = null,
         /// True for NOT INDEXED.
         not_indexed: bool = false,
+        /// TABLESAMPLE clause (PostgreSQL);
+        /// boxed. Null when unwritten.
+        tablesample: ?*TableSample = null,
     };
 
     pub const Subquery = struct {

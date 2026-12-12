@@ -357,6 +357,31 @@ pub fn printOrderNulls(w: *Writer, order: anytype, nulls: anytype) Writer.Error!
     if (nulls) |n| try w.writeAll(enumText(@TypeOf(n), n, .{ .first = " NULLS FIRST", .last = " NULLS LAST" }));
 }
 
+/// Print an order item's full suffix: the USING
+/// operator when present, then NULLS ordering;
+/// otherwise ASC/DESC, then NULLS ordering. A
+/// schema-qualified operator prints in the
+/// OPERATOR(...) wrapper; a bare operator prints
+/// as written. Indexed columns keep the plain
+/// sort/nulls suffix above.
+pub fn printOrderSuffix(w: *Writer, ctx: Ctx, item: ast.OrderItem) Writer.Error!void {
+    const op = item.using_op orelse {
+        try printOrderNulls(w, item.order, item.nulls);
+        return;
+    };
+    try w.writeAll(" USING ");
+    if (op.schema) |schema| {
+        try w.writeAll("OPERATOR(");
+        try printName(w, ctx, schema);
+        try w.writeByte('.');
+        try w.writeAll(op.text);
+        try w.writeByte(')');
+    } else {
+        try w.writeAll(op.text);
+    }
+    try printOrderNulls(w, @as(?enum { asc, desc }, null), item.nulls);
+}
+
 /// Print a DROP behavior suffix when present.
 pub fn printOptBehavior(w: *Writer, behavior: anytype) Writer.Error!void {
     if (behavior) |b| try w.writeAll(enumText(@TypeOf(b), b, .{ .cascade = " CASCADE", .restrict = " RESTRICT" }));

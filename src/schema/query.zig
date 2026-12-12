@@ -33,6 +33,7 @@ const AliasEntry = context_mod.AliasEntry;
 const GroupCtx = context_mod.GroupCtx;
 const QueryOutcome = context_mod.QueryOutcome;
 const CheckError = context_mod.CheckError;
+const TypeClass = model.TypeClass;
 
 /// Register a CTE binding from checked result columns,
 /// applying the explicit column-name list when present.
@@ -155,6 +156,8 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
         .collate => |c| return pgResultName(self, c.expr),
         .subscript => |sub| return pgResultName(self, sub.base),
         .field => |f| return self.nameText(f.name),
+        .at_time_zone => return "timezone",
+        .overlaps => return "overlaps",
         else => return "?column?",
     }
 }
@@ -251,6 +254,428 @@ pub fn computePkGrouped(self: anytype, group: *GroupCtx, scope: *Scope) CheckErr
             if (pk_total > 0 and pk_grouped_count == pk_total) {
                 try group.pk_grouped.append(self.alloc, b.id);
             }
+        }
+    }
+}
+
+// -- PostgreSQL query extensions ----------------------
+
+/// Validate an ORDER BY USING operator against the
+/// ordered value's class. The built-in ordering
+/// operators and the known non-ordering operators
+/// are decided; a modeled user operator's btree
+/// family membership is installation surface and
+/// reports unchecked; an operator that exists
+/// nowhere in the modeled catalog rejects.
+pub fn validateOrderUsing(self: anytype, item: ast.OrderItem, info: ExprInfo) CheckError!void {
+    if (!self.dialect.order_using_validation) return;
+    const op = item.using_op orelse return;
+    const text = op.text;
+    const schema_key = if (op.schema) |schema| try self.nameKey(schema) else "";
+    const catalog_schema = schema_key.len == 0 or
+        std.mem.eql(u8, schema_key, "pg_catalog");
+    const ordering = std.mem.eql(u8, text, "<") or std.mem.eql(u8, text, ">") or
+        std.mem.eql(u8, text, "~<~") or std.mem.eql(u8, text, "~>~");
+    if (ordering and catalog_schema) {
+        if (info.class == .json) {
+            try self.fail(item.span, .type_mismatch, text, "operator does not exist: json {s} json", .{text});
+        }
+        return;
+    }
+    // A modeled user operator: whether it belongs
+    // to a btree operator family is catalog surface
+    // beyond the modeled operator record.
+    for (self.operators) |candidate| {
+        if (!std.mem.eql(u8, candidate.text, text)) continue;
+        if (schema_key.len > 0 and !std.mem.eql(u8, candidate.schema_key, schema_key) and
+            !(candidate.schema_key.len == 0 and std.mem.eql(u8, schema_key, self.dialect.main_schema))) continue;
+        try self.noteUnchecked(item.span, "ORDER BY USING operator family");
+        return;
+    }
+    const known_non_ordering = [_][]const u8{
+        "<=", ">=",  "=",  "<>",  "!=", "+",  "-",  "*",  "/",   "%",  "^",
+        "<<", ">>",  "&",  "|",   "~",  "||", "@>", "<@", "?",   "?|", "?&",
+        "->", "->>", "#>", "#>>", "@?", "@@", "~*", "!~", "!~*",
+    };
+    for (known_non_ordering) |known| {
+        if (std.mem.eql(u8, text, known) and catalog_schema) {
+            try self.fail(item.span, .constraint_violation, text, "operator {s} is not a valid ordering operator", .{text});
+            return;
+        }
+    }
+    try self.fail(item.span, .type_mismatch, text, "operator does not exist: {s} {s} {s}", .{ className(info.class), text, className(info.class) });
+}
+
+const LockLeaf = struct {
+    key: []const u8,
+    display: []const u8,
+    kind: enum { relation, cte, function, subquery, values },
+    table: ?*const Table = null,
+};
+
+fn collectLockLeaves(self: anytype, scope: *Scope, te: *const ast.TableExpr, leaves: *SmallVector(LockLeaf, 4)) CheckError!void {
+    switch (te.kind) {
+        .table => |ref| {
+            const parts = ref.name.parts.constItems();
+            const visible = if (ref.alias) |alias| alias.name else parts[parts.len - 1];
+            var kind: LockLeaf = .{
+                .key = try self.nameKey(visible),
+                .display = self.nameText(visible),
+                .kind = .relation,
+            };
+            if (parts.len == 1 and findCte(scope, try self.nameKey(parts[0])) != null) {
+                kind.kind = .cte;
+            } else if (parts.len == 1) {
+                kind.table = self.findTable(try self.nameKey(parts[0]));
+            } else if (parts.len == 2) {
+                kind.table = self.findTableInSchema(try self.nameKey(parts[1]), try self.nameKey(parts[0]));
+            }
+            try leaves.append(self.alloc, kind);
+        },
+        .subquery => |s| {
+            if (s.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .subquery,
+            });
+        },
+        .function => |fn_| {
+            if (fn_.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
+            });
+        },
+        .values => |v| {
+            if (v.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .values,
+            });
+        },
+        .join => |j| {
+            try collectLockLeaves(self, scope, j.left, leaves);
+            try collectLockLeaves(self, scope, j.right, leaves);
+        },
+        .paren => |p| {
+            if (p.alias) |alias| {
+                try leaves.append(self.alloc, .{
+                    .key = try self.nameKey(alias.name),
+                    .display = self.nameText(alias.name),
+                    .kind = .subquery,
+                });
+            } else {
+                try collectLockLeaves(self, scope, p.inner, leaves);
+            }
+        },
+    }
+}
+
+/// Validate locking clauses against the checked
+/// query body: the aggregate, DISTINCT, GROUP BY,
+/// HAVING, window, set-operation, and VALUES
+/// exclusions, OF names against the FROM leaves,
+/// and materialized-view targets.
+pub fn validateLocking(self: anytype, query: *const Query, scope: *Scope, outcome: QueryOutcome, order_has_window: bool) CheckError!void {
+    if (!self.dialect.locking_validation or query.locking.len == 0) return;
+    var body = query.body;
+    while (body.kind == .paren) body = body.kind.paren.body;
+    const clause = query.locking[0];
+    switch (body.kind) {
+        .set_op => {
+            try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with UNION, INTERSECT, or EXCEPT", .{});
+            return;
+        },
+        .values => {
+            try self.fail(clause.span, .constraint_violation, "", "locking clause cannot be applied to VALUES", .{});
+            return;
+        },
+        .paren => unreachable,
+        .select => |*core| {
+            if (core.distinct != .all)
+                try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with DISTINCT clause", .{});
+            if (core.group_by.len > 0)
+                try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with GROUP BY clause", .{});
+            if (core.having != null)
+                try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with HAVING clause", .{});
+            if (outcome.has_agg)
+                try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with aggregate functions", .{});
+            if (outcome.has_window or order_has_window)
+                try self.fail(clause.span, .constraint_violation, "", "locking clause is not allowed with window functions", .{});
+            var leaves: SmallVector(LockLeaf, 4) = .{};
+            for (core.from.constItems()) |*te| {
+                try collectLockLeaves(self, scope, te, &leaves);
+            }
+            // A materialized view cannot be locked,
+            // named in OF or locked implicitly.
+            for (query.locking) |lock| {
+                if (lock.of.len == 0) {
+                    for (leaves.constItems()) |leaf| {
+                        if (leaf.table) |table| {
+                            if (table.is_materialized_view)
+                                try self.fail(lock.span, .constraint_violation, leaf.display, "cannot lock rows in materialized view: {s}", .{leaf.display});
+                        }
+                    }
+                }
+                for (lock.of.constItems()) |name| {
+                    const key = try self.nameKey(name);
+                    var found: ?LockLeaf = null;
+                    for (leaves.constItems()) |leaf| {
+                        if (std.mem.eql(u8, leaf.key, key)) found = leaf;
+                    }
+                    const leaf = found orelse {
+                        try self.fail(name.span, .unknown_table, self.nameText(name), "relation in locking clause not found in FROM clause: {s}", .{self.nameText(name)});
+                        continue;
+                    };
+                    switch (leaf.kind) {
+                        .function => try self.fail(name.span, .constraint_violation, leaf.display, "locking clause cannot be applied to a function: {s}", .{leaf.display}),
+                        .cte => try self.fail(name.span, .constraint_violation, leaf.display, "locking clause cannot be applied to a WITH query: {s}", .{leaf.display}),
+                        .relation => {
+                            if (leaf.table) |table| {
+                                if (table.is_materialized_view)
+                                    try self.fail(name.span, .constraint_violation, leaf.display, "cannot lock rows in materialized view: {s}", .{leaf.display});
+                            }
+                        },
+                        .subquery, .values => {},
+                    }
+                    try self.recordResolution(name.span, .table, .resolved, leaf.display, "", 0);
+                }
+            }
+        },
+    }
+}
+
+/// The columns a SEARCH or CYCLE clause adds to a
+/// recursive CTE result, in clause order, with
+/// collision and column-validity diagnostics
+/// against the CTE's own columns. The caller
+/// decides recursiveness; this validates the
+/// clause surface itself.
+pub fn searchCycleCols(self: anytype, cte: ast.Cte, cols: []const ColInfo) CheckError![]const ColInfo {
+    var added: SmallVector(ColInfo, 4) = .{};
+    if (!self.dialect.recursive_search_cycle_validation) return self.finish(ColInfo, 4, &added);
+    const checkColumns = struct {
+        fn run(ctx: anytype, names: []const Name, base: []const ColInfo, what: []const u8) CheckError!void {
+            for (names, 0..) |name, i| {
+                const key = try ctx.nameKey(name);
+                for (names[0..i]) |earlier| {
+                    if (std.mem.eql(u8, try ctx.nameKey(earlier), key))
+                        try ctx.fail(name.span, .duplicate_column, ctx.nameText(name), "{s} column specified more than once: {s}", .{ what, ctx.nameText(name) });
+                }
+                var found = false;
+                for (base) |col| {
+                    if (std.mem.eql(u8, col.key, key)) found = true;
+                }
+                if (!found)
+                    try ctx.fail(name.span, .unknown_column, ctx.nameText(name), "{s} column not in WITH query column list: {s}", .{ what, ctx.nameText(name) });
+            }
+        }
+    }.run;
+    const checkAdded = struct {
+        fn run(ctx: anytype, name: Name, base: []const ColInfo, prior: []const ColInfo) CheckError!void {
+            const key = try ctx.nameKey(name);
+            for (base) |col| {
+                if (std.mem.eql(u8, col.key, key))
+                    try ctx.fail(name.span, .ambiguous_column, ctx.nameText(name), "column reference is ambiguous: {s}", .{ctx.nameText(name)});
+            }
+            for (prior) |col| {
+                if (std.mem.eql(u8, col.key, key))
+                    try ctx.fail(name.span, .constraint_violation, ctx.nameText(name), "SEARCH or CYCLE added column names are the same: {s}", .{ctx.nameText(name)});
+            }
+        }
+    }.run;
+    if (cte.search) |search| {
+        try checkColumns(self, search.columns.constItems(), cols, "search");
+        try checkAdded(self, search.set_name, cols, added.constItems());
+        try added.append(self.alloc, .{
+            .name = self.nameText(search.set_name),
+            .key = try self.nameKey(search.set_name),
+            .class = .other,
+            .nullable = false,
+        });
+    }
+    if (cte.cycle) |cycle| {
+        try checkColumns(self, cycle.columns.constItems(), cols, "cycle");
+        try checkAdded(self, cycle.set_name, cols, added.constItems());
+        var mark_class: TypeClass = .boolean;
+        if (cycle.mark) |mark| {
+            const mark_info = try self.checkExpr(mark, try self.newScope(null), .{ .allow_agg = false, .allow_window = false });
+            const default_info = try self.checkExpr(cycle.default_mark.?, try self.newScope(null), .{ .allow_agg = false, .allow_window = false });
+            mark_class = mark_info.class;
+            const adaptable = struct {
+                fn ok(info: ExprInfo) bool {
+                    return info.class == .any or
+                        (info.literal != null and info.literal.?.is_null);
+                }
+            }.ok;
+            if (!adaptable(mark_info) and !adaptable(default_info) and
+                mark_info.class != default_info.class and
+                !(mark_info.class.isNumericFamily() and default_info.class.isNumericFamily()))
+            {
+                try self.fail(cycle.span, .type_mismatch, "", "CYCLE mark and default types do not match: {s} and {s}", .{ className(mark_info.class), className(default_info.class) });
+            }
+            if (adaptable(mark_info) and !adaptable(default_info)) mark_class = default_info.class;
+            if (mark_class == .any) mark_class = .text;
+        }
+        try added.append(self.alloc, .{
+            .name = self.nameText(cycle.set_name),
+            .key = try self.nameKey(cycle.set_name),
+            .class = mark_class,
+            .nullable = false,
+        });
+        try checkAdded(self, cycle.using_name, cols, added.constItems());
+        try added.append(self.alloc, .{
+            .name = self.nameText(cycle.using_name),
+            .key = try self.nameKey(cycle.using_name),
+            .class = .other,
+            .nullable = false,
+        });
+    }
+    return self.finish(ColInfo, 4, &added);
+}
+
+/// True when a SEARCH or CYCLE clause stands on a
+/// CTE whose body has the recursive shape
+/// PostgreSQL requires: a WITH RECURSIVE query
+/// whose body is a UNION [ALL] of a non-recursive
+/// term and a recursive term referencing the CTE.
+/// Emits the shape diagnostics and returns false
+/// otherwise. A clause-free CTE returns true.
+pub fn validateSearchCycleShape(self: anytype, cte: ast.Cte, recursive: bool) CheckError!bool {
+    if (cte.search == null and cte.cycle == null) return true;
+    if (!self.dialect.recursive_search_cycle_validation) return true;
+    const span = if (cte.search) |s| s.span else cte.cycle.?.span;
+    if (!recursive or cte.body != .query) {
+        try self.fail(span, .constraint_violation, self.nameText(cte.name), "WITH query is not recursive: {s}", .{self.nameText(cte.name)});
+        return false;
+    }
+    var body = cte.body.query.body;
+    while (body.kind == .paren) body = body.kind.paren.body;
+    if (body.kind != .set_op or
+        (body.kind.set_op.op != .union_))
+    {
+        try self.fail(span, .constraint_violation, self.nameText(cte.name), "WITH query is not recursive: {s}", .{self.nameText(cte.name)});
+        return false;
+    }
+    const set_op = body.kind.set_op;
+    if (set_op.left.kind == .set_op) {
+        try self.fail(span, .constraint_violation, self.nameText(cte.name), "with a SEARCH or CYCLE clause, the left side of the UNION must be a SELECT: {s}", .{self.nameText(cte.name)});
+        return false;
+    }
+    const key = try self.nameKey(cte.name);
+    if (!bodyReferencesCte(self, set_op.right, key)) {
+        try self.fail(span, .constraint_violation, self.nameText(cte.name), "WITH query is not recursive: {s}", .{self.nameText(cte.name)});
+        return false;
+    }
+    return true;
+}
+
+fn bodyReferencesCte(self: anytype, body: *const ast.QueryBody, key: []const u8) bool {
+    switch (body.kind) {
+        .select => |*core| {
+            for (core.from.constItems()) |*te| {
+                if (tableReferencesCte(self, te, key)) return true;
+            }
+            return false;
+        },
+        .values => return false,
+        .set_op => |s| return bodyReferencesCte(self, s.left, key) or bodyReferencesCte(self, s.right, key),
+        .paren => |q| return bodyReferencesCte(self, q.body, key),
+    }
+}
+
+fn tableReferencesCte(self: anytype, te: *const ast.TableExpr, key: []const u8) bool {
+    switch (te.kind) {
+        .table => |ref| {
+            const parts = ref.name.parts.constItems();
+            if (parts.len != 1) return false;
+            const ref_key = self.dialect.nameKeyAlloc(self.alloc, self.nameText(parts[0]), self.nameQuoted(parts[0])) catch return false;
+            return std.mem.eql(u8, ref_key, key);
+        },
+        .join => |j| return tableReferencesCte(self, j.left, key) or tableReferencesCte(self, j.right, key),
+        .paren => |p| return tableReferencesCte(self, p.inner, key),
+        .subquery, .function, .values => return false,
+    }
+}
+
+/// Validate a TABLESAMPLE clause on a named table
+/// primary. `target` is the resolved relation, or
+/// null for a CTE target; `outer_scope` is the
+/// scope argument and seed expressions resolve
+/// against (outer references only: the sampled
+/// relation and same-FROM predecessors are not
+/// visible). Built-in methods and their arity are
+/// decided; extension methods are installation
+/// surface once their extension is modeled, and
+/// unknown methods reject.
+pub fn validateTableSample(self: anytype, sample: *const ast.TableSample, target: ?*const Table, is_cte: bool, outer_scope: *Scope) CheckError!void {
+    if (!self.dialect.tablesample_validation) return;
+    if (is_cte or (target != null and target.?.is_view and !target.?.is_materialized_view)) {
+        try self.fail(sample.span, .constraint_violation, "", "TABLESAMPLE clause can only be applied to tables and materialized views", .{});
+    }
+    const parts = sample.method.parts.constItems();
+    if (parts.len > 2) {
+        try self.fail(sample.method.span, .unknown_schema, "", "cross-database references are not implemented", .{});
+        return;
+    }
+    const method_key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = if (parts.len == 2) try self.nameKey(parts[0]) else "";
+    const builtin = std.mem.eql(u8, method_key, "bernoulli") or
+        std.mem.eql(u8, method_key, "system");
+    const catalog_schema = schema_key.len == 0 or
+        std.mem.eql(u8, schema_key, "pg_catalog");
+    var arity: ?usize = null;
+    if (builtin and catalog_schema) {
+        arity = 1;
+    } else {
+        // Extension-provided methods: known once
+        // the providing extension is modeled. The
+        // method set of an installed extension is
+        // installation surface beyond that.
+        const extension_methods = [_]struct { method: []const u8, extension: []const u8, args: usize }{
+            .{ .method = "system_rows", .extension = "tsm_system_rows", .args = 1 },
+            .{ .method = "system_time", .extension = "tsm_system_time", .args = 1 },
+        };
+        var provided = false;
+        for (extension_methods) |entry| {
+            if (!std.mem.eql(u8, method_key, entry.method)) continue;
+            for (self.extensions) |extension| {
+                if (std.mem.eql(u8, extension.key, entry.extension)) {
+                    provided = true;
+                    arity = entry.args;
+                }
+            }
+        }
+        if (!provided) {
+            const display = try self.qualifiedText(sample.method);
+            try self.fail(sample.method.span, .unknown_function, display, "tablesample method does not exist: {s}", .{display});
+            return;
+        }
+        try self.noteUnchecked(sample.span, "extension TABLESAMPLE method");
+    }
+    if (arity) |expected| {
+        if (sample.args.len != expected) {
+            try self.fail(sample.span, .function_arity, method_key, "tablesample method {s} requires {d} argument, not {d}", .{ method_key, expected, sample.args.len });
+        }
+    }
+    for (sample.args.constItems()) |arg| {
+        const info = try self.checkExpr(arg, outer_scope, .{ .allow_agg = false, .allow_window = false });
+        if (info.class != .real and info.class != .integer and info.class != .numeric and
+            info.class != .any and !info.is_param and !context_mod.isNullLiteral(info) and
+            !(info.literal != null and info.literal.?.is_string and
+                context_mod.literalValidForClass(.real, info.literal.?.text, .any)))
+        {
+            try self.fail(arg.span, .type_mismatch, "", "TABLESAMPLE argument must be numeric, found {s}", .{className(info.class)});
+        }
+    }
+    if (sample.repeatable) |seed| {
+        const info = try self.checkExpr(seed, outer_scope, .{ .allow_agg = false, .allow_window = false });
+        if (info.class != .real and info.class != .integer and info.class != .numeric and
+            info.class != .any and !info.is_param and !context_mod.isNullLiteral(info) and
+            !(info.literal != null and info.literal.?.is_string and
+                context_mod.literalValidForClass(.real, info.literal.?.text, .any)))
+        {
+            try self.fail(seed.span, .type_mismatch, "", "TABLESAMPLE REPEATABLE seed must be numeric, found {s}", .{className(info.class)});
         }
     }
 }

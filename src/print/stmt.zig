@@ -2869,6 +2869,21 @@ pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) W
     try printQualifiedName(w, ctx, ref.name);
     if (ref.star) try w.writeAll(" *");
     if (ref.alias) |alias| try printTableAlias(w, ctx, alias);
+    if (ref.tablesample) |sample| {
+        try w.writeAll(" TABLESAMPLE ");
+        try printQualifiedName(w, ctx, sample.method);
+        try w.writeAll(" (");
+        for (sample.args.constItems(), 0..) |arg, i| {
+            if (i > 0) try w.writeAll(", ");
+            try expr_mod.writeExpr(w, ctx, arg, 0);
+        }
+        try w.writeByte(')');
+        if (sample.repeatable) |seed| {
+            try w.writeAll(" REPEATABLE (");
+            try expr_mod.writeExpr(w, ctx, seed, 0);
+            try w.writeByte(')');
+        }
+    }
     if (ref.indexed_by) |idx| {
         try w.writeAll(" INDEXED BY ");
         try printName(w, ctx, idx);

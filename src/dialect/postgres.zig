@@ -268,9 +268,16 @@ pub const pg_alias_stop = @import("sqlite.zig").sqlite_alias_stop ++
     [_]dialect.Keyword{ .with, .create };
 
 /// PostgreSQL table-alias stop keywords: the
-/// SQLite set plus CREATE, for the same reason.
+/// SQLite set plus CREATE, for the same reason,
+/// and the query-extension clause words that
+/// follow a table primary or end a FROM clause:
+/// FOR (locking), TABLESAMPLE, and WINDOW.
+/// Each remains an alias after AS where
+/// PostgreSQL allows one; TABLESAMPLE is a
+/// type/function-name keyword, so AS TABLESAMPLE
+/// rejects through the hard-reserved table.
 pub const pg_table_alias_stop = @import("sqlite.zig").sqlite_table_alias_stop ++
-    [_]dialect.Keyword{.create};
+    [_]dialect.Keyword{ .create, .for_, .tablesample, .window };
 
 /// Explicit PostgreSQL mode.
 pub const postgres: dialect.Desc = .{

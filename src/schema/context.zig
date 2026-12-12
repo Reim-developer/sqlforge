@@ -566,6 +566,15 @@ pub const Binding = struct {
     /// (alias or table name), for duplicate-binding
     /// diagnostics.
     name_span: Span = .{ .start = 0, .len = 0 },
+    /// Match key of the relation's schema when the
+    /// binding is a modeled relation; empty for the
+    /// main schema and for non-relation bindings.
+    schema_key: []const u8 = "",
+    /// True when the binding is a modeled relation
+    /// (table, view, materialized view, sequence),
+    /// so a schema-qualified whole-row reference
+    /// can match its schema.
+    is_relation: bool = false,
 };
 
 /// A CTE visible to table references. CTEs live apart from
@@ -770,6 +779,8 @@ pub const QueryOutcome = struct {
     /// Grouping context for ORDER BY validation.
     group: ?*const GroupCtx = null,
     has_agg: bool = false,
+    /// A window function appears in the select list.
+    has_window: bool = false,
     /// Structural keys of DISTINCT ON expressions, for
     /// the PostgreSQL ordering rule.
     distinct_on_keys: []const []const u8 = &.{},
@@ -817,6 +828,20 @@ pub const ItemsState = struct {
             try ctx.failRes(span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
             return;
         };
+        if (parts.len > 1 and ctx.dialect.qualified_star_single_name) {
+            // A schema-qualified whole-row reference
+            // resolves only against a relation of
+            // that schema bound under its own name.
+            const schema_key = try ctx.nameKey(parts[parts.len - 2]);
+            const want = if (std.mem.eql(u8, schema_key, ctx.dialect.main_schema)) "" else schema_key;
+            if (parts.len > 2 or !binding.is_relation or
+                !std.mem.eql(u8, binding.schema_key, want))
+            {
+                const display = try ctx.qualifiedText(qn);
+                try ctx.failRes(span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "invalid reference to FROM-clause entry for table: {s}", .{display});
+                return;
+            }
+        }
         try ctx.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
         try ctx.expandStar(&self.result, &self.col_refs, &self.col_info, scope, binding, span);
     }
@@ -1574,6 +1599,11 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const registerCte = machine_mod.registerCte;
 
         pub const registerCteCols = query_mod.registerCteCols;
+        pub const validateOrderUsing = query_mod.validateOrderUsing;
+        pub const validateLocking = query_mod.validateLocking;
+        pub const validateTableSample = query_mod.validateTableSample;
+        pub const searchCycleCols = query_mod.searchCycleCols;
+        pub const validateSearchCycleShape = query_mod.validateSearchCycleShape;
 
         /// The anchor branch of a recursive CTE body.
         pub const checkQueryBodyFirstBranch = machine_mod.checkQueryBodyFirstBranch;
