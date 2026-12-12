@@ -484,6 +484,7 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         try printQuery(w, ctx, q);
         return;
     } else if (ct.columns.len > 0 or ct.constraints.len > 0 or
+        ct.like_sources.len > 0 or
         (ct.inherits.len == 0 and ct.access_method == null and
             !ct.storage_present and !ct.without_oids and
             ct.on_commit == null and ct.tablespace == null and
@@ -494,6 +495,25 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         for (ct.columns.constItems()) |*def| {
             try joiner.next(w);
             try printColumnDef(w, ctx, def);
+        }
+        for (ct.like_sources.constItems()) |*source| {
+            try joiner.next(w);
+            try w.writeAll("LIKE ");
+            try printQualifiedName(w, ctx, source.name);
+            for (source.options.constItems()) |option| {
+                try w.writeAll(if (option.including) " INCLUDING " else " EXCLUDING ");
+                try w.writeAll(enumText(@TypeOf(option.what), option.what, .{
+                    .comments = "COMMENTS",
+                    .constraints = "CONSTRAINTS",
+                    .defaults = "DEFAULTS",
+                    .generated = "GENERATED",
+                    .identity = "IDENTITY",
+                    .indexes = "INDEXES",
+                    .statistics = "STATISTICS",
+                    .storage = "STORAGE",
+                    .all = "ALL",
+                }));
+            }
         }
         for (ct.constraints.constItems()) |*c| {
             try joiner.next(w);

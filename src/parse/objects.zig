@@ -36,9 +36,13 @@ pub fn parsePgTypeName(self: anytype) Error!ast.TypeName {
 /// rest. PostgreSQL rejects `time int` as an
 /// argument for the same reason.
 fn atTypeStarterWord(self: anytype) bool {
+    // DOUBLE starts a type only in DOUBLE
+    // PRECISION; in `double int` it is the
+    // parameter name. SETOF starts a set type.
+    if (self.atWord("double")) return self.peekWordIs(1, "precision");
     const words = [_][]const u8{
-        "double", "time",      "timestamp", "interval",
-        "bit",    "character", "national",
+        "time",      "timestamp", "interval", "bit",
+        "character", "national",  "setof",
     };
     for (words) |word| {
         if (self.atWord(word)) return true;
@@ -86,14 +90,22 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
     if (mode_written and arg.mode == .in and self.atWord("variadic")) {
         return self.fail(.unexpected_token, "argument name or type");
     }
-    // Decide name versus type-only. A quoted first
-    // word is a type name in PostgreSQL (a quoted
-    // argument name does not parse), as is a
-    // multiword-type starter, and a first word
+    // Decide name versus type-only. A multiword-
+    // type starter is a type, as is a first word
     // followed by a dot, type parameters, array
     // brackets, ARRAY, or the end of the argument.
+    // A quoted first word followed by a type word
+    // is a quoted parameter name ("left" int).
     const type_only = blk: {
         const t = self.cur();
+        if (t.kind == .quoted_ident) {
+            const next = self.peek(1);
+            if (next.kind != .word and next.kind != .quoted_ident)
+                break :blk true;
+            if (self.peekKw(1) == .default or self.peekKw(1) == .order)
+                break :blk true;
+            break :blk false;
+        }
         if (t.kind != .word) break :blk true;
         if (atTypeStarterWord(self)) break :blk true;
         const next = self.peek(1);
@@ -109,7 +121,10 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
         break :blk false;
     };
     if (!type_only) {
-        arg.name = try self.parseName();
+        // The parameter name is a type/function
+        // name: ADD and LEFT parse, BETWEEN and
+        // SELECT do not.
+        arg.name = try self.parseNameClass(.type_func_name);
         // The name VARIADIC type form.
         if (self.eatWord("variadic")) {
             if (mode_written) {
@@ -118,7 +133,20 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
             arg.mode = .variadic;
         }
     }
-    arg.type_name = try self.parsePgTypeName();
+    if (self.atWord("setof")) {
+        // A SETOF argument type, kept as the first
+        // type word (f(setof int)).
+        const setof_tok = self.advance();
+        var ty = try self.parsePgTypeName();
+        var names: SmallVector(Name, 2) = .{};
+        try names.append(self.arena, try self.internName(setof_tok.span, setof_tok.text));
+        try names.appendSlice(self.arena, ty.names.constItems());
+        ty.names = names;
+        ty.span = setof_tok.span.join(ty.span);
+        arg.type_name = ty;
+    } else {
+        arg.type_name = try self.parsePgTypeName();
+    }
     if (allow_default and (self.eatKw(.default) or self.eat(.eq))) {
         arg.default = try self.parseExpr();
     }
@@ -148,7 +176,7 @@ fn parseFunctionReturns(self: anytype) Error!ast.FunctionReturns {
 /// Parse one RETURNS TABLE column: a name and a
 /// type. The name is required.
 pub fn parseReturnsTableColumn(self: anytype) Error!ast.FunctionReturns.TableColumn {
-    const name = try self.parseName();
+    const name = try self.parseNameClass(.type_func_name);
     return .{
         .span = name.span,
         .name = name,
@@ -202,7 +230,7 @@ fn parseFunctionSetClause(self: anytype) Error!ast.FunctionOptions.SetClause {
     const start = try self.expectKw(.set, "SET");
     var clause: ast.FunctionOptions.SetClause = .{
         .span = start.span,
-        .name = try self.parseQualifiedNameLoose(),
+        .name = try self.parsePgQualifiedName(),
         .value = undefined,
     };
     if (self.eatKw(.from)) {
@@ -241,7 +269,7 @@ fn parseSetValue(self: anytype) Error!ast.FunctionOptions.SetClause.SetValue {
             return .{ .number = try parseSignedNumberText(self) };
         },
         .word, .quoted_ident => {
-            const name = try self.parseNameLoose();
+            const name = try self.parseNonReservedName();
             return .{ .word = try self.dupe(self.interner.str(name.id)) };
         },
         else => return self.fail(.expected_expression, "SET value"),
@@ -268,7 +296,7 @@ pub fn parseCreateFunction(
         .span = start.span,
         .or_replace = or_replace,
         .procedure = procedure,
-        .name = try self.parseQualifiedName(),
+        .name = try self.parseFuncName(),
     });
     _ = try self.expect(.lparen, "'('");
     if (!self.at(.rparen)) {
@@ -294,7 +322,7 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
                 const text = try decodeAnyString(self, tok);
                 opts.language = try self.internName(tok.span, text);
             } else {
-                opts.language = try self.parseNameLoose();
+                opts.language = try self.parseNonReservedName();
             }
             continue;
         }
@@ -426,7 +454,7 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
         }
         if (self.eatWord("support")) {
             if (opts.support != null) return optionConflict(self);
-            opts.support = try self.parseQualifiedName();
+            opts.support = try self.parseAnyName();
             continue;
         }
         if (self.eatKw(.window)) {
@@ -458,7 +486,7 @@ pub fn parseCreateType(self: anytype) Error!Statement {
     const start = try self.expectKw(.type, "TYPE");
     const ct = try self.create(ast.CreateType, .{
         .span = start.span,
-        .name = try self.parseQualifiedName(),
+        .name = try self.parseAnyName(),
         .kind = .shell,
     });
     if (!self.eatKw(.as)) {
@@ -512,14 +540,14 @@ pub fn parseCreateType(self: anytype) Error!Statement {
 /// Parse one composite-type attribute: a name, a
 /// type, and an optional COLLATE clause.
 pub fn parseCompositeAttr(self: anytype) Error!ast.CreateType.CompositeAttr {
-    const name = try self.parseName();
+    const name = try self.parseColId();
     var attr: ast.CreateType.CompositeAttr = .{
         .span = name.span,
         .name = name,
         .type_name = try self.parsePgTypeName(),
     };
     if (self.eatKw(.collate)) {
-        attr.collate = try self.parseNameLoose();
+        attr.collate = try self.parseColId();
     }
     return attr;
 }
@@ -536,19 +564,19 @@ fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!voi
         opts.subtype = try self.parsePgTypeName();
     } else if (std.ascii.eqlIgnoreCase(text, "subtype_opclass")) {
         if (opts.subtype_opclass != null) return optionConflict(self);
-        opts.subtype_opclass = try self.parseQualifiedName();
+        opts.subtype_opclass = try self.parseQualifiedNameLoose();
     } else if (std.ascii.eqlIgnoreCase(text, "collation")) {
         if (opts.collation != null) return optionConflict(self);
-        opts.collation = try self.parseNameLoose();
+        opts.collation = try self.parseColId();
     } else if (std.ascii.eqlIgnoreCase(text, "canonical")) {
         if (opts.canonical != null) return optionConflict(self);
-        opts.canonical = try self.parseQualifiedName();
+        opts.canonical = try self.parseQualifiedNameLoose();
     } else if (std.ascii.eqlIgnoreCase(text, "subtype_diff")) {
         if (opts.subtype_diff != null) return optionConflict(self);
-        opts.subtype_diff = try self.parseQualifiedName();
+        opts.subtype_diff = try self.parseQualifiedNameLoose();
     } else if (std.ascii.eqlIgnoreCase(text, "multirange_type_name")) {
         if (opts.multirange_type_name != null) return optionConflict(self);
-        opts.multirange_type_name = try self.parseQualifiedName();
+        opts.multirange_type_name = try self.parseQualifiedNameLoose();
     } else {
         return self.failAt(attr.span, .unexpected_token, "range type attribute");
     }
@@ -560,7 +588,7 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
     const start = self.advance(); // DOMAIN
     const cd = try self.create(ast.CreateDomain, .{
         .span = start.span,
-        .name = try self.parseQualifiedName(),
+        .name = try self.parseAnyName(),
         .base = undefined,
     });
     _ = self.eatKw(.as);
@@ -569,7 +597,7 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
     while (true) {
         var cname: ?Name = null;
         if (self.eatKw(.constraint)) {
-            cname = try self.parseName();
+            cname = try self.parseColId();
         }
         const span = self.cur().span;
         var kind: ast.CreateDomain.DomainConstraint.Kind = undefined;
@@ -589,7 +617,7 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
             // binds tighter than AND and OR.
             kind = .{ .default = try self.parseExprBp(ast.bp.and_ + 1) };
         } else if (self.eatKw(.collate)) {
-            kind = .{ .collate = try self.parseNameLoose() };
+            kind = .{ .collate = try self.parseColId() };
         } else if (self.atKw(.deferrable) or
             (self.atKw(.not) and self.peekKw(1) == .deferrable))
         {
@@ -673,7 +701,7 @@ pub fn parseOperatorName(self: anytype) Error!ast.OperatorName {
     if (t.kind == .word and self.peek(1).kind == .dot and
         isOperatorToken(self.peek(2).kind))
     {
-        const schema = try self.parseNameLoose();
+        const schema = try self.parseColId();
         _ = self.advance(); // dot
         const op = self.advance();
         return .{
@@ -694,19 +722,22 @@ pub fn parseOperatorName(self: anytype) Error!ast.OperatorName {
 pub fn parseCreateSchema(self: anytype) Error!Statement {
     const start = self.advance(); // SCHEMA
     const cs = try self.create(ast.CreateSchema, .{ .span = start.span });
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        cs.if_not_exists = true;
-    }
+    cs.if_not_exists = try self.eatIfNotExists();
     if (!self.atWord("authorization")) {
-        cs.name = try self.parseName();
+        cs.name = try self.parseColId();
     } else if (cs.if_not_exists) {
         // IF NOT EXISTS requires a schema name.
         return self.fail(.expected_identifier, "schema name");
     }
     if (self.eatWord("authorization")) {
-        cs.authorization = try self.parseNameLoose();
+        // A role specification: a non-reserved name
+        // or CURRENT_USER, SESSION_USER, or
+        // CURRENT_ROLE.
+        cs.authorization = if (self.atKw(.current_user) or
+            self.atKw(.session_user) or self.atKw(.current_role))
+            try self.parseNameLoose()
+        else
+            try self.parseNonReservedName();
     }
     // Zero inline capacity: a Statement is several
     // KiB, so an inline buffer here would dominate
@@ -752,12 +783,8 @@ pub fn parseCreateSequence(self: anytype, temp: bool, unlogged: bool) Error!Stat
         .name = undefined,
         .options = .{ .span = start.span },
     });
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        cs.if_not_exists = true;
-    }
-    cs.name = try self.parseQualifiedName();
+    cs.if_not_exists = try self.eatIfNotExists();
+    cs.name = try self.parsePgQualifiedName();
     if (self.eatKw(.as)) {
         cs.data_type = try self.parsePgTypeName();
     }
@@ -780,17 +807,13 @@ pub fn parseCreateExtension(self: anytype) Error!Statement {
         .span = start.span,
         .name = undefined,
     });
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        ce.if_not_exists = true;
-    }
-    ce.name = try self.parseName();
+    ce.if_not_exists = try self.eatIfNotExists();
+    ce.name = try self.parseColId();
     _ = self.eatKw(.with);
     while (true) {
         if (self.eatWord("schema")) {
             if (ce.schema != null) return optionConflict(self);
-            ce.schema = try self.parseName();
+            ce.schema = try self.parseColId();
             continue;
         }
         if (self.eatWord("version")) {
@@ -818,7 +841,7 @@ fn parseExtensionVersion(self: anytype) Error![]const u8 {
     if (atStringLiteral(self)) {
         return try decodeAnyString(self, self.advance());
     }
-    const name = try self.parseName();
+    const name = try self.parseNonReservedName();
     return try self.dupe(self.interner.str(name.id));
 }
 
@@ -827,9 +850,9 @@ fn parseExtensionVersion(self: anytype) Error![]const u8 {
 pub fn parseCreateOperatorClassOrFamily(self: anytype) Error!Statement {
     const start = self.advance(); // OPERATOR
     if (self.eatWord("family")) {
-        const name = try self.parseQualifiedName();
+        const name = try self.parseAnyName();
         _ = try self.expectKw(.using, "USING");
-        const method = try self.parseName();
+        const method = try self.parseColId();
         return .{
             .span = start.span,
             .kind = .{ .create_operator_family = try self.create(
@@ -843,7 +866,7 @@ pub fn parseCreateOperatorClassOrFamily(self: anytype) Error!Statement {
     }
     const oc = try self.create(ast.CreateOperatorClass, .{
         .span = start.span,
-        .name = try self.parseQualifiedName(),
+        .name = try self.parseAnyName(),
         .type_name = undefined,
         .method = undefined,
     });
@@ -852,7 +875,7 @@ pub fn parseCreateOperatorClassOrFamily(self: anytype) Error!Statement {
     _ = try self.expectKw(.type, "TYPE");
     oc.type_name = try self.parsePgTypeName();
     _ = try self.expectKw(.using, "USING");
-    oc.method = try self.parseName();
+    oc.method = try self.parseColId();
     if (self.eatKw(.as)) {
         oc.elements = try self.parseCommaList(
             ast.CreateOperatorClass.Element,
@@ -880,7 +903,7 @@ pub fn parseOperatorClassElement(self: anytype) Error!ast.CreateOperatorClass.El
             } else {
                 _ = try self.expectKw(.order, "ORDER");
                 _ = try self.expectKw(.by, "BY");
-                element.purpose = .{ .order_by = try self.parseQualifiedName() };
+                element.purpose = .{ .order_by = try self.parseAnyName() };
             }
         }
         return .{ .operator = element };
@@ -888,7 +911,7 @@ pub fn parseOperatorClassElement(self: anytype) Error!ast.CreateOperatorClass.El
     if (self.eatKw(.function)) {
         var element: ast.CreateOperatorClass.Function = .{
             .number = try self.parseSignedInt(),
-            .name = try self.parseQualifiedName(),
+            .name = try self.parseFuncName(),
         };
         if (self.eat(.lparen)) {
             element.args_present = true;
@@ -910,7 +933,7 @@ pub fn parseOperatorClassElement(self: anytype) Error!ast.CreateOperatorClass.El
 /// do not parse in a signature.
 pub fn parseFunctionSignature(self: anytype) Error!ast.Drop.FunctionSignature {
     var sig: ast.Drop.FunctionSignature = .{
-        .name = try self.parseQualifiedName(),
+        .name = try self.parseFuncName(),
     };
     if (self.eat(.lparen)) {
         sig.args = .{};
@@ -930,7 +953,7 @@ pub fn parseFunctionSignature(self: anytype) Error!ast.Drop.FunctionSignature {
 /// direct arguments, an optional ORDER BY
 /// separator, and ordered arguments.
 pub fn parseAggregateSignature(self: anytype) Error!ast.Drop.AggregateSignature {
-    const name = try self.parseQualifiedName();
+    const name = try self.parseFuncName();
     _ = try self.expect(.lparen, "'('");
     if (self.eat(.star)) {
         _ = try self.expect(.rparen, "')'");
@@ -982,7 +1005,7 @@ pub fn parseOperatorSignature(self: anytype) Error!ast.Drop.OperatorSignature {
 /// qualified name (DROP SCHEMA and DROP EXTENSION
 /// names are unqualified in PostgreSQL).
 fn parseUnqualifiedName(self: anytype) Error!QualifiedName {
-    const name = try self.parseName();
+    const name = try self.parseColId();
     var parts: SmallVector(Name, 2) = .{};
     try parts.append(self.arena, name);
     return .{ .span = name.span, .parts = parts };
@@ -1027,10 +1050,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.exists, "EXISTS");
-        drop.if_exists = true;
-    }
+    drop.if_exists = try self.eatIfExists();
     switch (drop.kind) {
         .function, .procedure => {
             drop.signatures = try self.parseCommaList(
@@ -1068,15 +1088,29 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 parseUnqualifiedName,
             );
         },
-        .type, .domain, .sequence, .operator_class, .operator_family => {
+        .type, .domain => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
-                @TypeOf(self.*).parseQualifiedName,
+                @TypeOf(self.*).parseTypeQualifiedName,
+            );
+        },
+        .sequence => {
+            drop.names = try self.parseCommaList(
+                QualifiedName,
+                2,
+                @TypeOf(self.*).parsePgQualifiedName,
+            );
+        },
+        .operator_class, .operator_family => {
+            drop.names = try self.parseCommaList(
+                QualifiedName,
+                2,
+                @TypeOf(self.*).parseAnyName,
             );
             if (drop.kind == .operator_class or drop.kind == .operator_family) {
                 _ = try self.expectKw(.using, "USING");
-                drop.method = try self.parseName();
+                drop.method = try self.parseColId();
             }
         },
         .table, .index, .view, .trigger => unreachable,

@@ -66,17 +66,76 @@ pub fn atNameStart(self: anytype) bool {
     };
 }
 
+/// A PostgreSQL keyword name class: which keyword
+/// categories may stand bare in the position. See
+/// the category tables on the dialect descriptor.
+pub const NameClass = enum {
+    /// Column-identifier positions (table, column,
+    /// schema, sequence, extension, method, and
+    /// constraint names): unreserved and col-name
+    /// keywords, never reserved or
+    /// type/function-name keywords.
+    col_id,
+    /// Function, type, and parameter names:
+    /// unreserved and type/function-name keywords,
+    /// never reserved or col-name keywords.
+    type_func_name,
+    /// Role, language, and version names: every
+    /// keyword except the reserved class.
+    non_reserved,
+    /// Column-label positions (after a dot, AS
+    /// aliases): every keyword.
+    col_label,
+    /// Type names (DROP TYPE / DOMAIN): unreserved
+    /// and type/function-name keywords and the
+    /// col-name keywords that are type names (INT,
+    /// BIGINT, TIMESTAMP), never reserved keywords
+    /// or other col-name keywords (BETWEEN).
+    typename,
+};
+
+/// True when a keyword of the descriptor's
+/// categories may stand bare in `class`.
+fn classAllows(self: anytype, class: NameClass, kw: Keyword) bool {
+    const desc = @TypeOf(self.*).dialect_desc;
+    return switch (class) {
+        .col_id => !desc.isReservedKeyword(kw) and
+            !desc.isTypeFuncNameKeyword(kw),
+        .type_func_name => !desc.isReservedKeyword(kw) and
+            !desc.isColNameKeyword(kw),
+        .non_reserved => !desc.isReservedKeyword(kw),
+        .col_label => true,
+        .typename => desc.isTypeNameKeyword(kw) or
+            (!desc.isReservedKeyword(kw) and
+                !desc.isColNameKeyword(kw)),
+    };
+}
+
+/// How a bare word is checked in a name position:
+/// the strict hard-reserved set, loose (any word),
+/// or a PostgreSQL name class.
+const NameCheck = union(enum) {
+    strict,
+    loose,
+    class: NameClass,
+};
+
 /// Shared name parser. Strict positions reject
-/// hard-reserved words; loose positions (after a dot,
-/// aliases, function names) accept any word.
-fn parseNameImpl(self: anytype, comptime loose: bool) Error!Name {
+/// hard-reserved words; loose positions (after a
+/// dot, aliases) accept any word; class positions
+/// reject the keyword categories the class
+/// excludes.
+fn parseNameImpl(self: anytype, check: NameCheck) Error!Name {
     const t = self.cur();
     switch (t.kind) {
         .word => {
-            if (!loose) {
-                if (self.curKw()) |kw| {
-                    if (@TypeOf(self.*).isHardReserved(kw)) return self.fail(.expected_identifier, "");
-                }
+            if (self.curKw()) |kw| {
+                const allowed = switch (check) {
+                    .strict => !@TypeOf(self.*).isHardReserved(kw),
+                    .loose => true,
+                    .class => |class| classAllows(self, class, kw),
+                };
+                if (!allowed) return self.fail(.expected_identifier, "");
             }
             _ = self.advance();
             return try self.internName(t.span, t.text);
@@ -105,13 +164,31 @@ fn parseNameImpl(self: anytype, comptime loose: bool) Error!Name {
 
 /// Parse an identifier in a strict position.
 pub fn parseName(self: anytype) Error!Name {
-    return parseNameImpl(self, false);
+    return parseNameImpl(self, .strict);
 }
 
 /// Parse an identifier in a loose position (after a
-/// dot, alias, function name): any word is accepted.
+/// dot, alias): any word is accepted.
 pub fn parseNameLoose(self: anytype) Error!Name {
-    return parseNameImpl(self, true);
+    return parseNameImpl(self, .loose);
+}
+
+/// Parse an identifier in a PostgreSQL name-class
+/// position.
+pub fn parseNameClass(self: anytype, class: NameClass) Error!Name {
+    return parseNameImpl(self, .{ .class = class });
+}
+
+/// Parse a column-identifier name (PostgreSQL
+/// ColId).
+pub fn parseColId(self: anytype) Error!Name {
+    return parseNameClass(self, .col_id);
+}
+
+/// Parse a non-reserved name (a role, language, or
+/// version name).
+pub fn parseNonReservedName(self: anytype) Error!Name {
+    return parseNameClass(self, .non_reserved);
 }
 
 /// Parse a name, also accepting a string literal as
@@ -174,12 +251,24 @@ fn parseQualifiedImpl(
     };
 }
 
-/// Parse a dotted name. The first component is strict,
-/// later components may be string literals (SQLite
-/// nm), as in t.'a'. A dot before a star is left for
-/// callers that allow qualified stars.
+/// The later-component parser of a dotted name: a
+/// column label in PostgreSQL (t.select, t.left),
+/// a string-literal name under SQLite's nm rule
+/// (t.'a').
+fn parseQualifiedRest(self: anytype) Error!Name {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        return parseNameLoose(self);
+    }
+    return parseNameOrString(self);
+}
+
+/// Parse a dotted name. The first component is
+/// strict (a column identifier in PostgreSQL),
+/// later components follow `parseQualifiedRest`.
+/// A dot before a star is left for callers that
+/// allow qualified stars.
 pub fn parseQualifiedName(self: anytype) Error!QualifiedName {
-    return parseQualifiedImpl(self, parseName, parseNameOrString, true);
+    return parseQualifiedImpl(self, parseName, parseQualifiedRest, true);
 }
 
 /// Parse a dotted name with all components loose
@@ -189,7 +278,133 @@ pub fn parseQualifiedNameLoose(self: anytype) Error!QualifiedName {
 }
 
 /// Parse a qualified name whose parts may be string
-/// literals, as SQLite's nm rule allows.
+/// literals, as SQLite's nm rule allows. In
+/// PostgreSQL mode string parts reject and later
+/// components are column labels, as in
+/// `parseQualifiedName`.
 pub fn parseQualifiedNameOrString(self: anytype) Error!QualifiedName {
-    return parseQualifiedImpl(self, parseNameOrString, parseNameOrString, true);
+    return parseQualifiedImpl(self, parseNameOrString, parseQualifiedRest, true);
+}
+
+/// A PostgreSQL qualified-name production. The
+/// productions differ in the first component's
+/// name class; later components are column labels
+/// (any keyword, so `public.select` parses), and
+/// no production admits more than three
+/// components (catalog, schema, name).
+pub const QualifiedNameKind = enum {
+    /// A function or procedure name: unqualified, a
+    /// type/function name (`add`, `left`); qualified,
+    /// the schema is a column identifier
+    /// (`between.f` parses, `left.f` does not).
+    func_name,
+    /// An any-name (CREATE TYPE / DOMAIN, operator
+    /// class and family names): the first component
+    /// is a column identifier.
+    any_name,
+    /// A qualified name (CREATE / DROP SEQUENCE):
+    /// the first component is a column identifier.
+    qualified_name,
+    /// A type name in DROP TYPE / DOMAIN: the first
+    /// component is a typename even when qualified
+    /// (`left.t` and `bigint` parse, `between.t`
+    /// does not).
+    type_name,
+};
+
+/// Parse a PostgreSQL qualified name of the given
+/// production.
+pub fn parseQualifiedNameKind(
+    self: anytype,
+    kind: QualifiedNameKind,
+) Error!QualifiedName {
+    const qualified = self.peek(1).kind == .dot;
+    const first_class: NameClass = switch (kind) {
+        .func_name => if (qualified) .col_id else .type_func_name,
+        .any_name, .qualified_name => .col_id,
+        .type_name => .typename,
+    };
+    const first = try parseNameClass(self, first_class);
+    var parts: SmallVector(Name, 2) = .{};
+    try parts.append(self.arena, first);
+    while (self.at(.dot)) {
+        if (parts.len == 3) {
+            return self.fail(.unexpected_token, "qualified name");
+        }
+        _ = self.advance();
+        try parts.append(self.arena, try parseNameLoose(self));
+    }
+    const owned = parts;
+    return .{
+        .span = owned.constItems()[0].span.join(owned.constItems()[owned.len - 1].span),
+        .parts = owned,
+    };
+}
+
+/// Parse a PostgreSQL function or procedure name.
+pub fn parseFuncName(self: anytype) Error!QualifiedName {
+    return parseQualifiedNameKind(self, .func_name);
+}
+
+/// Parse a PostgreSQL any-name.
+pub fn parseAnyName(self: anytype) Error!QualifiedName {
+    return parseQualifiedNameKind(self, .any_name);
+}
+
+/// Parse a PostgreSQL qualified name (sequence
+/// names).
+pub fn parsePgQualifiedName(self: anytype) Error!QualifiedName {
+    return parseQualifiedNameKind(self, .qualified_name);
+}
+
+/// Parse a PostgreSQL type name as a qualified
+/// name (DROP TYPE / DOMAIN signatures).
+pub fn parseTypeQualifiedName(self: anytype) Error!QualifiedName {
+    return parseQualifiedNameKind(self, .type_name);
+}
+
+/// Consume an IF NOT EXISTS clause when present.
+/// In PostgreSQL IF is unreserved and may itself
+/// be the object name (CREATE SCHEMA if), so the
+/// clause is taken only when NOT EXISTS follows;
+/// in SQLite IF starts the clause and a malformed
+/// clause rejects.
+pub fn eatIfNotExists(self: anytype) Error!bool {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (self.atKw(.if_) and self.peekKw(1) == .not and
+            self.peekKw(2) == .exists)
+        {
+            _ = self.advance();
+            _ = self.advance();
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        return true;
+    }
+    return false;
+}
+
+/// Consume an IF EXISTS clause when present, with
+/// the same PostgreSQL name lookahead as
+/// `eatIfNotExists` (DROP FUNCTION if(int) drops
+/// the function named if).
+pub fn eatIfExists(self: anytype) Error!bool {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (self.atKw(.if_) and self.peekKw(1) == .exists) {
+            _ = self.advance();
+            _ = self.advance();
+            return true;
+        }
+        return false;
+    }
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.exists, "EXISTS");
+        return true;
+    }
+    return false;
 }

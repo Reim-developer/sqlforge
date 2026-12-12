@@ -316,6 +316,10 @@ pub const CreateTable = struct {
     columns: SmallVector(ColumnDef, 8) = .{},
     /// Table-level constraints.
     constraints: SmallVector(TableConstraint, 2) = .{},
+    /// LIKE source tables (PostgreSQL), in written
+    /// order among themselves.
+    like_sources: SmallVector(LikeSource, 1) = .{},
+
     /// True for WITHOUT ROWID.
     without_rowid: bool = false,
     /// True for STRICT tables.
@@ -341,6 +345,28 @@ pub const CreateTable = struct {
     storage_present: bool = false,
     /// True for WITHOUT OIDS.
     without_oids: bool = false,
+
+    /// One LIKE source_table element.
+    pub const LikeSource = struct {
+        span: Span,
+        name: QualifiedName,
+        options: SmallVector(Option, 2) = .{},
+
+        pub const Option = struct {
+            including: bool,
+            what: enum {
+                comments,
+                constraints,
+                defaults,
+                generated,
+                identity,
+                indexes,
+                statistics,
+                storage,
+                all,
+            },
+        };
+    };
 };
 
 /// CREATE INDEX.

@@ -557,6 +557,13 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             else => {},
         }
     }
+    // A PostgreSQL bare column alias is a column
+    // label, as after AS; the alias-stop table
+    // above keeps clause and operator keywords
+    // from being taken as the alias.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        return try self.parseNameLoose();
+    }
     return try self.parseName();
 }
 

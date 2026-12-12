@@ -373,6 +373,7 @@ fn qnRole(
     if (P == In and isField(field, "source") and U == InSource and isVariant(variant, "table")) return .{ .plain = .table_reference };
     if (P == IndexedColumn and isField(field, "opclass")) return .{ .plain = .opclass_reference };
     if (P == CreateTable and isField(field, "inherits")) return .{ .plain = .table_reference };
+    if (P == CreateTable.LikeSource and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == PartitionOf and isField(field, "parent")) return .{ .plain = .table_reference };
     if (P == StorageParam and isField(field, "name")) return .{ .plain = .storage_parameter };
     if (P == SequenceOptions and isField(field, "sequence_name")) return .{ .plain = .sequence_name };

@@ -20,6 +20,35 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
+/// Parse one LIKE source_table element with its
+/// INCLUDING / EXCLUDING options.
+pub fn parseLikeSource(self: anytype) Error!ast.CreateTable.LikeSource {
+    const start = try self.expectKw(.like, "LIKE");
+    var source: ast.CreateTable.LikeSource = .{
+        .span = start.span,
+        .name = try self.parsePgQualifiedName(),
+    };
+    while (self.atWord("including") or self.atWord("excluding")) {
+        const including = self.atWord("including");
+        _ = self.advance();
+        const what_tok = self.cur();
+        var lower_buf: [16]u8 = undefined;
+        if (what_tok.text.len > lower_buf.len)
+            return self.fail(.unexpected_token, "LIKE option");
+        const what = std.meta.stringToEnum(
+            @FieldType(ast.CreateTable.LikeSource.Option, "what"),
+            std.ascii.lowerString(&lower_buf, what_tok.text),
+        ) orelse return self.fail(.unexpected_token, "LIKE option");
+        _ = self.advance();
+        try source.options.append(self.arena, .{
+            .including = including,
+            .what = what,
+        });
+    }
+    source.span = start.span.join(self.tokens[self.pos - 1].span);
+    return source;
+}
+
 pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Statement {
     const start = try self.expectKw(.table, "TABLE");
     var ct: ast.CreateTable = .{
@@ -29,11 +58,7 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         .name = undefined,
         .unlogged = unlogged,
     };
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        ct.if_not_exists = true;
-    }
+    ct.if_not_exists = try self.eatIfNotExists();
     ct.name = try self.parseQualifiedNameOrString();
     const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
     // CREATE TABLE name PARTITION OF parent ... is a
@@ -55,10 +80,13 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         _ = self.advance(); // (
         var columns: SmallVector(ast.ColumnDef, 8) = .{};
         var constraints: SmallVector(ast.TableConstraint, 2) = .{};
+        var like_sources: SmallVector(ast.CreateTable.LikeSource, 1) = .{};
         // PostgreSQL accepts an empty column list.
         if (!(pg and self.at(.rparen))) {
             while (true) {
-                if (self.atTableConstraintStart()) {
+                if (pg and self.atKw(.like)) {
+                    try like_sources.append(self.arena, try self.parseLikeSource());
+                } else if (self.atTableConstraintStart()) {
                     try constraints.append(self.arena, try self.parseTableConstraint());
                     // Further table constraints may follow
                     // without a comma (a trailing CONSTRAINT
@@ -75,6 +103,7 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         _ = try self.expect(.rparen, "')'");
         ct.columns = columns;
         ct.constraints = constraints;
+        ct.like_sources = like_sources;
         if (pg) {
             try self.parsePgTableTail(&ct, true);
         } else {
@@ -493,11 +522,7 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         .table = undefined,
         .columns = .{},
     };
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        ci.if_not_exists = true;
-    }
+    ci.if_not_exists = try self.eatIfNotExists();
     if (!self.atKw(.on)) {
         ci.name = try self.parseQualifiedNameOrString();
     } else if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
@@ -535,11 +560,7 @@ pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool) Error!Statem
         .name = undefined,
         .query = undefined,
     };
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        cv.if_not_exists = true;
-    }
+    cv.if_not_exists = try self.eatIfNotExists();
     cv.name = try self.parseQualifiedNameOrString();
     if (self.eat(.lparen)) {
         cv.columns = try self.parseNameListOrString(4);
@@ -563,11 +584,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Sta
         .table = undefined,
         .body = undefined,
     };
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        ct.if_not_exists = true;
-    }
+    ct.if_not_exists = try self.eatIfNotExists();
     // SQLite accepts a trigger with no name.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
         (self.atKw(.before) or self.atKw(.after) or self.atKw(.instead) or
@@ -657,7 +674,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Sta
             },
             else => return self.fail(.unexpected_token, "FUNCTION or PROCEDURE"),
         }
-        const fname = try self.parseQualifiedName();
+        const fname = try self.parseFuncName();
         _ = try self.expect(.lparen, "'('");
         const res = try self.parseParenCommaList(*Expr, 2, @TypeOf(self.*).parseExpr, .rparen, "')'");
         const args = res.items;
@@ -700,11 +717,7 @@ pub fn parseCreateVirtualTable(self: anytype) Error!Statement {
         .name = undefined,
         .module = undefined,
     };
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.not, "NOT");
-        _ = try self.expectKw(.exists, "EXISTS");
-        vt.if_not_exists = true;
-    }
+    vt.if_not_exists = try self.eatIfNotExists();
     vt.name = try self.parseQualifiedNameOrString();
     _ = try self.expectKw(.using, "USING");
     vt.module = try self.parseNameOrString();
@@ -882,11 +895,7 @@ pub fn parseDrop(self: anytype) Error!Statement {
         },
         else => return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER"),
     }
-    var if_exists = false;
-    if (self.eatKw(.if_)) {
-        _ = try self.expectKw(.exists, "EXISTS");
-        if_exists = true;
-    }
+    const if_exists = try self.eatIfExists();
     const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
     // DROP TRIGGER ... ON table is a PostgreSQL form.
@@ -914,9 +923,8 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
     _ = try self.expectKw(.table, "TABLE");
     var if_exists = false;
     // ALTER TABLE IF EXISTS is a PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
-        _ = try self.expectKw(.exists, "EXISTS");
-        if_exists = true;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if_exists = try self.eatIfExists();
     }
     // ALTER TABLE ONLY name is a PostgreSQL form.
     var only = false;
@@ -973,10 +981,8 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         }
         _ = self.eatKw(.column);
         var if_not_exists = false;
-        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
-            _ = try self.expectKw(.not, "NOT");
-            _ = try self.expectKw(.exists, "EXISTS");
-            if_not_exists = true;
+        if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+            if_not_exists = try self.eatIfNotExists();
         }
         const col = try self.parseColumnDef();
         return .{ .add_column = .{ .if_not_exists = if_not_exists, .column = col } };
@@ -984,11 +990,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     if (self.eatKw(.drop)) {
         // DROP CONSTRAINT is a PostgreSQL form.
         if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.constraint)) {
-            var if_exists = false;
-            if (self.eatKw(.if_)) {
-                _ = try self.expectKw(.exists, "EXISTS");
-                if_exists = true;
-            }
+            const if_exists = try self.eatIfExists();
             const cname = try self.parseName();
             var behavior: @FieldType(ast.AlterTable.DropConstraint, "behavior") = null;
             self.parseOptBehavior(&behavior);
@@ -996,9 +998,8 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         }
         _ = self.eatKw(.column);
         var if_exists = false;
-        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.if_)) {
-            _ = try self.expectKw(.exists, "EXISTS");
-            if_exists = true;
+        if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+            if_exists = try self.eatIfExists();
         }
         const cname = try self.parseNameOrString();
         var behavior: @FieldType(ast.AlterTable.DropColumn, "behavior") = null;
@@ -1039,11 +1040,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         if (self.atKw(.drop) and self.peekKw(1) == .identity) {
             _ = self.advance();
             _ = self.advance();
-            var if_exists = false;
-            if (self.eatKw(.if_)) {
-                _ = try self.expectKw(.exists, "EXISTS");
-                if_exists = true;
-            }
+            const if_exists = try self.eatIfExists();
             return .{ .alter_column = .{ .name = cname, .action = .{ .drop_identity = .{ .if_exists = if_exists } } } };
         }
         if (self.atKw(.set) and (self.peekKw(1) == .generated or self.peekWordIs(1, "increment") or

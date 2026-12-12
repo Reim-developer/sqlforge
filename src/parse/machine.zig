@@ -824,7 +824,14 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 return;
             }
             const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
-            const name = try self.parseQualifiedNameOrString();
+            // A table function name is a func_name in
+            // PostgreSQL; a table name is a column
+            // identifier. The '(' decides.
+            const name = if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.looksLikeFunctionCall())
+                try self.parseFuncName()
+            else
+                try self.parseQualifiedNameOrString();
             if (self.at(.lparen)) {
                 f.stage = .fn_done;
                 try pushFrame(self, .{ .call = .{ .name = name } });
@@ -1565,7 +1572,12 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
                     }
                 }
                 _ = self.advance();
-                const name = try self.parseName();
+                // A field label after a dot may be
+                // any keyword in PostgreSQL.
+                const name = if (@TypeOf(self.*).dialect_desc.pg_fragments)
+                    try self.parseNameLoose()
+                else
+                    try self.parseName();
                 if (f.base.kind == .column) {
                     var parts = f.base.kind.column.parts;
                     try parts.append(self.arena, name);
@@ -1897,12 +1909,38 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 return;
             },
             .exists => {
+                // EXISTS without a parenthesized
+                // subquery is a column name in
+                // PostgreSQL (a col-name keyword).
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind != .lparen)
+                {
+                    const qn = try self.parseQualifiedName();
+                    self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+                    popFrame(self);
+                    return;
+                }
                 _ = self.advance();
                 _ = try self.expect(.lparen, "'('");
                 f.open_span = t.span;
                 f.stage = .exists_done;
                 try pushFrame(self, .{ .query = .{} });
                 return;
+            },
+            .current_catalog, .current_role, .localtime, .localtimestamp => {
+                // Reserved value keywords in
+                // PostgreSQL, read as a column
+                // reference; LOCALTIME and
+                // LOCALTIMESTAMP also take a
+                // precision, handled as a call below.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind != .lparen)
+                {
+                    const qn = try self.parseQualifiedNameLoose();
+                    self.res_expr = try self.makeExpr(qn.span, .{ .column = qn });
+                    popFrame(self);
+                    return;
+                }
             },
             .default => {
                 if (self.allow_default) {
@@ -1991,8 +2029,42 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
         }
     }
     // Function call: qualified name followed by '('.
+    // In PostgreSQL the name is a func_name: ADD and
+    // LEFT call, BETWEEN and SELECT do not.
     if (self.looksLikeFunctionCall()) {
-        const qn = try self.parseQualifiedName();
+        // PostgreSQL special-form function names
+        // (COALESCE, GREATEST, ROW, ...) are
+        // col-name keywords: they call but cannot
+        // name a created function. LOCALTIME and
+        // LOCALTIMESTAMP take a precision.
+        const special_call = blk: {
+            if (!@TypeOf(self.*).dialect_desc.pg_fragments) break :blk false;
+            if (self.peek(1).kind != .lparen) break :blk false;
+            const call_kw = kw orelse break :blk false;
+            break :blk switch (call_kw) {
+                .coalesce,
+                .greatest,
+                .least,
+                .grouping,
+                .json_array,
+                .json_arrayagg,
+                .json_object,
+                .normalize,
+                .nullif,
+                .row,
+                .xmlconcat,
+                .localtime,
+                .localtimestamp,
+                => true,
+                else => false,
+            };
+        };
+        const qn = if (special_call)
+            try self.parseQualifiedNameLoose()
+        else if (@TypeOf(self.*).dialect_desc.pg_fragments)
+            try self.parseFuncName()
+        else
+            try self.parseQualifiedName();
         if (qn.parts.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
             return self.fail(.unexpected_token, "'('");
         }

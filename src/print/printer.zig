@@ -59,13 +59,18 @@ pub const printStatement = stmt_mod.printStatement;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
 
-fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
+fn isBareIdentText(text: []const u8) bool {
     if (text.len == 0) return false;
     const first = text[0];
     if (!(std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80)) return false;
     for (text[1..]) |c| {
         if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80)) return false;
     }
+    return true;
+}
+
+fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
+    if (!isBareIdentText(text)) return false;
     if (lexer.classifyKeyword(text)) |kw| {
         return !isHardReservedForMode(mode, kw);
     }
@@ -85,7 +90,12 @@ fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
 /// quoting. The base is mode-relative: `isBareIdent`
 /// checks it against the printing mode.
 fn isHardReservedForMode(mode: dialect_mod.Mode, kw: lexer.Keyword) bool {
-    return dialect_mod.hardReservedForMode(mode, kw) or isPrinterExtra(kw);
+    // Col-name keywords quote too: bare, they would
+    // not re-parse as a function or type name
+    // (CREATE FUNCTION "bigint" (...)).
+    return dialect_mod.hardReservedForMode(mode, kw) or
+        dialect_mod.colNameKeywordForMode(mode, kw) or
+        isPrinterExtra(kw);
 }
 
 comptime {
@@ -401,8 +411,30 @@ fn printTypeParam(w: *Writer, _: Ctx, p: i64) Writer.Error!void {
     try w.print("{d}", .{p});
 }
 
+/// Print one type-name word. A keyword that stands
+/// as a type name prints bare (INT, BINARY, LEFT,
+/// SETOF in an argument type); a reserved keyword
+/// or a col-name keyword that is not a type name
+/// quotes, as it would not re-parse as a typename.
+fn printTypeNameWord(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+    const text = ctx.interner.str(name.id);
+    if (lexer.classifyKeyword(text)) |kw| {
+        const bare = dialect_mod.typeNameKeywordForMode(ctx.mode, kw) or
+            dialect_mod.typeWordForMode(ctx.mode, kw) or
+            kw == .setof or
+            (!dialect_mod.reservedKeywordForMode(ctx.mode, kw) and
+                !dialect_mod.colNameKeywordForMode(ctx.mode, kw) and
+                !isPrinterExtra(kw));
+        if (bare and isBareIdentText(text)) {
+            try w.writeAll(text);
+            return;
+        }
+    }
+    try printName(w, ctx, name);
+}
+
 pub fn printTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
-    try printCommaList(w, ctx, ty.names, " ", printName);
+    try printCommaList(w, ctx, ty.names, " ", printTypeNameWord);
     try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');

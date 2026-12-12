@@ -504,7 +504,11 @@ def load_cases(full: bool, corpus_paths: list[str]) -> list[tuple[str, str, str]
                     for source, sql in split_plain(text):
                         cases.append((file.name, source, sql))
         return cases
-    for rel in ("tests/corpus/pg/basic.sql", "tests/corpus/pg_new/basic.sql"):
+    for rel in (
+        "tests/corpus/pg/basic.sql",
+        "tests/corpus/pg/keyword_names.sql",
+        "tests/corpus/pg_new/basic.sql",
+    ):
         for source, sql in split_plain((ROOT / rel).read_text()):
             cases.append((rel, source, sql))
     if full:
