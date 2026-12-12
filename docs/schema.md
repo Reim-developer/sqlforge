@@ -405,8 +405,23 @@ so the checker decides them too:
   `CREATE ROLE`, `CREATE USER`, and `CREATE GROUP`
   register roles, and reserved role names reject.
   `MERGE` validates the target, source, conditions,
-  and actions; `MERGE` in a `WITH` body rejects, as in
-  PostgreSQL. The SQL/JSON forms validate the decidable
+  actions, and `RETURNING` list, and checks as a
+  data-modifying `WITH` body (a referenced body
+  without `RETURNING` rejects, as in PostgreSQL).
+  `RETURNING` lists bind the `old` and `new` row
+  images as qualified-only relations, under the
+  `RETURNING WITH` aliases where written and the
+  default names otherwise; duplicate `OLD` or `NEW`
+  entries and alias collisions with scope bindings
+  reject. `MERGE_ACTION()` is admitted only in a
+  `MERGE` `RETURNING` list, including in subqueries.
+  `SET` assignment targets resolve their root column
+  under the plain and indirection duplicate rule (a
+  qualified target reads as a column name with a
+  field path and rejects when no such column exists);
+  the indirection steps are unchecked with an
+  inventory entry, and a trailing star step and a
+  subfield `DEFAULT` reject. The SQL/JSON forms validate the decidable
   clause rules: `RETURNING` and `FORMAT JSON` type
   rules, `ENCODING` names, duplicate
   `PASSING` variables and `JSON_TABLE` columns, and

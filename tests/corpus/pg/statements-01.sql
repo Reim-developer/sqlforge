@@ -9,6 +9,9 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:203
+CREATE TABLE part_d_15_20 PARTITION OF part_c_100_200 FOR VALUES FROM (15) TO (20);
+--#
 -- source: update.sql:205
 ALTER TABLE part_b_10_b_20 ATTACH PARTITION part_c_100_200 FOR VALUES FROM (100) TO (200);
 --#
@@ -2346,6 +2349,14 @@ WITH t AS (
 )
 SELECT * FROM t;
 --#
+-- source: with.sql:1711
+WITH RECURSIVE t(action, a) AS (
+	MERGE INTO y USING (VALUES (11)) v(a) ON y.a = v.a
+		WHEN NOT MATCHED THEN INSERT VALUES (v.a)
+		RETURNING merge_action(), (SELECT a FROM t)
+)
+SELECT * FROM t;
+--#
 -- source: with.sql:1719
 SELECT * FROM (
 	WITH t AS (UPDATE y SET a=a+1 RETURNING *)
@@ -3617,9 +3628,3 @@ CREATE TABLE plt2_adv (a int, b int, c text) PARTITION BY LIST (c);
 --#
 -- source: partition_join.sql:889
 CREATE TABLE plt2_adv_p1 PARTITION OF plt2_adv FOR VALUES IN ('0002', '0003');
---#
--- source: partition_join.sql:890
-CREATE TABLE plt2_adv_p2 PARTITION OF plt2_adv FOR VALUES IN ('0004', '0006');
---#
--- source: partition_join.sql:891
-CREATE TABLE plt2_adv_p3 PARTITION OF plt2_adv FOR VALUES IN ('0007', '0009');

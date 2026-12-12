@@ -4,7 +4,7 @@
 //! and EXECUTE statements against them.
 //!
 //! Expected output:
-//!   ok: MERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance
+//!   ok: MERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT VALUES (staging.id, staging.balance) RETURNING merge_action(), old.balance, new.balance
 //!   ok: GRANT SELECT (id) ON accounts TO app_reader
 //!   failed: GRANT SELECT ON accounts TO nosuchrole
 //!   failed: SET bogus_param_xyz = 1
@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     defer s.deinit();
 
     const statements = [_][]const u8{
-        "MERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance",
+        "MERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT VALUES (staging.id, staging.balance) RETURNING merge_action(), old.balance, new.balance",
         "GRANT SELECT (id) ON accounts TO app_reader",
         "GRANT SELECT ON accounts TO nosuchrole",
         "SET bogus_param_xyz = 1",

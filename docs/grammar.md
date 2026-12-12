@@ -279,16 +279,22 @@ Implemented forms:
 - Data manipulation: `INSERT` (including subscript
   and field targets in the column list), `UPDATE`, and
   `DELETE`
-  with `RETURNING` (including `old` / `new` qualified
-  references), `ON CONFLICT` with column, expression, and
+  with `RETURNING` (including the `old` / `new` row
+  images and the `RETURNING WITH (OLD AS ..., NEW AS
+  ...)` alias clause), `ON CONFLICT` with column, expression, and
   named-constraint targets, `UPDATE ... FROM`,
-  `DELETE ... USING`, multi-column `SET`, `DEFAULT`
+  `DELETE ... USING`, multi-column `SET` with field
+  and subscript assignment targets (a qualified target
+  such as `SET t.b` reads as a column name with a field
+  path), `DEFAULT`
   assignments and values, and `OVERRIDING SYSTEM VALUE`
   / `OVERRIDING USER VALUE`; `MERGE` with `WHEN MATCHED`
   and `WHEN NOT MATCHED` actions, `AND` conditions, and
   `DO NOTHING`, `UPDATE`, `DELETE`, and `INSERT` actions
-  (the `BY SOURCE` and `BY TARGET` qualifiers are the
-  PostgreSQL 17 forms);
+  (the `BY SOURCE` and `BY TARGET` qualifiers and
+  `MERGE ... RETURNING` with `MERGE_ACTION()` are the
+  PostgreSQL 17 forms), including `MERGE` as a
+  data-modifying `WITH` body;
   `TRUNCATE` with `ONLY`, the inheritance star,
   `RESTART` / `CONTINUE IDENTITY`, and `CASCADE` /
   `RESTRICT`.
@@ -453,11 +459,7 @@ promise that unlisted PostgreSQL syntax parses:
   `FORMAT JSON`. The plain one-argument `JSON`,
   `JSON_SCALAR`, and `JSON_SERIALIZE` calls parse.
 - Data-manipulation forms: row-star assignment sources
-  (`UPDATE t SET a = v.*`), `MERGE ... RETURNING`
-  (a PostgreSQL 17 form), the `RETURNING WITH
-  (OLD AS ..., NEW AS ...)` alias clause, and a
-  qualified `UPDATE` assignment target
-  (`UPDATE t SET t.b = ...`).
+  (`UPDATE t SET a = v.*`).
 
 ## Dialect differences
 

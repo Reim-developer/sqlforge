@@ -9,6 +9,12 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: partition_join.sql:890
+CREATE TABLE plt2_adv_p2 PARTITION OF plt2_adv FOR VALUES IN ('0004', '0006');
+--#
+-- source: partition_join.sql:891
+CREATE TABLE plt2_adv_p3 PARTITION OF plt2_adv FOR VALUES IN ('0007', '0009');
+--#
 -- source: partition_join.sql:892
 INSERT INTO plt2_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series(1, 299) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
 --#
@@ -1473,6 +1479,16 @@ ON t.tid = s.sid
 WHEN NOT MATCHED THEN
 	DO NOTHING;
 --#
+-- source: merge.sql:231
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN NOT MATCHED BY SOURCE THEN
+	DELETE
+WHEN NOT MATCHED BY TARGET THEN
+	INSERT VALUES (s.sid, s.delta)
+RETURNING merge_action(), old, new, t.*;
+--#
 -- source: merge.sql:243
 INSERT INTO target SELECT generate_series(1000,2500), 0;
 --#
@@ -1815,6 +1831,22 @@ WHEN NOT MATCHED THEN
 -- source: merge.sql:666
 DELETE FROM SOURCE WHERE sid = 2;
 --#
+-- source: merge.sql:667
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN MATCHED AND t.balance > s.delta THEN
+    UPDATE SET balance = t.balance - s.delta
+WHEN MATCHED THEN
+	UPDATE SET balance = 0
+WHEN NOT MATCHED THEN
+    INSERT VALUES (s.sid, s.delta)
+WHEN NOT MATCHED BY SOURCE AND tid = 1 THEN
+	UPDATE SET balance = 0
+WHEN NOT MATCHED BY SOURCE THEN
+	DELETE
+RETURNING merge_action(), old, new, t.*;
+--#
 -- source: merge.sql:685
 create or replace function skip_merge_op() returns trigger
 language plpgsql as
@@ -2014,6 +2046,27 @@ CREATE TABLE merge_actions(action text, abbrev text);
 -- source: merge.sql:921
 INSERT INTO merge_actions VALUES ('INSERT', 'ins'), ('UPDATE', 'upd'), ('DELETE', 'del');
 --#
+-- source: merge.sql:922
+MERGE INTO sq_target t
+USING sq_source s
+ON tid = sid
+WHEN MATCHED AND tid >= 2 THEN
+    UPDATE SET balance = t.balance + delta
+WHEN NOT MATCHED THEN
+    INSERT (balance, tid) VALUES (balance + delta, sid)
+WHEN MATCHED AND tid < 2 THEN
+    DELETE
+RETURNING (SELECT abbrev FROM merge_actions
+            WHERE action = merge_action()) AS action,
+          old.tid AS old_tid, old.balance AS old_balance,
+          new.tid AS new_tid, new.balance AS new_balance,
+          (SELECT new.balance - old.balance AS delta_balance), t.*,
+          CASE merge_action()
+              WHEN 'INSERT' THEN 'Inserted '||t
+              WHEN 'UPDATE' THEN 'Added '||delta||' to balance'
+              WHEN 'DELETE' THEN 'Removed '||t
+          END AS description;
+--#
 -- source: merge.sql:944
 SELECT merge_action() FROM sq_target;
 --#
@@ -2025,6 +2078,35 @@ CREATE TABLE sq_target_merge_log (tid integer NOT NULL, last_change text);
 --#
 -- source: merge.sql:949
 INSERT INTO sq_target_merge_log VALUES (1, 'Original value');
+--#
+-- source: merge.sql:951
+WITH m AS (
+    MERGE INTO sq_target t
+    USING sq_source s
+    ON tid = sid
+    WHEN MATCHED AND tid >= 2 THEN
+        UPDATE SET balance = t.balance + delta
+    WHEN NOT MATCHED THEN
+        INSERT (balance, tid) VALUES (balance + delta, sid)
+    WHEN MATCHED AND tid < 2 THEN
+        DELETE
+    RETURNING merge_action() AS action, old AS old_data, new AS new_data, t.*,
+              CASE merge_action()
+                  WHEN 'INSERT' THEN 'Inserted '||t
+                  WHEN 'UPDATE' THEN 'Added '||delta||' to balance'
+                  WHEN 'DELETE' THEN 'Removed '||t
+              END AS description
+), m2 AS (
+    MERGE INTO sq_target_merge_log l
+    USING m
+    ON l.tid = m.tid
+    WHEN MATCHED THEN
+        UPDATE SET last_change = description
+    WHEN NOT MATCHED THEN
+        INSERT VALUES (m.tid, description)
+    RETURNING m.*, merge_action() AS log_action, old AS old_log, new AS new_log, l.*
+)
+SELECT * FROM m2;
 --#
 -- source: merge.sql:978
 SELECT * FROM sq_target_merge_log ORDER BY tid;
@@ -2315,6 +2397,14 @@ $$;
 -- source: merge.sql:1259
 SELECT merge_func();
 --#
+-- source: merge.sql:1265
+MERGE INTO pa_target t
+  USING pa_source s
+  ON t.tid = s.sid AND t.tid = 1
+  WHEN MATCHED THEN
+    UPDATE SET tid = tid + 1, balance = balance + delta, val = val || ' updated by merge'
+  RETURNING merge_action(), old, new, t.*;
+--#
 -- source: merge.sql:1271
 SELECT * FROM pa_target ORDER BY tid;
 --#
@@ -2457,6 +2547,16 @@ INSERT INTO pa_target SELECT '2017-01-31', id, id * 100, 'initial' FROM generate
 --#
 -- source: merge.sql:1474
 INSERT INTO pa_target SELECT '2017-02-28', id, id * 100, 'initial' FROM generate_series(2,9,3) AS id;
+--#
+-- source: merge.sql:1478
+MERGE INTO pa_target t
+  USING (SELECT '2017-01-15' AS slogts, * FROM pa_source WHERE sid < 10) s
+  ON t.tid = s.sid
+  WHEN MATCHED THEN
+    UPDATE SET balance = balance + delta, val = val || ' updated by merge'
+  WHEN NOT MATCHED THEN
+    INSERT VALUES (slogts::timestamp, sid, delta, 'inserted by merge')
+  RETURNING merge_action(), old, new, t.*;
 --#
 -- source: merge.sql:1494
 CREATE TABLE pa_target (tid integer PRIMARY KEY) PARTITION BY LIST (tid);
@@ -2809,6 +2909,15 @@ WHEN NOT MATCHED THEN INSERT
      (city_id, logdate, peaktemp, unitsales)
    VALUES (city_id - 1, logdate, NULL, 100);
 --#
+-- source: merge.sql:1777
+MERGE INTO measurement m
+ USING (VALUES (1, '01-18-2007'::date)) nm(city_id, logdate) ON
+      (m.city_id = nm.city_id and m.logdate=nm.logdate)
+WHEN NOT MATCHED THEN INSERT
+     (city_id, logdate, peaktemp, unitsales)
+   VALUES (city_id - 1, logdate, 25, 200)
+RETURNING merge_action(), m.*;
+--#
 -- source: merge.sql:1786
 ALTER TABLE measurement_y2007m01 ADD COLUMN extra integer;
 --#
@@ -2834,6 +2943,15 @@ WHEN NOT MATCHED THEN INSERT
 -- source: merge.sql:1807
 ALTER TABLE measurement DISABLE ROW LEVEL SECURITY;
 --#
+-- source: merge.sql:1808
+MERGE INTO measurement m
+ USING (VALUES (1, '2007-01-19'::date)) nm(city_id, logdate) ON
+      (m.city_id = nm.city_id AND m.logdate = nm.logdate)
+WHEN NOT MATCHED THEN INSERT
+     (city_id, logdate, peaktemp, unitsales)
+   VALUES (0, nm.logdate, 25, 100)
+RETURNING m.city_id, m.peaktemp, m;
+--#
 -- source: merge.sql:1817
 DROP TABLE measurement, new_measurement CASCADE;
 --#
@@ -2851,6 +2969,12 @@ CREATE TABLE tgt (a int, b text);
 --#
 -- source: merge.sql:1827
 INSERT INTO tgt VALUES (NULL, 'tgt row');
+--#
+-- source: merge.sql:1829
+MERGE INTO tgt USING src ON tgt.a IS NOT DISTINCT FROM src.a
+  WHEN MATCHED THEN UPDATE SET a = src.a, b = src.b
+  WHEN NOT MATCHED BY SOURCE THEN DELETE
+  RETURNING merge_action(), src.*, tgt.*;
 --#
 -- source: merge.sql:1834
 SELECT * FROM tgt;
@@ -2874,6 +2998,12 @@ CREATE TABLE bug18634s (a int, b int, c text);
 -- source: merge.sql:1847
 INSERT INTO bug18634s VALUES (1, 2, 'src1');
 --#
+-- source: merge.sql:1850
+MERGE INTO bug18634v t USING bug18634s s ON s.a = t.a
+  WHEN MATCHED THEN UPDATE SET b = s.b
+  WHEN NOT MATCHED BY SOURCE THEN DELETE
+  RETURNING merge_action(), s.c, t.*;
+--#
 -- source: merge.sql:1855
 SELECT * FROM bug18634t;
 --#
@@ -2883,14 +3013,46 @@ CREATE TABLE bug18634s2 (a int, b int, c text NOT NULL);
 -- source: merge.sql:1860
 INSERT INTO bug18634s2 VALUES (1, 2, 'src2');
 --#
+-- source: merge.sql:1863
+MERGE INTO bug18634t t
+  USING (bug18634s s JOIN bug18634s2 s2 ON s.a = s2.a) ON s.a = t.a
+  WHEN MATCHED THEN UPDATE SET b = s.b
+  WHEN NOT MATCHED BY SOURCE THEN DELETE
+  RETURNING merge_action(), s.c, s2.c AS c2,
+            s.c IS NULL AS c_null, s2.c IS NULL c2_null, t.*;
+--#
+-- source: merge.sql:1873
+MERGE INTO bug18634v t
+  USING (bug18634s s JOIN bug18634s2 s2 ON s.a = s2.a) ON s.a = t.a
+  WHEN MATCHED THEN UPDATE SET b = s.b
+  WHEN NOT MATCHED BY SOURCE THEN DELETE
+  RETURNING merge_action(), s.c, s2.c AS c2,
+            s.c IS NULL AS c_null, s2.c IS NULL c2_null, t.*;
+--#
 -- source: merge.sql:1882
 DROP TABLE bug18634t CASCADE;
 --#
 -- source: merge.sql:1883
 DROP TABLE bug18634s, bug18634s2;
 --#
+-- source: merge.sql:1890
+MERGE INTO pg_class c
+USING (SELECT 'pg_depend'::regclass AS oid) AS j
+ON j.oid = c.oid
+WHEN MATCHED THEN
+	UPDATE SET reltuples = reltuples + 1
+RETURNING j.oid;
+--#
 -- source: merge.sql:1897
 CREATE VIEW classv AS SELECT * FROM pg_class;
+--#
+-- source: merge.sql:1898
+MERGE INTO classv c
+USING pg_namespace n
+ON n.oid = c.relnamespace
+WHEN MATCHED AND c.oid = 'pg_depend'::regclass THEN
+	UPDATE SET reltuples = reltuples - 1
+RETURNING c.oid;
 --#
 -- source: merge.sql:1905
 DROP TABLE target, target2;
@@ -3115,6 +3277,18 @@ INSERT INTO foo VALUES (1, 'xxx', 10, 20), (2, 'more', 42, 141), (3, 'zoo2', 57,
 -- source: returning.sql:197
 INSERT INTO foo DEFAULT VALUES RETURNING WITH (nonsuch AS something) *;
 --#
+-- source: returning.sql:198
+INSERT INTO foo DEFAULT VALUES RETURNING WITH (new AS foo) *;
+--#
+-- source: returning.sql:199
+INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS o, new AS n, old AS o) *;
+--#
+-- source: returning.sql:200
+INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS o, new AS n, new AS n) *;
+--#
+-- source: returning.sql:201
+INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS x, new AS x) *;
+--#
 -- source: returning.sql:204
 EXPLAIN (verbose, costs off)
 INSERT INTO foo VALUES (4)
@@ -3129,134 +3303,24 @@ INSERT INTO foo VALUES (4)
 -- source: returning.sql:213
 CREATE UNIQUE INDEX foo_f1_idx ON foo (f1);
 --#
+-- source: returning.sql:214
+EXPLAIN (verbose, costs off)
+INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
+  ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
+  RETURNING WITH (OLD AS o, NEW AS n)
+            o.tableoid::regclass, o.ctid, o.*,
+            n.tableoid::regclass, n.ctid, n.*, *;
+--#
+-- source: returning.sql:220
+INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
+  ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
+  RETURNING WITH (OLD AS o, NEW AS n)
+            o.tableoid::regclass, o.ctid, o.*,
+            n.tableoid::regclass, n.ctid, n.*, *;
+--#
 -- source: returning.sql:227
 EXPLAIN (verbose, costs off)
 UPDATE foo SET f4 = 100 WHERE f1 = 5
   RETURNING old.tableoid::regclass, old.ctid, old.*, old,
             new.tableoid::regclass, new.ctid, new.*, new,
             old.f4::text||'->'||new.f4::text AS change;
---#
--- source: returning.sql:232
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
-            old.f4::text||'->'||new.f4::text AS change;
---#
--- source: returning.sql:238
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
---#
--- source: returning.sql:242
-DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
---#
--- source: returning.sql:247
-INSERT INTO foo VALUES (6, 'paren-test', 60, 600)
-  RETURNING old, (old).f4, (old).*,
-            new, (new).f4, (new).*;
---#
--- source: returning.sql:250
-UPDATE foo SET f4 = 700 WHERE f1 = 6
-  RETURNING old, (old).f4, (old).*,
-            new, (new).f4, (new).*;
---#
--- source: returning.sql:253
-DELETE FROM foo WHERE f1 = 6
-  RETURNING old, (old).f4, (old).*,
-            new, (new).f4, (new).*;
---#
--- source: returning.sql:258
-EXPLAIN (verbose, costs off)
-INSERT INTO foo VALUES (5, 'subquery test')
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:262
-INSERT INTO foo VALUES (5, 'subquery test')
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:266
-EXPLAIN (verbose, costs off)
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING (SELECT old.f4 = new.f4),
-            (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:271
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING (SELECT old.f4 = new.f4),
-            (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:276
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 5
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:280
-DELETE FROM foo WHERE f1 = 5
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
---#
--- source: returning.sql:285
-CREATE RULE foo_del_rule AS ON DELETE TO foo DO INSTEAD
-  UPDATE foo SET f2 = f2||' (deleted)', f3 = -1, f4 = -1 WHERE f1 = OLD.f1
-  RETURNING *;
---#
--- source: returning.sql:288
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
---#
--- source: returning.sql:290
-DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
---#
--- source: returning.sql:293
-EXPLAIN (verbose, costs off)
-UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
---#
--- source: returning.sql:296
-UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
---#
--- source: returning.sql:300
-CREATE FUNCTION joinview_upd_trig_fn() RETURNS trigger
-LANGUAGE plpgsql AS
-$$
-BEGIN
-  RAISE NOTICE 'UPDATE: % -> %', old, new;
-  UPDATE foo SET f1 = new.f1, f3 = new.f3, f4 = new.f4 * 10
-    FROM joinme WHERE f2 = f2j AND f2 = old.f2
-    RETURNING new.f1, new.f4 INTO new.f1, new.f4;  -- should fail
-  RETURN NEW;
-END;
-$$;
---#
--- source: returning.sql:311
-CREATE TRIGGER joinview_upd_trig INSTEAD OF UPDATE ON joinview
-  FOR EACH ROW EXECUTE FUNCTION joinview_upd_trig_fn();
---#
--- source: returning.sql:313
-DROP RULE joinview_u ON joinview;
---#
--- source: returning.sql:314
-UPDATE joinview SET f3 = f3 + 1, f4 = 7 WHERE f3 = 58
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
---#
--- source: returning.sql:317
-CREATE OR REPLACE FUNCTION joinview_upd_trig_fn() RETURNS trigger
-LANGUAGE plpgsql AS
-$$
-BEGIN
-  RAISE NOTICE 'UPDATE: % -> %', old, new;
-  UPDATE foo SET f1 = new.f1, f3 = new.f3, f4 = new.f4 * 10
-    FROM joinme WHERE f2 = f2j AND f2 = old.f2
-    RETURNING WITH (new AS n) new.f1, n.f4 INTO new.f1, new.f4;  -- now ok
-  RETURN NEW;
-END;
-$$;

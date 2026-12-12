@@ -3806,5 +3806,77 @@
  {
   "ddl": "CREATE TABLE t(a int);",
   "sql": "GRANT MAINTAIN ON TABLE t TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b = s.b WHEN NOT MATCHED THEN INSERT VALUES (s.a, s.b, NULL, NULL) RETURNING merge_action(), t.a, s.a, old.b, new.b"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DELETE RETURNING WITH (OLD AS o, NEW AS n) o.a, n.a, *"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "WITH m AS (MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DO NOTHING RETURNING merge_action()) SELECT * FROM m"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "WITH m AS (MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DO NOTHING) SELECT * FROM m"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET b = 'z' RETURNING WITH (OLD AS o, NEW AS n) o.b, n.b, *"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET b = 'z' RETURNING old.b, new.b"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET b = 'z' RETURNING WITH (OLD AS o) old.b"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "INSERT INTO t VALUES (1, 'x', NULL, NULL) RETURNING WITH (OLD AS o, OLD AS p) *"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "INSERT INTO t VALUES (1, 'x', NULL, NULL) RETURNING WITH (OLD AS x, NEW AS x) *"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "DELETE FROM t RETURNING WITH (NEW AS n) n.*"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "SELECT merge_action()"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET b = 'z' RETURNING merge_action()"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET t.b = 'z'"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET c.x = 1, c.y = 'a', arr[1] = 2"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET c = ROW(1, 'a'), c.x = 2"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET b = 'x', b = 'y'"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET c.* = ROW(1, 'a')"
+ },
+ {
+  "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
+  "sql": "UPDATE t SET c.x = DEFAULT"
  }
 ]
