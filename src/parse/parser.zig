@@ -361,6 +361,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseFunctionSignature = objects_mod.parseFunctionSignature;
         pub const parseAggregateSignature = objects_mod.parseAggregateSignature;
         pub const parseOperatorSignature = objects_mod.parseOperatorSignature;
+        pub const parseCreateRule = objects_mod.parseCreateRule;
+        pub const parseAlterRule = objects_mod.parseAlterRule;
+        pub const parseCreatePolicy = objects_mod.parseCreatePolicy;
+        pub const parseAlterPolicy = objects_mod.parseAlterPolicy;
+        pub const parseCreateRole = objects_mod.parseCreateRole;
+        pub const parseAlterRole = objects_mod.parseAlterRole;
         pub const parseDropObject = objects_mod.parseDropObject;
         pub const parseSetClauseRest = objects_mod.parseSetClauseRest;
         pub const parseSetValue = objects_mod.parseSetValue;

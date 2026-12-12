@@ -972,6 +972,10 @@ pub fn Ctx(comptime InternerT: type) type {
         /// identity-always columns accept explicit
         /// values.
         overriding_system: bool = false,
+        /// The relation a CREATE RULE applies to,
+        /// while its actions are checked: OLD and
+        /// NEW bind to its columns.
+        rule_table: ?*const model.Table = null,
         /// Collation spans already validated, so a
         /// collation propagated through nested
         /// comparisons reports once.
@@ -1723,6 +1727,12 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const roleKnown = objects_mod.roleKnown;
         pub const checkRole = objects_mod.checkRole;
         pub const checkCreateSchema = objects_mod.checkCreateSchema;
+        pub const checkCreateRule = objects_mod.checkCreateRule;
+        pub const checkAlterRule = objects_mod.checkAlterRule;
+        pub const checkCreatePolicy = objects_mod.checkCreatePolicy;
+        pub const checkAlterPolicy = objects_mod.checkAlterPolicy;
+        pub const checkCreateRole = objects_mod.checkCreateRole;
+        pub const checkAlterRole = objects_mod.checkAlterRole;
         pub const validateSequenceOptions = objects_mod.validateSequenceOptions;
         pub const validateOwnedBy = objects_mod.validateOwnedBy;
         pub const checkCreateSequence = objects_mod.checkCreateSequence;

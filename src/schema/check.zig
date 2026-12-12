@@ -195,6 +195,36 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkComment(comment);
             return &.{};
         },
+        .create_rule => |create_rule| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateRule(create_rule);
+            return &.{};
+        },
+        .alter_rule => |alter_rule| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterRule(alter_rule);
+            return &.{};
+        },
+        .create_policy => |create_policy| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreatePolicy(create_policy);
+            return &.{};
+        },
+        .alter_policy => |alter_policy| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterPolicy(alter_policy);
+            return &.{};
+        },
+        .create_role => |create_role| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateRole(create_role);
+            return &.{};
+        },
+        .alter_role => |alter_role| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterRole(alter_role);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

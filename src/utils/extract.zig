@@ -150,6 +150,14 @@ const Comment = ast.Comment;
 const CommentNamedOnTable = Comment.NamedOnTable;
 const CommentOperatorClassName = Comment.OperatorClassName;
 const CommentTransform = Comment.Transform;
+const CreateRule = ast.CreateRule;
+const AlterRule = ast.AlterRule;
+const CreatePolicy = ast.CreatePolicy;
+const AlterPolicy = ast.AlterPolicy;
+const CreateRole = ast.CreateRole;
+const AlterRole = ast.AlterRole;
+const RoleOptions = ast.RoleOptions;
+const RuleNotify = CreateRule.Notify;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -273,6 +281,10 @@ fn dropRole(drop: *const Drop) Role {
         .extension => .extension_name,
         .cast, .operator => .type_name,
         .operator_class, .operator_family => .operator_class_reference,
+        .materialized_view => .table_reference,
+        .rule => .rule_reference,
+        .policy => .policy_reference,
+        .role, .user, .group => .role_reference,
     };
 }
 
@@ -448,6 +460,23 @@ fn nameRole(
     if (P == CommentNamedOnTable and isField(field, "name")) return .{ .role = .constraint_reference };
     if (P == CommentOperatorClassName and isField(field, "method")) return .{ .role = .index_method };
     if (P == CommentTransform and isField(field, "language")) return .{ .role = .language_name };
+    if (P == CreateRule and isField(field, "name")) return .{ .role = .rule_definition };
+    if (P == AlterRule and isField(field, "name")) return .{ .role = .rule_reference };
+    if (P == AlterRule and isField(field, "rename_to")) return .{ .role = .rule_definition };
+    if (P == RuleNotify and isField(field, "channel")) return .{ .role = .notify_channel };
+    if (P == CreatePolicy and isField(field, "name")) return .{ .role = .policy_definition };
+    if (P == AlterPolicy and isField(field, "name")) return .{ .role = .policy_reference };
+    if (P == AlterPolicy and isField(field, "action") and U == AlterPolicy.Action and isVariant(variant, "rename_to")) return .{ .role = .policy_definition };
+    if (P == CreateRole and isField(field, "name")) return .{ .role = .role_definition };
+    if (P == AlterRole and isField(field, "name")) return .{ .role = .role_reference };
+    if (P == AlterRole and isField(field, "action") and U == AlterRole.Action and isVariant(variant, "rename_to")) return .{ .role = .role_definition };
+    if (P == AlterRole and isField(field, "action") and U == AlterRole.Action and isVariant(variant, "add_user")) return .{ .role = .role_reference };
+    if (P == AlterRole and isField(field, "action") and U == AlterRole.Action and isVariant(variant, "drop_user")) return .{ .role = .role_reference };
+    if (P == AlterRole.SetParameter and isField(field, "database")) return .{ .role = .database_name };
+    if (P == AlterRole.ResetParameter and isField(field, "database")) return .{ .role = .database_name };
+    if (P == RoleOptions and isField(field, "in_role")) return .{ .role = .role_reference };
+    if (P == RoleOptions and isField(field, "role_members")) return .{ .role = .role_reference };
+    if (P == RoleOptions and isField(field, "admin")) return .{ .role = .role_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -553,6 +582,11 @@ fn qnRole(
     if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "view")) return .{ .plain = .table_reference };
     if (P == CommentNamedOnTable and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == CommentOperatorClassName and isField(field, "name")) return .{ .plain = .operator_class_reference };
+    if (P == CreateRule and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == AlterRule and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == CreatePolicy and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == AlterPolicy and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == AlterRole.ResetParameter and isField(field, "parameter")) return .{ .plain = .configuration_parameter };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

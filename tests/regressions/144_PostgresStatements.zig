@@ -370,3 +370,115 @@ test "COMMENT ON parses, round-trips, and checks" {
         try status(ddl, "COMMENT ON CAST (int AS text) IS 'x'"),
     );
 }
+
+test "CREATE RULE parses, round-trips, and checks" {
+    try roundTrips("CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING");
+    try roundTrips("CREATE OR REPLACE RULE r1 AS ON UPDATE TO t WHERE old.a > 0 DO INSTEAD UPDATE t SET a = new.a");
+    try roundTrips("CREATE RULE r1 AS ON DELETE TO t DO ALSO (DELETE FROM s WHERE s.a = old.a; NOTIFY ch, 'x')");
+    try rejectsSqlite("CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING");
+    const ddl = "CREATE TABLE t (a int); CREATE TABLE s (a int)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE RULE r1 AS ON INSERT TO t DO INSTEAD INSERT INTO s VALUES (new.a)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE RULE r1 AS ON SELECT TO t DO INSTEAD SELECT * FROM t"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE RULE r1 AS ON INSERT TO nosuch DO INSTEAD NOTHING"),
+    );
+    const with_rule = "CREATE TABLE t (a int); CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING";
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(with_rule, "CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_rule, "DROP RULE r1 ON t"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_rule, "ALTER RULE r1 ON t RENAME TO r2"),
+    );
+}
+
+test "CREATE POLICY parses, round-trips, and checks" {
+    try roundTrips("CREATE POLICY p1 ON t");
+    try roundTrips("CREATE POLICY p1 ON t AS RESTRICTIVE FOR UPDATE TO PUBLIC, postgres USING (a > 0) WITH CHECK (a < 10)");
+    try roundTrips("ALTER POLICY p1 ON t RENAME TO p2");
+    try roundTrips("DROP POLICY IF EXISTS p1 ON t CASCADE");
+    try rejectsSqlite("CREATE POLICY p1 ON t");
+    const ddl = "CREATE TABLE t (a int)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE POLICY p1 ON t USING (a > 0)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE POLICY p1 ON t FOR INSERT USING (a > 0)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE POLICY p1 ON t FOR SELECT WITH CHECK (a > 0)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE POLICY p1 ON t USING (nosuch > 0)"),
+    );
+    const with_policy = "CREATE TABLE t (a int); CREATE POLICY p1 ON t";
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(with_policy, "CREATE POLICY p1 ON t"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_policy, "DROP POLICY p1 ON t"),
+    );
+}
+
+test "CREATE ROLE parses, round-trips, and checks" {
+    try roundTrips("CREATE ROLE r1 WITH LOGIN PASSWORD 'x' VALID UNTIL 'infinity' CONNECTION LIMIT 5");
+    try roundTrips("CREATE USER u1");
+    try roundTrips("CREATE GROUP g1 WITH USER postgres");
+    try roundTrips("ALTER ROLE r1 WITH NOLOGIN");
+    try roundTrips("ALTER ROLE ALL SET work_mem = '4MB'");
+    try roundTrips("ALTER ROLE r1 IN DATABASE postgres SET work_mem = '4MB'");
+    try roundTrips("DROP ROLE IF EXISTS r1, u1");
+    try rejectsSqlite("CREATE ROLE r1");
+    const ddl = "CREATE TABLE t (a int)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE ROLE r1 WITH LOGIN"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE ROLE public"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE ROLE pg_monitor"),
+    );
+    const with_role = "CREATE TABLE t (a int); CREATE ROLE r1 WITH LOGIN";
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(with_role, "CREATE ROLE r1"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok_with_unchecked,
+        try status(with_role, "GRANT SELECT ON t TO r1"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_role, "ALTER ROLE r1 RENAME TO r2"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_role, "DROP ROLE r1"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "DROP ROLE pg_monitor"),
+    );
+}

@@ -23,6 +23,11 @@ const CheckError = context_mod.CheckError;
 
 pub fn cteScope(self: anytype, with: ?ast.With) CheckError!*Scope {
     const scope = try self.newScope(null);
+    if (self.rule_table) |table| {
+        const cols = try self.tableCols(table);
+        try scope.bindings.append(self.alloc, self.makeBinding("old", "old", cols, table));
+        try scope.bindings.append(self.alloc, self.makeBinding("new", "new", cols, table));
+    }
     if (with) |w| {
         for (w.ctes.constItems()) |cte| {
             try self.registerCte(scope, cte, w.recursive);

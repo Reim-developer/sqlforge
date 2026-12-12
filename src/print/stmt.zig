@@ -496,6 +496,12 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .deallocate => |deallocate| try printDeallocate(w, ctx, deallocate),
         .grant => |grant| try printGrant(w, ctx, grant),
         .comment => |comment| try printComment(w, ctx, comment),
+        .create_rule => |create_rule| try printCreateRule(w, ctx, create_rule),
+        .alter_rule => |alter_rule| try printAlterRule(w, ctx, alter_rule),
+        .create_policy => |create_policy| try printCreatePolicy(w, ctx, create_policy),
+        .alter_policy => |alter_policy| try printAlterPolicy(w, ctx, alter_policy),
+        .create_role => |create_role| try printCreateRole(w, ctx, create_role),
+        .alter_role => |alter_role| try printAlterRole(w, ctx, alter_role),
     }
 }
 
@@ -1089,6 +1095,242 @@ fn printNamedOnTable(w: *Writer, ctx: Ctx, keyword: []const u8, named: ast.Comme
     try printName(w, ctx, named.name);
     try w.writeAll(" ON ");
     try printQualifiedName(w, ctx, named.table);
+}
+
+/// Print CREATE RULE.
+pub fn printCreateRule(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRule) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (stmt.or_replace) try w.writeAll("OR REPLACE ");
+    try w.writeAll("RULE ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" AS ON ");
+    try w.writeAll(enumText(@TypeOf(stmt.event), stmt.event, .{
+        .select = "SELECT",
+        .insert = "INSERT",
+        .update = "UPDATE",
+        .delete = "DELETE",
+    }));
+    try w.writeAll(" TO ");
+    try printQualifiedName(w, ctx, stmt.table);
+    if (stmt.where) |where| {
+        try w.writeAll(" WHERE ");
+        try writeExpr(w, ctx, where, 0);
+    }
+    try w.writeAll(if (stmt.instead) " DO INSTEAD " else " DO ALSO ");
+    if (stmt.actions.len == 0) {
+        try w.writeAll("NOTHING");
+    } else if (stmt.actions.len == 1) {
+        try printRuleAction(w, ctx, &stmt.actions.constItems()[0]);
+    } else {
+        try w.writeByte('(');
+        var joiner: Joiner = .{ .sep = "; " };
+        for (stmt.actions.constItems()) |*action| {
+            try joiner.next(w);
+            try printRuleAction(w, ctx, action);
+        }
+        try w.writeByte(')');
+    }
+}
+
+fn printRuleAction(w: *Writer, ctx: Ctx, action: *const ast.CreateRule.Action) Writer.Error!void {
+    switch (action.*) {
+        .statement => |inner| try printStatement(w, ctx, inner),
+        .notify => |notify| {
+            try w.writeAll("NOTIFY ");
+            try printName(w, ctx, notify.channel);
+            if (notify.payload) |payload| {
+                try w.writeAll(", ");
+                try printStringLiteral(w, payload);
+            }
+        },
+    }
+}
+
+/// Print ALTER RULE.
+pub fn printAlterRule(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRule) Writer.Error!void {
+    try w.writeAll("ALTER RULE ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    try w.writeAll(" RENAME TO ");
+    try printName(w, ctx, stmt.rename_to);
+}
+
+/// Print CREATE POLICY.
+pub fn printCreatePolicy(w: *Writer, ctx: Ctx, stmt: *const ast.CreatePolicy) Writer.Error!void {
+    try w.writeAll("CREATE POLICY ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    if (stmt.permissive) |permissive| {
+        try w.writeAll(if (permissive) " AS PERMISSIVE" else " AS RESTRICTIVE");
+    }
+    try w.writeAll(" FOR ");
+    try w.writeAll(enumText(@TypeOf(stmt.command), stmt.command, .{
+        .all = "ALL",
+        .select = "SELECT",
+        .insert = "INSERT",
+        .update = "UPDATE",
+        .delete = "DELETE",
+    }));
+    if (stmt.roles.len > 0) {
+        try w.writeAll(" TO ");
+        try printCommaList(w, ctx, stmt.roles, ", ", printGrantee);
+    }
+    if (stmt.using) |using| {
+        try w.writeAll(" USING (");
+        try writeExpr(w, ctx, using, 0);
+        try w.writeByte(')');
+    }
+    if (stmt.with_check) |with_check| {
+        try w.writeAll(" WITH CHECK (");
+        try writeExpr(w, ctx, with_check, 0);
+        try w.writeByte(')');
+    }
+}
+
+/// Print ALTER POLICY.
+pub fn printAlterPolicy(w: *Writer, ctx: Ctx, stmt: *const ast.AlterPolicy) Writer.Error!void {
+    try w.writeAll("ALTER POLICY ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .alter => |alter| {
+            if (alter.roles.len > 0) {
+                try w.writeAll(" TO ");
+                try printCommaList(w, ctx, alter.roles, ", ", printGrantee);
+            }
+            if (alter.using) |using| {
+                try w.writeAll(" USING (");
+                try writeExpr(w, ctx, using, 0);
+                try w.writeByte(')');
+            }
+            if (alter.with_check) |with_check| {
+                try w.writeAll(" WITH CHECK (");
+                try writeExpr(w, ctx, with_check, 0);
+                try w.writeByte(')');
+            }
+        },
+    }
+}
+
+/// Print role options in canonical order.
+pub fn printRoleOptions(w: *Writer, ctx: Ctx, options: *const ast.RoleOptions) Writer.Error!void {
+    const flags = .{
+        .{ options.superuser, " SUPERUSER", " NOSUPERUSER" },
+        .{ options.createdb, " CREATEDB", " NOCREATEDB" },
+        .{ options.createrole, " CREATEROLE", " NOCREATEROLE" },
+        .{ options.inherit, " INHERIT", " NOINHERIT" },
+        .{ options.login, " LOGIN", " NOLOGIN" },
+        .{ options.replication, " REPLICATION", " NOREPLICATION" },
+        .{ options.bypassrls, " BYPASSRLS", " NOBYPASSRLS" },
+    };
+    inline for (flags) |flag| {
+        if (flag[0]) |value| {
+            try w.writeAll(if (value) flag[1] else flag[2]);
+        }
+    }
+    if (options.connection_limit) |limit| {
+        try w.print(" CONNECTION LIMIT {d}", .{limit});
+    }
+    switch (options.password) {
+        .unspecified => {},
+        .null => try w.writeAll(" PASSWORD NULL"),
+        .value => |value| {
+            try w.writeAll(" PASSWORD ");
+            try printStringLiteral(w, value);
+        },
+    }
+    if (options.valid_until) |valid_until| {
+        try w.writeAll(" VALID UNTIL ");
+        try printStringLiteral(w, valid_until);
+    }
+    if (options.in_role.len > 0) {
+        try w.writeAll(" IN ROLE ");
+        try printCommaList(w, ctx, options.in_role, ", ", printName);
+    }
+    if (options.role_members.len > 0) {
+        try w.writeAll(" ROLE ");
+        try printCommaList(w, ctx, options.role_members, ", ", printName);
+    }
+    if (options.admin.len > 0) {
+        try w.writeAll(" ADMIN ");
+        try printCommaList(w, ctx, options.admin, ", ", printName);
+    }
+    if (options.sysid) |sysid| {
+        try w.print(" SYSID {d}", .{sysid});
+    }
+}
+
+/// Print CREATE ROLE, USER, and GROUP.
+pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    try w.writeAll(enumText(@TypeOf(stmt.kind), stmt.kind, .{
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
+    }));
+    try printName(w, ctx, stmt.name);
+    if (stmt.with_word) try w.writeAll(" WITH");
+    try printRoleOptions(w, ctx, &stmt.options);
+}
+
+/// Print ALTER ROLE, USER, and GROUP.
+pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.Error!void {
+    try w.writeAll("ALTER ");
+    try w.writeAll(enumText(@TypeOf(stmt.kind), stmt.kind, .{
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
+    }));
+    if (stmt.name) |name| {
+        try printName(w, ctx, name);
+    } else {
+        try w.writeAll("ALL");
+    }
+    switch (stmt.action) {
+        .options => |options| {
+            if (options.with_word) try w.writeAll(" WITH");
+            try printRoleOptions(w, ctx, &options.options);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_parameter => |set_parameter| {
+            if (set_parameter.database) |database| {
+                try w.writeAll(" IN DATABASE ");
+                try printName(w, ctx, database);
+            }
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, &set_parameter.clause);
+        },
+        .reset_parameter => |reset_parameter| {
+            if (reset_parameter.database) |database| {
+                try w.writeAll(" IN DATABASE ");
+                try printName(w, ctx, database);
+            }
+            try w.writeAll(" RESET ");
+            if (reset_parameter.parameter) |parameter| {
+                try printQualifiedName(w, ctx, parameter);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+        .add_user => |users| {
+            try w.writeAll(" ADD USER ");
+            try printCommaList(w, ctx, users, ", ", printName);
+        },
+        .drop_user => |users| {
+            try w.writeAll(" DROP USER ");
+            try printCommaList(w, ctx, users, ", ", printName);
+        },
+    }
 }
 
 fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Error!void {
@@ -1803,6 +2045,12 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .aggregate = "AGGREGATE ",
         .operator_class = "OPERATOR CLASS ",
         .operator_family = "OPERATOR FAMILY ",
+        .materialized_view = "MATERIALIZED VIEW ",
+        .rule = "RULE ",
+        .policy = "POLICY ",
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");

@@ -561,6 +561,12 @@ pub const Drop = struct {
         aggregate,
         operator_class,
         operator_family,
+        materialized_view,
+        rule,
+        policy,
+        role,
+        user,
+        group,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -1882,6 +1888,143 @@ pub const Comment = struct {
     };
 };
 
+/// CREATE RULE (a PostgreSQL form).
+pub const CreateRule = struct {
+    span: Span,
+    or_replace: bool = false,
+    name: Name,
+    event: enum { select, insert, update, delete },
+    table: QualifiedName,
+    where: ?*Expr = null,
+    instead: bool = false,
+    /// Rule actions; empty is DO NOTHING.
+    actions: SmallVector(Action, 2) = .{},
+
+    pub const Action = union(enum) {
+        statement: *Statement,
+        notify: Notify,
+    };
+
+    pub const Notify = struct {
+        channel: Name,
+        payload: ?[]const u8 = null,
+    };
+};
+
+/// ALTER RULE name ON table RENAME TO new_name
+/// (a PostgreSQL form).
+pub const AlterRule = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    rename_to: Name,
+};
+
+/// CREATE POLICY (a PostgreSQL form).
+pub const CreatePolicy = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    /// AS PERMISSIVE (true) or AS RESTRICTIVE
+    /// (false), when written.
+    permissive: ?bool = null,
+    command: enum { all, select, insert, update, delete } = .all,
+    /// Roles the policy applies to; empty is the
+    /// PUBLIC default.
+    roles: SmallVector(Grant.Grantee, 2) = .{},
+    using: ?*Expr = null,
+    with_check: ?*Expr = null,
+};
+
+/// ALTER POLICY (a PostgreSQL form).
+pub const AlterPolicy = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        alter: Alter,
+    };
+
+    pub const Alter = struct {
+        roles: SmallVector(Grant.Grantee, 2) = .{},
+        using: ?*Expr = null,
+        with_check: ?*Expr = null,
+    };
+};
+
+/// Role options shared by CREATE ROLE, CREATE
+/// USER, CREATE GROUP, and ALTER ROLE forms.
+pub const RoleOptions = struct {
+    superuser: ?bool = null,
+    createdb: ?bool = null,
+    createrole: ?bool = null,
+    inherit: ?bool = null,
+    login: ?bool = null,
+    replication: ?bool = null,
+    bypassrls: ?bool = null,
+    connection_limit: ?i64 = null,
+    password: Password = .unspecified,
+    valid_until: ?[]const u8 = null,
+    in_role: SmallVector(Name, 2) = .{},
+    role_members: SmallVector(Name, 2) = .{},
+    admin: SmallVector(Name, 2) = .{},
+    sysid: ?i64 = null,
+
+    pub const Password = union(enum) {
+        unspecified,
+        null,
+        value: []const u8,
+    };
+};
+
+/// CREATE ROLE, CREATE USER, and CREATE GROUP
+/// (PostgreSQL forms).
+pub const CreateRole = struct {
+    span: Span,
+    kind: enum { role, user, group } = .role,
+    name: Name,
+    with_word: bool = false,
+    options: RoleOptions = .{},
+};
+
+/// ALTER ROLE, ALTER USER, and ALTER GROUP
+/// (PostgreSQL forms).
+pub const AlterRole = struct {
+    span: Span,
+    kind: enum { role, user, group } = .role,
+    /// The role name; null is ALTER ROLE ALL.
+    name: ?Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        options: Options,
+        rename_to: Name,
+        set_parameter: SetParameter,
+        reset_parameter: ResetParameter,
+        add_user: SmallVector(Name, 2),
+        drop_user: SmallVector(Name, 2),
+    };
+
+    pub const Options = struct {
+        with_word: bool = false,
+        options: RoleOptions = .{},
+    };
+
+    pub const SetParameter = struct {
+        database: ?Name = null,
+        clause: FunctionOptions.SetClause,
+    };
+
+    pub const ResetParameter = struct {
+        database: ?Name = null,
+        /// Null is RESET ALL.
+        parameter: ?QualifiedName = null,
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -1990,6 +2133,18 @@ pub const Statement = struct {
         grant: *Grant,
         /// COMMENT ON.
         comment: *Comment,
+        /// CREATE RULE.
+        create_rule: *CreateRule,
+        /// ALTER RULE.
+        alter_rule: *AlterRule,
+        /// CREATE POLICY.
+        create_policy: *CreatePolicy,
+        /// ALTER POLICY.
+        alter_policy: *AlterPolicy,
+        /// CREATE ROLE, USER, or GROUP.
+        create_role: *CreateRole,
+        /// ALTER ROLE, USER, or GROUP.
+        alter_role: *AlterRole,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

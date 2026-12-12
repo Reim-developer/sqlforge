@@ -135,6 +135,11 @@ pub const Role = enum {
     conversion_name,
     statistics_name,
     text_search_name,
+    rule_definition,
+    policy_definition,
+    policy_reference,
+    role_definition,
+    notify_channel,
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,
