@@ -94,6 +94,7 @@ diagnostic that renders against the source text.
 | [docs/performance.md](docs/performance.md) | Benchmarking |
 | [docs/testing.md](docs/testing.md) | Test suites and differential checks |
 | [docs/stability.md](docs/stability.md) | Versioning and API stability |
+| [docs/cli.md](docs/cli.md) | Command-line interface |
 
 ## Examples
 
@@ -115,6 +116,19 @@ Each example is a self-contained program in
 | `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
 | `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 
+## Command-line interface
+
+`zig build cli` builds the `sqlforge` binary. It
+parses SQL and writes the AST as one JSON document:
+
+```sh
+echo "SELECT id, name FROM people WHERE age > 18;" | sqlforge ast --type sqlite
+```
+
+The dialect flag is required; parse failures write a
+diagnostic JSON document to stdout and exit 1. See
+[docs/cli.md](docs/cli.md).
+
 ## Verification
 
 Test suites, differential checks against real SQLite, and
@@ -125,5 +139,5 @@ Contribution requirements: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`
 for the license text and `NOTICE` for attribution
-requirements. The zbench development dependency, used only by
-the benchmark step, is MIT-licensed.
+requirements. The zbench and zig-clap development dependencies, used
+only by the benchmark and CLI steps, are MIT-licensed.

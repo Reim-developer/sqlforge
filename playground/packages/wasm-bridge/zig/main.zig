@@ -7,7 +7,7 @@
 //! statements, canonical print, round-trip verdict) or a
 //! failure object carrying the positioned diagnostic,
 //! serialized by `std.json` from the typed model in
-//! model.zig. All allocation goes through
+//! `sqlforge.json`, wrapped by model.zig. All allocation goes through
 //! `std.heap.wasm_allocator`; each run releases its parse
 //! and its model arena before returning, and the result
 //! buffer is reused across runs.
@@ -15,7 +15,7 @@
 const std = @import("std");
 const sqlforge = @import("sqlforge");
 const model = @import("model.zig");
-const serialize = @import("serialize.zig");
+const json = sqlforge.json;
 
 const Allocator = std.mem.Allocator;
 const allocator = std.heap.wasm_allocator;
@@ -135,11 +135,11 @@ fn buildResult(
 
     const statements = try arena.alloc(model.Node, parsed.statements.len);
     for (parsed.statements, statements) |stmt, *slot| {
-        slot.* = try serialize.buildStatement(arena, &parsed.interner, stmt);
+        slot.* = try json.buildStatement(arena, &parsed.interner, stmt);
     }
 
     return .{ .success = .{
-        .printed = try serialize.modelString(arena, printed),
+        .printed = try json.modelString(arena, printed),
         .round_trip = round_trip,
         .statements = statements,
     } };
@@ -150,23 +150,7 @@ fn diagnosticModel(
     source: []const u8,
     diag: sqlforge.Diagnostic,
 ) !model.Diagnostic {
-    var msg_buf: [512]u8 = undefined;
-    var msg_writer: std.Io.Writer = .fixed(&msg_buf);
-    diag.render(source, &msg_writer) catch {};
-    const rendered = msg_writer.buffered();
-    // The render prefix is "line:col: "; the message is the
-    // remainder. Line and column travel as numbers.
-    const lc = sqlforge.span.lineCol(source, diag.span.start);
-    const prefix_len = std.fmt.count("{d}:{d}: ", .{ lc.line, lc.col });
-    const message = if (rendered.len >= prefix_len) rendered[prefix_len..] else rendered;
-
-    return .{
-        .kind = model.DiagnosticKind.fromParseKind(diag.kind),
-        .message = try serialize.modelString(arena, try arena.dupe(u8, message)),
-        .span = model.Span.fromAst(diag.span),
-        .line = lc.line,
-        .col = lc.col,
-    };
+    return json.diagnosticFrom(arena, source, diag);
 }
 
 /// Emit the fixed out-of-memory document. Serialization
