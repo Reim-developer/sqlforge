@@ -54,7 +54,14 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     var alias: ?Name = null;
     if (self.eatKw(.as)) alias = try self.parseNameOrString();
     var columns: SmallVector(Name, 4) = .{};
-    if (self.eat(.lparen)) {
+    // PostgreSQL allows a parenthesized query as the
+    // source with no column list: INSERT INTO t
+    // (SELECT ...). SQLite rejects that form, so the
+    // column list reading stays there.
+    const paren_query_source = @TypeOf(self.*).dialect_desc.mode == .postgres and
+        (self.startsParenthesizedQuery() or
+            (self.at(.lparen) and self.peekKw(1) == .table));
+    if (!paren_query_source and self.eat(.lparen)) {
         columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
