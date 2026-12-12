@@ -42,7 +42,9 @@ function collectEntries(): EntryBlock[] {
         group,
       };
       blocks.push(current);
-      addCopyButton(heading);
+      if (!heading.classList.contains("api-module")) {
+        addCopyButton(heading);
+      }
     } else if (current !== null) {
       current.nodes.push(child);
     }
@@ -55,7 +57,7 @@ function addCopyButton(heading: HTMLElement): void {
   const button = globalThis.document.createElement("button");
   button.type = "button";
   button.className = "api-copy";
-  button.textContent = "Copy signature";
+  button.textContent = "Copy";
   button.addEventListener("click", () => {
     let node = (heading.parentElement ?? heading).nextElementSibling;
     while (
@@ -69,7 +71,7 @@ function addCopyButton(heading: HTMLElement): void {
           .then(() => {
             button.textContent = "Copied";
             globalThis.setTimeout(() => {
-              button.textContent = "Copy signature";
+              button.textContent = "Copy";
             }, 1600);
           })
           .catch(() => {
@@ -117,16 +119,16 @@ onMounted(() => {
 
 <template>
   <div class="api-tools" data-testid="api-tools">
-    <label for="api-filter">Filter declarations</label>
+    <label for="api-filter">Filter</label>
     <input
       id="api-filter"
       v-model="query"
       type="search"
-      placeholder="Type a declaration name, for example parse"
+      placeholder="Declaration name, for example parse"
       data-testid="api-filter"
     />
     <span class="api-count" aria-live="polite" data-testid="api-count">
-      {{ visible }} of {{ total }} declarations
+      {{ visible }} of {{ total }}
     </span>
   </div>
 </template>

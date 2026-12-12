@@ -389,7 +389,10 @@ function buildDecl(file, start, scan, kind, name) {
     decl.alias = { importPath: importAlias[1], member: importAlias[2] ?? null };
     return decl;
   }
-  if (/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(value)) {
+  if (
+    !isTypeValue(value) &&
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(value)
+  ) {
     decl.alias = { chain: value.split(".") };
     return decl;
   }
@@ -711,8 +714,7 @@ const GROUP_ORDER = [
 export function renderModulePage(extracted, linkIndex) {
   const { module, moduleDoc, entries } = extracted;
   const description =
-    firstSentence(moduleDoc) ||
-    `Declarations exported by the ${module.title} module.`;
+    firstSentence(moduleDoc) || `${module.title} declarations.`;
   const out = [];
   out.push("---");
   out.push(`title: ${JSON.stringify(module.title)}`);
@@ -728,10 +730,6 @@ export function renderModulePage(extracted, linkIndex) {
     out.push(escapeMdx(moduleDoc));
     out.push("");
   }
-  out.push(
-    "Every declaration on this page is generated from the doc comments in the library source at build time. Select a declaration from the index, or filter the page by name.",
-  );
-  out.push("");
   out.push("<ApiReferenceTools client:load />");
   out.push("");
   out.push("## Index");
@@ -743,7 +741,8 @@ export function renderModulePage(extracted, linkIndex) {
       entry.doc.length > 0
         ? firstSentence(entry.doc)
         : entry.kind === "module"
-          ? "Module namespace; declarations on the module page."
+          ? (MODULES.find((candidate) => candidate.entry === entry.moduleTarget)
+              ?.title ?? "")
           : "";
     out.push(
       `| [\`${entry.name}\`](#${entry.anchor}) | ${entry.kind} | ${tableCell(summary)} |`,
@@ -763,44 +762,47 @@ export function renderModulePage(extracted, linkIndex) {
 }
 
 export function entryAnchor(entry) {
-  // Module entries share names with types (`span` the
-  // module, `Span` the type); the heading carries the
-  // kind so anchors stay unique.
+  // Anchors keep their established form (`span` the
+  // type, `span-module` the module) so existing links
+  // keep working; only the visible heading is minimal.
   return slugify(entry.kind === "module" ? `${entry.name} module` : entry.name);
 }
 
 function renderEntry(entry, module, linkIndex) {
   const out = [];
-  const heading =
-    entry.anchor === slugify(entry.name)
-      ? entry.name
-      : `${entry.name} ${entry.kind}`;
-  out.push(`### ${heading}`);
-  out.push("");
+  // Raw heading markup pins the anchor id: the visible
+  // heading is the name alone even when the anchor
+  // carries a kind suffix to stay unique.
+  const moduleClass = entry.kind === "module" ? ' class="api-module"' : "";
   out.push(
-    `<span class="api-kind">${entry.kind}</span> <span class="api-source">Defined in [\`${entry.source}\`](${REPO}/blob/master/${entry.source}).</span>`,
+    `<div class="sl-heading-wrapper level-h3"><h3 id="${entry.anchor}"${moduleClass}>${entry.name}</h3></div>`,
   );
+  out.push("");
+  const defined = `Defined in [\`${entry.source}\`](${REPO}/blob/master/${entry.source}).`;
+  if (entry.kind === "module") {
+    const target = MODULES.find(
+      (candidate) => candidate.entry === entry.moduleTarget,
+    );
+    const targetLink =
+      target === undefined
+        ? ""
+        : ` [${target.title}](${BASE}/reference/api/${target.id}/)`;
+    out.push(`<span class="api-source">${defined}${targetLink}</span>`);
+  } else {
+    out.push(
+      `<span class="api-kind">${entry.kind}</span> <span class="api-source">${defined}</span>`,
+    );
+  }
   out.push("");
   if (entry.doc.length > 0) {
     out.push(escapeMdx(entry.doc));
     out.push("");
   }
-  if (entry.moduleTarget !== null) {
-    const target = MODULES.find(
-      (candidate) => candidate.entry === entry.moduleTarget,
-    );
-    if (target !== undefined) {
-      out.push(
-        `Declarations: [${target.title}](${BASE}/reference/api/${target.id}/).`,
-      );
-      out.push("");
-    }
-  }
   out.push("```zig");
   out.push(entry.signature);
   out.push("```");
   out.push("");
-  if (entry.fields.length > 0) {
+  if (entry.fields.some((field) => field.doc.length > 0)) {
     const isVariant = entry.fields.every((field) => field.type.length === 0);
     out.push(
       isVariant
@@ -830,7 +832,7 @@ function renderEntry(entry, module, linkIndex) {
     out.push(method.signature);
     out.push("```");
     out.push("");
-    if (method.fields.length > 0) {
+    if (method.fields.some((field) => field.doc.length > 0)) {
       out.push("| Field | Type | Description |");
       out.push("| --- | --- | --- |");
       for (const field of method.fields) {

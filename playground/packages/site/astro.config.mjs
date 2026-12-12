@@ -97,7 +97,7 @@ export default defineConfig({
           // One generated page per public module, from
           // the doc comments in the library source. The
           // module list mirrors scripts/api-reference.mjs.
-          label: "API by module",
+          label: "API",
           items: [
             { label: "sqlforge", slug: "reference/api/sqlforge" },
             { label: "sqlforge.ast", slug: "reference/api/ast" },

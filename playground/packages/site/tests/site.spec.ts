@@ -26,13 +26,23 @@ test("API module page renders signatures and filters declarations", async ({
 
   const filter = page.getByTestId("api-filter");
   await expect(filter).toBeVisible();
-  await expect(page.getByTestId("api-count")).toContainText("declarations");
+  await expect(page.getByTestId("api-count")).toHaveText(/^\d+ of \d+$/);
   await filter.fill("parseWithDiagnostic");
   await expect(page.getByTestId("api-count")).toContainText("1 of");
   await expect(page.locator("h3#parsewithdiagnostic")).toBeVisible();
   await expect(page.locator("h3#parsed")).toBeHidden();
 
-  // Each entry heading carries a copy-signature button.
+  // Headings are the declaration name alone: no repeated
+  // kind word, no redundant declaration label, and module
+  // entries carry no copy button.
+  const errorsHeading = page.locator("h3#errors-module");
+  await expect(errorsHeading).toHaveText("errors");
+  await expect(errorsHeading.locator(".api-copy")).toHaveCount(0);
+  await expect(page.locator(".sl-markdown-content")).not.toContainText(
+    "Declarations:",
+  );
+
+  // Each entry heading carries a copy button.
   await expect(
     page.locator("h3", { hasText: "parseWithDiagnostic" }).locator(".api-copy"),
   ).toBeVisible();
@@ -124,4 +134,54 @@ test("site search finds an API entry", async ({ page }) => {
     '#starlight__search a[href*="/reference/api/schema/"]',
   );
   await expect(result.first()).toBeVisible({ timeout: 15_000 });
+});
+
+test("API module pages have no horizontal scrollbar", async ({ page }) => {
+  const paths = [
+    "reference/api/sqlforge/",
+    "reference/api/ast/",
+    "reference/api/schema/",
+    "reference/api/printer/",
+    "reference/api/dialect/",
+  ];
+  for (const path of paths) {
+    await page.goto(path);
+    const offenders = await page.evaluate(() => {
+      const bad: string[] = [];
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) {
+        bad.push(
+          `document ${String(root.scrollWidth)}>${String(root.clientWidth)}`,
+        );
+      }
+      for (const el of document.querySelectorAll(
+        ".sl-markdown-content table, .sl-markdown-content pre",
+      )) {
+        if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) {
+          bad.push(
+            `${el.tagName.toLowerCase()} ${String(el.scrollWidth)}>${String(el.clientWidth)}`,
+          );
+        }
+      }
+      return bad;
+    });
+    expect(offenders, path).toEqual([]);
+  }
+
+  // The same holds at a phone width, where long
+  // signatures and index rows must wrap.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const path of ["reference/api/sqlforge/", "reference/api/ast/"]) {
+    await page.goto(path);
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      return root.scrollWidth - root.clientWidth;
+    });
+    expect(overflow, path).toBeLessThanOrEqual(1);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("reference/api/sqlforge/");
+  await page.locator("h3#errors-module").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/site-api-module-polish.png" });
 });
