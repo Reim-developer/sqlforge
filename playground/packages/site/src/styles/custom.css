@@ -1,7 +1,124 @@
-/* Site-wide refinements over the Starlight defaults. */
+/* sqlforge documentation theme.
+ *
+ * Identity: deep ink navy with a sky accent, generous
+ * spacing, and a strong typography scale, in the spirit
+ * of a reference manual rather than a marketing page.
+ * Every color pair used for text meets WCAG AA contrast
+ * (4.5:1) in both schemes. */
 
+/* Dark scheme (Starlight default). */
 :root {
-  --sl-content-width: 52rem;
+  --sl-content-width: 54rem;
+  --sl-font:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --sl-font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono",
+    monospace;
+  --sl-color-accent-low: #0c2d42;
+  --sl-color-accent: #38bdf8;
+  --sl-color-accent-high: #bae6fd;
+  --sl-color-white: #f2f7fc;
+  --sl-color-gray-1: #e6edf5;
+  --sl-color-gray-2: #c3d0de;
+  --sl-color-gray-3: #9db0c4;
+  --sl-color-gray-4: #62768d;
+  --sl-color-gray-5: #2a3a4f;
+  --sl-color-gray-6: #1a2739;
+  --sl-color-black: #0d1521;
+  --sl-color-bg: #0f1724;
+  --sl-color-bg-nav: #0b1220;
+  --sl-color-bg-sidebar: #0b1220;
+  --sl-color-bg-inline-code: #1a2739;
+  --sl-color-hairline-light: #223349;
+  --sl-color-hairline: #223349;
+  --sl-color-hairline-shade: #16233a;
+  --sl-color-text: #e6edf5;
+  --sl-color-text-accent: #7dd3fc;
+}
+
+/* Light scheme. */
+:root[data-theme="light"] {
+  --sl-color-accent-low: #e0f2fe;
+  --sl-color-accent: #0369a1;
+  --sl-color-accent-high: #0c4a6e;
+  --sl-color-white: #0f1d30;
+  --sl-color-gray-1: #16283f;
+  --sl-color-gray-2: #2c4059;
+  --sl-color-gray-3: #45596f;
+  --sl-color-gray-4: #71869c;
+  --sl-color-gray-5: #c9d6e4;
+  --sl-color-gray-6: #e8eff6;
+  --sl-color-gray-7: #f3f7fb;
+  --sl-color-black: #ffffff;
+  --sl-color-bg: #fbfcfe;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #f6f9fc;
+  --sl-color-bg-inline-code: #e8eff6;
+  --sl-color-hairline-light: #d7e2ee;
+  --sl-color-hairline: #d7e2ee;
+  --sl-color-hairline-shade: #e8eff6;
+  --sl-color-text: #16283f;
+  --sl-color-text-accent: #0369a1;
+}
+
+/* Typography scale: reference pages are scanned, so
+   headings carry the structure and body text keeps a
+   comfortable measure and line height. */
+.sl-markdown-content {
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+
+.sl-markdown-content h1,
+.content-panel h1 {
+  letter-spacing: -0.02em;
+}
+
+.sl-markdown-content h2 {
+  font-size: 1.75rem;
+  letter-spacing: -0.015em;
+  margin-top: 2.75rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 2px solid var(--sl-color-accent-low);
+}
+
+.sl-markdown-content h3 {
+  font-size: 1.3125rem;
+  letter-spacing: -0.01em;
+  margin-top: 2.25rem;
+}
+
+.sl-markdown-content h4 {
+  font-size: 1.125rem;
+  margin-top: 1.75rem;
+}
+
+/* API entries are h3 headings; the accent bar marks each
+   declaration so a long module page stays scannable. */
+.sl-markdown-content h3.api-entry {
+  padding-left: 0.75rem;
+  border-left: 4px solid var(--sl-color-accent);
+  font-family: var(--sl-font-mono);
+  font-size: 1.25rem;
+}
+
+.sl-markdown-content a {
+  text-underline-offset: 0.2em;
+}
+
+.sl-markdown-content code {
+  border-radius: 0.3rem;
+  padding: 0.12em 0.35em;
+  font-size: 0.92em;
+}
+
+/* Code blocks: framed, with the accent reserved for the
+   frame edge rather than the code itself. */
+.expressive-code .frame {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.75rem;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
 }
 
 /* Wide reference tables scroll horizontally instead of
@@ -11,15 +128,157 @@
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.75rem;
+}
+
+.sl-markdown-content th {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text);
+  font-size: 0.8125rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: left;
 }
 
 .sl-markdown-content th,
 .sl-markdown-content td {
   vertical-align: top;
+  padding: 0.65rem 0.9rem;
+}
+
+.sl-markdown-content tbody tr:nth-child(even) {
+  background: var(--sl-color-gray-6);
+}
+
+:root[data-theme="light"] .sl-markdown-content tbody tr:nth-child(even) {
+  background: var(--sl-color-gray-7);
 }
 
 /* Code in table cells keeps its natural width so SQL
    examples stay readable while the table scrolls. */
 .sl-markdown-content td code {
   white-space: nowrap;
+}
+
+/* Callouts (Starlight asides): a thick leading rule in
+   the aside color and a soft surface. */
+.starlight-aside {
+  border-inline-start-width: 4px;
+  border-radius: 0 0.75rem 0.75rem 0;
+  padding: 1rem 1.25rem;
+}
+
+/* Sidebar: the current page is unmistakable, and group
+   labels read as section headings. */
+.sidebar-content .large {
+  font-size: 0.8125rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sl-color-gray-3);
+}
+
+.sidebar-content a[aria-current="page"] {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text-accent);
+  font-weight: 600;
+  border-radius: 0.5rem;
+}
+
+.hero h1 {
+  letter-spacing: -0.03em;
+}
+
+.hero .tagline {
+  max-width: 42rem;
+  line-height: 1.6;
+}
+
+.card {
+  border-radius: 0.75rem;
+}
+
+.card:hover {
+  border-color: var(--sl-color-accent);
+}
+
+/* API reference filter island and copy buttons. */
+.api-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 1.5rem 0 0.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.75rem;
+  background: var(--sl-color-gray-6);
+}
+
+:root[data-theme="light"] .api-tools {
+  background: var(--sl-color-gray-7);
+}
+
+.api-tools label {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.api-tools input {
+  flex: 1 1 16rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.5rem;
+  background: var(--sl-color-bg);
+  color: var(--sl-color-text);
+  font: inherit;
+  font-size: 0.9375rem;
+}
+
+.api-tools input:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 1px;
+}
+
+.api-tools .api-count {
+  color: var(--sl-color-gray-3);
+  font-size: 0.875rem;
+}
+
+.api-copy {
+  margin-left: 0.75rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 0.5rem;
+  background: var(--sl-color-bg);
+  color: var(--sl-color-text-accent);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.api-copy:hover {
+  border-color: var(--sl-color-accent);
+}
+
+.api-kind {
+  display: inline-block;
+  margin-left: 0.6rem;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text-accent);
+  font-family: var(--sl-font);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.api-source,
+.example-source {
+  color: var(--sl-color-gray-3);
+  font-size: 0.875rem;
 }
