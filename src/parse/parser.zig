@@ -317,6 +317,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCreateType = objects_mod.parseCreateType;
         pub const parseCompositeAttr = objects_mod.parseCompositeAttr;
         pub const parseCreateDomain = objects_mod.parseCreateDomain;
+        pub const parseOperatorName = objects_mod.parseOperatorName;
+        pub const parseCreateSchema = objects_mod.parseCreateSchema;
+        pub const parseCreateSequence = objects_mod.parseCreateSequence;
+        pub const parseCreateExtension = objects_mod.parseCreateExtension;
+        pub const parseCreateOperatorClassOrFamily = objects_mod.parseCreateOperatorClassOrFamily;
+        pub const parseOperatorClassElement = objects_mod.parseOperatorClassElement;
 
         pub fn init(
             arena: std.mem.Allocator,

@@ -525,11 +525,12 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_index = ci } };
 }
 
-pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
+pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool) Error!Statement {
     const start = try self.expectKw(.view, "VIEW");
     var cv: ast.CreateView = .{
         .span = start.span,
         .temp = temp,
+        .or_replace = or_replace,
         .if_not_exists = false,
         .name = undefined,
         .query = undefined,
@@ -549,11 +550,12 @@ pub fn parseCreateView(self: anytype, temp: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_view = cv } };
 }
 
-pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
+pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Statement {
     const start = try self.expectKw(.trigger, "TRIGGER");
     var ct: ast.CreateTrigger = .{
         .span = start.span,
         .temp = temp,
+        .or_replace = or_replace,
         .if_not_exists = false,
         .name = undefined,
         .timing = undefined,
@@ -671,7 +673,10 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
         const saved_trigger = self.in_trigger_body;
         self.in_trigger_body = true;
         defer self.in_trigger_body = saved_trigger;
-        var stmts: SmallVector(Statement, 4) = .{};
+        // Zero inline capacity: a Statement is
+        // several KiB, so an inline buffer here
+        // would dominate the parser frame.
+        var stmts: SmallVector(Statement, 0) = .{};
         while (!self.atKw(.end)) {
             if (self.atEof()) return self.fail(.unexpected_eof, "END");
             try stmts.append(self.arena, try self.parseStatement());
@@ -681,7 +686,7 @@ pub fn parseCreateTrigger(self: anytype, temp: bool) Error!Statement {
             return self.fail(.unexpected_token, "trigger body statement");
         }
         _ = try self.expectKw(.end, "END");
-        ct.body = .{ .statements = try self.finishList(Statement, 4, &stmts) };
+        ct.body = .{ .statements = try self.finishList(Statement, 0, &stmts) };
     }
     return .{ .span = start.span, .kind = .{ .create_trigger = ct } };
 }
@@ -799,23 +804,35 @@ pub fn parseCreate(self: anytype) Error!Statement {
     var unlogged = false;
     if (pg and self.eatWord("unlogged")) unlogged = true;
     if (or_replace) {
+        if (self.atKw(.view) and !unlogged) return try self.parseCreateView(temp, true);
+        if (self.atKw(.trigger) and !unlogged) return try self.parseCreateTrigger(temp, true);
         if (temp or unlogged or scoped) {
-            return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+            return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
         }
-        if (self.atKw(.function)) return try self.parseCreateFunction(true, false);
-        if (self.atKw(.procedure)) return try self.parseCreateFunction(true, true);
-        return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+        if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, false });
+        if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, true });
+        return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
     }
     if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
-    if (self.atKw(.view)) return try self.parseCreateView(temp);
-    if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
-    // CREATE FUNCTION and CREATE PROCEDURE are
-    // PostgreSQL forms.
-    if (pg and !temp and !unlogged and !scoped) {
-        if (self.atKw(.function)) return try self.parseCreateFunction(false, false);
-        if (self.atKw(.procedure)) return try self.parseCreateFunction(false, true);
-        if (self.atKw(.type)) return try self.parseCreateType();
-        if (self.atWord("domain")) return try self.parseCreateDomain();
+    if (self.atKw(.view)) return try self.parseCreateView(temp, false);
+    if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp, false);
+    // The remaining CREATE object kinds are
+    // PostgreSQL forms. A sequence admits TEMP and
+    // UNLOGGED; the rest admit neither. The object
+    // parsers are never inlined into this dispatch:
+    // their locals would grow the CREATE frame,
+    // whose size the small-stack regression bounds.
+    if (pg) {
+        if (self.atWord("sequence")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSequence, .{ self, temp, unlogged });
+        if (!temp and !unlogged and !scoped) {
+            if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, false, false });
+            if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, false, true });
+            if (self.atKw(.type)) return try @call(.never_inline, @TypeOf(self.*).parseCreateType, .{self});
+            if (self.atWord("domain")) return try @call(.never_inline, @TypeOf(self.*).parseCreateDomain, .{self});
+            if (self.atWord("schema")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSchema, .{self});
+            if (self.atWord("extension")) return try @call(.never_inline, @TypeOf(self.*).parseCreateExtension, .{self});
+            if (self.atWord("operator")) return try @call(.never_inline, @TypeOf(self.*).parseCreateOperatorClassOrFamily, .{self});
+        }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.atKw(.virtual)) {

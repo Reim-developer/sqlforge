@@ -378,11 +378,12 @@ pub fn printReturning(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Write
     try query_mod.printSelectList(w, ctx, items);
 }
 
-/// Print a CREATE head: CREATE [TEMP] kind
-/// [IF NOT EXISTS]. The kind text carries its trailing
-/// space.
-pub fn printCreateHead(w: *Writer, temp: bool, kind: []const u8, if_not_exists: bool) Writer.Error!void {
+/// Print a CREATE head: CREATE [OR REPLACE]
+/// [TEMP] kind [IF NOT EXISTS]. The kind text
+/// carries its trailing space.
+pub fn printCreateHead(w: *Writer, or_replace: bool, temp: bool, kind: []const u8, if_not_exists: bool) Writer.Error!void {
     try w.writeAll("CREATE ");
+    if (or_replace) try w.writeAll("OR REPLACE ");
     if (temp) try w.writeAll("TEMP ");
     try w.writeAll(kind);
     if (if_not_exists) try w.writeAll("IF NOT EXISTS ");

@@ -329,9 +329,14 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_view => |*cv| try printCreateView(w, ctx, cv),
         .create_virtual_table => |*vt| try printCreateVirtualTable(w, ctx, vt),
         .create_trigger => |*ct| try printCreateTrigger(w, ctx, ct),
-        .create_function => |*cf| try printCreateFunction(w, ctx, cf),
-        .create_type => |*ct| try printCreateType(w, ctx, ct),
-        .create_domain => |*cd| try printCreateDomain(w, ctx, cd),
+        .create_function => |cf| try printCreateFunction(w, ctx, cf),
+        .create_type => |ct| try printCreateType(w, ctx, ct),
+        .create_domain => |cd| try printCreateDomain(w, ctx, cd),
+        .create_schema => |cs| try printCreateSchema(w, ctx, cs),
+        .create_sequence => |cs| try printCreateSequence(w, ctx, cs),
+        .create_extension => |ce| try printCreateExtension(w, ctx, ce),
+        .create_operator_class => |oc| try printCreateOperatorClass(w, ctx, oc),
+        .create_operator_family => |of| try printCreateOperatorFamily(w, ctx, of),
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
         .begin => |*b| try printBegin(w, ctx, b),
@@ -607,7 +612,7 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
 }
 
 fn printCreateView(w: *Writer, ctx: Ctx, cv: *const ast.CreateView) Writer.Error!void {
-    try printCreateHead(w, cv.temp, "VIEW ", cv.if_not_exists);
+    try printCreateHead(w, cv.or_replace, cv.temp, "VIEW ", cv.if_not_exists);
     try printQualifiedName(w, ctx, cv.name);
     try printOptParenList(w, ctx, " (", cv.columns, printName);
     try w.writeAll(" AS ");
@@ -631,7 +636,7 @@ fn printCreateVirtualTable(w: *Writer, ctx: Ctx, vt: *const ast.CreateVirtualTab
 }
 
 fn printCreateTrigger(w: *Writer, ctx: Ctx, ct: *const ast.CreateTrigger) Writer.Error!void {
-    try printCreateHead(w, ct.temp, "TRIGGER ", ct.if_not_exists);
+    try printCreateHead(w, ct.or_replace, ct.temp, "TRIGGER ", ct.if_not_exists);
     try printQualifiedName(w, ctx, ct.name);
     try w.writeAll(enumText(@TypeOf(ct.timing), ct.timing, .{
         .before = " BEFORE ",
@@ -930,6 +935,127 @@ fn printCreateDomain(w: *Writer, ctx: Ctx, cd: *const ast.CreateDomain) Writer.E
         try w.writeByte(' ');
         try printDomainConstraint(w, ctx, c);
     }
+}
+
+fn printCreateSchema(w: *Writer, ctx: Ctx, cs: *const ast.CreateSchema) Writer.Error!void {
+    try w.writeAll("CREATE SCHEMA ");
+    if (cs.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    var joiner: Joiner = .{ .sep = " " };
+    if (cs.name) |name| {
+        try joiner.next(w);
+        try printName(w, ctx, name);
+    }
+    if (cs.authorization) |role| {
+        try joiner.next(w);
+        try w.writeAll("AUTHORIZATION ");
+        try printName(w, ctx, role);
+    }
+    for (cs.elements) |*element| {
+        try joiner.next(w);
+        try printStatement(w, ctx, element);
+    }
+}
+
+fn printCreateSequence(w: *Writer, ctx: Ctx, cs: *const ast.CreateSequence) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (cs.temp) try w.writeAll("TEMP ");
+    if (cs.unlogged) try w.writeAll("UNLOGGED ");
+    try w.writeAll("SEQUENCE ");
+    if (cs.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printQualifiedName(w, ctx, cs.name);
+    if (cs.data_type) |*ty| {
+        try w.writeAll(" AS ");
+        try printTypeName(w, ctx, ty);
+    }
+    const opts = &cs.options;
+    const has_options = opts.increment != null or opts.min_value != null or
+        opts.max_value != null or opts.start != null or opts.cache != null or
+        opts.cycle != null or opts.restart != null or opts.owned_by != null;
+    if (has_options) {
+        try w.writeByte(' ');
+        try printSequenceOptionList(w, ctx, opts, false);
+    }
+}
+
+fn printCreateExtension(w: *Writer, ctx: Ctx, ce: *const ast.CreateExtension) Writer.Error!void {
+    try w.writeAll("CREATE EXTENSION ");
+    if (ce.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printName(w, ctx, ce.name);
+    if (ce.schema != null or ce.version != null or ce.from_version != null) {
+        try w.writeAll(" WITH");
+        try printOptKeywordName(w, ctx, " SCHEMA ", ce.schema);
+        if (ce.version) |version| {
+            try w.writeAll(" VERSION ");
+            try printStringLiteral(w, version);
+        }
+        if (ce.from_version) |version| {
+            try w.writeAll(" FROM ");
+            try printStringLiteral(w, version);
+        }
+    }
+    if (ce.cascade) try w.writeAll(" CASCADE");
+}
+
+pub fn printOperatorName(w: *Writer, ctx: Ctx, op: ast.OperatorName) Writer.Error!void {
+    if (op.schema) |schema| {
+        try printName(w, ctx, schema);
+        try w.writeByte('.');
+    }
+    try w.writeAll(op.text);
+}
+
+fn printOperatorClassElement(w: *Writer, ctx: Ctx, element: *const ast.CreateOperatorClass.Element) Writer.Error!void {
+    switch (element.*) {
+        .operator => |*op| {
+            try w.print("OPERATOR {d} ", .{op.strategy});
+            try printOperatorName(w, ctx, op.op);
+            if (op.args) |args| {
+                try printParenList(w, ctx, " (", args, printTypeNameItem);
+            }
+            if (op.purpose) |purpose| {
+                switch (purpose) {
+                    .search => try w.writeAll(" FOR SEARCH"),
+                    .order_by => |family| {
+                        try w.writeAll(" FOR ORDER BY ");
+                        try printQualifiedName(w, ctx, family);
+                    },
+                }
+            }
+        },
+        .function => |*func| {
+            try w.print("FUNCTION {d} ", .{func.number});
+            try printQualifiedName(w, ctx, func.name);
+            if (func.args_present) {
+                try printParenList(w, ctx, "(", func.args, printTypeNameItem);
+            }
+        },
+        .storage => |*ty| {
+            try w.writeAll("STORAGE ");
+            try printTypeName(w, ctx, ty);
+        },
+    }
+}
+
+fn printTypeNameItem(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
+    try printTypeName(w, ctx, ty);
+}
+
+fn printCreateOperatorClass(w: *Writer, ctx: Ctx, oc: *const ast.CreateOperatorClass) Writer.Error!void {
+    try w.writeAll("CREATE OPERATOR CLASS ");
+    try printQualifiedName(w, ctx, oc.name);
+    if (oc.default) try w.writeAll(" DEFAULT");
+    try w.writeAll(" FOR TYPE ");
+    try printTypeName(w, ctx, &oc.type_name);
+    try printOptKeywordName(w, ctx, " USING ", oc.method);
+    if (oc.elements.len > 0) {
+        try printOptKeywordList(w, ctx, " AS ", oc.elements, printOperatorClassElement);
+    }
+}
+
+fn printCreateOperatorFamily(w: *Writer, ctx: Ctx, of: *const ast.CreateOperatorFamily) Writer.Error!void {
+    try w.writeAll("CREATE OPERATOR FAMILY ");
+    try printQualifiedName(w, ctx, of.name);
+    try printOptKeywordName(w, ctx, " USING ", of.method);
 }
 
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {

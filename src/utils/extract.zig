@@ -108,6 +108,15 @@ const CompositeAttr = CreateType.CompositeAttr;
 const RangeOptions = CreateType.RangeOptions;
 const CreateDomain = ast.CreateDomain;
 const DomainConstraint = CreateDomain.DomainConstraint;
+const CreateSchema = ast.CreateSchema;
+const CreateSequence = ast.CreateSequence;
+const CreateExtension = ast.CreateExtension;
+const CreateOperatorClass = ast.CreateOperatorClass;
+const CreateOperatorFamily = ast.CreateOperatorFamily;
+const OperatorElement = CreateOperatorClass.Operator;
+const OperatorFunction = CreateOperatorClass.Function;
+const OperatorPurpose = OperatorElement.Purpose;
+const OperatorName = ast.OperatorName;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -309,6 +318,13 @@ fn nameRole(
     if (P == RangeOptions and isField(field, "collation")) return .{ .role = .collation_reference };
     if (P == DomainConstraint and isField(field, "name")) return .{ .role = .constraint_definition };
     if (P == DomainConstraint and isField(field, "kind") and U == DomainConstraint.Kind and isVariant(variant, "collate")) return .{ .role = .collation_reference };
+    if (P == CreateSchema and isField(field, "name")) return .{ .role = .schema_definition };
+    if (P == CreateSchema and isField(field, "authorization")) return .{ .role = .role_reference };
+    if (P == CreateExtension and isField(field, "name")) return .{ .role = .extension_name };
+    if (P == CreateExtension and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == CreateOperatorClass and isField(field, "method")) return .{ .role = .index_method };
+    if (P == CreateOperatorFamily and isField(field, "method")) return .{ .role = .index_method };
+    if (P == OperatorName and isField(field, "schema")) return .{ .role = .schema_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -364,6 +380,11 @@ fn qnRole(
     if (P == RangeOptions and isField(field, "canonical")) return .{ .plain = .function_reference };
     if (P == RangeOptions and isField(field, "subtype_diff")) return .{ .plain = .function_reference };
     if (P == RangeOptions and isField(field, "multirange_type_name")) return .{ .plain = .type_name };
+    if (P == CreateSequence and isField(field, "name")) return .{ .definition = .sequence_definition };
+    if (P == CreateOperatorClass and isField(field, "name")) return .{ .definition = .operator_class_definition };
+    if (P == CreateOperatorFamily and isField(field, "name")) return .{ .definition = .operator_class_definition };
+    if (P == OperatorFunction and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == OperatorElement and isField(field, "purpose") and U == OperatorPurpose and isVariant(variant, "order_by")) return .{ .plain = .operator_class_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

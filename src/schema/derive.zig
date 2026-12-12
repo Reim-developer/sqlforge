@@ -255,7 +255,7 @@ pub fn deriveCore(
             .create_virtual_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_index => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
             .create_trigger => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
-            .create_function => |*cf| {
+            .create_function => |cf| {
                 try ctx.noteUnchecked(stmt.span, if (cf.procedure)
                     "CREATE PROCEDURE"
                 else
@@ -263,6 +263,11 @@ pub fn deriveCore(
             },
             .create_type => try ctx.noteUnchecked(stmt.span, "CREATE TYPE"),
             .create_domain => try ctx.noteUnchecked(stmt.span, "CREATE DOMAIN"),
+            .create_schema => try ctx.noteUnchecked(stmt.span, "CREATE SCHEMA"),
+            .create_sequence => try ctx.noteUnchecked(stmt.span, "CREATE SEQUENCE"),
+            .create_extension => try ctx.noteUnchecked(stmt.span, "CREATE EXTENSION"),
+            .create_operator_class => try ctx.noteUnchecked(stmt.span, "CREATE OPERATOR CLASS"),
+            .create_operator_family => try ctx.noteUnchecked(stmt.span, "CREATE OPERATOR FAMILY"),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},

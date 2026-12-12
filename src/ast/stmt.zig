@@ -367,6 +367,8 @@ pub const CreateView = struct {
     span: Span,
     /// True for TEMP/TEMPORARY.
     temp: bool,
+    /// True for CREATE OR REPLACE (PostgreSQL).
+    or_replace: bool = false,
     /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
@@ -404,6 +406,8 @@ pub const CreateTrigger = struct {
     span: Span,
     /// True for TEMP/TEMPORARY.
     temp: bool,
+    /// True for CREATE OR REPLACE (PostgreSQL).
+    or_replace: bool = false,
     /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: QualifiedName,
@@ -920,6 +924,124 @@ pub const CreateDomain = struct {
     };
 };
 
+/// CREATE SCHEMA (a PostgreSQL form). The name
+/// is absent only in the AUTHORIZATION form,
+/// where the schema takes the role name.
+/// Embedded elements are the CREATE TABLE, VIEW,
+/// INDEX, SEQUENCE, and TRIGGER statements the
+/// PostgreSQL grammar admits there.
+pub const CreateSchema = struct {
+    span: Span,
+    /// True when IF NOT EXISTS was written.
+    if_not_exists: bool = false,
+    name: ?Name = null,
+    /// AUTHORIZATION role, when written.
+    authorization: ?Name = null,
+    /// Embedded schema elements.
+    elements: []Statement = &.{},
+};
+
+/// CREATE SEQUENCE (a PostgreSQL form). The
+/// SEQUENCE NAME identity option is not a
+/// CREATE SEQUENCE option; PostgreSQL rejects it
+/// with a syntax-class error (42601), so the
+/// parser never sets it here.
+pub const CreateSequence = struct {
+    span: Span,
+    /// True for TEMP/TEMPORARY.
+    temp: bool = false,
+    /// True for UNLOGGED.
+    unlogged: bool = false,
+    /// True when IF NOT EXISTS was written.
+    if_not_exists: bool = false,
+    name: QualifiedName,
+    /// AS data type, when written.
+    data_type: ?TypeName = null,
+    options: SequenceOptions,
+};
+
+/// CREATE EXTENSION (a PostgreSQL form). Each
+/// option occurs at most once; PostgreSQL rejects
+/// a repeat with a syntax-class error (42601).
+pub const CreateExtension = struct {
+    span: Span,
+    /// True when IF NOT EXISTS was written.
+    if_not_exists: bool = false,
+    name: Name,
+    /// SCHEMA schema, when written.
+    schema: ?Name = null,
+    /// VERSION version, when written.
+    version: ?[]const u8 = null,
+    /// FROM old_version, when written.
+    from_version: ?[]const u8 = null,
+    /// True for CASCADE.
+    cascade: bool = false,
+};
+
+/// An operator name, optionally schema-qualified:
+/// the operator text as written.
+pub const OperatorName = struct {
+    span: Span,
+    schema: ?Name = null,
+    text: []const u8,
+};
+
+/// CREATE OPERATOR CLASS (a PostgreSQL form).
+pub const CreateOperatorClass = struct {
+    span: Span,
+    name: QualifiedName,
+    /// True for the DEFAULT marker.
+    default: bool = false,
+    /// FOR TYPE type.
+    type_name: TypeName,
+    /// USING access method.
+    method: Name,
+    elements: SmallVector(Element, 4) = .{},
+
+    pub const Element = union(enum) {
+        operator: Operator,
+        function: Function,
+        /// STORAGE type.
+        storage: TypeName,
+    };
+
+    /// OPERATOR strategy operator [(types)]
+    /// [FOR SEARCH | FOR ORDER BY family].
+    pub const Operator = struct {
+        strategy: i64,
+        op: OperatorName,
+        /// Operand types, when the parenthesized
+        /// list was written.
+        args: ?SmallVector(TypeName, 2) = null,
+        purpose: ?Purpose = null,
+
+        pub const Purpose = union(enum) {
+            /// FOR SEARCH.
+            search,
+            /// FOR ORDER BY operator family.
+            order_by: QualifiedName,
+        };
+    };
+
+    /// FUNCTION number name [(types)].
+    pub const Function = struct {
+        number: i64,
+        name: QualifiedName,
+        args: SmallVector(TypeName, 2) = .{},
+        /// True when the parenthesized list was
+        /// written.
+        args_present: bool = false,
+    };
+};
+
+/// CREATE OPERATOR FAMILY (a PostgreSQL form).
+pub const CreateOperatorFamily = struct {
+    span: Span,
+    name: QualifiedName,
+    /// USING access method.
+    method: Name,
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -947,11 +1069,24 @@ pub const Statement = struct {
         /// CREATE TRIGGER.
         create_trigger: CreateTrigger,
         /// CREATE FUNCTION or CREATE PROCEDURE.
-        create_function: CreateFunction,
+        /// The object-definition payloads are boxed
+        /// so Statement stays the size of its
+        /// largest core form.
+        create_function: *CreateFunction,
         /// CREATE TYPE.
-        create_type: CreateType,
+        create_type: *CreateType,
         /// CREATE DOMAIN.
-        create_domain: CreateDomain,
+        create_domain: *CreateDomain,
+        /// CREATE SCHEMA.
+        create_schema: *CreateSchema,
+        /// CREATE SEQUENCE.
+        create_sequence: *CreateSequence,
+        /// CREATE EXTENSION.
+        create_extension: *CreateExtension,
+        /// CREATE OPERATOR CLASS.
+        create_operator_class: *CreateOperatorClass,
+        /// CREATE OPERATOR FAMILY.
+        create_operator_family: *CreateOperatorFamily,
         /// DROP TABLE, INDEX, VIEW, or TRIGGER.
         drop: Drop,
         /// ALTER TABLE.

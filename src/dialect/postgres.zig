@@ -186,9 +186,17 @@ pub const pg_hard_reserved = @import("sqlite.zig").sqlite_hard_reserved ++
     [_]dialect.Keyword{.with};
 
 /// PostgreSQL bare-alias stop keywords: the SQLite
-/// set plus WITH.
+/// set plus WITH and CREATE. CREATE is reserved
+/// in PostgreSQL and starts the next element of a
+/// CREATE SCHEMA element list, so it never reads
+/// as a bare alias there.
 pub const pg_alias_stop = @import("sqlite.zig").sqlite_alias_stop ++
-    [_]dialect.Keyword{.with};
+    [_]dialect.Keyword{ .with, .create };
+
+/// PostgreSQL table-alias stop keywords: the
+/// SQLite set plus CREATE, for the same reason.
+pub const pg_table_alias_stop = @import("sqlite.zig").sqlite_table_alias_stop ++
+    [_]dialect.Keyword{.create};
 
 /// Explicit PostgreSQL mode.
 pub const postgres: dialect.Desc = .{
@@ -227,7 +235,7 @@ pub const postgres: dialect.Desc = .{
     // remains an ordinary identifier.
     .hard_reserved = &pg_hard_reserved,
     .alias_stop = &pg_alias_stop,
-    .table_alias_stop = &@import("sqlite.zig").sqlite_table_alias_stop,
+    .table_alias_stop = &pg_table_alias_stop,
     .type_words = &@import("sqlite.zig").sqlite_type_words,
     .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };

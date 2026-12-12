@@ -261,12 +261,12 @@ pub fn parseCreateFunction(
     procedure: bool,
 ) Error!Statement {
     const start = self.advance(); // FUNCTION or PROCEDURE
-    var cf: ast.CreateFunction = .{
+    const cf = try self.create(ast.CreateFunction, .{
         .span = start.span,
         .or_replace = or_replace,
         .procedure = procedure,
         .name = try self.parseQualifiedName(),
-    };
+    });
     _ = try self.expect(.lparen, "'('");
     if (!self.at(.rparen)) {
         cf.args = try self.parseCommaList(ast.FunctionArg, 4, @TypeOf(self.*).parseFunctionDefArg);
@@ -316,14 +316,17 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
             if (opts.body != null) return optionConflict(self);
             _ = self.advance();
             _ = self.advance();
-            var stmts: SmallVector(Statement, 4) = .{};
+            // Zero inline capacity: a Statement is
+            // several KiB, so an inline buffer here
+            // would dominate the parser frame.
+            var stmts: SmallVector(Statement, 0) = .{};
             while (!self.atKw(.end)) {
                 if (self.atEof()) return self.fail(.unexpected_eof, "END");
                 try stmts.append(self.arena, try self.parseStatement());
                 _ = try self.expect(.semicolon, "';'");
             }
             _ = try self.expectKw(.end, "END");
-            opts.body = .{ .atomic = try self.finishList(Statement, 4, &stmts) };
+            opts.body = .{ .atomic = try self.finishList(Statement, 0, &stmts) };
             continue;
         }
         if (self.eatWord("return")) {
@@ -450,11 +453,11 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
 /// on entry.
 pub fn parseCreateType(self: anytype) Error!Statement {
     const start = try self.expectKw(.type, "TYPE");
-    var ct: ast.CreateType = .{
+    const ct = try self.create(ast.CreateType, .{
         .span = start.span,
         .name = try self.parseQualifiedName(),
         .kind = .shell,
-    };
+    });
     if (!self.eatKw(.as)) {
         // A shell type, or the unimplemented
         // base-type form, which the caller rejects
@@ -552,11 +555,11 @@ fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!voi
 /// on entry.
 pub fn parseCreateDomain(self: anytype) Error!Statement {
     const start = self.advance(); // DOMAIN
-    var cd: ast.CreateDomain = .{
+    const cd = try self.create(ast.CreateDomain, .{
         .span = start.span,
         .name = try self.parseQualifiedName(),
         .base = undefined,
-    };
+    });
     _ = self.eatKw(.as);
     cd.base = try self.parsePgTypeName();
     var constraints: SmallVector(ast.CreateDomain.DomainConstraint, 2) = .{};
@@ -615,4 +618,286 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
     }
     cd.constraints = constraints;
     return .{ .span = start.span, .kind = .{ .create_domain = cd } };
+}
+
+/// True when the token kind is an operator token.
+pub fn isOperatorToken(kind: lexer.Kind) bool {
+    return switch (kind) {
+        .plus,
+        .minus,
+        .star,
+        .slash,
+        .percent,
+        .caret,
+        .tilde,
+        .amp,
+        .pipe,
+        .concat,
+        .eq,
+        .ne,
+        .lt,
+        .gt,
+        .le,
+        .ge,
+        .shift_left,
+        .shift_right,
+        .arrow,
+        .arrow_text,
+        .hash_arrow,
+        .hash_arrow_text,
+        .at_gt,
+        .lt_at,
+        .at_at,
+        .tilde_star,
+        .bang_tilde,
+        .bang_tilde_star,
+        .caret_at,
+        .question,
+        .question_pipe,
+        .question_amp,
+        .sqrt_op,
+        .cbrt_op,
+        .custom_op,
+        => true,
+        else => false,
+    };
+}
+
+/// Parse an operator name, optionally
+/// schema-qualified (pg_catalog.<).
+pub fn parseOperatorName(self: anytype) Error!ast.OperatorName {
+    const t = self.cur();
+    if (t.kind == .word and self.peek(1).kind == .dot and
+        isOperatorToken(self.peek(2).kind))
+    {
+        const schema = try self.parseNameLoose();
+        _ = self.advance(); // dot
+        const op = self.advance();
+        return .{
+            .span = schema.span.join(op.span),
+            .schema = schema,
+            .text = try self.dupe(op.text),
+        };
+    }
+    if (!isOperatorToken(t.kind)) {
+        return self.fail(.unexpected_token, "operator");
+    }
+    _ = self.advance();
+    return .{ .span = t.span, .text = try self.dupe(t.text) };
+}
+
+/// Parse CREATE SCHEMA. The SCHEMA word is current
+/// on entry.
+pub fn parseCreateSchema(self: anytype) Error!Statement {
+    const start = self.advance(); // SCHEMA
+    const cs = try self.create(ast.CreateSchema, .{ .span = start.span });
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        cs.if_not_exists = true;
+    }
+    if (!self.atWord("authorization")) {
+        cs.name = try self.parseName();
+    } else if (cs.if_not_exists) {
+        // IF NOT EXISTS requires a schema name.
+        return self.fail(.expected_identifier, "schema name");
+    }
+    if (self.eatWord("authorization")) {
+        cs.authorization = try self.parseNameLoose();
+    }
+    // Zero inline capacity: a Statement is several
+    // KiB, so an inline buffer here would dominate
+    // the parser frame.
+    var elements: SmallVector(Statement, 0) = .{};
+    while (self.atKw(.create)) {
+        if (!atSchemaElement(self)) {
+            return self.fail(.unexpected_token, "schema element");
+        }
+        try elements.append(self.arena, try self.parseCreate());
+    }
+    cs.elements = try self.finishList(Statement, 0, &elements);
+    return .{ .span = start.span, .kind = .{ .create_schema = cs } };
+}
+
+/// True when the CREATE statement at the cursor is
+/// a form the PostgreSQL grammar admits as a
+/// schema element: TABLE, VIEW, INDEX, SEQUENCE,
+/// or TRIGGER, with their OR REPLACE, TEMP,
+/// UNLOGGED, and UNIQUE prefixes.
+fn atSchemaElement(self: anytype) bool {
+    var i: usize = 1;
+    if (self.peekKw(i) == .or_ and self.peekKw(i + 1) == .replace) i += 2;
+    if (self.peekKw(i) == .global or self.peekKw(i) == .local) i += 1;
+    if (self.peekKw(i) == .temp or self.peekKw(i) == .temporary) i += 1;
+    if (self.peekWordIs(i, "unlogged")) i += 1;
+    if (self.peekKw(i) == .unique) i += 1;
+    if (self.peekWordIs(i, "sequence")) return true;
+    return switch (self.peekKw(i) orelse return false) {
+        .table, .view, .index, .trigger => true,
+        else => false,
+    };
+}
+
+/// Parse CREATE SEQUENCE. The SEQUENCE word is
+/// current on entry.
+pub fn parseCreateSequence(self: anytype, temp: bool, unlogged: bool) Error!Statement {
+    const start = self.advance(); // SEQUENCE
+    const cs = try self.create(ast.CreateSequence, .{
+        .span = start.span,
+        .temp = temp,
+        .unlogged = unlogged,
+        .name = undefined,
+        .options = .{ .span = start.span },
+    });
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        cs.if_not_exists = true;
+    }
+    cs.name = try self.parseQualifiedName();
+    if (self.eatKw(.as)) {
+        cs.data_type = try self.parsePgTypeName();
+    }
+    while (try self.parseSequenceOption(&cs.options)) {
+        if (cs.options.sequence_name != null) {
+            // SEQUENCE NAME is an identity option,
+            // not a CREATE SEQUENCE option;
+            // PostgreSQL rejects it (42601).
+            return self.fail(.unexpected_token, "sequence option");
+        }
+    }
+    return .{ .span = start.span, .kind = .{ .create_sequence = cs } };
+}
+
+/// Parse CREATE EXTENSION. The EXTENSION word is
+/// current on entry.
+pub fn parseCreateExtension(self: anytype) Error!Statement {
+    const start = self.advance(); // EXTENSION
+    const ce = try self.create(ast.CreateExtension, .{
+        .span = start.span,
+        .name = undefined,
+    });
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.not, "NOT");
+        _ = try self.expectKw(.exists, "EXISTS");
+        ce.if_not_exists = true;
+    }
+    ce.name = try self.parseName();
+    _ = self.eatKw(.with);
+    while (true) {
+        if (self.eatWord("schema")) {
+            if (ce.schema != null) return optionConflict(self);
+            ce.schema = try self.parseName();
+            continue;
+        }
+        if (self.eatWord("version")) {
+            if (ce.version != null) return optionConflict(self);
+            ce.version = try parseExtensionVersion(self);
+            continue;
+        }
+        if (self.eatKw(.from)) {
+            if (ce.from_version != null) return optionConflict(self);
+            ce.from_version = try parseExtensionVersion(self);
+            continue;
+        }
+        if (self.eatKw(.cascade)) {
+            if (ce.cascade) return optionConflict(self);
+            ce.cascade = true;
+            continue;
+        }
+        break;
+    }
+    return .{ .span = start.span, .kind = .{ .create_extension = ce } };
+}
+
+/// Parse an extension version: a string or a name.
+fn parseExtensionVersion(self: anytype) Error![]const u8 {
+    if (atStringLiteral(self)) {
+        return try decodeAnyString(self, self.advance());
+    }
+    const name = try self.parseName();
+    return try self.dupe(self.interner.str(name.id));
+}
+
+/// Parse CREATE OPERATOR CLASS or FAMILY. The
+/// OPERATOR word is current on entry.
+pub fn parseCreateOperatorClassOrFamily(self: anytype) Error!Statement {
+    const start = self.advance(); // OPERATOR
+    if (self.eatWord("family")) {
+        const name = try self.parseQualifiedName();
+        _ = try self.expectKw(.using, "USING");
+        const method = try self.parseName();
+        return .{
+            .span = start.span,
+            .kind = .{ .create_operator_family = try self.create(
+                ast.CreateOperatorFamily,
+                .{ .span = start.span, .name = name, .method = method },
+            ) },
+        };
+    }
+    if (!self.eatWord("class")) {
+        return self.fail(.unexpected_token, "CLASS or FAMILY");
+    }
+    const oc = try self.create(ast.CreateOperatorClass, .{
+        .span = start.span,
+        .name = try self.parseQualifiedName(),
+        .type_name = undefined,
+        .method = undefined,
+    });
+    oc.default = self.eatKw(.default);
+    _ = try self.expectKw(.for_, "FOR");
+    _ = try self.expectKw(.type, "TYPE");
+    oc.type_name = try self.parsePgTypeName();
+    _ = try self.expectKw(.using, "USING");
+    oc.method = try self.parseName();
+    if (self.eatKw(.as)) {
+        oc.elements = try self.parseCommaList(
+            ast.CreateOperatorClass.Element,
+            4,
+            @TypeOf(self.*).parseOperatorClassElement,
+        );
+    }
+    return .{ .span = start.span, .kind = .{ .create_operator_class = oc } };
+}
+
+/// Parse one operator-class element.
+pub fn parseOperatorClassElement(self: anytype) Error!ast.CreateOperatorClass.Element {
+    if (self.eatWord("operator")) {
+        var element: ast.CreateOperatorClass.Operator = .{
+            .strategy = try self.parseSignedInt(),
+            .op = try self.parseOperatorName(),
+        };
+        if (self.eat(.lparen)) {
+            element.args = try self.parseCommaList(ast.TypeName, 2, @TypeOf(self.*).parsePgTypeName);
+            _ = try self.expect(.rparen, "')'");
+        }
+        if (self.eatKw(.for_)) {
+            if (self.eatWord("search")) {
+                element.purpose = .search;
+            } else {
+                _ = try self.expectKw(.order, "ORDER");
+                _ = try self.expectKw(.by, "BY");
+                element.purpose = .{ .order_by = try self.parseQualifiedName() };
+            }
+        }
+        return .{ .operator = element };
+    }
+    if (self.eatKw(.function)) {
+        var element: ast.CreateOperatorClass.Function = .{
+            .number = try self.parseSignedInt(),
+            .name = try self.parseQualifiedName(),
+        };
+        if (self.eat(.lparen)) {
+            element.args_present = true;
+            if (!self.at(.rparen)) {
+                element.args = try self.parseCommaList(ast.TypeName, 2, @TypeOf(self.*).parsePgTypeName);
+            }
+            _ = try self.expect(.rparen, "')'");
+        }
+        return .{ .function = element };
+    }
+    if (self.eatWord("storage")) {
+        return .{ .storage = try self.parsePgTypeName() };
+    }
+    return self.fail(.unexpected_token, "OPERATOR, FUNCTION, or STORAGE");
 }

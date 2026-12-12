@@ -26,7 +26,22 @@ pub fn parseWith(
     out_diag: *?errors.Diagnostic,
 ) error{ OutOfMemory, ParseError }![]ast.Statement {
     const lexed = try lexer.lexWithOptions(alloc, source, lexer.Options.fromDesc(desc));
-    var p = parser_mod.ParserType(InternerT, desc).init(alloc, interner, source, lexed);
+    // The parser carries its frame stack inline
+    // (hundreds of KiB), so at runtime it lives in
+    // the arena, not on the call stack; the
+    // small-stack regression (112) bounds this
+    // frame. At comptime there is no call stack to
+    // bound and allocator byte memory cannot hold
+    // the typed parser, so it stays a local.
+    if (@inComptime()) {
+        var p = parser_mod.ParserType(InternerT, desc).init(alloc, interner, source, lexed);
+        return p.parseStatements() catch |err| {
+            if (p.diag) |pd| out_diag.* = pd;
+            return err;
+        };
+    }
+    const p = try alloc.create(parser_mod.ParserType(InternerT, desc));
+    p.* = parser_mod.ParserType(InternerT, desc).init(alloc, interner, source, lexed);
     return p.parseStatements() catch |err| {
         if (p.diag) |pd| out_diag.* = pd;
         return err;
