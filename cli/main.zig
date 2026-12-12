@@ -1,11 +1,7 @@
-//! sqlforge command-line interface.
-//!
-//! `sqlforge ast --type <dialect> [file]` parses SQL
-//! (from `file`, or stdin when no file is given) and
-//! writes the AST as one JSON document to stdout. The
-//! dialect is explicit and required, mirroring the
-//! library API: verdicts are dialect-relative, so the
-//! CLI does not guess.
+//! sqlforge command-line interface: the composition
+//! root. Argument setup, subcommand dispatch, and
+//! exit codes live here; each command's logic lives
+//! in its own module.
 //!
 //! Exit codes: 0 on success; 1 when the input does not
 //! parse (the diagnostic document is still written to
@@ -16,31 +12,18 @@
 const std = @import("std");
 const clap = @import("clap");
 const sqlforge = @import("sqlforge");
-
-const json = sqlforge.json;
+const ast = @import("ast.zig");
 
 const Command = enum { ast };
 
-const main_parsers = .{
+const parsers = .{
     .command = clap.parsers.enumeration(Command),
 };
 
-const main_params = clap.parseParamsComptime(
+const params = clap.parseParamsComptime(
     \\-h, --help     Display this help and exit.
     \\-v, --version  Output version information and exit.
     \\<command>
-    \\
-);
-
-const ast_parsers = .{
-    .TYPE = clap.parsers.enumeration(sqlforge.Dialect),
-    .str = clap.parsers.string,
-};
-
-const ast_params = clap.parseParamsComptime(
-    \\-h, --help          Display this help and exit.
-    \\    --type <TYPE>   SQL dialect: sqlite or postgres. Required.
-    \\<str>
     \\
 );
 
@@ -51,13 +34,13 @@ pub fn main(init: std.process.Init) !void {
     _ = iter.next();
 
     var diag = clap.Diagnostic{};
-    var res = clap.parseEx(clap.Help, &main_params, main_parsers, &iter, .{
+    var res = clap.parseEx(clap.Help, &params, parsers, &iter, .{
         .diagnostic = &diag,
         .allocator = alloc,
         .terminating_positional = 0,
     }) catch |err| {
         try diag.reportToFile(init.io, .stderr(), err);
-        try usage(init.io, .stderr());
+        try usage(init.io);
         std.process.exit(2);
     };
     defer res.deinit();
@@ -68,7 +51,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (res.args.help != 0) {
         try w.writeAll("Usage: sqlforge <command> [options]\n\nCommands:\n  ast  Parse SQL and write the AST as JSON.\n\nOptions:\n");
-        try clap.help(w, clap.Help, &main_params, .{});
+        try clap.help(w, clap.Help, &params, .{});
         try w.flush();
         return;
     }
@@ -78,89 +61,25 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     const command = res.positionals[0] orelse {
-        try usage(init.io, .stderr());
+        try usage(init.io);
         std.process.exit(2);
     };
-    switch (command) {
-        .ast => try astMain(init, &iter, w),
-    }
+    const outcome = switch (command) {
+        .ast => try ast.run(init.io, alloc, &iter, w),
+    };
     try w.flush();
+    if (outcome.exitCode() != 0) std.process.exit(outcome.exitCode());
 }
 
-fn usage(io: std.Io, file: std.Io.File) !void {
+fn usage(io: std.Io) !void {
     var buf: [1024]u8 = undefined;
-    var writer = file.writer(io, &buf);
+    var writer = std.Io.File.stderr().writer(io, &buf);
     try writer.interface.writeAll("Usage: sqlforge <command> [options]\nCommands: ast\nRun 'sqlforge --help' for details.\n");
     try writer.interface.flush();
 }
 
-fn astMain(init: std.process.Init, iter: *std.process.Args.Iterator, w: *std.Io.Writer) !void {
-    const alloc = init.gpa;
-    var diag = clap.Diagnostic{};
-    var res = clap.parseEx(clap.Help, &ast_params, ast_parsers, iter, .{
-        .diagnostic = &diag,
-        .allocator = alloc,
-    }) catch |err| {
-        try diag.reportToFile(init.io, .stderr(), err);
-        try astUsage(init.io);
-        std.process.exit(2);
-    };
-    defer res.deinit();
-
-    if (res.args.help != 0) {
-        try w.writeAll("Usage: sqlforge ast --type <sqlite|postgres> [file]\n\nParse SQL from file (or stdin) and write the AST as one JSON\ndocument to stdout. Parse failures write a diagnostic JSON\ndocument to stdout and exit 1.\n\nOptions:\n");
-        try clap.help(w, clap.Help, &ast_params, .{});
-        return;
-    }
-    const dialect = res.args.type orelse {
-        var err_buf: [512]u8 = undefined;
-        var err_writer = std.Io.File.stderr().writer(init.io, &err_buf);
-        try err_writer.interface.writeAll("error: --type is required (sqlite or postgres)\n");
-        try err_writer.interface.flush();
-        try astUsage(init.io);
-        std.process.exit(2);
-    };
-
-    const source = if (res.positionals[0]) |path|
-        std.Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .unlimited) catch |err| {
-            var err_buf: [512]u8 = undefined;
-            var err_writer = std.Io.File.stderr().writer(init.io, &err_buf);
-            try err_writer.interface.print("error: cannot read {s}: {s}\n", .{ path, @errorName(err) });
-            try err_writer.interface.flush();
-            std.process.exit(2);
-        }
-    else blk: {
-        var stdin_buf: [8192]u8 = undefined;
-        var stdin_reader = std.Io.File.stdin().reader(init.io, &stdin_buf);
-        break :blk try stdin_reader.interface.allocRemaining(alloc, .unlimited);
-    };
-    defer alloc.free(source);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var parse_diag: sqlforge.Diagnostic = undefined;
-    var parsed = sqlforge.parseWithDiagnostic(alloc, source, dialect, &parse_diag) catch |err| switch (err) {
-        error.ParseError, error.NotImplemented => {
-            const model = try json.diagnosticFrom(arena, source, parse_diag);
-            try json.writeFailure(w, .{ .dialect = dialect, .diagnostic = model });
-            try w.writeByte('\n');
-            try w.flush();
-            std.process.exit(1);
-        },
-        error.OutOfMemory => return err,
-    };
-    defer parsed.deinit();
-
-    const doc = try json.buildDocument(arena, dialect, &parsed.interner, parsed.statements);
-    try json.writeDocument(w, doc);
-    try w.writeByte('\n');
-}
-
-fn astUsage(io: std.Io) !void {
-    var buf: [512]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buf);
-    try writer.interface.writeAll("Usage: sqlforge ast --type <sqlite|postgres> [file]\n");
-    try writer.interface.flush();
+test {
+    _ = ast;
+    _ = @import("input.zig");
+    _ = @import("emit.zig");
 }
