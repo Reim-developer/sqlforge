@@ -376,6 +376,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseGrant = admin_mod.parseGrant;
         pub const parseRevoke = admin_mod.parseRevoke;
         pub const parseGrantee = admin_mod.parseGrantee;
+        pub const parseComment = admin_mod.parseComment;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -661,6 +662,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .deallocate, &stmtDeallocate },
                     .{ .grant, &stmtGrant },
                     .{ .revoke, &stmtRevoke },
+                    .{ .comment, &stmtComment },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -750,6 +752,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtRevoke(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseRevoke, .{self});
+        }
+
+        fn stmtComment(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseComment, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

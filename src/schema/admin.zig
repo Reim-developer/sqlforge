@@ -569,13 +569,15 @@ fn checkPrivilegeColumns(
 
 const Name = ast.Name;
 
+const FunctionKind = enum { function, procedure, routine };
+
 /// A FUNCTION, PROCEDURE, or ROUTINE grant
 /// target resolves against modeled functions
 /// and the catalog.
 fn checkGrantFunction(
     self: anytype,
     sig: ast.Grant.FunctionSignature,
-    want: enum { function, procedure, routine },
+    want: FunctionKind,
 ) CheckError!void {
     const parts = sig.name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
@@ -681,4 +683,252 @@ fn checkGrantType(
         if (domain) "domain" else "type",
         display,
     });
+}
+
+/// Check COMMENT ON. Modeled object kinds
+/// resolve against the schema and catalog;
+/// kinds the modeled schema does not carry are
+/// reported unchecked.
+pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
+    switch (stmt.target) {
+        .table, .view, .materialized_view, .foreign_table, .sequence => |qn| {
+            const table = try self.resolveTable(qn) orelse return;
+            const display = try self.qualifiedText(qn);
+            switch (stmt.target) {
+                .view => if (!table.is_view) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a view: {s}", .{display});
+                },
+                .materialized_view => if (!table.is_materialized_view) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a materialized view: {s}", .{display});
+                },
+                .sequence => if (!table.is_sequence) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a sequence: {s}", .{display});
+                },
+                else => {},
+            }
+        },
+        .column => |qn| try checkCommentColumn(self, qn),
+        .index => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            var found = false;
+            for (self.indexes) |idx| {
+                if (std.mem.eql(u8, idx.key, key)) found = true;
+            }
+            if (!found) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "index does not exist: {s}", .{display});
+            }
+        },
+        .schema => |name| {
+            const key = try self.nameKey(name);
+            if (!self.knownSchema(key)) {
+                try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .extension => |name| {
+            const key = try self.nameKey(name);
+            if (self.findExtension(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "extension does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .role => |name| _ = try self.checkRole(name),
+        .language => |name| {
+            const key = try self.nameKey(name);
+            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .access_method => |name| {
+            const key = try self.nameKey(name);
+            if (!pg_catalog.containsName(&pg_catalog.access_methods, key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .function => |sig| try checkCommentFunction(self, sig, .function),
+        .procedure => |sig| try checkCommentFunction(self, sig, .procedure),
+        .routine => |sig| try checkCommentFunction(self, sig, .routine),
+        .aggregate => |sig| try checkCommentAggregate(self, sig),
+        .operator => |sig| try checkCommentOperator(self, sig),
+        .cast => |cast| try checkCommentCast(self, cast),
+        .type => |qn| try checkGrantType(self, qn, false),
+        .domain => |qn| try checkGrantType(self, qn, true),
+        .collation => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            if (!pg_catalog.containsName(&pg_catalog.collations, key)) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "collation does not exist: {s}", .{display});
+            }
+        },
+        .constraint_on_table => |named| {
+            const table = try self.resolveTable(named.table) orelse return;
+            const key = try self.nameKey(named.name);
+            var found = false;
+            for (table.constraints) |constraint| {
+                if (std.mem.eql(u8, constraint.key, key)) found = true;
+            }
+            if (!found) {
+                try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "constraint does not exist: {s}", .{self.nameText(named.name)});
+            }
+        },
+        .trigger_on_table => |named| {
+            const table = try self.resolveTable(named.table) orelse return;
+            const key = try self.nameKey(named.name);
+            var found = false;
+            for (self.triggers) |trg| {
+                if (std.mem.eql(u8, trg.key, key) and
+                    std.mem.eql(u8, trg.table_key, table.key))
+                {
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "trigger does not exist: {s}", .{self.nameText(named.name)});
+            }
+        },
+        .rule_on_table => |named| {
+            const table = try self.resolveTable(named.table) orelse return;
+            const key = try self.nameKey(named.name);
+            var found = false;
+            for (self.rules) |rule| {
+                if (std.mem.eql(u8, rule.key, key) and
+                    std.mem.eql(u8, rule.table_key, table.key))
+                {
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "rule does not exist: {s}", .{self.nameText(named.name)});
+            }
+        },
+        .policy_on_table => |named| {
+            const table = try self.resolveTable(named.table) orelse return;
+            const key = try self.nameKey(named.name);
+            var found = false;
+            for (self.policies) |policy| {
+                if (std.mem.eql(u8, policy.key, key) and
+                    std.mem.eql(u8, policy.table_key, table.key))
+                {
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "policy does not exist: {s}", .{self.nameText(named.name)});
+            }
+        },
+        .operator_class, .operator_family => |named| {
+            const parts = named.name.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            const method_key = try self.nameKey(named.method);
+            var found = false;
+            for (self.opclasses) |opclass| {
+                if (std.mem.eql(u8, opclass.key, key) and
+                    std.mem.eql(u8, opclass.method_key, method_key))
+                {
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.noteUnchecked(stmt.span, "operator class");
+            }
+        },
+        .conversion, .database, .event_trigger, .foreign_data_wrapper, .large_object, .publication, .server, .statistics, .subscription, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+            try self.noteUnchecked(stmt.span, "installation object");
+        },
+    }
+}
+
+fn checkCommentColumn(self: anytype, qn: ast.QualifiedName) CheckError!void {
+    const parts = qn.parts.constItems();
+    if (parts.len < 2) {
+        const display = try self.qualifiedText(qn);
+        try self.fail(qn.span, .constraint_violation, display, "column name must be qualified: {s}", .{display});
+        return;
+    }
+    var table_parts: SmallVector(Name, 2) = .{};
+    for (parts[0 .. parts.len - 1]) |part| {
+        try table_parts.append(self.alloc, part);
+    }
+    const table_qn: ast.QualifiedName = .{
+        .span = qn.span,
+        .parts = table_parts,
+    };
+    const table = try self.resolveTable(table_qn) orelse return;
+    const key = try self.nameKey(parts[parts.len - 1]);
+    for (table.columns) |column| {
+        if (std.mem.eql(u8, column.key, key)) return;
+    }
+    try self.fail(qn.span, .unknown_column, self.nameText(parts[parts.len - 1]), "column does not exist: {s}", .{self.nameText(parts[parts.len - 1])});
+}
+
+fn checkCommentFunction(
+    self: anytype,
+    sig: ast.Drop.FunctionSignature,
+    want: FunctionKind,
+) CheckError!void {
+    var grant_sig: ast.Grant.FunctionSignature = .{ .name = sig.name };
+    if (sig.args) |args| {
+        var types: SmallVector(ast.TypeName, 2) = .{};
+        for (args.constItems()) |arg| {
+            if (arg.mode == .out) continue;
+            try types.append(self.alloc, arg.type_name);
+        }
+        grant_sig.args = types;
+    }
+    try checkGrantFunction(self, grant_sig, want);
+}
+
+fn checkCommentAggregate(
+    self: anytype,
+    sig: ast.Drop.AggregateSignature,
+) CheckError!void {
+    const parts = sig.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    for (self.aggregates) |aggregate| {
+        if (std.mem.eql(u8, aggregate.key, key)) return;
+    }
+    if (pg_catalog.lookupFunctions(key).len > 0) return;
+    const display = try self.qualifiedText(sig.name);
+    try self.fail(sig.name.span, .unknown_function, display, "aggregate does not exist: {s}", .{display});
+}
+
+fn checkCommentOperator(
+    self: anytype,
+    sig: ast.Drop.OperatorSignature,
+) CheckError!void {
+    const left_id: []const u8 = if (sig.left) |left|
+        (try self.typeNameInfo(left, .cast)).type_id
+    else
+        "";
+    const right_id = (try self.typeNameInfo(sig.right, .cast)).type_id;
+    for (self.operators) |operator| {
+        if (std.mem.eql(u8, operator.text, sig.op.text) and
+            std.mem.eql(u8, operator.left_id, left_id) and
+            std.mem.eql(u8, operator.right_id, right_id))
+        {
+            return;
+        }
+    }
+    if (pg_catalog.lookupOperator(sig.op.text, left_id, right_id)) {
+        return;
+    }
+    try self.fail(sig.op.span, .constraint_violation, sig.op.text, "operator does not exist: {s}", .{sig.op.text});
+}
+
+fn checkCommentCast(
+    self: anytype,
+    cast: ast.Drop.CastTarget,
+) CheckError!void {
+    const source_id = (try self.typeNameInfo(cast.source, .cast)).type_id;
+    const target_id = (try self.typeNameInfo(cast.target, .cast)).type_id;
+    for (self.casts) |modeled| {
+        if (std.mem.eql(u8, modeled.source_id, source_id) and
+            std.mem.eql(u8, modeled.target_id, target_id))
+        {
+            return;
+        }
+    }
+    if (pg_catalog.lookupCast(source_id, target_id)) return;
+    try self.fail(cast.source.span, .constraint_violation, source_id, "cast does not exist", .{});
 }

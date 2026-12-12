@@ -1651,6 +1651,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
         pub const checkGrant = admin_mod.checkGrant;
+        pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------
         //

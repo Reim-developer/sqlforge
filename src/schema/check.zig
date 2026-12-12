@@ -190,6 +190,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkGrant(grant);
             return &.{};
         },
+        .comment => |comment| {
+            self.statement_kind = .other;
+            try self.checkComment(comment);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

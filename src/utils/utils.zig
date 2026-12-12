@@ -130,6 +130,11 @@ pub const Role = enum {
     database_name,
     foreign_data_wrapper_name,
     foreign_server_name,
+    publication_name,
+    subscription_name,
+    conversion_name,
+    statistics_name,
+    text_search_name,
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,

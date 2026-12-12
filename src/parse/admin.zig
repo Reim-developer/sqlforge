@@ -676,3 +676,214 @@ pub fn parseGrantee(self: anytype) Error!ast.Grant.Grantee {
         .kind = .{ .role = try self.parseNonReservedName() },
     };
 }
+
+/// Parse COMMENT ON (PostgreSQL). The COMMENT
+/// keyword is current on entry.
+pub fn parseComment(self: anytype) Error!Statement {
+    const start = try self.expectKw(.comment, "COMMENT");
+    _ = try self.expectKw(.on, "ON");
+    const target = try parseCommentTarget(self);
+    _ = try self.expectKw(.is, "IS");
+    var text: ?[]const u8 = null;
+    if (!self.eatKw(.null)) {
+        if (!self.atStringLiteral()) {
+            return self.fail(.expected_expression, "string literal or NULL");
+        }
+        text = try self.decodeAnyString(self.advance());
+    }
+    const stmt = try self.create(ast.Comment, .{
+        .span = start.span,
+        .target = target,
+        .text = text,
+    });
+    return .{ .span = start.span, .kind = .{ .comment = stmt } };
+}
+
+fn parseNamedOnTable(self: anytype) Error!ast.Comment.NamedOnTable {
+    const name = try self.parseColId();
+    _ = try self.expectKw(.on, "ON");
+    return .{
+        .name = name,
+        .table = try self.parsePgQualifiedName(),
+    };
+}
+
+fn parseOperatorClassName(self: anytype) Error!ast.Comment.OperatorClassName {
+    const name = try self.parsePgQualifiedName();
+    _ = try self.expectKw(.using, "USING");
+    return .{
+        .name = name,
+        .method = try self.parseColId(),
+    };
+}
+
+/// Parse the object kind and name of COMMENT ON.
+fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
+    if (self.eatWord("access")) {
+        if (!self.eatWord("method")) {
+            return self.fail(.unexpected_token, "METHOD");
+        }
+        return .{ .access_method = try self.parseColId() };
+    }
+    if (self.eatWord("aggregate")) {
+        return .{ .aggregate = try self.parseAggregateSignature() };
+    }
+    if (self.eatWord("cast")) {
+        _ = try self.expect(.lparen, "'('");
+        const source = try self.parsePgTypeName();
+        _ = try self.expectKw(.as, "AS");
+        const target = try self.parsePgTypeName();
+        _ = try self.expect(.rparen, "')'");
+        return .{ .cast = .{ .source = source, .target = target } };
+    }
+    if (self.eatWord("collation")) {
+        return .{ .collation = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("column")) {
+        return .{ .column = try self.parsePgQualifiedName() };
+    }
+    if (self.eatKw(.constraint)) {
+        return .{ .constraint_on_table = try parseNamedOnTable(self) };
+    }
+    if (self.eatWord("conversion")) {
+        return .{ .conversion = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("database")) {
+        return .{ .database = try self.parseColId() };
+    }
+    if (self.eatWord("domain")) {
+        return .{ .domain = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("event")) {
+        _ = try self.expectKw(.trigger, "TRIGGER");
+        return .{ .event_trigger = try self.parseColId() };
+    }
+    if (self.eatWord("extension")) {
+        return .{ .extension = try self.parseColId() };
+    }
+    if (self.eatWord("foreign")) {
+        if (self.eatWord("data")) {
+            if (!self.eatWord("wrapper")) {
+                return self.fail(.unexpected_token, "WRAPPER");
+            }
+            return .{ .foreign_data_wrapper = try self.parseColId() };
+        }
+        _ = try self.expectKw(.table, "TABLE");
+        return .{ .foreign_table = try self.parsePgQualifiedName() };
+    }
+    if (self.eatKw(.function)) {
+        return .{ .function = try self.parseFunctionSignature() };
+    }
+    if (self.eatKw(.index)) {
+        return .{ .index = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("language")) {
+        return .{ .language = try self.parseColId() };
+    }
+    if (self.eatWord("large")) {
+        if (!self.eatWord("object")) {
+            return self.fail(.unexpected_token, "OBJECT");
+        }
+        if (!self.at(.number)) {
+            return self.fail(.unexpected_token, "large object OID");
+        }
+        return .{ .large_object = self.advance().text };
+    }
+    if (self.eatWord("materialized")) {
+        _ = try self.expectKw(.view, "VIEW");
+        return .{ .materialized_view = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("operator")) {
+        if (self.eatWord("class")) {
+            return .{ .operator_class = try parseOperatorClassName(self) };
+        }
+        if (self.eatWord("family")) {
+            return .{ .operator_family = try parseOperatorClassName(self) };
+        }
+        return .{ .operator = try self.parseOperatorSignature() };
+    }
+    if (self.eatWord("policy")) {
+        return .{ .policy_on_table = try parseNamedOnTable(self) };
+    }
+    if (self.eatKw(.procedure)) {
+        return .{ .procedure = try self.parseFunctionSignature() };
+    }
+    if (self.eatWord("procedural")) {
+        if (!self.eatWord("language")) {
+            return self.fail(.unexpected_token, "LANGUAGE");
+        }
+        return .{ .language = try self.parseColId() };
+    }
+    if (self.eatWord("publication")) {
+        return .{ .publication = try self.parseColId() };
+    }
+    if (self.eatWord("role")) {
+        return .{ .role = try self.parseColId() };
+    }
+    if (self.eatWord("routine")) {
+        return .{ .routine = try self.parseFunctionSignature() };
+    }
+    if (self.eatWord("rule")) {
+        return .{ .rule_on_table = try parseNamedOnTable(self) };
+    }
+    if (self.eatWord("schema")) {
+        return .{ .schema = try self.parseColId() };
+    }
+    if (self.eatWord("sequence")) {
+        return .{ .sequence = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("server")) {
+        return .{ .server = try self.parseColId() };
+    }
+    if (self.eatWord("statistics")) {
+        return .{ .statistics = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("subscription")) {
+        return .{ .subscription = try self.parseColId() };
+    }
+    if (self.eatKw(.table)) {
+        return .{ .table = try self.parsePgQualifiedName() };
+    }
+    if (self.eatWord("tablespace")) {
+        return .{ .tablespace = try self.parseColId() };
+    }
+    if (self.eatWord("text")) {
+        if (!self.eatWord("search")) {
+            return self.fail(.unexpected_token, "SEARCH");
+        }
+        if (self.eatWord("configuration")) {
+            return .{ .text_search_configuration = try self.parsePgQualifiedName() };
+        }
+        if (self.eatWord("dictionary")) {
+            return .{ .text_search_dictionary = try self.parsePgQualifiedName() };
+        }
+        if (self.eatWord("parser")) {
+            return .{ .text_search_parser = try self.parsePgQualifiedName() };
+        }
+        if (self.eatWord("template")) {
+            return .{ .text_search_template = try self.parsePgQualifiedName() };
+        }
+        return self.fail(.unexpected_token, "CONFIGURATION, DICTIONARY, PARSER, or TEMPLATE");
+    }
+    if (self.eatWord("transform")) {
+        if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
+        const type_name = try self.parsePgTypeName();
+        if (!self.eatWord("language")) {
+            return self.fail(.unexpected_token, "LANGUAGE");
+        }
+        return .{ .transform = .{
+            .type_name = type_name,
+            .language = try self.parseColId(),
+        } };
+    }
+    if (self.eatKw(.trigger)) {
+        return .{ .trigger_on_table = try parseNamedOnTable(self) };
+    }
+    if (self.eatWord("type")) {
+        return .{ .type = try self.parsePgQualifiedName() };
+    }
+    if (self.eatKw(.view)) {
+        return .{ .view = try self.parsePgQualifiedName() };
+    }
+    return self.fail(.unexpected_token, "object kind");
+}

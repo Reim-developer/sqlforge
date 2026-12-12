@@ -495,6 +495,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .execute_stmt => |execute_stmt| try printExecute(w, ctx, execute_stmt),
         .deallocate => |deallocate| try printDeallocate(w, ctx, deallocate),
         .grant => |grant| try printGrant(w, ctx, grant),
+        .comment => |comment| try printComment(w, ctx, comment),
     }
 }
 
@@ -903,6 +904,191 @@ fn printGrantFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Grant.Funct
     if (sig.args) |args| {
         try printParenList(w, ctx, " (", args, printTypeName);
     }
+}
+
+/// Print COMMENT ON.
+pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error!void {
+    try w.writeAll("COMMENT ON ");
+    switch (stmt.target) {
+        .access_method => |name| {
+            try w.writeAll("ACCESS METHOD ");
+            try printName(w, ctx, name);
+        },
+        .aggregate => |*sig| {
+            try w.writeAll("AGGREGATE ");
+            try printAggregateSignature(w, ctx, sig);
+        },
+        .cast => |cast| {
+            try w.writeAll("CAST (");
+            try printTypeName(w, ctx, &cast.source);
+            try w.writeAll(" AS ");
+            try printTypeName(w, ctx, &cast.target);
+            try w.writeByte(')');
+        },
+        .collation => |name| {
+            try w.writeAll("COLLATION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .column => |name| {
+            try w.writeAll("COLUMN ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .constraint_on_table => |named| try printNamedOnTable(w, ctx, "CONSTRAINT ", named),
+        .conversion => |name| {
+            try w.writeAll("CONVERSION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .database => |name| {
+            try w.writeAll("DATABASE ");
+            try printName(w, ctx, name);
+        },
+        .domain => |name| {
+            try w.writeAll("DOMAIN ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .event_trigger => |name| {
+            try w.writeAll("EVENT TRIGGER ");
+            try printName(w, ctx, name);
+        },
+        .extension => |name| {
+            try w.writeAll("EXTENSION ");
+            try printName(w, ctx, name);
+        },
+        .foreign_data_wrapper => |name| {
+            try w.writeAll("FOREIGN DATA WRAPPER ");
+            try printName(w, ctx, name);
+        },
+        .foreign_table => |name| {
+            try w.writeAll("FOREIGN TABLE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .function => |*sig| {
+            try w.writeAll("FUNCTION ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .index => |name| {
+            try w.writeAll("INDEX ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .language => |name| {
+            try w.writeAll("LANGUAGE ");
+            try printName(w, ctx, name);
+        },
+        .large_object => |oid| {
+            try w.writeAll("LARGE OBJECT ");
+            try w.writeAll(oid);
+        },
+        .materialized_view => |name| {
+            try w.writeAll("MATERIALIZED VIEW ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .operator => |*sig| {
+            try w.writeAll("OPERATOR ");
+            try printOperatorSignature(w, ctx, sig);
+        },
+        .operator_class => |named| {
+            try w.writeAll("OPERATOR CLASS ");
+            try printQualifiedName(w, ctx, named.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, named.method);
+        },
+        .operator_family => |named| {
+            try w.writeAll("OPERATOR FAMILY ");
+            try printQualifiedName(w, ctx, named.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, named.method);
+        },
+        .policy_on_table => |named| try printNamedOnTable(w, ctx, "POLICY ", named),
+        .procedure => |*sig| {
+            try w.writeAll("PROCEDURE ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .publication => |name| {
+            try w.writeAll("PUBLICATION ");
+            try printName(w, ctx, name);
+        },
+        .role => |name| {
+            try w.writeAll("ROLE ");
+            try printName(w, ctx, name);
+        },
+        .routine => |*sig| {
+            try w.writeAll("ROUTINE ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .rule_on_table => |named| try printNamedOnTable(w, ctx, "RULE ", named),
+        .schema => |name| {
+            try w.writeAll("SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .sequence => |name| {
+            try w.writeAll("SEQUENCE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .server => |name| {
+            try w.writeAll("SERVER ");
+            try printName(w, ctx, name);
+        },
+        .statistics => |name| {
+            try w.writeAll("STATISTICS ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .subscription => |name| {
+            try w.writeAll("SUBSCRIPTION ");
+            try printName(w, ctx, name);
+        },
+        .table => |name| {
+            try w.writeAll("TABLE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .tablespace => |name| {
+            try w.writeAll("TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .text_search_configuration => |name| {
+            try w.writeAll("TEXT SEARCH CONFIGURATION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_dictionary => |name| {
+            try w.writeAll("TEXT SEARCH DICTIONARY ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_parser => |name| {
+            try w.writeAll("TEXT SEARCH PARSER ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_template => |name| {
+            try w.writeAll("TEXT SEARCH TEMPLATE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .transform => |transform| {
+            try w.writeAll("TRANSFORM FOR ");
+            try printTypeName(w, ctx, &transform.type_name);
+            try w.writeAll(" LANGUAGE ");
+            try printName(w, ctx, transform.language);
+        },
+        .trigger_on_table => |named| try printNamedOnTable(w, ctx, "TRIGGER ", named),
+        .type => |name| {
+            try w.writeAll("TYPE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .view => |name| {
+            try w.writeAll("VIEW ");
+            try printQualifiedName(w, ctx, name);
+        },
+    }
+    try w.writeAll(" IS ");
+    if (stmt.text) |text| {
+        try printStringLiteral(w, text);
+    } else {
+        try w.writeAll("NULL");
+    }
+}
+
+fn printNamedOnTable(w: *Writer, ctx: Ctx, keyword: []const u8, named: ast.Comment.NamedOnTable) Writer.Error!void {
+    try w.writeAll(keyword);
+    try printName(w, ctx, named.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, named.table);
 }
 
 fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Error!void {

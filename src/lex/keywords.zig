@@ -193,6 +193,7 @@ pub const Keyword = enum {
     collate,
     collation,
     column,
+    comment,
     commit,
     committed,
     concurrently,

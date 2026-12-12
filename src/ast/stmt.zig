@@ -1814,6 +1814,74 @@ pub const Grant = struct {
     };
 };
 
+/// COMMENT ON (a PostgreSQL form).
+pub const Comment = struct {
+    span: Span,
+    target: Target,
+    /// The comment text, or null for IS NULL.
+    text: ?[]const u8,
+
+    pub const Target = union(enum) {
+        access_method: Name,
+        aggregate: Drop.AggregateSignature,
+        cast: Drop.CastTarget,
+        collation: QualifiedName,
+        column: QualifiedName,
+        constraint_on_table: NamedOnTable,
+        conversion: QualifiedName,
+        database: Name,
+        domain: QualifiedName,
+        event_trigger: Name,
+        extension: Name,
+        foreign_data_wrapper: Name,
+        foreign_table: QualifiedName,
+        function: Drop.FunctionSignature,
+        index: QualifiedName,
+        language: Name,
+        large_object: []const u8,
+        materialized_view: QualifiedName,
+        operator: Drop.OperatorSignature,
+        operator_class: OperatorClassName,
+        operator_family: OperatorClassName,
+        policy_on_table: NamedOnTable,
+        procedure: Drop.FunctionSignature,
+        publication: Name,
+        role: Name,
+        routine: Drop.FunctionSignature,
+        rule_on_table: NamedOnTable,
+        schema: Name,
+        sequence: QualifiedName,
+        server: Name,
+        statistics: QualifiedName,
+        subscription: Name,
+        table: QualifiedName,
+        tablespace: Name,
+        text_search_configuration: QualifiedName,
+        text_search_dictionary: QualifiedName,
+        text_search_parser: QualifiedName,
+        text_search_template: QualifiedName,
+        transform: Transform,
+        trigger_on_table: NamedOnTable,
+        type: QualifiedName,
+        view: QualifiedName,
+    };
+
+    pub const OperatorClassName = struct {
+        name: QualifiedName,
+        method: Name,
+    };
+
+    pub const NamedOnTable = struct {
+        name: Name,
+        table: QualifiedName,
+    };
+
+    pub const Transform = struct {
+        type_name: TypeName,
+        language: Name,
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -1920,6 +1988,8 @@ pub const Statement = struct {
         deallocate: *Deallocate,
         /// GRANT and REVOKE.
         grant: *Grant,
+        /// COMMENT ON.
+        comment: *Comment,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

@@ -146,6 +146,10 @@ const Grant = ast.Grant;
 const GrantPrivilege = Grant.Privilege;
 const GrantGrantee = Grant.Grantee;
 const GrantFunctionSignature = Grant.FunctionSignature;
+const Comment = ast.Comment;
+const CommentNamedOnTable = Comment.NamedOnTable;
+const CommentOperatorClassName = Comment.OperatorClassName;
+const CommentTransform = Comment.Transform;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -429,6 +433,21 @@ fn nameRole(
     if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "tablespace")) return .{ .role = .tablespace_name };
     if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "foreign_data_wrapper")) return .{ .role = .foreign_data_wrapper_name };
     if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "foreign_server")) return .{ .role = .foreign_server_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "access_method")) return .{ .role = .access_method };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "database")) return .{ .role = .database_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "event_trigger")) return .{ .role = .trigger_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "extension")) return .{ .role = .extension_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "foreign_data_wrapper")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "language")) return .{ .role = .language_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "publication")) return .{ .role = .publication_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "role")) return .{ .role = .role_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "schema")) return .{ .role = .schema_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "server")) return .{ .role = .foreign_server_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "subscription")) return .{ .role = .subscription_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == CommentNamedOnTable and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == CommentOperatorClassName and isField(field, "method")) return .{ .role = .index_method };
+    if (P == CommentTransform and isField(field, "language")) return .{ .role = .language_name };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -516,6 +535,24 @@ fn qnRole(
     if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "type")) return .{ .plain = .type_name };
     if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
     if (P == GrantFunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "collation")) return .{ .plain = .collation_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "column")) return .{ .plain = .column_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "conversion")) return .{ .plain = .conversion_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "domain")) return .{ .plain = .type_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "foreign_table")) return .{ .plain = .table_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "index")) return .{ .plain = .index_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "materialized_view")) return .{ .plain = .table_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "sequence")) return .{ .plain = .sequence_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "statistics")) return .{ .plain = .statistics_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "table")) return .{ .plain = .table_reference };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "text_search_configuration")) return .{ .plain = .text_search_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "text_search_dictionary")) return .{ .plain = .text_search_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "text_search_parser")) return .{ .plain = .text_search_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "text_search_template")) return .{ .plain = .text_search_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "type")) return .{ .plain = .type_name };
+    if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "view")) return .{ .plain = .table_reference };
+    if (P == CommentNamedOnTable and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == CommentOperatorClassName and isField(field, "name")) return .{ .plain = .operator_class_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

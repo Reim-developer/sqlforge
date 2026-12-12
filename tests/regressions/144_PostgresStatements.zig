@@ -331,3 +331,42 @@ test "GRANT and REVOKE checking" {
         try status(ddl, "GRANT pg_monitor TO PUBLIC"),
     );
 }
+
+test "COMMENT ON parses, round-trips, and checks" {
+    try roundTrips("COMMENT ON TABLE t IS 'x'");
+    try roundTrips("COMMENT ON COLUMN t.a IS NULL");
+    try roundTrips("COMMENT ON CONSTRAINT c1 ON t IS 'x'");
+    try roundTrips("COMMENT ON CAST (int AS text) IS 'x'");
+    try roundTrips("COMMENT ON OPERATOR + (int, int) IS 'x'");
+    try roundTrips("COMMENT ON AGGREGATE sum (int) IS 'x'");
+    try roundTrips("COMMENT ON FUNCTION pg_catalog.abs (int) IS 'x'");
+    try roundTrips("COMMENT ON SCHEMA public IS 'x'");
+    try roundTrips("COMMENT ON ROLE postgres IS 'x'");
+    try roundTrips("COMMENT ON TEXT SEARCH CONFIGURATION pg_catalog.english IS 'x'");
+    try rejectsSqlite("COMMENT ON TABLE t IS 'x'");
+    const ddl = "CREATE TABLE t (a int, CONSTRAINT c1 CHECK (a > 0))";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "COMMENT ON TABLE t IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "COMMENT ON COLUMN t.a IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "COMMENT ON COLUMN t.nosuch IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "COMMENT ON TABLE nosuch IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "COMMENT ON CONSTRAINT nosuch ON t IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "COMMENT ON CAST (int AS text) IS 'x'"),
+    );
+}

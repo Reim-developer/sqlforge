@@ -303,6 +303,7 @@ pub fn deriveCore(
             .execute_stmt,
             .deallocate,
             .grant,
+            .comment,
             => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
@@ -444,6 +445,7 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         },
         .execute_stmt => |execute_stmt| _ = try ctx.checkExecute(execute_stmt),
         .grant => |grant| try ctx.checkGrant(grant),
+        .comment => |comment| try ctx.checkComment(comment),
         .deallocate => |deallocate| {
             const diags_before = ctx.diags.len;
             if (try ctx.checkDeallocate(deallocate)) |key| {
