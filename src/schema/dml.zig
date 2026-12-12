@@ -52,6 +52,7 @@ pub fn dmlTarget(self: anytype, qn: QualifiedName, span: Span, event: DmlEvent) 
         try self.checkGeneratedWriteLoops(table, span);
     }
     if (table.is_view) {
+        if (self.dialect.view_updatable_dml and table.view_updatable) return table;
         // A view is writable for an event covered by
         // an INSTEAD OF trigger.
         for (self.triggers) |trg| {
@@ -76,7 +77,19 @@ pub fn dmlTarget(self: anytype, qn: QualifiedName, span: Span, event: DmlEvent) 
 /// is a valid INSERT/UPDATE target as in SQLite.
 pub fn dmlCols(self: anytype, table: *const Table) CheckError![]const ColInfo {
     const cols = try self.tableCols(table);
-    if (table.without_rowid or table.is_view or table.hasIntegerPrimaryKey()) return cols;
+    if (table.is_view and !(self.dialect.view_updatable_dml and table.view_updatable)) {
+        // Writable only through an INSTEAD OF trigger
+        // (dmlTarget gates that): every view column is
+        // a valid target for the trigger.
+        var out: SmallVector(ColInfo, 8) = .{};
+        for (cols) |c| {
+            var copy = c;
+            copy.updatable = true;
+            try out.append(self.alloc, copy);
+        }
+        return self.finish(ColInfo, 8, &out);
+    }
+    if (!self.dialect.rowid_columns or table.without_rowid or table.is_view or table.hasIntegerPrimaryKey()) return cols;
     var out: SmallVector(ColInfo, 8) = .{};
     for (cols) |c| try out.append(self.alloc, c);
     try out.append(self.alloc, .{
@@ -93,11 +106,13 @@ pub fn dmlCols(self: anytype, table: *const Table) CheckError![]const ColInfo {
 /// Find a DML target column index by match key,
 /// resolving rowid aliases to the INTEGER PRIMARY
 /// KEY column or the pseudo rowid column.
-pub fn findDmlTarget(cols: []const ColInfo, table: *const Table, key: []const u8) ?usize {
+pub fn findDmlTarget(self: anytype, cols: []const ColInfo, table: *const Table, key: []const u8) ?usize {
     for (cols, 0..) |c, ci| {
         if (std.mem.eql(u8, c.key, key)) return ci;
     }
-    if (std.mem.eql(u8, key, "rowid") or std.mem.eql(u8, key, "_rowid_") or std.mem.eql(u8, key, "oid")) {
+    if (self.dialect.rowid_columns and
+        (std.mem.eql(u8, key, "rowid") or std.mem.eql(u8, key, "_rowid_") or std.mem.eql(u8, key, "oid")))
+    {
         if (table.without_rowid or table.is_view) return null;
         for (cols, 0..) |c, ci| {
             if (c.primary_key and c.class == .integer) return ci;
@@ -124,7 +139,7 @@ pub fn resolveTargets(
     var targets: SmallVector(usize, 8) = .{};
     for (names) |col_name| {
         const key = try self.nameKey(col_name);
-        const found = findDmlTarget(cols, table, key);
+        const found = findDmlTarget(self, cols, table, key);
         if (found == null) {
             try self.failRes(col_name.span, col_name.span, .unknown_column, self.nameText(col_name), .column, .unresolved, table.name, "", "no such column: {s}", .{self.nameText(col_name)});
             continue;
@@ -137,8 +152,8 @@ pub fn resolveTargets(
                 }
             }
         }
-        if (cols[found.?].generated) {
-            try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot write generated column: {s}", .{cols[found.?].name});
+        if (!cols[found.?].updatable) {
+            try self.fail(col_name.span, .generated_column_write, cols[found.?].name, "cannot insert into column: {s}", .{cols[found.?].name});
         }
         try targets.append(self.alloc, found.?);
     }
@@ -156,7 +171,7 @@ pub fn checkDmlTail(
     returning: []const ast.SelectItem,
 ) CheckError![]const ResultColumn {
     if (where) |w| {
-        const info = try self.checkExpr(w, scope, .{ .allow_agg = false, .allow_window = false });
+        const info = try self.checkExpr(w, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
         try self.checkBooleanOperand(w.span, info, "WHERE");
     }
     for (order_by) |term| {
@@ -214,9 +229,17 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         // PostgreSQL rejects a column specified
         // more than once; SQLite accepts it (the
         // later value wins).
-        const dup_msg: ?[]const u8 = if (self.dialect.strict_types) "duplicate column in INSERT list" else null;
+        const dup_msg: ?[]const u8 = if (self.dialect.duplicate_dml_targets_reject) "duplicate column in INSERT list" else null;
         for (try self.resolveTargets(ins.columns.constItems(), table, cols, dup_msg)) |t| {
             try targets.append(self.alloc, t);
+        }
+    } else if (self.dialect.insert_targets == .positional) {
+        // PostgreSQL targets columns positionally;
+        // a short row leaves the rest at defaults,
+        // and a generated column in the supplied
+        // prefix rejects unless the value is DEFAULT.
+        for (cols, 0..) |c, ci| {
+            if (!c.insert_excluded and !c.aux) try targets.append(self.alloc, ci);
         }
     } else {
         for (cols, 0..) |c, ci| {
@@ -234,7 +257,8 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         .values => |rows| {
             const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
             for (rows) |row| {
-                if (row.len != targets.len) {
+                const positional = self.dialect.insert_targets == .positional and ins.columns.len == 0;
+                if (row.len != targets.len and !(positional and row.len < targets.len)) {
                     try self.fail(ins.span, .arity_mismatch, "", "INSERT VALUES row has {d} expressions for {d} target columns", .{ row.len, targets.len });
                 }
                 const n = @min(row.len, targets.len);
@@ -248,14 +272,18 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         },
         .query => |q| {
             const outcome = try self.checkQuery(q, ctes);
-            if (outcome.cols.len != targets.len) {
+            const positional = self.dialect.insert_targets == .positional and ins.columns.len == 0;
+            if (outcome.cols.len != targets.len and !(positional and outcome.cols.len < targets.len)) {
                 try self.fail(ins.span, .arity_mismatch, "", "INSERT source returns {d} columns for {d} target columns", .{ outcome.cols.len, targets.len });
             }
             const n = @min(outcome.cols.len, targets.len);
             for (outcome.cols[0..n], targets.constItems()[0..n]) |src, ti| {
+                try checkGeneratedWrite(self, ins.span, &cols[ti], false);
                 try self.checkAssignable(ins.span, &cols[ti], .{
                     .class = src.class,
                     .nullable = src.nullable,
+                    .element_class = src.element_class,
+                    .literal = if (src.string_literal) |lit| .{ .class = .text, .text = lit, .is_string = true } else null,
                 }, strict_table);
             }
         },
@@ -278,25 +306,53 @@ pub fn isIntegerPk(table: *const Table, col: ColInfo) bool {
     return col.primary_key and col.class == .integer and table.hasIntegerPrimaryKey();
 }
 
-pub fn checkInsertValue(self: anytype, expr: *const Expr, target: *const ColInfo, scope: *Scope, ectx: ExprCtx, strict_table: bool) CheckError!void {
-    if (expr.kind == .default) {
-        // DEFAULT on a NOT NULL column without a default
-        // fails at execution, not at prepare time.
+/// Generated and identity-always columns accept
+/// only DEFAULT writes; identity-by-default columns
+/// accept explicit values.
+fn checkGeneratedWrite(self: anytype, span: Span, target: *const ColInfo, is_default: bool) CheckError!void {
+    if (!target.updatable) {
+        try self.fail(span, .generated_column_write, target.name, "cannot insert into column: {s}", .{target.name});
         return;
     }
+    if (is_default) return;
+    switch (target.generated_kind) {
+        .stored, .virtual, .identity_always => {
+            try self.fail(span, .generated_column_write, target.name, "cannot write generated column: {s}", .{target.name});
+        },
+        .none, .identity_by_default => {
+            if (target.generated and target.generated_kind == .none) {
+                try self.fail(span, .generated_column_write, target.name, "cannot write generated column: {s}", .{target.name});
+            }
+        },
+    }
+}
+
+pub fn checkInsertValue(self: anytype, expr: *const Expr, target: *const ColInfo, scope: *Scope, ectx: ExprCtx, strict_table: bool) CheckError!void {
+    if (expr.kind == .default) {
+        if (!target.updatable) {
+            try self.fail(expr.span, .generated_column_write, target.name, "cannot insert into column: {s}", .{target.name});
+        }
+        return;
+    }
+    try checkGeneratedWrite(self, expr.span, target, false);
     const info = try self.checkExpr(expr, scope, ectx);
     try self.checkAssignable(expr.span, target, info, strict_table);
 }
 
 pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *Scope, table: *const Table, cols: []const ColInfo, strict_table: bool) CheckError!void {
     if (oc.target) |target| {
-        if (target.constraint_name != null) {
+        if (target.constraint_name != null and self.dialect.upsert_target_mode != .pg_inference) {
             try self.noteUnchecked(tableSpan(table), "ON CONFLICT constraint name");
         }
         for (target.columns.constItems()) |indexed| {
             try self.checkIndexedColumn(indexed, target_scope);
         }
-        try self.checkConflictTarget(target, table, cols, target_scope.bindings.constItems()[0].key);
+        const do_update = oc.action == .update;
+        if (self.dialect.upsert_target_mode == .pg_inference) {
+            try checkConflictTargetPg(self, target, table, cols, target_scope.bindings.constItems()[0].key, do_update);
+        } else {
+            try self.checkConflictTarget(target, table, cols, target_scope.bindings.constItems()[0].key);
+        }
         if (target.where) |where| {
             const info = try self.checkExpr(where, target_scope, .{ .allow_agg = false, .allow_window = false });
             try self.checkBooleanOperand(where.span, info, "ON CONFLICT WHERE");
@@ -305,7 +361,7 @@ pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *
     switch (oc.action) {
         .nothing => {},
         .update => |update| {
-            if (oc.target == null and self.dialect.strict_types) {
+            if (oc.target == null and self.dialect.upsert_do_update_requires_target) {
                 try self.fail(tableSpan(table), .constraint_violation, table.name, "ON CONFLICT DO UPDATE requires a conflict target", .{});
             }
             const scope = try self.newScope(target_scope.parent);
@@ -458,7 +514,6 @@ fn columnPart(self: anytype, table: *const Table, key: []const u8) CheckError!Ta
 /// the structural encoder cannot decide defer to
 /// unchecked rather than guessing a verdict.
 pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *const Table, cols: []const ColInfo, alias_key: []const u8) CheckError!void {
-    if (self.dialect.strict_types) return;
     var targets: SmallVector(TargetPart, 4) = .{};
     for (target.columns.constItems()) |indexed| {
         var collate: ?[]const u8 = if (indexed.collate) |c| self.nameText(c) else null;
@@ -556,6 +611,225 @@ pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *con
     try self.fail(span, .constraint_violation, table.name, "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint", .{});
 }
 
+/// PostgreSQL ON CONFLICT inference: DO NOTHING
+/// needs no matching index; DO UPDATE requires a
+/// unique index or constraint whose parts match the
+/// inference specification as a set (columns or
+/// structural expressions, explicit collation and
+/// operator class included) and whose predicate is
+/// implied by the inference predicate. A named
+/// constraint must exist on the table and, for
+/// DO UPDATE, carry an index.
+fn checkConflictTargetPg(self: anytype, target: ast.Insert.Target, table: *const Table, cols: []const ColInfo, alias_key: []const u8, do_update: bool) CheckError!void {
+    _ = cols;
+    if (target.constraint_name) |cname| {
+        const ckey = try self.nameKey(cname);
+        var found: ?model.Constraint = null;
+        for (table.constraints) |c| {
+            if (std.mem.eql(u8, c.key, ckey)) found = c;
+        }
+        if (found == null) {
+            try self.fail(cname.span, .constraint_violation, self.nameText(cname), "constraint does not exist for table {s}: {s}", .{ table.name, self.nameText(cname) });
+            return;
+        }
+        if (do_update and found.?.kind != .primary_key and found.?.kind != .unique) {
+            try self.fail(cname.span, .constraint_violation, self.nameText(cname), "constraint in ON CONFLICT clause has no associated index: {s}", .{self.nameText(cname)});
+        }
+        return;
+    }
+    if (!do_update) return;
+    // Inference parts.
+    const PgPart = struct {
+        key: []const u8,
+        collate: ?[]const u8 = null,
+        opclass: []const u8 = "",
+        unknown: bool = false,
+    };
+    var targets: SmallVector(PgPart, 4) = .{};
+    for (target.columns.constItems()) |indexed| {
+        var collate: ?[]const u8 = if (indexed.collate) |c| try self.nameKey(c) else null;
+        const opclass: []const u8 = if (indexed.opclass) |oc| blk: {
+            const parts = oc.parts.constItems();
+            break :blk try std.ascii.allocLowerString(self.alloc, self.nameText(parts[parts.len - 1]));
+        } else "";
+        switch (indexed.kind) {
+            .column => |name| {
+                const ckey = try self.nameKey(name);
+                const part = try columnPart(self, table, ckey);
+                try targets.append(self.alloc, .{ .key = part.key, .collate = collate, .opclass = opclass });
+            },
+            .expr => |e| {
+                var inner = e;
+                if (e.kind == .collate) {
+                    collate = try self.nameKey(e.kind.collate.name);
+                    inner = e.kind.collate.expr;
+                }
+                const key = try self.encodePredicate(inner, table, alias_key);
+                try targets.append(self.alloc, .{
+                    .key = key orelse "",
+                    .collate = collate,
+                    .opclass = opclass,
+                    .unknown = key == null,
+                });
+            },
+        }
+    }
+    const inference_bounds: @TypeOf(self.*).PredicateBounds = if (target.where) |where|
+        try self.extractPredicateBounds(where, table)
+    else
+        .{ .bounds = &.{}, .complete = false };
+    const inference_key: ?[]const u8 = if (target.where) |where|
+        try self.encodePredicate(where, table, alias_key)
+    else
+        null;
+    var defer_match = false;
+    // Candidate part sets: primary key, unique
+    // constraints, unique indexes.
+    const Candidate = struct {
+        parts: []const PgPart,
+        predicate: ?model.Index = null,
+    };
+    var candidates: SmallVector(Candidate, 4) = .{};
+    {
+        var pk: SmallVector(PgPart, 4) = .{};
+        for (table.columns) |c| {
+            if (c.primary_key) {
+                const part = try columnPart(self, table, c.key);
+                try pk.append(self.alloc, .{ .key = part.key });
+            }
+        }
+        if (pk.len > 0) try candidates.append(self.alloc, .{ .parts = try self.finish(PgPart, 4, &pk) });
+    }
+    for (table.uniques) |set| {
+        var parts: SmallVector(PgPart, 4) = .{};
+        for (set) |k| {
+            const part = try columnPart(self, table, k);
+            try parts.append(self.alloc, .{ .key = part.key });
+        }
+        try candidates.append(self.alloc, .{ .parts = try self.finish(PgPart, 4, &parts) });
+    }
+    for (self.indexes) |idx| {
+        if (!idx.unique or !std.mem.eql(u8, idx.table_key, table.key)) continue;
+        var parts: SmallVector(PgPart, 4) = .{};
+        for (idx.columns, 0..) |ck, ci| {
+            const is_expr = ci < idx.expr_texts.len and idx.expr_texts[ci].len > 0;
+            const explicit_collate = if (ci < idx.collates.len) idx.collates[ci] else "";
+            const opclass = if (ci < idx.opclasses.len) idx.opclasses[ci] else "";
+            if (is_expr) {
+                const key = if (ci < idx.expr_keys.len) idx.expr_keys[ci] else "";
+                try parts.append(self.alloc, .{
+                    .key = key,
+                    .collate = if (explicit_collate.len > 0) explicit_collate else null,
+                    .opclass = opclass,
+                    .unknown = key.len == 0,
+                });
+            } else {
+                const part = try columnPart(self, table, ck);
+                try parts.append(self.alloc, .{
+                    .key = part.key,
+                    .collate = if (explicit_collate.len > 0) explicit_collate else null,
+                    .opclass = opclass,
+                });
+            }
+        }
+        try candidates.append(self.alloc, .{ .parts = try self.finish(PgPart, 4, &parts), .predicate = idx });
+    }
+    for (candidates.constItems()) |cand| {
+        if (cand.parts.len != targets.len) continue;
+        // Set match with collation/opclass equality
+        // where the inference specifies them. An
+        // explicit inference collation must equal
+        // the index effective collation; the default
+        // collation is not "C", so a candidate with
+        // no explicit collation does not match an
+        // explicit one.
+        var used: [64]bool = @splat(false);
+        var matched = true;
+        var unknown = false;
+        for (targets.constItems()) |tp| {
+            if (tp.unknown) unknown = true;
+            var found = false;
+            for (cand.parts, 0..) |cp, ci| {
+                if (ci >= used.len or used[ci]) continue;
+                if (cp.unknown) unknown = true;
+                if (!std.mem.eql(u8, tp.key, cp.key)) continue;
+                if (tp.collate) |tc| {
+                    if (cp.collate == null or !std.mem.eql(u8, tc, cp.collate.?)) continue;
+                }
+                if (tp.opclass.len > 0 and !std.mem.eql(u8, tp.opclass, cp.opclass)) continue;
+                used[ci] = true;
+                found = true;
+                break;
+            }
+            if (!found) {
+                matched = false;
+                break;
+            }
+        }
+        if (!matched) {
+            if (unknown) defer_match = true;
+            continue;
+        }
+        // Predicate implication.
+        if (cand.predicate) |idx| {
+            if (idx.where_text.len == 0 and !idx.where_unknown) return;
+            if (target.where == null) continue;
+            if (inference_key != null and std.mem.eql(u8, inference_key.?, idx.where_key)) return;
+            if (idx.predicate_bounds_complete and inference_bounds.bounds.len > 0) {
+                if (predicateImplies(inference_bounds.bounds, idx.predicate_bounds)) return;
+                if (inference_bounds.complete) continue;
+                defer_match = true;
+                continue;
+            }
+            defer_match = true;
+            continue;
+        }
+        return;
+    }
+    const span = if (target.columns.len > 0) switch (target.columns.constItems()[0].kind) {
+        .column => |name| name.span,
+        .expr => |e| e.span,
+    } else tableSpan(table);
+    if (defer_match) {
+        try self.noteUnchecked(span, "partial-index inference predicate");
+        return;
+    }
+    try self.fail(span, .constraint_violation, table.name, "there is no unique or exclusion constraint matching the ON CONFLICT specification", .{});
+}
+
+/// Does the inference predicate (a conjunction of
+/// simple bounds) imply every bound of the index
+/// predicate?
+fn predicateImplies(inference: []const model.PredicateBound, index_bounds: []const model.PredicateBound) bool {
+    for (index_bounds) |ib| {
+        var implied = false;
+        for (inference) |fb| {
+            if (!std.mem.eql(u8, fb.column_key, ib.column_key)) continue;
+            if (boundImplies(fb, ib)) implied = true;
+        }
+        if (!implied) return false;
+    }
+    return true;
+}
+
+fn boundImplies(fb: model.PredicateBound, ib: model.PredicateBound) bool {
+    if (ib.op == .is_not_null) {
+        return fb.op == .is_not_null or fb.op == .eq or fb.op == .gt or
+            fb.op == .ge or fb.op == .lt or fb.op == .le;
+    }
+    if (fb.op == .is_not_null) return false;
+    const fv = std.fmt.parseFloat(f64, fb.value) catch return std.mem.eql(u8, fb.value, ib.value) and fb.op == ib.op;
+    const iv = std.fmt.parseFloat(f64, ib.value) catch return false;
+    return switch (ib.op) {
+        .gt => (fb.op == .gt and fv >= iv) or (fb.op == .ge and fv > iv) or (fb.op == .eq and fv > iv),
+        .ge => (fb.op == .ge and fv >= iv) or (fb.op == .gt and fv >= iv) or (fb.op == .eq and fv >= iv),
+        .lt => (fb.op == .lt and fv <= iv) or (fb.op == .le and fv < iv) or (fb.op == .eq and fv < iv),
+        .le => (fb.op == .le and fv <= iv) or (fb.op == .lt and fv <= iv) or (fb.op == .eq and fv <= iv),
+        .eq => fb.op == .eq and fv == iv,
+        .is_not_null => false,
+    };
+}
+
 pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope, table: *const Table, cols: []const ColInfo, strict_table: bool) CheckError!void {
     if (table.virtual and table.columns.len == 0) {
         // Assignment targets are module-defined columns:
@@ -580,11 +854,19 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
     for (try self.resolveTargets(assignment.columns.constItems(), table, cols, null)) |t| {
         try targets.append(self.alloc, t);
     }
+    const row_value = assignment.value == .expr and assignment.value.expr.kind == .row;
+    if (assignment.value != .default and !row_value) {
+        for (targets.constItems()) |ti| {
+            try checkGeneratedWrite(self, assignment.span, &cols[ti], false);
+        }
+    }
     switch (assignment.value) {
         .default => {
-            // DEFAULT on a NOT NULL column without a
-            // default fails at execution, not at
-            // prepare time.
+            for (targets.constItems()) |ti| {
+                if (!cols[ti].updatable) {
+                    try self.fail(assignment.span, .generated_column_write, cols[ti].name, "cannot update column: {s}", .{cols[ti].name});
+                }
+            }
         },
         .expr => |expr| {
             if (targets.len > 1) {
@@ -598,6 +880,8 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                         try self.checkAssignable(assignment.span, &cols[ti], .{
                             .class = src.class,
                             .nullable = src.nullable,
+                            .element_class = src.element_class,
+                            .literal = if (src.string_literal) |lit| .{ .class = .text, .text = lit, .is_string = true } else null,
                         }, strict_table);
                     }
                 } else if (expr.kind == .row) {
@@ -607,6 +891,13 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                     }
                     const n = @min(elems.len, targets.len);
                     for (elems[0..n], targets.constItems()[0..n]) |e, ti| {
+                        if (e.kind == .default) {
+                            if (!cols[ti].updatable) {
+                                try self.fail(e.span, .generated_column_write, cols[ti].name, "cannot update column: {s}", .{cols[ti].name});
+                            }
+                            continue;
+                        }
+                        try checkGeneratedWrite(self, e.span, &cols[ti], false);
                         const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
                         try self.checkAssignable(e.span, &cols[ti], info, strict_table);
                     }
@@ -631,9 +922,24 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                 try self.checkAssignable(assignment.span, &cols[ti], .{
                     .class = src.class,
                     .nullable = src.nullable,
+                    .element_class = src.element_class,
+                    .literal = if (src.string_literal) |lit| .{ .class = .text, .text = lit, .is_string = true } else null,
                 }, strict_table);
             }
         },
+    }
+}
+
+fn checkDuplicateBindings(self: anytype, scope: *Scope, span: Span) CheckError!void {
+    if (!self.dialect.duplicate_from_binding_reject) return;
+    for (scope.bindings.constItems(), 0..) |b, i| {
+        if (b.key.len == 0) continue;
+        for (scope.bindings.constItems()[0..i]) |other| {
+            if (std.mem.eql(u8, other.key, b.key)) {
+                try self.fail(span, .duplicate_table, b.display, "table name specified more than once: {s}", .{b.display});
+                return;
+            }
+        }
     }
 }
 
@@ -646,9 +952,10 @@ pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const Res
     for (upd.from.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, ctes);
     }
+    try checkDuplicateBindings(self, scope, upd.span);
     var assigned: SmallVector(usize, 4) = .{};
     for (upd.assignments.constItems()) |assignment| {
-        if (self.dialect.strict_types) {
+        if (self.dialect.duplicate_dml_targets_reject) {
             for (assignment.columns.constItems()) |col_name| {
                 const key = try self.nameKey(col_name);
                 for (cols, 0..) |c, ci| {
@@ -676,5 +983,6 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
     for (del.using.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, ctes);
     }
+    try checkDuplicateBindings(self, scope, del.span);
     return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning.constItems());
 }

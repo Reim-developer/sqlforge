@@ -37,7 +37,7 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
     for (columns, 0..) |c, i| {
         if (i != drop_index and !c.generated) has_stored = true;
     }
-    if (!has_stored) {
+    if (self.dialect.stored_column_required and !has_stored) {
         try self.fail(span, .constraint_violation, dropped.name, "error in table {s} after drop column: must have at least one non-generated column", .{table.name});
         return true;
     }
@@ -90,7 +90,17 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
 pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table {
     const parts = alter.name.parts.constItems();
     const key = try self.nameKey(parts[parts.len - 1]);
-    const table = self.findTable(key) orelse {
+    const found_table = if (parts.len == 2) blk: {
+        const schema_key = try self.nameKey(parts[0]);
+        if (!self.dialect.isKnownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+            if (!alter.if_exists) {
+                try self.fail(alter.name.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+            }
+            return null;
+        }
+        break :blk self.findTableIn(key, std.mem.eql(u8, schema_key, self.dialect.temp_schema));
+    } else self.findTable(key);
+    const table = found_table orelse {
         if (!alter.if_exists) {
             const display = try self.qualifiedText(alter.name);
             try self.fail(alter.name.span, .unknown_table, display, "no such table: {s}", .{display});
@@ -107,6 +117,10 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
     }
     var state: AlterState = .{ .name = table.name, .table_key = table.key };
     for (table.columns) |c| try state.columns.append(self.alloc, c);
+    for (table.constraints) |c| try state.constraints.append(self.alloc, c);
+    for (table.uniques) |set| try state.uniques.append(self.alloc, set);
+    for (table.checks) |chk| try state.checks.append(self.alloc, chk);
+    for (table.fk_refs) |ref| try state.fk_refs.append(self.alloc, ref);
     for (alter.actions.constItems()) |action| {
         if (table.virtual and action != .rename_to) {
             // SQLite permits only RENAME TO on a virtual
@@ -126,14 +140,9 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             .rename_column => |rename| try alterRenameColumn(self, table, alter, &state, rename),
             .alter_column => |alter_col| try alterAlterColumn(self, table, alter, &state, alter_col),
             .add_constraint => |constraint| try alterAddConstraint(self, table, alter, &state, constraint),
-            .drop_constraint => try alterDropConstraint(self, alter),
-            // Partition attach/detach is a PostgreSQL
-            // form; the schema layer does not model
-            // partitions yet, so it reports the action
-            // rather than silently accepting it.
-            .attach_partition, .detach_partition => {
-                try self.fail(alter.span, .constraint_violation, state.name, "partition attach/detach is not supported by schema checking: {s}", .{state.name});
-            },
+            .drop_constraint => |drop_c| try alterDropConstraint(self, table, &state, drop_c),
+            .attach_partition => |attach| try alterAttachPartition(self, table, &state, attach),
+            .detach_partition => |detach| try alterDetachPartition(self, table, &state, detach),
         }
     }
     return try finishAlteredTable(self, table, &state);
@@ -148,9 +157,50 @@ const AlterRename = struct { from: []const u8, to: []const u8, to_name: []const 
 const AlterState = struct {
     columns: SmallVector(Column, 8) = .{},
     renames: SmallVector(AlterRename, 2) = .{},
+    constraints: SmallVector(model.Constraint, 4) = .{},
+    uniques: SmallVector([]const []const u8, 2) = .{},
+    checks: SmallVector([]const u8, 2) = .{},
+    fk_refs: SmallVector(model.Identity, 2) = .{},
     name: []const u8,
     table_key: []const u8,
 };
+
+fn alterAttachPartition(self: anytype, table: *const Table, state: *AlterState, attach: @FieldType(ast.AlterTable.Action, "attach_partition")) CheckError!void {
+    _ = state;
+    if (!table.partitioned) {
+        try self.fail(attach.name.span, .constraint_violation, table.name, "table is not partitioned: {s}", .{table.name});
+        return;
+    }
+    const child = try self.resolveTable(attach.name) orelse return;
+    if (child.partition_parent_key.len > 0) {
+        try self.fail(attach.name.span, .constraint_violation, child.name, "table is already a partition: {s}", .{child.name});
+    }
+    // Columns must match the parent exactly in name
+    // and type.
+    for (table.columns) |pc| {
+        const cc = child.column(pc.key) orelse {
+            try self.fail(attach.name.span, .constraint_violation, pc.name, "child table is missing column: {s}", .{pc.name});
+            continue;
+        };
+        if (cc.class != pc.class or (pc.class == .other and !std.mem.eql(u8, cc.declared, pc.declared))) {
+            try self.fail(attach.name.span, .type_mismatch, pc.name, "child table has different type for column: {s}", .{pc.name});
+        }
+    }
+    for (child.columns) |cc| {
+        if (table.column(cc.key) == null) {
+            try self.fail(attach.name.span, .constraint_violation, cc.name, "child table has extra column not found in parent: {s}", .{cc.name});
+        }
+    }
+    try self.validatePartitionBound(table, attach.bound, attach.name.span);
+}
+
+fn alterDetachPartition(self: anytype, table: *const Table, state: *AlterState, detach: @FieldType(ast.AlterTable.Action, "detach_partition")) CheckError!void {
+    _ = state;
+    const child = try self.resolveTable(detach.name) orelse return;
+    if (!std.mem.eql(u8, child.partition_parent_key, table.key)) {
+        try self.fail(detach.name.span, .constraint_violation, child.name, "table is not a partition of {s}: {s}", .{ table.name, child.name });
+    }
+}
 
 /// ADD COLUMN: append the column after the
 /// duplicate, capacity, and constraint checks.
@@ -168,17 +218,46 @@ fn alterAddColumn(self: anytype, table: *const Table, alter: *const ast.AlterTab
         return;
     }
     // SQLITE_MAX_COLUMN (2000) caps ADD COLUMN.
-    if (!self.dialect.strict_types and state.columns.len >= machine_mod.max_columns) {
+    if (self.dialect.max_table_columns != null and state.columns.len >= self.dialect.max_table_columns.?) {
         try self.fail(add.column.name.span, .too_many_columns, table.name, "too many columns on {s}", .{table.name});
         return;
     }
-    const col = try self.columnFromDefPass1(add.column, table.strict, &state.columns);
+    var col = try self.columnFromDefPass1(add.column, table.strict, &state.columns);
     if (col.primary_key) {
-        try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a PRIMARY KEY column: {s}", .{col.name});
+        if (self.dialect.alter_add_pk_reject) {
+            try self.fail(add.column.span, .constraint_violation, col.name, "cannot add a PRIMARY KEY column: {s}", .{col.name});
+        } else {
+            var pk_exists = false;
+            for (state.columns.constItems()) |c| {
+                if (c.primary_key) pk_exists = true;
+            }
+            if (pk_exists) {
+                try self.fail(add.column.span, .constraint_violation, col.name, "table has more than one primary key", .{});
+            }
+            col.nullable = false;
+            try state.constraints.append(self.alloc, .{
+                .name = try std.fmt.allocPrint(self.alloc, "{s}_pkey", .{state.table_key}),
+                .key = try std.fmt.allocPrint(self.alloc, "{s}_pkey", .{state.table_key}),
+                .kind = .primary_key,
+                .columns = try mem.finishSlice(self.alloc, []const u8, &.{col.key}),
+            });
+        }
     }
     for (add.column.constraints.constItems()) |constraint| {
         if (constraint.kind == .unique) {
-            try self.fail(constraint.span, .constraint_violation, col.name, "cannot add a UNIQUE column: {s}", .{col.name});
+            if (self.dialect.alter_add_unique_reject) {
+                try self.fail(constraint.span, .constraint_violation, col.name, "cannot add a UNIQUE column: {s}", .{col.name});
+            } else {
+                const set = try mem.finishSlice(self.alloc, []const u8, &.{col.key});
+                try state.uniques.append(self.alloc, set);
+                const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_{s}_key", .{ state.table_key, col.key });
+                try state.constraints.append(self.alloc, .{
+                    .name = cname,
+                    .key = try self.rawKey(cname),
+                    .kind = .unique,
+                    .columns = set,
+                });
+            }
         }
     }
     if (!col.nullable and !col.has_default) {
@@ -219,15 +298,17 @@ fn alterDropColumn(self: anytype, table: *const Table, alter: *const ast.AlterTa
         return;
     }
     try self.recordResolution(drop_col.name.span, .column, .resolved, state.name, state.columns.constItems()[index.?].name, 0);
-    if (state.columns.constItems()[index.?].primary_key) {
+    if (self.dialect.drop_pk_column_reject and state.columns.constItems()[index.?].primary_key) {
         try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop a PRIMARY KEY column: {s}", .{self.nameText(drop_col.name)});
         return;
     }
-    if (state.columns.len == 1) {
+    if (self.dialect.drop_only_column_reject and state.columns.len == 1) {
         try self.fail(drop_col.name.span, .constraint_violation, self.nameText(drop_col.name), "cannot drop the only column of a table: {s}", .{self.nameText(drop_col.name)});
         return;
     }
-    if (try self.dropColumnBlocked(table, state.columns.constItems(), index.?, drop_col.name.span)) {
+    if (drop_col.behavior == .cascade and !self.dialect.drop_pk_column_reject) {
+        try self.noteUnchecked(drop_col.name.span, "DROP COLUMN CASCADE dependent objects");
+    } else if (try self.dropColumnBlocked(table, state.columns.constItems(), index.?, drop_col.name.span)) {
         return;
     }
     var kept: SmallVector(Column, 8) = .{};
@@ -294,32 +375,105 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
     try self.recordResolution(alter_col.name.span, .column, .resolved, state.name, state.columns.constItems()[index.?].name, 0);
     switch (alter_col.action) {
         .set_type => |set_type| {
-            state.columns.items()[index.?].declared = try self.typeNameText(set_type.type_name);
-            state.columns.items()[index.?].class = try self.typeNameClass(set_type.type_name);
+            const ti = try self.typeNameInfo(set_type.type_name, .column);
+            const old = state.columns.constItems()[index.?];
             if (set_type.using) |using| {
                 const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
-                _ = try self.checkDdlExpr(using, scope, .{ .allow_column_refs = true, .what = "USING" });
+                const info = try self.checkDdlExpr(using, scope, .{ .allow_column_refs = true, .what = "USING" });
+                if (self.dialect.default_type_checked) {
+                    try self.checkAssignable(using.span, &.{
+                        .name = old.name,
+                        .key = old.key,
+                        .class = ti.class,
+                        .nullable = old.nullable,
+                        .element_class = ti.element_class,
+                    }, info, false);
+                }
+            } else if (self.dialect.default_type_checked) {
+                if (!self.autoCastCompat(old.class, old.declared, ti.class, ti.declared)) {
+                    try self.fail(alter_col.name.span, .type_mismatch, old.name, "column cannot be cast automatically to type {s}: {s}", .{ ti.declared, old.name });
+                }
             }
+            if (self.dialect.drop_dependent_reject) {
+                const identity: model.Identity = .{ .table = state.table_key, .column = old.key };
+                for (self.tables) |*t| {
+                    for (t.view_refs) |ref| {
+                        if (ref.eql(identity)) {
+                            try self.fail(alter_col.name.span, .constraint_violation, old.name, "cannot alter type of a column used by a view: {s}", .{t.name});
+                        }
+                    }
+                }
+            }
+            state.columns.items()[index.?].declared = ti.declared;
+            state.columns.items()[index.?].class = ti.class;
+            state.columns.items()[index.?].element_class = ti.element_class;
         },
         .set_default => |e| {
             const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
-            _ = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
+            const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
+            if (self.dialect.default_type_checked) {
+                const col = state.columns.constItems()[index.?];
+                try self.checkAssignable(e.span, &.{
+                    .name = col.name,
+                    .key = col.key,
+                    .class = col.class,
+                    .nullable = col.nullable,
+                    .element_class = col.element_class,
+                }, info, false);
+            }
             state.columns.items()[index.?].has_default = true;
         },
         .drop_default => state.columns.items()[index.?].has_default = false,
         .set_not_null => state.columns.items()[index.?].nullable = false,
-        .drop_not_null => state.columns.items()[index.?].nullable = true,
-        // Identity actions: the column gains or loses
-        // a generated default.
-        .add_identity => {
-            state.columns.items()[index.?].generated = true;
-            state.columns.items()[index.?].has_default = true;
+        .drop_not_null => {
+            if (self.dialect.primary_key_implies_not_null and state.columns.constItems()[index.?].primary_key) {
+                try self.fail(alter_col.name.span, .constraint_violation, state.columns.constItems()[index.?].name, "column is in a primary key: {s}", .{state.columns.constItems()[index.?].name});
+            } else {
+                state.columns.items()[index.?].nullable = true;
+            }
         },
-        .drop_identity => {
+        .add_identity => |add_id| {
+            const col = state.columns.constItems()[index.?];
+            if (self.dialect.generated_rules == .postgres) {
+                const ok_type = std.mem.eql(u8, col.declared, "smallint") or
+                    std.mem.eql(u8, col.declared, "integer") or
+                    std.mem.eql(u8, col.declared, "bigint") or
+                    std.mem.eql(u8, col.declared, "int2") or
+                    std.mem.eql(u8, col.declared, "int4") or
+                    std.mem.eql(u8, col.declared, "int8") or
+                    std.mem.eql(u8, col.declared, "int");
+                if (!ok_type) {
+                    try self.fail(alter_col.name.span, .constraint_violation, col.name, "identity column type must be smallint, integer, or bigint: {s}", .{col.name});
+                }
+                if (col.generated_kind == .identity_always or col.generated_kind == .identity_by_default) {
+                    try self.fail(alter_col.name.span, .constraint_violation, col.name, "column is already an identity column: {s}", .{col.name});
+                }
+            }
+            state.columns.items()[index.?].generated = true;
+            state.columns.items()[index.?].generated_kind = if (add_id.always) .identity_always else .identity_by_default;
+            state.columns.items()[index.?].has_default = true;
+            state.columns.items()[index.?].nullable = false;
+        },
+        .drop_identity => |drop_id| {
+            const col = state.columns.constItems()[index.?];
+            const is_identity = col.generated_kind == .identity_always or col.generated_kind == .identity_by_default;
+            if (self.dialect.generated_rules == .postgres and !is_identity and !drop_id.if_exists) {
+                try self.fail(alter_col.name.span, .constraint_violation, col.name, "column is not an identity column: {s}", .{col.name});
+            }
             state.columns.items()[index.?].generated = false;
+            state.columns.items()[index.?].generated_kind = .none;
             state.columns.items()[index.?].has_default = false;
         },
-        .set_identity => {},
+        .set_identity => |set_id| {
+            const col = state.columns.constItems()[index.?];
+            const is_identity = col.generated_kind == .identity_always or col.generated_kind == .identity_by_default;
+            if (self.dialect.generated_rules == .postgres and !is_identity) {
+                try self.fail(alter_col.name.span, .constraint_violation, col.name, "column is not an identity column: {s}", .{col.name});
+            }
+            if (set_id.generated_always) |always| {
+                state.columns.items()[index.?].generated_kind = if (always) .identity_always else .identity_by_default;
+            }
+        },
     }
 }
 
@@ -328,6 +482,16 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
 fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, constraint: @FieldType(ast.AlterTable.Action, "add_constraint")) CheckError!void {
     _ = alter;
     const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+    if (constraint.name) |cname| {
+        const ckey = try self.nameKey(cname);
+        var duplicate = self.findTable(ckey) != null or self.findIndex(ckey) != null;
+        for (state.constraints.constItems()) |existing| {
+            if (std.mem.eql(u8, existing.key, ckey)) duplicate = true;
+        }
+        if (duplicate and self.dialect.object_namespace == .postgres) {
+            try self.fail(cname.span, .duplicate_object, self.nameText(cname), "relation already exists: {s}", .{self.nameText(cname)});
+        }
+    }
     switch (constraint.kind) {
         .primary_key => |k| {
             var pk_exists = false;
@@ -361,14 +525,50 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                     },
                 }
             }
+            var pk_cols: SmallVector([]const u8, 4) = .{};
+            for (k.columns.constItems()) |indexed| {
+                if (indexed.kind == .column) {
+                    try pk_cols.append(self.alloc, try self.nameKey(indexed.kind.column));
+                }
+            }
+            const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_pkey", .{state.table_key});
+            try state.constraints.append(self.alloc, .{
+                .name = cname,
+                .key = try self.rawKey(cname),
+                .kind = .primary_key,
+                .columns = try self.finish([]const u8, 4, &pk_cols),
+            });
         },
         .unique => |k| {
+            var set: SmallVector([]const u8, 4) = .{};
             for (k.columns.constItems()) |indexed| {
                 try self.checkIndexedColumn(indexed, scope);
+                if (indexed.kind == .column) {
+                    try set.append(self.alloc, try self.nameKey(indexed.kind.column));
+                }
+            }
+            if (set.len > 0) {
+                const finished = try self.finish([]const u8, 4, &set);
+                try state.uniques.append(self.alloc, finished);
+                const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_{s}_key", .{ state.table_key, finished[0] });
+                try state.constraints.append(self.alloc, .{
+                    .name = cname,
+                    .key = try self.rawKey(cname),
+                    .kind = .unique,
+                    .columns = finished,
+                });
             }
         },
         .check => |chk| {
-            _ = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+            const info = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+            try self.checkBooleanOperand(chk.expr.span, info, "CHECK");
+            try state.checks.append(self.alloc, chk.expr.span.slice(self.source));
+            const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_check", .{state.table_key});
+            try state.constraints.append(self.alloc, .{
+                .name = cname,
+                .key = try self.rawKey(cname),
+                .kind = .check,
+            });
         },
         .foreign_key => |fkc| {
             for (fkc.columns.constItems()) |col_name| {
@@ -384,6 +584,13 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                     try self.recordResolution(col_name.span, .column, .resolved, state.name, self.nameText(col_name), 0);
                 }
             }
+            var local: SmallVector(Column, 4) = .{};
+            for (fkc.columns.constItems()) |col_name| {
+                const ckey = try self.nameKey(col_name);
+                for (state.columns.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) try local.append(self.alloc, c);
+                }
+            }
             const provisional: Table = .{
                 .name = state.name,
                 .key = state.table_key,
@@ -391,17 +598,76 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                 .without_rowid = table.without_rowid,
                 .strict = table.strict,
                 .is_view = table.is_view,
+                .uniques = state.uniques.constItems(),
             };
-            try self.validateForeignKey(fkc.fk, fkc.columns.len, constraint.span, &provisional);
+            try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, &provisional);
+            try self.collectFkRefs(&state.fk_refs, fkc.fk, &provisional);
+            const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_{s}_fkey", .{ state.table_key, if (local.len > 0) local.constItems()[0].key else "" });
+            var local_keys: SmallVector([]const u8, 4) = .{};
+            for (local.constItems()) |c| try local_keys.append(self.alloc, c.key);
+            try state.constraints.append(self.alloc, .{
+                .name = cname,
+                .key = try self.rawKey(cname),
+                .kind = .foreign_key,
+                .columns = try self.finish([]const u8, 4, &local_keys),
+            });
         },
         .empty => {},
     }
 }
 
-/// DROP CONSTRAINT: constraint names are not
-/// modeled, so the action is noted unchecked.
-fn alterDropConstraint(self: anytype, alter: *const ast.AlterTable) CheckError!void {
-    try self.noteUnchecked(alter.span, "DROP CONSTRAINT (constraint names are not modeled)");
+/// DROP CONSTRAINT: modeled by name in PostgreSQL;
+/// SQLite has no such action in the checker surface.
+fn alterDropConstraint(self: anytype, table: *const Table, state: *AlterState, drop_c: @FieldType(ast.AlterTable.Action, "drop_constraint")) CheckError!void {
+    _ = table;
+    if (self.dialect.object_namespace != .postgres) {
+        try self.noteUnchecked(drop_c.name.span, "DROP CONSTRAINT");
+        return;
+    }
+    const ckey = try self.nameKey(drop_c.name);
+    var index: ?usize = null;
+    for (state.constraints.constItems(), 0..) |c, i| {
+        if (std.mem.eql(u8, c.key, ckey)) index = i;
+    }
+    if (index == null) {
+        if (!drop_c.if_exists) {
+            try self.fail(drop_c.name.span, .constraint_violation, self.nameText(drop_c.name), "constraint does not exist: {s}", .{self.nameText(drop_c.name)});
+        }
+        return;
+    }
+    const dropped = state.constraints.constItems()[index.?];
+    var kept: SmallVector(model.Constraint, 4) = .{};
+    for (state.constraints.constItems(), 0..) |c, i| {
+        if (i != index.?) try kept.append(self.alloc, c);
+    }
+    state.constraints = kept;
+    switch (dropped.kind) {
+        .primary_key => {
+            for (state.columns.items()) |*c| {
+                for (dropped.columns) |ck| {
+                    if (std.mem.eql(u8, c.key, ck)) c.primary_key = false;
+                }
+            }
+        },
+        .unique => {
+            var kept_uniques: SmallVector([]const []const u8, 2) = .{};
+            for (state.uniques.constItems()) |set| {
+                var same = set.len == dropped.columns.len;
+                if (same) {
+                    for (set) |ck| {
+                        var found = false;
+                        for (dropped.columns) |dk| {
+                            if (std.mem.eql(u8, ck, dk)) found = true;
+                        }
+                        if (!found) same = false;
+                    }
+                }
+                if (!same) try kept_uniques.append(self.alloc, set);
+            }
+            state.uniques = kept_uniques;
+        },
+        .check, .foreign_key => {},
+    }
 }
 
 /// Finish an altered table: unique sets and stored
@@ -409,7 +675,7 @@ fn alterDropConstraint(self: anytype, alter: *const ast.AlterTable) CheckError!v
 fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) CheckError!Table {
     // Unique sets follow column drops and renames.
     var uniques: SmallVector([]const []const u8, 2) = .{};
-    for (table.uniques) |set| {
+    for (state.uniques.constItems()) |set| {
         var kept_set: SmallVector([]const u8, 4) = .{};
         var dropped_member = false;
         for (set) |ck| {
@@ -434,7 +700,7 @@ fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) Ch
     // Stored expression texts follow renames, as
     // SQLite rewrites dependent definitions.
     var checks: SmallVector([]const u8, 2) = .{};
-    for (table.checks) |chk| {
+    for (state.checks.constItems()) |chk| {
         var text = chk;
         for (state.renames.constItems()) |r| {
             text = try textscan.renameKey(self.alloc, self.dialect, text, r.from, r.to_name);
@@ -465,7 +731,13 @@ fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) Ch
         .temp = table.temp,
         .checks = try self.finish([]const u8, 2, &checks),
         .view_refs = table.view_refs,
-        .fk_refs = table.fk_refs,
+        .fk_refs = try self.finish(model.Identity, 2, &state.fk_refs),
         .read_only = table.read_only,
+        .constraints = try self.finish(model.Constraint, 4, &state.constraints),
+        .partitioned = table.partitioned,
+        .partition_strategy = table.partition_strategy,
+        .partition_key_cols = table.partition_key_cols,
+        .partition_parent_key = table.partition_parent_key,
+        .view_updatable = table.view_updatable,
     };
 }

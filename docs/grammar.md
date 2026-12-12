@@ -18,11 +18,10 @@ contract instead.
 | `.sqlite` | Parses the SQLite grammar specified below. |
 | `.postgres` | Parses the implemented PostgreSQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
 
-The schema layer mirrors this: `schema.postgres` is a reserved
-dialect value, and schema derivation and checking with it
-return `error.NotImplemented` (the compile-time layer rejects
-it at compile time). MySQL and T-SQL variants join the enum
-when their grammars land.
+The schema layer mirrors this: `schema.postgres` derives
+and checks under PostgreSQL prepare-stage semantics (see
+[schema.md](schema.md)). MySQL and T-SQL variants join the
+enum when their grammars land.
 
 Internally the parser is generic over a comptime dialect
 descriptor (operator tables and binding powers, grammar
@@ -242,9 +241,10 @@ and SET/SHOW) fail with positioned
 diagnostics; the harvested forms that are known gaps are
 inventoried in tools/pg_known_gaps.txt. In SQLite mode,
 constructs outside the SQLite grammar are rejected,
-including constructs PostgreSQL accepts. Schema checking
-for PostgreSQL is not implemented yet: `schema.postgres`
-returns `error.NotImplemented`.
+including constructs PostgreSQL accepts. Schema derivation
+and checking for PostgreSQL run under `schema.postgres`;
+the modeled and unchecked surfaces are specified in
+[schema.md](schema.md).
 
 ## Dialect differences
 

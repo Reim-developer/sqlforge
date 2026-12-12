@@ -28,9 +28,11 @@ Constructs the checker does not validate are reported as
 unchecked. They are never silently treated as valid.
 
 Examples: [examples/schema_check.zig](../examples/schema_check.zig)
-(compile-time) and
+(compile-time),
 [examples/schema_runtime.zig](../examples/schema_runtime.zig)
-(runtime).
+(runtime), and
+[examples/postgres_schema.zig](../examples/postgres_schema.zig)
+(PostgreSQL derivation and checking).
 
 ## Schema model
 
@@ -149,16 +151,23 @@ Every column and expression has a type class:
 | `blob` | Binary data. |
 | `boolean` | Truth values. |
 | `datetime` | Date and time values. |
+| `json` | JSON and JSONB values (PostgreSQL). |
+| `uuid` | UUID values (PostgreSQL). |
+| `array` | Array values; the element class is carried alongside (PostgreSQL). |
+| `interval` | Interval values (PostgreSQL). |
+| `money` | Money values (PostgreSQL). |
+| `other` | A known type outside the modeled classes (PostgreSQL). |
 | `any` | Unknown or unconstrained. |
 
 `integer`, `real`, and `numeric` form the numeric family.
 When two classes must join (CASE branches, set operations,
 `coalesce`-style functions), the join is the least class
-that holds both; where no such class exists the join is
-`any`, because the engine resolves the mixture at runtime.
-`any` joins with every class and yields the other class: an
-unknown type adopts the known one. Classes describe result
-columns; under SQLite they never cause a rejection.
+that holds both. Under SQLite, where no such class exists
+the join is `any`, because the engine resolves the mixture
+at runtime, and classes never cause a rejection. Under
+PostgreSQL, an unjoinable mixture is a prepare-time type
+error and rejects. `any` joins with every class and yields
+the other class: an unknown type adopts the known one.
 
 ### Dialect mapping
 
@@ -184,12 +193,12 @@ execution-time rule and is not checked.
 ## Dialects
 
 All dialect-specific rules live in one value, `Dialect`;
-the checker core contains no SQLite rules of its own. One
-dialect ships: `schema.sqlite`. `schema.postgres` is a
-reserved value; derivation and checking with it return
-`error.NotImplemented`, and the compile-time layer rejects
-it at compile time. The dialect is chosen once, when the
-schema is built, and travels with the schema.
+the checker core contains no engine rules of its own. Two
+dialects ship: `schema.sqlite` and `schema.postgres`. The
+dialect is chosen once, when the schema is built, and
+travels with the schema. Each rule is a separate field of
+the dialect value, so a behavior differs between engines
+only where a field says so.
 
 The SQLite answers the seam carries:
 
@@ -212,11 +221,128 @@ The SQLite answers the seam carries:
   relations of the same name, and a qualified name resolves
   within its namespace. Other qualifiers are reported
   unchecked or as unknown, per position.
+- View bodies validate at use, foreign key targets at
+  use, and trigger `UPDATE OF` columns and `WHEN`
+  expressions at execution, as in SQLite.
+- UPSERT targets match structurally, with no implication
+  reasoning for partial-index predicates.
+
+### PostgreSQL
+
+`schema.postgres` mirrors PostgreSQL 16.2 at the prepare
+stage. PostgreSQL decides names and types while preparing,
+so the checker decides them too:
+
+- Assignment, comparison, operator, function-argument,
+  `CASE`, set-operation, `VALUES`, and `coalesce`-family
+  typing follow PostgreSQL implicit-cast rules at class
+  granularity. String literals are unknown-typed: they
+  adopt the target class, and a literal that is invalid
+  for that class (for example `'abc'` for an integer
+  column, or an invalid date) rejects at prepare, as in
+  PostgreSQL. Casts follow the explicit-cast matrix at
+  class granularity, with datetime subtype rules for
+  `time`, `date`, and `timestamp`.
+- Unknown functions reject. The catalog scope is exactly
+  the `pg_catalog` functions, types, and collations of
+  PostgreSQL 16.2, generated from the server catalogs
+  (`pg_proc`, `pg_aggregate`, `pg_type`, `pg_collation`);
+  the generated table carries its provenance. Signatures
+  are matched by argument classes, including defaults,
+  variadic parameters, named notation where the catalog
+  names parameters, aggregate, ordered-set, hypothetical-set,
+  and window kinds, and set-returning results. Only
+  `pg_catalog` may qualify a catalog function. User
+  functions are outside the scope: they reject as unknown
+  unless `Options.unknown_functions` is `.unchecked`.
+  Collations are the set present in the generating
+  database; other encodings and locales provide further
+  names, which reject as unknown collations here.
+- Grouping follows PostgreSQL: selected columns must be
+  grouped, aggregated, or functionally determined by a
+  grouped primary key; `HAVING` needs no aggregate;
+  aliases do not resolve in `WHERE` or `HAVING`, and
+  `GROUP BY` prefers an input column over an alias of the
+  same name. `DISTINCT ON` expressions must match the
+  initial `ORDER BY` expressions.
+- `LIMIT` and `OFFSET` accept integer-valued expressions
+  and parameters, and reject column references and
+  non-integer types. Dollar parameters must not leave
+  gaps: `$2` without `$1`, and `$0`, reject.
+- `NOT NULL` is a runtime constraint: omitting a
+  `NOT NULL` column, or writing NULL into it, prepares
+  successfully and is accepted. A primary key implies
+  `NOT NULL` in the model. `DEFAULT` expressions are
+  type-checked against the column. Generated columns
+  must be immutable, must not reference themselves or
+  other generated columns, and reject explicit writes;
+  identity columns follow the `GENERATED ALWAYS` and
+  `GENERATED BY DEFAULT` write rules, and `serial`
+  columns carry a default and `NOT NULL`.
+- Foreign keys validate immediately: the target table
+  and columns exist, arity matches, the referenced
+  columns are a primary key or unique set, and the
+  referencing and referenced types are compatible.
+  `MATCH PARTIAL` rejects, as in PostgreSQL.
+- View bodies validate at `CREATE`. Simple views are
+  auto-updatable: DML against a view over one base
+  relation, without `DISTINCT`, grouping, `LIMIT`, set
+  operations, or aggregate, window, or subquery items,
+  is accepted, with expression columns individually
+  non-updatable. Other views require an `INSTEAD OF`
+  trigger for DML.
+- UPSERT conflict targets follow unique-index inference:
+  the target must match a primary key, unique constraint,
+  or unique index as a set, including expression targets
+  and collation and operator-class equality where
+  specified; a partial index matches when the inference
+  predicate implies the index predicate. `DO UPDATE`
+  requires a target; a named constraint must exist and,
+  for `DO UPDATE`, carry an index. `RETURNING` validates
+  against the target. Data-modifying CTEs resolve by
+  name; referencing one without `RETURNING` rejects,
+  while an unreferenced one is accepted.
+- `SELECT INTO` validates target creation: the target
+  relation must not already exist, temporary and
+  unlogged targets follow the schema rules below.
+  PostgreSQL decides target existence and ON CONFLICT
+  inference matching at planning rather than at
+  `PREPARE`; the checker mirrors the planning verdict
+  for those two constructs.
+- Derivation covers declarative partitioning (parents,
+  partitions, bounds, `ATTACH` and `DETACH PARTITION`,
+  unique indexes including the partition key), table
+  inheritance column merging, temporary and unlogged
+  tables, `CREATE TABLE AS`, constraint naming and
+  `DROP CONSTRAINT`, index methods and operator classes
+  by known name, access methods, storage parameters, and
+  tablespaces by known name, trigger `UPDATE OF` and
+  `WHEN` validation with `OLD` and `NEW`, trigger
+  procedure existence and trigger return type within the
+  catalog scope, and dependent-object rejection on
+  `DROP` and `ALTER`.
+- The modeled schemas are `public` and `pg_temp`.
+  `pg_catalog` and `information_schema` relations resolve
+  with unknown columns and are reported unchecked. Other
+  schema qualifiers reject as unknown schemas. Unquoted
+  names fold to lower case; quoted names are
+  case-sensitive. System columns (`ctid`, `xmin`, `xmax`,
+  `cmin`, `cmax`, `tableoid`) resolve on tables, not on
+  views or subqueries, and are not insertable.
+- Result column names follow PostgreSQL: aliases win,
+  column references use the column name, function and
+  special-form items use the function or form name
+  (`count`, `case`, `array`, `extract`, `btrim`), casts,
+  collations, and subscripts take the inner name, and
+  other expressions are `?column?`.
+- Resource bounds mirror PostgreSQL: at most 1600 table
+  columns, 1664 result columns, and 100 function
+  arguments.
 
 Diagnostic kinds that only a prepare-time-typing dialect
 produces (`type_mismatch`, `ungrouped_column`,
-`invalid_literal`, `unknown_type`, `missing_alias`) are
-never emitted under SQLite.
+`invalid_literal`, `unknown_type`) are never emitted
+under SQLite.
 
 ## Compile-time API
 
@@ -316,7 +442,7 @@ offending `name` where applicable, and a rendered
 | `unknown_type` | A declared or cast type is not known to the dialect. Never emitted under SQLite. |
 | `ordinal_out_of_range` | An `ORDER BY` or `GROUP BY` ordinal names no result column. |
 | `subquery_arity` | A scalar subquery returns more than one column. |
-| `missing_alias` | A subquery in `FROM` or a table function has no alias. Never emitted under SQLite. |
+| `missing_alias` | A subquery in `FROM` or a table function has no alias where the dialect requires one. |
 | `constraint_violation` | A DDL or DML statement violates a structural constraint (for example two primary keys, writing a view, dropping the only column). |
 | `unknown_collation` | A collation name is not a collation the dialect knows. |
 | `generated_column_loop` | Generated columns depend on each other in a cycle. |
@@ -330,13 +456,13 @@ Triggering inputs and fixes for every kind are cataloged
 in [api.md](api.md), "Diagnostic catalog".
 
 `Options.unknown_functions` selects whether calls to
-functions outside the built-in set are `unknown_function`
-errors (the default, mirroring a vanilla connection) or
-reported unchecked, for connections with user functions
-registered. The `REGEXP` operator follows the same option,
-because SQLite implements it through a user function;
-`MATCH` is accepted against any operand, because a vanilla
-connection registers `match()`.
+functions outside the catalog scope are `unknown_function`
+errors (the default) or reported unchecked, for
+connections with user functions registered. Under SQLite
+the `REGEXP` operator follows the same option, because
+SQLite implements it through a user function; `MATCH` is
+accepted against any operand, because a vanilla connection
+registers `match()`.
 
 ## Checked coverage
 
@@ -371,8 +497,10 @@ The checker validates, for every statement kind:
   grouping, are permitted; window functions do not nest
   inside arguments. `FILTER` and `WITHIN GROUP` require
   aggregate functions. Selected columns need not be
-  grouped or aggregated: SQLite's bare-column rule accepts
-  them at prepare. `ROLLUP`, `CUBE`, and `GROUPING SETS`
+  grouped or aggregated under SQLite (the bare-column
+  rule); under PostgreSQL they must be grouped,
+  aggregated, or functionally determined by a grouped
+  primary key. `ROLLUP`, `CUBE`, and `GROUPING SETS`
   group by the union of their columns.
 - Set operations: branch arities must match; result
   classes join. `VALUES` rows must agree in arity.
@@ -383,7 +511,10 @@ The checker validates, for every statement kind:
   primary keys and unique constraints (including
   partial-index predicates and expression targets),
   `DO UPDATE` (with the `excluded` pseudo-table), and
-  `RETURNING`. Target matching mirrors SQLite's
+  `RETURNING`. Under PostgreSQL, target matching is
+  unique-index inference, including partial-index
+  predicate implication and named constraints. Under
+  SQLite, target matching mirrors
   `sqlite3UpsertAnalyzeTarget`: columns and expressions
   compare structurally (resolved column identity,
   integer literals by value within 32 bits, other
@@ -399,8 +530,10 @@ The checker validates, for every statement kind:
 - `UPDATE` and `DELETE`: target and `FROM`/`USING`
   bindings, `SET` targets (including row assignments from
   subqueries), `WHERE`, and `RETURNING`. Writing a
-  generated column is an error; writing a view requires a
-  covering `INSTEAD OF` trigger.
+  generated column is an error, subject to the identity
+  and `DEFAULT` rules of the dialect; writing a view
+  requires a covering `INSTEAD OF` trigger, or an
+  auto-updatable view under PostgreSQL.
 - DDL validation as listed under derivation: duplicate
   columns, multiple primary keys, `AUTOINCREMENT` rules,
   `WITHOUT ROWID` requires a primary key, foreign key
@@ -413,24 +546,27 @@ The checker validates, for every statement kind:
   `UPDATE`), partial-index predicates, `ALTER` constraints
   including `DROP COLUMN` dependency checks, and
   `REINDEX`, `DROP INDEX`, and `DROP TRIGGER` existence.
-- Function calls against the built-in table, which covers
-  the engine's function registry: arity ranges, return
+- Function calls against the dialect catalog: arity
+  ranges, argument classes under PostgreSQL, return
   classes, nullability rules, aggregate and window-only
   flags, and dialect availability. `count(*)` is the only
   starred call. Collation names validate where the
-  collation is used - comparisons, `ORDER BY`, `GROUP BY`,
-  `DISTINCT`, `min`/`max`, `DISTINCT` aggregates, and
-  indexed columns - with structural propagation through
-  expressions; a bare collation on an unused value is
-  accepted, as in SQLite. `HAVING` requires an aggregate
-  query, `RANGE` offset frames require one `ORDER BY`
-  expression, and named windows resolve against `WINDOW`
-  definitions.
+  collation is used under SQLite - comparisons, `ORDER
+  BY`, `GROUP BY`, `DISTINCT`, `min`/`max`, `DISTINCT`
+  aggregates, and indexed columns - with structural
+  propagation through expressions; a bare collation on an
+  unused value is accepted, as in SQLite. Under
+  PostgreSQL, collation names validate immediately.
+  `HAVING` requires an aggregate query under SQLite and
+  does not under PostgreSQL. `RANGE` offset frames
+  require one `ORDER BY` expression, and named windows
+  resolve against `WINDOW` definitions.
 - Result columns: names follow the dialect (aliases win;
   column references use the schema's display name; other
-  expressions use source text under SQLite), classes
-  join across set operations, and nullability propagates
-  through expressions, outer joins, `CASE`, and function
+  expressions use source text under SQLite and the
+  PostgreSQL naming rules above), classes join across set
+  operations, and nullability propagates through
+  expressions, outer joins, `CASE`, and function
   nullability rules.
 
 ### Runtime typing
@@ -488,21 +624,41 @@ validated:
   access, custom operators, and three-part names under
   unknown schemas.
 - `EXTRACT` under SQLite, which has no such construct.
+- Under PostgreSQL: `pg_catalog` and
+  `information_schema` relation columns; user-defined
+  types in modeled schemas and the operator and cast
+  surface of types in the `other` class; user-defined
+  functions outside the catalog scope when
+  `unknown_functions` is `.unchecked`, and
+  schema-qualified user functions; collations outside
+  the generating database set; arbitrary user schemas
+  and `search_path` beyond `public`, `pg_temp`, and the
+  catalog schemas; record-returning table function
+  columns; trigger procedure bodies; partition bound
+  overlap and index propagation to partitions;
+  `ON CONFLICT` inference predicates the bound prover
+  cannot decide; parameter type determination beyond
+  gaps and `$0`; and `CASCADE` dependent-object removal
+  beyond dependent views and partitions.
 
 ## Limitations
 
-- SQLite checking is verified differentially against
-  SQLite itself: accept/reject verdicts and result column
-  names agree. The differential treats a sqlforge rejection
-  where SQLite accepts as a failure; the only permitted
-  classified divergences are documented SQLite limits that
-  resource budgets mirror and oracle-version skew, each
-  stated with its source. Modeling boundaries are the
-  unchecked constructs listed above.
-- Resource bounds mirror SQLite's: expression height 1000
-  with subquery height accumulation (enforced while
-  parsing), at most 500 arms in a compound query, at most
-  200 `FROM` terms and 64 tables in a join. A default
+- Checking is verified differentially against each
+  engine itself: accept/reject verdicts and result column
+  names agree. The differentials treat a sqlforge
+  rejection where the engine accepts as a failure. For
+  SQLite, the only permitted classified divergences are
+  documented SQLite limits that resource budgets mirror
+  and oracle-version skew, each stated with its source.
+  The PostgreSQL schema differential permits no classified
+  divergences. Modeling boundaries are the unchecked
+  constructs listed above.
+- Resource bounds mirror the dialect: expression height
+  1000 with subquery height accumulation (enforced while
+  parsing); under SQLite, at most 500 arms in a compound
+  query, at most 200 `FROM` terms and 64 tables in a
+  join; under PostgreSQL, the column and argument bounds
+  stated above. A default
   SQLite build additionally rejects deep nesting at its
   compile-time parser stack depth (`YYSTACKDEPTH`); that
   build parameter is not a documented SQL limit, and the

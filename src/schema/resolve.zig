@@ -74,11 +74,23 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     var qualifier_temp: ?bool = null;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
+        if (self.dialect.catalog_schemas_unchecked and self.dialect.isCatalogSchema(schema_key)) {
+            // Catalog relations are not modeled: bind
+            // with unknown columns and say so.
+            try self.noteUnchecked(qn.span, "catalog relation");
+            try self.recordResolution(qn.span, .table, .unchecked, "", "", 0);
+            return try self.create(Table, .{
+                .name = self.nameText(parts[1]),
+                .key = try self.nameKey(parts[1]),
+                .columns = &.{},
+                .unknown_columns = true,
+            });
+        }
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
-        qualifier_temp = std.mem.eql(u8, schema_key, dialect_mod.temp_schema_name);
+        qualifier_temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(qn.span, "three-part table name");
     }
@@ -129,6 +141,7 @@ pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError!
             .key = try self.rawKey(rc.name),
             .class = rc.class,
             .nullable = rc.nullable,
+            .element_class = rc.element_class,
         });
     }
     return self.finish(ColInfo, 8, &col_infos);
@@ -143,6 +156,10 @@ pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo 
             .class = c.class,
             .nullable = c.nullable,
             .generated = c.generated,
+            .generated_kind = c.generated_kind,
+            .updatable = c.updatable,
+            .declared = c.declared,
+            .element_class = c.element_class,
             .primary_key = c.primary_key,
             .has_default = c.has_default,
             .aux = c.hidden,
@@ -221,6 +238,9 @@ pub fn lookupUnqualified(self: anytype, scope: *Scope, key: []const u8) CheckErr
             if (found == null and self.dialect.rowid_columns) {
                 if (self.rowidCol(b, key)) |r| found = r;
             }
+            if (found == null and self.dialect.pg_system_columns) {
+                if (self.systemCol(b, key)) |r| found = r;
+            }
         }
         if (ambiguous) return .ambiguous;
         if (found) |r| return .{ .found = r };
@@ -256,6 +276,34 @@ pub fn rowidCol(self: anytype, binding: *const Binding, key: []const u8) ?Resolv
     };
 }
 
+/// A PostgreSQL system column (ctid, xmin, xmax, cmin,
+/// cmax, tableoid) of a table binding. System columns
+/// do not exist on views or subqueries and are not in
+/// star expansion.
+pub fn systemCol(self: anytype, binding: *const Binding, key: []const u8) ?Resolved {
+    _ = self;
+    const table = binding.table orelse return null;
+    if (table.is_view) return null;
+    const class: TypeClass = if (std.mem.eql(u8, key, "ctid"))
+        .other
+    else if (std.mem.eql(u8, key, "xmin") or std.mem.eql(u8, key, "xmax") or
+        std.mem.eql(u8, key, "cmin") or std.mem.eql(u8, key, "cmax") or
+        std.mem.eql(u8, key, "tableoid"))
+        .integer
+    else
+        return null;
+    return .{
+        .binding_id = binding.id,
+        .col_index = std.math.maxInt(usize),
+        .class = class,
+        .nullable = false,
+        .generated = false,
+        .primary_key = false,
+        .display = key,
+        .binding_display = binding.display,
+    };
+}
+
 pub fn findAlias(self: anytype, key: []const u8) ?AliasEntry {
     for (self.aliases) |a| {
         if (std.mem.eql(u8, a.key, key)) return a;
@@ -284,6 +332,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                     .class = r.class,
                     .nullable = r.nullable,
                     .col_ref = r,
+                    .element_class = r.element_class,
+                    .declared = r.declared,
                 };
                 try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
                 return info;
@@ -308,7 +358,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 // SQLite's double-quoted string literal
                 // fallback: a double-quoted name matching
                 // no column is read as a string literal.
-                if (!self.dialect.strict_types and parts[0].span.start < self.source.len and self.source[parts[0].span.start] == '"') {
+                if (self.dialect.double_quoted_string_fallback and parts[0].span.start < self.source.len and self.source[parts[0].span.start] == '"') {
                     try self.noteUnchecked(qn.span, "double-quoted string literal");
                     try self.recordResolution(qn.span, .column, .unchecked, "", "", 0);
                     return .{
@@ -331,7 +381,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
         if (!self.dialect.isKnownSchema(schema_key)) {
             try self.noteUnchecked(qn.span, "three-part name with unmodeled schema qualifier");
         } else {
-            schema_temp = std.mem.eql(u8, schema_key, dialect_mod.temp_schema_name);
+            schema_temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
         }
     }
     const binding_key = try self.nameKey(parts[parts.len - 2]);
@@ -381,6 +431,22 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .class = r.class,
                 .nullable = r.nullable,
                 .col_ref = r,
+                .element_class = r.element_class,
+                .declared = r.declared,
+            };
+            try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
+            return info;
+        }
+    }
+    if (self.dialect.pg_system_columns) {
+        if (self.systemCol(binding, col_key)) |r| {
+            try self.recordResolution(qn.span, .column, .resolved, r.binding_display, r.display, r.binding_id);
+            var info: ExprInfo = .{
+                .class = r.class,
+                .nullable = r.nullable,
+                .col_ref = r,
+                .element_class = r.element_class,
+                .declared = r.declared,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
@@ -393,6 +459,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .class = r.class,
                 .nullable = r.nullable,
                 .col_ref = r,
+                .element_class = r.element_class,
+                .declared = r.declared,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;

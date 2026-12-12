@@ -103,8 +103,8 @@ fn encodeColumn(self: anytype, enc: *Enc, qn: ast.QualifiedName, table: *const T
     } else if (parts.len >= 3) {
         const sk = try self.nameKey(parts[parts.len - 3]);
         const qk = try self.nameKey(parts[parts.len - 2]);
-        const schema_ok = (std.mem.eql(u8, sk, dialect_mod.main_schema_name) and !table.temp) or
-            (std.mem.eql(u8, sk, dialect_mod.temp_schema_name) and table.temp);
+        const schema_ok = (std.mem.eql(u8, sk, self.dialect.main_schema) and !table.temp) or
+            (std.mem.eql(u8, sk, self.dialect.temp_schema) and table.temp);
         qualified_ok = schema_ok and (std.mem.eql(u8, qk, alias_key) or std.mem.eql(u8, qk, table.key));
     }
     if (qualified_ok) {
@@ -118,7 +118,7 @@ fn encodeColumn(self: anytype, enc: *Enc, qn: ast.QualifiedName, table: *const T
             }
             return;
         }
-        if (isRowidAlias(last_key) and !table.without_rowid and !table.is_view) {
+        if (self.dialect.rowid_columns and isRowidAlias(last_key) and !table.without_rowid and !table.is_view) {
             try raw(enc, "ROWID");
             return;
         }
@@ -126,7 +126,7 @@ fn encodeColumn(self: anytype, enc: *Enc, qn: ast.QualifiedName, table: *const T
         // unqualified double-quoted name matching no
         // column is a string literal.
         const last = parts[parts.len - 1];
-        if (parts.len == 1 and !self.dialect.strict_types and
+        if (parts.len == 1 and self.dialect.double_quoted_string_fallback and
             last.span.start < self.source.len and self.source[last.span.start] == '"')
         {
             try raw(enc, "S");

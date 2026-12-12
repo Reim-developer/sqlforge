@@ -134,11 +134,13 @@ fn enter(self: anytype, frame: Frame) CheckError!void {
 pub fn checkQuery(self: anytype, query: *const Query, outer: ?*Scope) CheckError!QueryOutcome {
     try enter(self, .{ .query = .{ .query = query, .outer = outer } });
     const outcome = self.takeOutcome();
-    // SQLITE_MAX_COLUMN (2000) caps every result set:
-    // a query producing more columns is rejected at
-    // prepare time ("too many columns in result set").
-    if (!self.dialect.strict_types and outcome.cols.len > max_columns) {
-        try self.fail(query.span, .constraint_violation, "", "too many columns in result set", .{});
+    // The dialect result-column cap (SQLite
+    // SQLITE_MAX_COLUMN, PostgreSQL 1664) rejects a
+    // wider result set at prepare time.
+    if (self.dialect.max_result_columns) |cap| {
+        if (outcome.cols.len > cap) {
+            try self.fail(query.span, .constraint_violation, "", "too many columns in result set", .{});
+        }
     }
     return outcome;
 }
@@ -219,8 +221,10 @@ fn checkCompoundLimit(self: anytype, query: *const Query) CheckError!void {
             .paren => {},
         }
     }
-    if (counted > max_compound_arms) {
-        try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
+    if (self.dialect.max_compound_arms) |cap| {
+        if (counted > cap) {
+            try self.fail(query.span, .too_many_compound_terms, "", "too many terms in compound SELECT", .{});
+        }
     }
 }
 
@@ -251,10 +255,16 @@ fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
     // a single prepare error for the clause, so the
     // wider bound wins and the join bound applies
     // only below it.
-    if (terms > max_from_terms) {
-        try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: {d}", .{max_from_terms});
-    } else if (terms > max_join_tables) {
-        try self.fail(span, .too_many_from_terms, "", "at most {d} tables in a join", .{max_join_tables});
+    if (self.dialect.max_from_terms) |cap| {
+        if (terms > cap) {
+            try self.fail(span, .too_many_from_terms, "", "too many FROM clause terms, max: {d}", .{cap});
+            return;
+        }
+    }
+    if (self.dialect.max_join_tables) |cap| {
+        if (terms > cap) {
+            try self.fail(span, .too_many_from_terms, "", "at most {d} tables in a join", .{cap});
+        }
     }
 }
 
@@ -262,6 +272,7 @@ fn checkFromLimits(self: anytype, core: *const ast.SelectCore) CheckError!void {
 /// semantic error in SQLite: the clauses belong
 /// after the set operation.
 fn checkArmClauses(self: anytype, body: *const ast.QueryBody) CheckError!void {
+    if (!self.dialect.compound_arm_clauses_reject) return;
     if (body.kind != .paren) return;
     const inner = body.kind.paren;
     if (inner.order_by.len > 0) {
@@ -280,8 +291,20 @@ fn limitTail(self: anytype, expr: *const Expr, info: ExprInfo, what: []const u8)
         try self.fail(expr.span, .type_mismatch, "", "{s} must not reference columns", .{what});
         return;
     }
-    if (self.dialect.strict_types and info.class != .integer and info.class != .any and !info.is_param) {
-        try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
+    if (self.dialect.limit_typing == .strict and !info.is_param and
+        !context_mod.isNullLiteral(info))
+    {
+        const ok = switch (info.class) {
+            .integer, .numeric, .real, .any => true,
+            .text => if (info.literal) |lit|
+                lit.is_string and context_mod.parsesAsIntegerLiteral(lit.text)
+            else
+                false,
+            else => false,
+        };
+        if (!ok) {
+            try self.fail(expr.span, .type_mismatch, "", "{s} must be an integer, found {s}", .{ what, className(info.class) });
+        }
     }
 }
 
@@ -331,6 +354,32 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
             f.stage = .order_init;
         },
         .order_init => {
+            if (self.dialect.distinct_on_order_rule and
+                f.outcome.distinct_on_keys.len > 0 and f.query.order_by.len > 0)
+            {
+                const terms = f.query.order_by.constItems();
+                for (f.outcome.distinct_on_keys, 0..) |key, i| {
+                    var matches = false;
+                    if (i < terms.len) {
+                        const term = terms[i];
+                        if (term.expr.kind == .literal and term.expr.kind.literal == .number) {
+                            if (parseOrdinal(term.expr.kind.literal.number)) |ordinal| {
+                                if (ordinal >= 1 and ordinal <= f.outcome.item_keys.len and
+                                    std.mem.eql(u8, f.outcome.item_keys[ordinal - 1], key))
+                                {
+                                    matches = true;
+                                }
+                            }
+                        } else if (std.mem.eql(u8, try self.exprKey(term.expr), key)) {
+                            matches = true;
+                        }
+                    }
+                    if (!matches) {
+                        try self.fail(f.query.span, .constraint_violation, "", "SELECT DISTINCT ON expressions must match initial ORDER BY expressions", .{});
+                        break;
+                    }
+                }
+            }
             if (f.query.order_by.len == 0) {
                 f.stage = .limit_count;
                 return;
@@ -375,7 +424,7 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
             try self.validateCollationUse(info);
             if (f.outcome.group) |group| {
                 try self.checkGrouped(f.cur_expr, info, group, "ORDER BY");
-            } else if (f.outcome.has_agg and self.dialect.strict_types) {
+            } else if (f.outcome.has_agg and self.dialect.grouped_columns_required) {
                 for (info.refs.constItems()) |ref| {
                     if (!ref.in_agg) {
                         try self.fail(f.cur_expr.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (ORDER BY)", .{ref.resolved.display});
@@ -510,16 +559,22 @@ fn stepBody(self: anytype, f: *BodyFrame) CheckError!void {
             }
             var joined: SmallVector(ResultColumn, 8) = .{};
             for (f.left.cols, right.cols) |l, r| {
-                const class = joinClasses(self.dialect, l.class, r.class) orelse blk: {
-                    try self.fail(node.span, .type_mismatch, "", "set operation column types are incompatible: {s} and {s}", .{ className(l.class), className(r.class) });
-                    break :blk .any;
-                };
+                const class = try self.checkJoinPair(node.span, l.class, l.string_literal, .{
+                    .class = r.class,
+                    .nullable = r.nullable,
+                    .element_class = r.element_class,
+                    .literal = if (r.string_literal) |text|
+                        .{ .class = .text, .text = text, .is_string = true }
+                    else
+                        null,
+                });
                 try joined.append(self.alloc, .{
                     .name = l.name,
                     .class = class,
                     .nullable = l.nullable or r.nullable,
                     .collation = l.collation,
                     .collation_span = l.collation_span,
+                    .element_class = if (l.class == .array) l.element_class else r.element_class,
                 });
             }
             f.left = .{ .cols = try self.finish(ResultColumn, 8, &joined) };
@@ -588,29 +643,29 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
             // Data-modifying CTE bodies
             // (PostgreSQL): validate the DML
             // statement and expose its RETURNING
-            // columns. The data-modifying effect
-            // itself is outside the checker's model
-            // and is reported unchecked.
+            // columns. Without RETURNING the CTE
+            // may still run unreferenced; naming it
+            // in FROM is rejected at the reference.
             switch (f.cte.body) {
                 .query => {},
                 .insert => |ins| {
-                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
                     const cols = try self.checkInsert(ins);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    if (ins.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
                 .update => |upd| {
-                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
                     const cols = try self.checkUpdate(upd);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    if (upd.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
                 .delete => |del| {
-                    try self.noteUnchecked(f.cte.span, "data-modifying CTE");
                     const cols = try self.checkDelete(del);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    if (del.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
@@ -621,7 +676,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                 // reference the CTE itself; columns
                 // come from the explicit list or the
                 // anchor branch.
-                if (f.cte.columns.len > 0) {
+                if (f.cte.columns.len > 0 and !self.dialect.cte_recursive_anchor_types) {
                     var cols: SmallVector(ColInfo, 8) = .{};
                     for (f.cte.columns.constItems()) |col| {
                         try cols.append(self.alloc, .{
@@ -651,13 +706,30 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
         .anchor_done => {
             const anchor = self.takeOutcome();
             var cols: SmallVector(ColInfo, 8) = .{};
-            for (anchor.cols) |rc| {
-                try cols.append(self.alloc, .{
-                    .name = rc.name,
-                    .key = try self.rawKey(rc.name),
-                    .class = rc.class,
-                    .nullable = rc.nullable,
-                });
+            if (f.cte.columns.len > 0) {
+                if (f.cte.columns.len != anchor.cols.len) {
+                    try self.fail(f.cte.span, .arity_mismatch, self.nameText(f.cte.name), "CTE column list has {d} names for {d} columns", .{ f.cte.columns.len, anchor.cols.len });
+                }
+                for (f.cte.columns.constItems(), 0..) |col, i| {
+                    const src = if (i < anchor.cols.len) anchor.cols[i] else ResultColumn{ .name = "?", .class = .any, .nullable = true };
+                    try cols.append(self.alloc, .{
+                        .name = self.nameText(col),
+                        .key = try self.nameKey(col),
+                        .class = src.class,
+                        .nullable = src.nullable,
+                        .element_class = src.element_class,
+                    });
+                }
+            } else {
+                for (anchor.cols) |rc| {
+                    try cols.append(self.alloc, .{
+                        .name = rc.name,
+                        .key = try self.rawKey(rc.name),
+                        .class = rc.class,
+                        .nullable = rc.nullable,
+                        .element_class = rc.element_class,
+                    });
+                }
             }
             f.cols_len = cols.len;
             try f.scope.ctes.append(self.alloc, .{
@@ -708,6 +780,7 @@ pub const CoreFrame = struct {
     saved_aliases: []const AliasEntry = &.{},
     diags_before: usize = 0,
     distinct_index: usize = 0,
+    distinct_on_keys: SmallVector([]const u8, 4) = .{},
 };
 
 fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
@@ -728,7 +801,8 @@ fn stepCoreFrom(self: anytype, f: *CoreFrame) CheckError!void {
             // creation effect is outside the
             // checker's model. The select itself is
             // validated normally below.
-            if (f.core.into != null) try self.noteUnchecked(f.core.span, "SELECT INTO");
+            if (f.core.into != null and !self.dialect.select_into_validation)
+                try self.noteUnchecked(f.core.span, "SELECT INTO");
             try checkFromLimits(self, f.core);
             f.scope = try self.newScope(f.query_scope);
             f.index = 0;
@@ -736,6 +810,17 @@ fn stepCoreFrom(self: anytype, f: *CoreFrame) CheckError!void {
         },
         .from_item => {
             if (f.index >= f.core.from.len) {
+                if (self.dialect.duplicate_from_binding_reject) {
+                    const bindings = f.scope.bindings.constItems();
+                    for (bindings, 0..) |*b, i| {
+                        if (b.key.len == 0) continue;
+                        for (bindings[i + 1 ..]) |*other| {
+                            if (std.mem.eql(u8, b.key, other.key)) {
+                                try self.fail(other.name_span, .duplicate_table, b.display, "table name specified more than once: {s}", .{b.display});
+                            }
+                        }
+                    }
+                }
                 f.stage = .windows_init;
                 return;
             }
@@ -849,6 +934,7 @@ fn stepCoreWhere(self: anytype, f: *CoreFrame) CheckError!void {
                     .allow_agg = false,
                     .allow_window = false,
                     .alias_mode = mode,
+                    .allow_set_returning = false,
                 } } });
                 return;
             }
@@ -896,7 +982,6 @@ fn stepCoreWhere(self: anytype, f: *CoreFrame) CheckError!void {
         .distinct_on_item => {
             const exprs = f.core.distinct.distinct_on.constItems();
             if (f.distinct_index >= exprs.len) {
-                try self.noteUnchecked(f.core.span, "DISTINCT ON ordering rule");
                 f.stage = .group_start;
                 return;
             }
@@ -907,6 +992,8 @@ fn stepCoreWhere(self: anytype, f: *CoreFrame) CheckError!void {
         },
         .distinct_on_done => {
             try self.validateCollationUse(self.takeInfo());
+            const exprs = f.core.distinct.distinct_on.constItems();
+            try f.distinct_on_keys.append(self.alloc, try self.exprKey(exprs[f.distinct_index - 1]));
             f.stage = .distinct_on_item;
         },
         else => unreachable,
@@ -965,7 +1052,7 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
             // Aggregates inside HAVING itself do not
             // make the query aggregate.
             if (f.core.having) |having| {
-                if (!has_group_by and !f.items.has_agg) {
+                if (self.dialect.having_requires_aggregate and !has_group_by and !f.items.has_agg) {
                     try self.fail(having.span, .constraint_violation, "", "HAVING clause on a non-aggregate query", .{});
                 }
             }
@@ -982,7 +1069,20 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
                 for (f.window_infos.constItems()) |wi| {
                     try self.checkGroupedRefs(wi.span, wi.info, &f.group, "window specification");
                 }
-            } else if ((f.items.has_agg or f.windows_have_agg) and self.dialect.strict_types) {
+            } else if ((f.items.has_agg or f.windows_have_agg or
+                (f.having_info != null and f.having_info.?.has_agg)) and
+                self.dialect.grouped_columns_required)
+            {
+                if (f.core.having) |having| {
+                    if (f.having_info) |info| {
+                        for (info.refs.constItems()) |ref| {
+                            if (!ref.in_agg) {
+                                try self.fail(having.span, .ungrouped_column, ref.resolved.display, "column {s} must appear in GROUP BY or be used in an aggregate (HAVING)", .{ref.resolved.display});
+                                break;
+                            }
+                        }
+                    }
+                }
                 for (f.items.infos, f.items.item_exprs) |info, expr| {
                     for (info.refs.constItems()) |ref| {
                         if (!ref.in_agg) {
@@ -1000,6 +1100,15 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
                     }
                 }
             }
+            if (f.core.into) |into| {
+                if (self.dialect.select_into_validation) {
+                    try self.validateSelectInto(into, f.items.cols);
+                }
+            }
+            var item_keys: SmallVector([]const u8, 8) = .{};
+            for (f.items.item_exprs) |expr| {
+                try item_keys.append(self.alloc, try self.exprKey(expr));
+            }
             const group_ptr: ?*const GroupCtx = if (has_group_by)
                 try self.create(GroupCtx, f.group)
             else
@@ -1010,7 +1119,10 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
                 .cols = f.items.cols,
                 .order_scope = f.scope,
                 .group = group_ptr,
-                .has_agg = f.items.has_agg or f.windows_have_agg,
+                .has_agg = f.items.has_agg or f.windows_have_agg or
+                    (f.having_info != null and f.having_info.?.has_agg),
+                .distinct_on_keys = try self.finish([]const u8, 4, &f.distinct_on_keys),
+                .item_keys = try self.finish([]const u8, 8, &item_keys),
             };
             popFrame(self);
         },
@@ -1059,6 +1171,9 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     if (parts.len == 1) {
                         const key = try self.nameKey(parts[0]);
                         if (findCte(f.scope, key)) |cte| {
+                            if (cte.no_returning and self.dialect.dml_cte_returning_required) {
+                                try self.fail(t.name.span, .constraint_violation, cte.display, "WITH query {s} does not have a RETURNING clause", .{cte.display});
+                            }
                             try self.recordResolution(t.name.span, .cte, .resolved, cte.display, "", 0);
                             var binding = try self.bindingFromCols(cte.cols, t.alias, cte.key, cte.display, null);
                             if (t.alias == null) binding.name_span = t.name.span;
@@ -1095,7 +1210,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     try pushFrame(self, .{ .query = .{ .query = s.query, .outer = outer } });
                 },
                 .function => |fn_| {
-                    try self.bindTableFunction(f.te, &fn_.call, fn_.alias, f.scope);
+                    try self.bindTableFunction(f.te, &fn_.call, fn_.alias, fn_.with_ordinality, f.scope);
                     popFrame(self);
                 },
                 .join => {
@@ -1136,7 +1251,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
         .subq_done => {
             const outcome = self.takeOutcome();
             const s = f.te.kind.subquery;
-            if (s.alias == null and self.dialect.strict_types) {
+            if (s.alias == null and self.dialect.subquery_alias_required) {
                 try self.fail(f.te.span, .missing_alias, "", "subquery in FROM must have an alias", .{});
             }
             const cols = try self.colInfosFrom(outcome.cols);
@@ -1289,6 +1404,9 @@ pub const ExprFrame = struct {
     sub_i: usize = 0,
     seq_i: usize = 0,
     seq_first: bool = true,
+    seq_cur: usize = 0,
+    seq_infos: SmallVector(ExprInfo, 4) = .{},
+    sub_infos: SmallVector(ExprInfo, 3) = .{},
 };
 
 fn curSpine(f: *ExprFrame) *const Expr {
@@ -1324,12 +1442,36 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     try f.spine.append(self.alloc, cur);
                     cur = child;
                 }
+                // ARRAY[] under a cast takes its type
+                // from the cast; alone it is an error
+                // in PostgreSQL.
+                if (cur.kind == .array and cur.kind.array == .elements and
+                    cur.kind.array.elements.len == 0 and f.spine.len > 0 and
+                    f.spine.constItems()[f.spine.len - 1].kind == .cast)
+                {
+                    f.a = .{ .class = .array, .nullable = false, .element_class = .any };
+                    f.spine_i = f.spine.len;
+                    f.stage = .spine_next;
+                    return;
+                }
                 try pushChild(self, f, cur, .spine_left_done);
                 return;
             }
             switch (f.expr.kind) {
                 .literal => |lit| finishExpr(self, self.literalInfo(lit)),
-                .parameter => finishExpr(self, .{ .class = .any, .nullable = true, .is_param = true }),
+                .parameter => |param| {
+                    if (param == .dollar) {
+                        const n = param.dollar;
+                        if (n == 0) {
+                            try self.fail(f.expr.span, .constraint_violation, "", "there is no parameter $0", .{});
+                        } else {
+                            if (n > self.param_max) self.param_max = n;
+                            if (n <= 256) self.param_seen |= @as(u256, 1) << @intCast(n - 1);
+                            self.param_span = f.expr.span;
+                        }
+                    }
+                    finishExpr(self, .{ .class = .any, .nullable = true, .is_param = true });
+                },
                 .default => finishExpr(self, .{ .class = .any, .nullable = true }),
                 .column => |qn| {
                     var info = try self.resolveColumn(f.scope, qn, f.ectx.alias_mode) orelse {
@@ -1380,17 +1522,22 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     }
                 },
                 .typed_literal => |t| {
-                    const class = try self.typeNameClass(t.type_name);
-                    if (class == .datetime) {
+                    const ti = try self.typeNameInfo(t.type_name, .cast);
+                    if (self.dialect.literal_validation_strict and ti.class != .text) {
+                        if (!context_mod.literalValidForClass(ti.class, t.value, ti.element_class)) {
+                            try self.fail(f.expr.span, .invalid_literal, t.value, "invalid input syntax for {s}: \"{s}\"", .{ className(ti.class), t.value });
+                        }
+                    } else if (ti.class == .datetime) {
                         try self.checkDateLiteral(f.expr.span, .{
                             .class = .text,
                             .literal = .{ .class = .text, .text = t.value, .is_string = true },
                         });
                     }
                     finishExpr(self, .{
-                        .class = class,
+                        .class = ti.class,
                         .nullable = false,
-                        .literal = .{ .class = class, .text = t.value, .is_string = class == .text },
+                        .element_class = ti.element_class,
+                        .literal = .{ .class = ti.class, .text = t.value, .is_string = ti.class == .text },
                     });
                 },
                 // Spine forms are dispatched to the
@@ -1415,14 +1562,28 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
             info.clearValue();
             switch (f.expr.kind.unary.op) {
                 .neg, .pos => {
-                    info.class = try self.numericOperand(f.expr.span, info);
+                    if (self.dialect.operator_typing == .strict and
+                        (info.class == .interval or info.class == .money))
+                    {
+                        // Unary sign keeps interval and
+                        // money classes.
+                    } else {
+                        info.class = try self.numericOperand(f.expr.span, info);
+                    }
                 },
                 .not_ => {
                     try self.checkBooleanOperand(f.expr.span, info, "NOT");
                     info.class = .boolean;
                 },
                 .bit_not => {
-                    info.class = .integer;
+                    if (self.dialect.operator_typing == .strict and
+                        info.class != .integer and info.class != .other and
+                        info.class != .any and !info.is_param and !isNullLiteral(info) and
+                        !(info.literal != null and info.literal.?.is_string))
+                    {
+                        try self.fail(f.expr.span, .type_mismatch, "", "bitwise NOT operand must be integer, found {s}", .{className(info.class)});
+                    }
+                    info.class = if (info.class == .other) .other else .integer;
                 },
                 .abs => {
                     info.class = try self.numericOperand(f.expr.span, info);
@@ -1437,16 +1598,15 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
         .extract_done => {
             var info = self.takeInfo();
             const e = f.expr.kind.extract;
-            if (self.dialect.strict_types) {
+            if (self.dialect.extract_mode == .postgres) {
+                // Field validity is a runtime matter in
+                // PostgreSQL 16: an unknown field prepares
+                // cleanly. The source type is decided at
+                // prepare time.
                 const field = self.nameText(e.field);
-                if (!expr_mod.knownExtractField(field)) {
-                    try self.fail(f.expr.span, .constraint_violation, field, "unknown EXTRACT field: {s}", .{field});
-                    try self.recordResolution(e.field.span, .extract_field, .unresolved, "", "", 0);
-                } else {
-                    try self.recordResolution(e.field.span, .extract_field, .resolved, field, "", 0);
-                }
-                if (info.class != .datetime and info.class != .any and !info.is_param and !isNullLiteral(info)) {
-                    try self.fail(f.expr.span, .type_mismatch, "", "EXTRACT source must be datetime, found {s}", .{className(info.class)});
+                try self.recordResolution(e.field.span, .extract_field, .resolved, field, "", 0);
+                if (info.class != .datetime and info.class != .interval and info.class != .any and !info.is_param and !isNullLiteral(info)) {
+                    try self.fail(f.expr.span, .type_mismatch, "", "EXTRACT source must be datetime or interval, found {s}", .{className(info.class)});
                 }
             } else {
                 try self.noteUnchecked(f.expr.span, "EXTRACT");
@@ -1459,26 +1619,27 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
             const total = seqTotal(f.expr);
             while (f.seq_i < total) {
                 const child = seqChild(f.expr, f.seq_i);
+                f.seq_cur = f.seq_i;
                 f.seq_i += 1;
                 if (child) |c| {
                     try pushChild(self, f, c, .seq_done);
                     return;
                 }
             }
-            switch (f.expr.kind) {
-                .substring, .trim, .overlay => f.info.reclassify(.text),
-                .position => f.info.reclassify(.integer),
-                .array => try self.noteUnchecked(f.expr.span, "array value type"),
-                else => {},
-            }
+            try seqTail(self, f);
             finishExpr(self, f.info);
         },
         .seq_done => {
+            const child_info = self.takeInfo();
+            while (f.seq_infos.len <= f.seq_cur) {
+                try f.seq_infos.append(self.alloc, .{ .class = .any, .nullable = true });
+            }
+            f.seq_infos.items()[f.seq_cur] = child_info;
             if (f.seq_first) {
-                f.info = self.takeInfo();
+                f.info = child_info;
                 f.seq_first = false;
             } else {
-                try f.info.mergeRefs(self.alloc, self.takeInfo());
+                try f.info.mergeRefs(self.alloc, child_info);
             }
             f.stage = .seq_next;
         },
@@ -1494,14 +1655,28 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
             }
             if (outcome.cols.len > 0) {
                 info.class = outcome.cols[0].class;
+                info.element_class = outcome.cols[0].element_class;
                 info.nullable = true;
             }
             finishExpr(self, info);
         },
         .exists_done => finishExpr(self, .{ .class = .boolean, .nullable = false, .has_subquery = true }),
         .array_q_done => {
-            try self.noteUnchecked(f.expr.span, "array value type");
-            finishExpr(self, .{ .class = .any, .nullable = false, .has_subquery = true });
+            const outcome = self.takeOutcome();
+            if (self.dialect.operator_typing != .strict) {
+                try self.noteUnchecked(f.expr.span, "array value type");
+                finishExpr(self, .{ .class = .any, .nullable = false, .has_subquery = true });
+                return;
+            }
+            if (outcome.cols.len != 1) {
+                try self.fail(f.expr.span, .subquery_arity, "", "ARRAY subquery returns {d} columns, expected 1", .{outcome.cols.len});
+            }
+            finishExpr(self, .{
+                .class = .array,
+                .nullable = false,
+                .has_subquery = true,
+                .element_class = if (outcome.cols.len > 0) outcome.cols[0].class else .any,
+            });
         },
         else => unreachable,
     }
@@ -1576,22 +1751,37 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                     try pushChild(self, f, like.pattern, .spine_like_pat_done);
                 },
                 .cast => |c| {
-                    f.a.reclassify(try self.typeNameClass(c.type_name));
+                    const ti = try self.typeNameInfo(c.type_name, .cast);
+                    if (f.a.literal != null and f.a.literal.?.is_string and
+                        self.dialect.literal_validation_strict and
+                        !context_mod.literalValidForClass(ti.class, f.a.literal.?.text, ti.element_class))
+                    {
+                        try self.fail(frame.span, .invalid_literal, f.a.literal.?.text, "invalid input syntax for {s}: \"{s}\"", .{ className(ti.class), f.a.literal.?.text });
+                    } else if (!self.castCompatDeclared(f.a, ti.class, ti.element_class, ti.declared)) {
+                        try self.fail(frame.span, .type_mismatch, "", "cannot cast {s} to {s}", .{ className(f.a.class), className(ti.class) });
+                    }
+                    f.a.reclassify(ti.class);
+                    f.a.element_class = ti.element_class;
+                    f.a.declared = ti.declared;
                     f.stage = .spine_next;
                 },
                 .collate => |c| {
-                    // The collation name is validated
-                    // only where the collation is used
-                    // (see validateCollationUse); a
-                    // bare COLLATE expression accepts
-                    // any name.
+                    // SQLite validates the collation
+                    // name only where the collation is
+                    // used; PostgreSQL validates it
+                    // immediately.
+                    try self.validateCollationImmediate(frame.span, self.nameText(c.name), self.nameQuoted(c.name));
                     f.a.clearValue();
-                    f.a.collation = self.nameText(c.name);
+                    f.a.collation = if (self.dialect.collation_mode == .pg_catalog_immediate)
+                        try self.nameKey(c.name)
+                    else
+                        self.nameText(c.name);
                     f.a.collation_span = c.name.span;
                     f.stage = .spine_next;
                 },
                 .subscript => {
                     f.sub_i = 0;
+                    f.sub_infos = .{};
                     f.stage = .spine_sub_next;
                 },
                 .field => {
@@ -1689,11 +1879,13 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                     return;
                 }
             }
-            f.a.reclassify(.any);
+            try subscriptTail(self, f);
             f.stage = .spine_next;
         },
         .spine_sub_done => {
-            try f.a.mergeRefs(self.alloc, self.takeInfo());
+            const idx_info = self.takeInfo();
+            try f.sub_infos.append(self.alloc, idx_info);
+            try f.a.mergeRefs(self.alloc, idx_info);
             f.stage = .spine_sub_next;
         },
         .spine_quant_right_done => {
@@ -1701,7 +1893,19 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
             const b = self.takeInfo();
             try f.info.mergeRefs(self.alloc, b);
             f.info.nullable = f.info.nullable or b.nullable;
-            try self.checkComparison(frame.span, f.a, b);
+            if (self.dialect.operator_typing == .strict) {
+                if (b.class == .array) {
+                    try self.checkComparison(frame.span, f.a, .{ .class = b.element_class, .nullable = true, .element_class = .any });
+                } else if (b.literal != null and b.literal.?.is_string) {
+                    if (!context_mod.literalValidForClass(.array, b.literal.?.text, f.a.class)) {
+                        try self.fail(frame.span, .invalid_literal, b.literal.?.text, "invalid input syntax for array: \"{s}\"", .{b.literal.?.text});
+                    }
+                } else if (b.class != .any and !b.is_param and !isNullLiteral(b)) {
+                    try self.fail(frame.span, .type_mismatch, "", "op ANY/ALL requires array on right side, found {s}", .{className(b.class)});
+                }
+            } else {
+                try self.checkComparison(frame.span, f.a, b);
+            }
             f.a = f.info;
             f.stage = .spine_next;
         },
@@ -1712,7 +1916,7 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
             if (outcome.cols.len != 1) {
                 try self.fail(frame.span, .subquery_arity, "", "quantified subquery returns {d} columns, expected 1", .{outcome.cols.len});
             } else {
-                try self.checkComparison(frame.span, f.a, .{ .class = outcome.cols[0].class, .nullable = outcome.cols[0].nullable });
+                try self.checkComparison(frame.span, f.a, .{ .class = outcome.cols[0].class, .nullable = outcome.cols[0].nullable, .element_class = outcome.cols[0].element_class });
             }
             f.a = f.info;
             f.stage = .spine_next;
@@ -1721,8 +1925,147 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
     }
 }
 
+fn textOperandOk(info: ExprInfo) bool {
+    return info.class == .text or info.class == .any or info.is_param or
+        isNullLiteral(info) or (info.literal != null and info.literal.?.is_string);
+}
+
+fn intOperandOk(info: ExprInfo) bool {
+    if (info.class == .integer or info.class == .any or info.is_param or isNullLiteral(info)) return true;
+    if (info.literal != null and info.literal.?.is_string) {
+        return context_mod.literalValidForClass(.integer, info.literal.?.text, .any);
+    }
+    return false;
+}
+
+/// Sequential-form tail: substring/trim/position/
+/// overlay operand typing and array element joining
+/// under strict typing; SQLite keeps its classes and
+/// the array unchecked note.
+fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
+    const strict = self.dialect.operator_typing == .strict;
+    const infos = f.seq_infos.constItems();
+    const at = struct {
+        fn get(list: []const ExprInfo, i: usize) ExprInfo {
+            return if (i < list.len) list[i] else .{ .class = .any, .nullable = true };
+        }
+    }.get;
+    switch (f.expr.kind) {
+        .substring => {
+            if (strict) {
+                const s0 = at(infos, 0);
+                if (!textOperandOk(s0) and s0.class != .blob and s0.class != .other) {
+                    try self.fail(f.expr.span, .type_mismatch, "", "substring source must be text, found {s}", .{className(s0.class)});
+                }
+                if (!intOperandOk(at(infos, 1)) or !intOperandOk(at(infos, 2))) {
+                    try self.fail(f.expr.span, .type_mismatch, "", "substring bounds must be integer", .{});
+                }
+            }
+            f.info.reclassify(.text);
+        },
+        .trim => {
+            if (strict and (!textOperandOk(at(infos, 0)) or !textOperandOk(at(infos, 1)))) {
+                try self.fail(f.expr.span, .type_mismatch, "", "trim operands must be text", .{});
+            }
+            f.info.reclassify(.text);
+        },
+        .position => {
+            if (strict and (!textOperandOk(at(infos, 0)) or !textOperandOk(at(infos, 1)))) {
+                try self.fail(f.expr.span, .type_mismatch, "", "position operands must be text", .{});
+            }
+            f.info.reclassify(.integer);
+        },
+        .overlay => {
+            if (strict and (!textOperandOk(at(infos, 0)) or !textOperandOk(at(infos, 1)) or
+                !intOperandOk(at(infos, 2)) or !intOperandOk(at(infos, 3))))
+            {
+                try self.fail(f.expr.span, .type_mismatch, "", "overlay operands must be text and integer", .{});
+            }
+            f.info.reclassify(.text);
+        },
+        .array => |a| {
+            if (!strict) {
+                try self.noteUnchecked(f.expr.span, "array value type");
+                f.info.reclassify(.any);
+                return;
+            }
+            if (a.elements.len == 0) {
+                try self.fail(f.expr.span, .constraint_violation, "", "cannot determine type of empty array", .{});
+                f.info.reclassify(.array);
+                return;
+            }
+            var result: ?TypeClass = null;
+            var element: TypeClass = .any;
+            var literals: SmallVector([]const u8, 4) = .{};
+            for (infos) |ai| {
+                if (isNullLiteral(ai)) continue;
+                if (ai.literal != null and ai.literal.?.is_string) {
+                    try literals.append(self.alloc, ai.literal.?.text);
+                }
+                if (result) |cur| {
+                    result = try self.checkJoinPair(f.expr.span, cur, null, ai);
+                } else {
+                    result = ai.class;
+                }
+                if (ai.class == .array) element = ai.element_class;
+            }
+            const joined = result orelse .any;
+            if (joined != .text and joined != .any) {
+                for (literals.constItems()) |lit| {
+                    if (!context_mod.literalValidForClass(joined, lit, element)) {
+                        try self.fail(f.expr.span, .invalid_literal, lit, "invalid input syntax for {s}: \"{s}\"", .{ className(joined), lit });
+                    }
+                }
+            }
+            f.info.reclassify(.array);
+            f.info.element_class = joined;
+            f.info.nullable = false;
+        },
+        else => {},
+    }
+}
+
+/// Subscript tail: array element or slice, json
+/// member access; other bases reject under strict
+/// typing.
+fn subscriptTail(self: anytype, f: *ExprFrame) CheckError!void {
+    if (self.dialect.operator_typing != .strict) {
+        f.a.reclassify(.any);
+        return;
+    }
+    const s = curSpine(f).kind.subscript;
+    const base = f.a;
+    if (base.class == .array) {
+        for (f.sub_infos.constItems()) |idx| {
+            if (!intOperandOk(idx)) {
+                try self.fail(curSpine(f).span, .type_mismatch, "", "array subscript must have type integer, found {s}", .{className(idx.class)});
+            }
+        }
+        if (s.slice != null) {
+            f.a.reclassify(.array);
+            f.a.element_class = base.element_class;
+        } else {
+            f.a.reclassify(base.element_class);
+            f.a.element_class = .any;
+        }
+        return;
+    }
+    if (base.class == .json) {
+        f.a.reclassify(.json);
+        return;
+    }
+    if (base.class == .any or base.class == .other or base.is_param or isNullLiteral(base) or
+        (base.literal != null and base.literal.?.is_string))
+    {
+        f.a.reclassify(.any);
+        return;
+    }
+    try self.fail(curSpine(f).span, .type_mismatch, "", "cannot subscript {s}", .{className(base.class)});
+    f.a.reclassify(.any);
+}
+
 fn likeStrict(self: anytype, span: Span, a: ExprInfo, pat: ExprInfo) CheckError!void {
-    if (!self.dialect.strict_types) return;
+    if (self.dialect.operator_typing != .strict) return;
     if (pat.class != .text and pat.class != .any and !pat.is_param and !isNullLiteral(pat)) {
         try self.fail(span, .type_mismatch, "", "LIKE pattern must be text, found {s}", .{className(pat.class)});
     }
@@ -2109,6 +2452,8 @@ pub const CaseFrame = struct {
     info: ExprInfo = .{ .class = .any, .nullable = true },
     operand: ?ExprInfo = null,
     result_class: ?TypeClass = null,
+    result_element: TypeClass = .any,
+    literals: SmallVector([]const u8, 4) = .{},
     index: usize = 0,
 };
 
@@ -2138,6 +2483,7 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
                     return;
                 }
                 f.info.class = f.result_class orelse .any;
+                f.info.element_class = f.result_element;
                 finishExpr(self, f.info);
                 return;
             }
@@ -2159,7 +2505,7 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
             const res = self.takeInfo();
             try f.info.mergeRefs(self.alloc, res);
             f.info.nullable = f.info.nullable or res.nullable;
-            f.result_class = try self.joinCaseResult(f.expr.span, f.result_class, res);
+            try joinCaseTracked(self, f, res);
             f.index += 1;
             f.stage = .when_next;
         },
@@ -2167,10 +2513,35 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
             const res = self.takeInfo();
             try f.info.mergeRefs(self.alloc, res);
             f.info.nullable = f.info.nullable or res.nullable;
-            f.result_class = try self.joinCaseResult(f.expr.span, f.result_class, res);
+            try joinCaseTracked(self, f, res);
             f.info.class = f.result_class orelse .any;
+            f.info.element_class = f.result_element;
             finishExpr(self, f.info);
         },
+    }
+}
+
+/// CASE result joining with accumulated string
+/// literals: every unknown literal branch adapts to
+/// the joined type and is validated against it.
+fn joinCaseTracked(self: anytype, f: *CaseFrame, res: ExprInfo) CheckError!void {
+    if (isNullLiteral(res)) return;
+    if (res.literal != null and res.literal.?.is_string) {
+        try f.literals.append(self.alloc, res.literal.?.text);
+    }
+    if (res.class == .array) f.result_element = res.element_class;
+    if (f.result_class) |cur| {
+        f.result_class = try self.checkJoinPair(f.expr.span, cur, null, res);
+    } else {
+        f.result_class = res.class;
+    }
+    const joined = f.result_class.?;
+    if (joined != .text and joined != .any) {
+        for (f.literals.constItems()) |lit| {
+            if (!context_mod.literalValidForClass(joined, lit, f.result_element)) {
+                try self.fail(f.expr.span, .invalid_literal, lit, "invalid input syntax for {s}: \"{s}\"", .{ className(joined), lit });
+            }
+        }
     }
 }
 
@@ -2189,6 +2560,17 @@ pub const FuncFrame = struct {
     name_text: []const u8 = "",
     builtin: ?BuiltinFn = null,
     is_aggregate: bool = false,
+    /// PostgreSQL catalog mode for this call.
+    pg_mode: bool = false,
+    /// Special form parsed as a call but absent from
+    /// pg_proc: coalesce, greatest, least, nullif.
+    special: enum { none, coalesce, greatest, least, nullif } = .none,
+    qualifier_failed: bool = false,
+    window_only: bool = false,
+    wg_infos: SmallVector(ExprInfo, 2) = .{},
+    pg_over_ok: bool = false,
+    pg_ret_set: bool = false,
+    arg_names: SmallVector(?[]const u8, 4) = .{},
     arg_ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false },
     row_ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false },
 };
@@ -2200,22 +2582,57 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             f.name_text = self.nameText(name_parts[name_parts.len - 1]);
             f.fn_name = try std.ascii.allocLowerString(self.alloc, f.name_text);
 
+            f.pg_mode = self.dialect.function_catalog == .pg_catalog;
             var qualified_known = true;
             if (name_parts.len > 1) {
                 const schema_key = try self.nameKey(name_parts[name_parts.len - 2]);
-                qualified_known = self.dialect.isKnownSchema(schema_key) or
-                    std.mem.eql(u8, schema_key, "pg_catalog");
-                if (!qualified_known) {
-                    try self.noteUnchecked(f.span, "schema-qualified function");
+                if (f.pg_mode and self.dialect.function_qualifier_catalog_only) {
+                    // Only pg_catalog qualification
+                    // resolves; a modeled schema has no
+                    // modeled functions, and an unknown
+                    // schema is its own error.
+                    if (std.mem.eql(u8, schema_key, "pg_catalog")) {
+                        qualified_known = true;
+                    } else if (self.dialect.isKnownSchema(schema_key) or
+                        self.dialect.isCatalogSchema(schema_key))
+                    {
+                        qualified_known = false;
+                        f.qualifier_failed = true;
+                    } else {
+                        qualified_known = false;
+                        f.qualifier_failed = true;
+                        try self.fail(f.call.name.span, .unknown_schema, schema_key, "schema does not exist: {s}", .{schema_key});
+                    }
+                } else {
+                    qualified_known = self.dialect.isKnownSchema(schema_key) or
+                        std.mem.eql(u8, schema_key, "pg_catalog");
+                    if (!qualified_known) {
+                        try self.noteUnchecked(f.span, "schema-qualified function");
+                    }
                 }
             }
-            f.builtin = if (qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
+            if (f.pg_mode and name_parts.len == 1) {
+                if (std.mem.eql(u8, f.fn_name, "coalesce")) f.special = .coalesce;
+                if (std.mem.eql(u8, f.fn_name, "greatest")) f.special = .greatest;
+                if (std.mem.eql(u8, f.fn_name, "least")) f.special = .least;
+                if (std.mem.eql(u8, f.fn_name, "nullif")) f.special = .nullif;
+            }
+            f.builtin = if (!f.pg_mode and qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
 
             const arg_count = f.call.args.len;
-            f.is_aggregate = if (f.builtin) |b|
-                b.aggregate and (!b.minmax or arg_count == 1 or self.dialect.strict_types)
-            else
-                false;
+            if (f.pg_mode) {
+                if (f.special == .none and !f.qualifier_failed) {
+                    const kinds = self.pgFunctionKinds(f.fn_name, arg_count, f.call.within_group != null);
+                    f.is_aggregate = kinds.aggregate;
+                    f.window_only = kinds.window_only;
+                }
+                if (f.call.star and std.mem.eql(u8, f.fn_name, "count")) f.is_aggregate = true;
+            } else {
+                f.is_aggregate = if (f.builtin) |b|
+                    b.aggregate and (!b.minmax or arg_count == 1 or !self.dialect.minmax_scalar_multi_arg)
+                else
+                    false;
+            }
 
             // Argument contexts follow SQL
             // evaluation order. A plain aggregate's
@@ -2233,16 +2650,19 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 .allow_window = false,
                 .in_agg_arg = f.ectx.in_agg_arg,
                 .alias_mode = f.ectx.alias_mode,
+                .allow_set_returning = f.ectx.allow_set_returning,
             } else if (f.is_aggregate) .{
                 .allow_agg = false,
                 .allow_window = false,
                 .in_agg_arg = true,
                 .alias_mode = f.ectx.alias_mode,
+                .allow_set_returning = false,
             } else .{
                 .allow_agg = f.ectx.allow_agg,
                 .allow_window = f.ectx.allow_window,
                 .in_agg_arg = f.ectx.in_agg_arg,
                 .alias_mode = f.ectx.alias_mode,
+                .allow_set_returning = f.ectx.allow_set_returning,
             };
             // FILTER and WITHIN GROUP expressions
             // are row-level inputs even on window
@@ -2252,6 +2672,7 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 .allow_window = false,
                 .in_agg_arg = true,
                 .alias_mode = f.ectx.alias_mode,
+                .allow_set_returning = false,
             };
             if (f.call.star) {
                 if (!std.mem.eql(u8, f.fn_name, "count")) {
@@ -2269,9 +2690,13 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             }
             const arg = f.call.args.constItems()[f.index];
             const arg_expr = switch (arg) {
-                .expr => |e| e,
+                .expr => |e| blk: {
+                    try f.arg_names.append(self.alloc, null);
+                    break :blk e;
+                },
                 .named => |n| blk: {
-                    try self.noteUnchecked(f.span, "named function argument");
+                    if (!f.pg_mode) try self.noteUnchecked(f.span, "named function argument");
+                    try f.arg_names.append(self.alloc, try self.nameKey(n.name));
                     break :blk n.value;
                 },
             };
@@ -2326,14 +2751,16 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                     try pushFrame(self, .{ .expr = .{ .expr = term.expr, .scope = f.scope, .ectx = f.row_ectx } });
                     return;
                 }
-                if (!f.is_aggregate) {
+                if (!f.is_aggregate and !f.pg_mode) {
                     try self.fail(f.span, .aggregate_misuse, f.name_text, "WITHIN GROUP requires an aggregate function: {s}", .{f.name_text});
                 }
             }
             f.stage = .tail;
         },
         .wg_done => {
-            try f.info.mergeRefs(self.alloc, self.takeInfo());
+            const wi = self.takeInfo();
+            try f.wg_infos.append(self.alloc, wi);
+            try f.info.mergeRefs(self.alloc, wi);
             f.index += 1;
             f.stage = .wg_next;
         },
@@ -2343,46 +2770,31 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             // function call, known or unknown: SQLite
             // reports the argument count before the
             // unknown-function verdict.
-            if (!self.dialect.strict_types and arg_count > 127) {
+            if (self.dialect.max_function_args != null and arg_count > self.dialect.max_function_args.?) {
                 try self.fail(f.span, .function_arity, f.name_text, "too many arguments on function {s}", .{f.name_text});
             }
-            if (f.builtin) |b| {
+            if (f.pg_mode) {
+                try pgFuncTail(self, f);
+            } else if (f.builtin) |b| {
                 try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
                 if (!f.call.star) {
                     if (arg_count < b.min_args or (b.max_args != null and arg_count > b.max_args.?)) {
                         try self.fail(f.span, .function_arity, f.name_text, "wrong number of arguments to function {s}: {d}", .{ f.name_text, arg_count });
                     }
                 }
-                if (f.call.distinct and !f.is_aggregate and self.dialect.strict_types) {
-                    // SQLite accepts DISTINCT in any
-                    // function call (a no-op for
-                    // scalar functions).
+                if (f.call.distinct and !f.is_aggregate and self.dialect.distinct_requires_aggregate) {
                     try self.fail(f.span, .aggregate_misuse, f.name_text, "DISTINCT requires an aggregate function: {s}", .{f.name_text});
                 }
+                f.window_only = b.window_only;
                 f.info.class = self.fnReturnClass(b, f.arg_infos.constItems());
                 f.info.nullable = self.fnNullable(b, f.arg_infos.constItems());
-                // min/max compare their arguments,
-                // and DISTINCT aggregates deduplicate
-                // them: argument collations are used
-                // at those points.
                 if (b.minmax or (f.call.distinct and f.is_aggregate)) {
                     for (f.arg_infos.constItems()) |ai| {
                         try self.validateCollationUse(ai);
                     }
                 }
             } else {
-                switch (self.options.unknown_functions) {
-                    .unchecked => {
-                        try self.noteUnchecked(f.span, "unknown function");
-                        try self.recordResolution(f.call.name.span, .function, .unchecked, "", "", 0);
-                    },
-                    .@"error" => {
-                        try self.fail(f.call.name.span, .unknown_function, f.name_text, "no such function: {s}", .{f.name_text});
-                        try self.recordResolution(f.call.name.span, .function, .unresolved, "", "", 0);
-                    },
-                }
-                f.info.class = .any;
-                f.info.nullable = true;
+                try unknownFuncTail(self, f);
             }
 
             if (f.call.over) |window| {
@@ -2390,18 +2802,19 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 try pushFrame(self, .{ .window = .{ .window = window, .scope = f.scope } });
                 return;
             }
-            if (f.builtin) |b| {
-                if (b.window_only) {
-                    try self.fail(f.span, .aggregate_misuse, f.name_text, "window function requires OVER: {s}", .{f.name_text});
-                }
-                if (f.is_aggregate) {
-                    f.info.has_agg = true;
-                    if (!f.ectx.allow_agg) {
-                        if (f.ectx.in_agg_arg) {
-                            try self.fail(f.span, .aggregate_misuse, f.name_text, "nested aggregate function: {s}", .{f.name_text});
-                        } else {
-                            try self.fail(f.span, .aggregate_misuse, f.name_text, "aggregate function not allowed here: {s}", .{f.name_text});
-                        }
+            if (f.window_only) {
+                try self.fail(f.span, .aggregate_misuse, f.name_text, "window function requires OVER: {s}", .{f.name_text});
+            }
+            if (f.pg_ret_set and !f.ectx.allow_set_returning) {
+                try self.fail(f.span, .aggregate_misuse, f.name_text, "set-returning functions are not allowed here: {s}", .{f.name_text});
+            }
+            if (f.is_aggregate) {
+                f.info.has_agg = true;
+                if (!f.ectx.allow_agg) {
+                    if (f.ectx.in_agg_arg) {
+                        try self.fail(f.span, .aggregate_misuse, f.name_text, "nested aggregate function: {s}", .{f.name_text});
+                    } else {
+                        try self.fail(f.span, .aggregate_misuse, f.name_text, "aggregate function not allowed here: {s}", .{f.name_text});
                     }
                 }
             }
@@ -2419,7 +2832,11 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             // but aggregates inside its arguments
             // or window specification do; mergeRefs
             // has already propagated those.
-            if (f.builtin) |b| {
+            if (f.pg_mode) {
+                if (!f.pg_over_ok) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "OVER requires an aggregate or window function: {s}", .{f.name_text});
+                }
+            } else if (f.builtin) |b| {
                 if (!b.aggregate and !b.window_only) {
                     try self.fail(f.span, .aggregate_misuse, f.name_text, "OVER requires an aggregate or window function: {s}", .{f.name_text});
                 }
@@ -2429,6 +2846,126 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             }
             finishExpr(self, f.info);
         },
+    }
+}
+
+fn unknownFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
+    switch (self.options.unknown_functions) {
+        .unchecked => {
+            try self.noteUnchecked(f.span, "unknown function");
+            try self.recordResolution(f.call.name.span, .function, .unchecked, "", "", 0);
+        },
+        .@"error" => {
+            try self.fail(f.call.name.span, .unknown_function, f.name_text, "no such function: {s}", .{f.name_text});
+            try self.recordResolution(f.call.name.span, .function, .unresolved, "", "", 0);
+        },
+    }
+    f.info.class = .any;
+    f.info.nullable = true;
+}
+
+/// PostgreSQL function-call tail: special forms, then
+/// pg_catalog signature matching. No match is the
+/// uniform "function does not exist" verdict, covering
+/// unknown names, arity, argument types, and named
+/// notation alike.
+fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
+    const arg_count = f.call.args.len;
+    if (f.special != .none) {
+        try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
+        if (f.call.distinct or f.call.order_by.len > 0 or f.call.within_group != null) {
+            try self.fail(f.span, .aggregate_misuse, f.name_text, "{s} is not an aggregate function", .{f.name_text});
+        }
+        if (f.special == .nullif) {
+            if (arg_count != 2) {
+                try self.fail(f.span, .function_arity, f.name_text, "wrong number of arguments to function {s}: {d}", .{ f.name_text, arg_count });
+                return;
+            }
+            const a = f.arg_infos.constItems()[0];
+            const b = f.arg_infos.constItems()[1];
+            try self.checkComparison(f.span, a, b);
+            f.info.class = a.class;
+            f.info.element_class = a.element_class;
+            f.info.nullable = true;
+            return;
+        }
+        // coalesce / greatest / least join argument
+        // classes; string literals adapt to the joined
+        // type and are validated against it.
+        var result: ?TypeClass = null;
+        var element: TypeClass = .any;
+        var literals: SmallVector([]const u8, 4) = .{};
+        var all_nullable = true;
+        for (f.arg_infos.constItems()) |ai| {
+            if (!ai.nullable) all_nullable = false;
+            if (isNullLiteral(ai)) continue;
+            if (ai.literal != null and ai.literal.?.is_string) {
+                try literals.append(self.alloc, ai.literal.?.text);
+            }
+            if (result) |cur| {
+                result = try self.checkJoinPair(f.span, cur, null, ai);
+            } else {
+                result = ai.class;
+            }
+            if (ai.class == .array) element = ai.element_class;
+        }
+        const joined = result orelse .any;
+        if (joined != .text and joined != .any) {
+            for (literals.constItems()) |lit| {
+                if (!context_mod.literalValidForClass(joined, lit, element)) {
+                    try self.fail(f.span, .invalid_literal, lit, "invalid input syntax for {s}: \"{s}\"", .{ className(joined), lit });
+                }
+            }
+        }
+        f.info.class = joined;
+        f.info.element_class = element;
+        f.info.nullable = all_nullable;
+        return;
+    }
+    if (f.qualifier_failed) {
+        try unknownFuncTail(self, f);
+        return;
+    }
+    if (f.call.star) {
+        // count(*) only; other star forms failed at
+        // frame start.
+        try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
+        f.is_aggregate = true;
+        f.info.class = .integer;
+        f.info.nullable = false;
+        return;
+    }
+    if (std.mem.eql(u8, f.fn_name, "count") and arg_count == 0) {
+        try self.fail(f.span, .function_arity, f.name_text, "count(*) must be used to call a parameterless aggregate function", .{});
+        f.is_aggregate = true;
+        f.info.class = .integer;
+        f.info.nullable = false;
+        return;
+    }
+    const wg: ?[]const ExprInfo = if (f.call.within_group != null) f.wg_infos.constItems() else null;
+    const match = self.matchPgFunction(f.fn_name, f.arg_infos.constItems(), f.arg_names.constItems(), wg);
+    if (match) |m| {
+        try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
+        f.info.class = m.class;
+        f.info.element_class = m.element_class;
+        f.info.nullable = m.nullable;
+        f.is_aggregate = m.sig.kind == .aggregate or m.sig.kind == .ordered_set or m.sig.kind == .hypothetical;
+        f.window_only = m.sig.kind == .window;
+        f.pg_over_ok = m.sig.kind == .aggregate or m.sig.kind == .window;
+        f.pg_ret_set = m.sig.ret_set;
+        if (f.call.distinct and !f.is_aggregate) {
+            try self.fail(f.span, .aggregate_misuse, f.name_text, "DISTINCT requires an aggregate function: {s}", .{f.name_text});
+        }
+        if (f.call.order_by.len > 0 and m.sig.kind != .aggregate) {
+            try self.fail(f.span, .aggregate_misuse, f.name_text, "ORDER BY requires an aggregate function: {s}", .{f.name_text});
+        }
+        if (f.call.distinct and f.is_aggregate) {
+            for (f.arg_infos.constItems()) |ai| {
+                try self.validateCollationUse(ai);
+            }
+        }
+    } else {
+        try unknownFuncTail(self, f);
     }
 }
 
@@ -2682,9 +3219,19 @@ fn stepGroup(self: anytype, f: *GroupFrame) CheckError!void {
             // key also counts.
             if (f.cur_expr.kind == .column and f.cur_expr.kind.column.parts.len == 1) {
                 const key = try self.nameKey(f.cur_expr.kind.column.parts.constItems()[0]);
-                if (self.findAlias(key)) |entry| {
-                    if (f.items.col_info[entry.index]) |info_index| {
-                        try f.group.expr_keys.append(self.alloc, try self.exprKey(f.items.item_exprs[info_index]));
+                var input_wins = false;
+                if (self.dialect.group_by_prefers_input) {
+                    for (f.scope.bindings.items()) |*b| {
+                        for (b.cols) |c| {
+                            if (!c.hidden and std.mem.eql(u8, c.key, key)) input_wins = true;
+                        }
+                    }
+                }
+                if (!input_wins) {
+                    if (self.findAlias(key)) |entry| {
+                        if (f.items.col_info[entry.index]) |info_index| {
+                            try f.group.expr_keys.append(self.alloc, try self.exprKey(f.items.item_exprs[info_index]));
+                        }
                     }
                 }
             }
@@ -2700,6 +3247,7 @@ pub const ValuesFrame = struct {
     rows: []const SmallVector(*Expr, 4),
     scope: *Scope,
     result: SmallVector(ResultColumn, 8) = .{},
+    literals: SmallVector(?[]const u8, 8) = .{},
     width: ?usize = null,
     row_i: usize = 0,
     col_i: usize = 0,
@@ -2724,6 +3272,7 @@ fn stepValues(self: anytype, f: *ValuesFrame) CheckError!void {
                 for (0..row.len) |i| {
                     const name = try std.fmt.allocPrint(self.alloc, "column{d}", .{i + 1});
                     try f.result.append(self.alloc, .{ .name = name, .class = .any, .nullable = true });
+                    try f.literals.append(self.alloc, null);
                 }
             }
             f.col_i = 0;
@@ -2743,7 +3292,21 @@ fn stepValues(self: anytype, f: *ValuesFrame) CheckError!void {
             const info = self.takeInfo();
             if (f.col_i < f.result.len) {
                 var slot = &f.result.items()[f.col_i];
-                slot.class = joinClasses(self.dialect, slot.class, info.class) orelse .any;
+                const span = f.rows[f.row_i].constItems()[f.col_i].span;
+                if (!isNullLiteral(info)) {
+                    slot.class = try self.checkJoinPair(span, slot.class, f.literals.constItems()[f.col_i], info);
+                    if (info.class == .array) slot.element_class = info.element_class;
+                    if (info.literal != null and info.literal.?.is_string) {
+                        if (f.literals.constItems()[f.col_i] == null) {
+                            f.literals.items()[f.col_i] = info.literal.?.text;
+                            slot.string_literal = info.literal.?.text;
+                        } else if (!std.mem.eql(u8, f.literals.constItems()[f.col_i].?, info.literal.?.text)) {
+                            slot.string_literal = null;
+                        }
+                    } else {
+                        slot.string_literal = null;
+                    }
+                }
                 slot.nullable = slot.nullable or info.nullable;
             }
             f.col_i += 1;

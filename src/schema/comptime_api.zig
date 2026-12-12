@@ -116,8 +116,6 @@ fn CheckedQuery(
         /// query (it succeeded at comptime); only allocation
         /// can fail.
         pub fn parse(allocator: std.mem.Allocator) error{ OutOfMemory, ParseError }!ParsedQuery {
-            if (copts.dialect.mode == .postgres)
-                @compileError("the PostgreSQL schema dialect is not implemented yet");
             var diag: errors.Diagnostic = undefined;
             const parsed = try parse_with.parseOwned(allocator, sql_text, copts.dialect.mode, &diag);
             return .{ .arena = parsed.arena, .interner = parsed.interner, .statements = parsed.statements, .dialect = copts.dialect.mode };
@@ -167,8 +165,6 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     var bump = mem.ComptimeBump.init(&buf);
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
-    if (dialect.mode == .postgres)
-        @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(dialect.mode);
     var diag: ?errors.Diagnostic = null;
     const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, ddl, desc, &diag) catch |err| switch (err) {
@@ -216,8 +212,6 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
     var bump = mem.ComptimeBump.init(&buf);
     const alloc = bump.allocator();
     var interner_state = interner_mod.ComptimeInterner.init();
-    if (copts.dialect.mode == .postgres)
-        @compileError("the PostgreSQL schema dialect is not implemented yet");
     const desc = parse_dialect.descForMode(copts.dialect.mode);
     var diag: ?errors.Diagnostic = null;
     const statements = parse_with.parseWith(interner_mod.ComptimeInterner, alloc, &interner_state, sql, desc, &diag) catch |err| switch (err) {

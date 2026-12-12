@@ -42,7 +42,20 @@ uv run --python 3.12 --with 'psycopg[binary]' \
 ```
 
 It covers the hand-written PostgreSQL corpus and the
-harvested regression shard under `tests/corpus/pg/`.
+harvested regression shard under `tests/corpus/pg/`. The
+PostgreSQL schema differential compares schema-checker
+verdicts and result column names against the same oracle:
+setup DDL executes in a rolled-back transaction, cases are
+prepared with `PREPARE` (DDL and utility statements
+execute under a savepoint; `SELECT INTO` and
+`ON CONFLICT DO UPDATE` use `EXPLAIN`, where PostgreSQL
+decides target existence and conflict-target inference):
+
+```sh
+zig build check-tool
+uv run --python 3.12 --with 'psycopg[binary]' \
+    python3 tools/pg_schema_differential.py
+```
 `--full` measures the complete harvest, including known
 gaps (tools/pg_known_gaps.txt), and reports them as
 unclassified divergences. The connection comes from

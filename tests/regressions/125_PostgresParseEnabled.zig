@@ -16,8 +16,9 @@
 //! INTO parsed in PostgreSQL mode.
 //! Fix: the root parse entry points run the PostgreSQL
 //! descriptor; INSERT requires INTO in PostgreSQL mode.
-//! The schema layer keeps returning error.NotImplemented
-//! for schema.postgres until the checker round lands.
+//! The schema layer was parked the same way at the time;
+//! the PostgreSQL schema checker round later enabled it,
+//! so the last test now pins derivation instead.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -70,9 +71,8 @@ test "125: unimplemented postgres forms fail with a positioned diagnostic" {
     try testing.expect(diag.kind != .not_implemented);
 }
 
-test "125: postgres schema layer stays NotImplemented" {
-    try testing.expectError(
-        error.NotImplemented,
-        sqlforge.schema.fromDdl(testing.allocator, "CREATE TABLE t (a INT);", sqlforge.schema.postgres),
-    );
+test "125: postgres schema layer derives" {
+    var s = try sqlforge.schema.fromDdl(testing.allocator, "CREATE TABLE t (a INT);", sqlforge.schema.postgres);
+    defer s.deinit();
+    try testing.expect(s.table("t") != null);
 }

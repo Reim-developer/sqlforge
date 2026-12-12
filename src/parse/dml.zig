@@ -273,6 +273,7 @@ pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!voi
 }
 
 pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
+    const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
     const name = try self.parseQualifiedNameOrString();
     const alias = try self.parseOptionalTableAlias();
     if (alias) |a| {
@@ -280,7 +281,7 @@ pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
             return self.fail(.unexpected_token, "alias column list");
         }
     }
-    var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
+    var ref: ast.TableExpr.TableRef = .{ .only = only, .name = name, .alias = alias };
     try self.parseIndexedSuffix(&ref);
     return ref;
 }
