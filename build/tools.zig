@@ -113,8 +113,21 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         });
         cli_step.dependOn(&b.addInstallArtifact(cli_exe, .{}).step);
 
-        // End-to-end checks on the real binary.
+        // End-to-end checks on the real binary, plus
+        // unit tests beside the CLI modules.
         const cli_test_step = b.step("test-cli", "Run CLI end-to-end checks");
+        const cli_unit = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("cli/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "sqlforge", .module = mod },
+                    .{ .name = "clap", .module = clap_dep.module("clap") },
+                },
+            }),
+        });
+        cli_test_step.dependOn(&b.addRunArtifact(cli_unit).step);
         const valid = b.addRunArtifact(cli_exe);
         valid.addArgs(&.{ "ast", "--type", "sqlite" });
         valid.setStdIn(.{ .bytes = "SELECT id, name FROM people WHERE age > 18;" });
