@@ -117,6 +117,8 @@ const OperatorElement = CreateOperatorClass.Operator;
 const OperatorFunction = CreateOperatorClass.Function;
 const OperatorPurpose = OperatorElement.Purpose;
 const OperatorName = ast.OperatorName;
+const ConstraintKey = TableConstraint.Key;
+const Exclude = TableConstraint.Exclude;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -281,6 +283,13 @@ fn nameRole(
     if (P == ForeignKeyConstraint and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == CreateIndex and isField(field, "include")) return .{ .role = .column_reference };
     if (P == CreateIndex and isField(field, "method")) return .{ .role = .index_method };
+    if (P == CreateIndex and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == ConstraintKey and isField(field, "include")) return .{ .role = .column_reference };
+    if (P == ConstraintKey and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == Exclude and isField(field, "method")) return .{ .role = .index_method };
+    if (P == Exclude and isField(field, "include")) return .{ .role = .column_reference };
+    if (P == Exclude and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == Reindex and isField(field, "tablespace")) return .{ .role = .tablespace_name };
     if (P == CreateTrigger and isField(field, "events") and U == TriggerEvent and isVariant(variant, "update")) return .{ .role = .column_reference };
     if (P == Join and isField(field, "constraint") and U == JoinConstraint and isVariant(variant, "using")) return .{ .role = .column_reference };
     if (P == IndexedColumn and isField(field, "kind") and U == IndexedColumn.Kind and isVariant(variant, "column")) return .{ .role = .column_reference };
@@ -366,6 +375,7 @@ fn qnRole(
     if (P == Drop and isField(field, "on_table")) return .{ .plain = .table_reference };
     if (P == Analyze and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == Reindex and isField(field, "name")) return .{ .plain = .index_reference };
+    if (P == ConstraintKey and isField(field, "using_index")) return .{ .plain = .index_reference };
     if (P == FunctionCall and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Execute and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == SelectItem and isField(field, "kind") and U == SelectItem.Kind and isVariant(variant, "qualified_star")) return .{ .plain = .table_reference };

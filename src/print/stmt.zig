@@ -89,6 +89,9 @@ pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) W
     }
     try printOptKeywordName(w, ctx, " COLLATE ", col.collate);
     try printOptKeywordQualifiedName(w, ctx, " ", col.opclass);
+    if (col.opclass_params_present) {
+        try printParenList(w, ctx, " (", col.opclass_params, printStorageParam);
+    }
     try printOrderNulls(w, col.order, col.nulls);
 }
 
@@ -126,6 +129,33 @@ pub fn printForeignKey(w: *Writer, ctx: Ctx, fk: *const ast.ForeignKey) Writer.E
     }
 }
 
+/// Print NULLS [NOT] DISTINCT when written.
+pub fn printNullsDistinct(w: *Writer, value: ?bool) Writer.Error!void {
+    if (value) |not_distinct| {
+        try w.writeAll(if (not_distinct)
+            " NULLS NOT DISTINCT"
+        else
+            " NULLS DISTINCT");
+    }
+}
+
+/// Print the INCLUDE / WITH / USING INDEX
+/// TABLESPACE tail of an index constraint.
+pub fn printConstraintIndexTail(
+    w: *Writer,
+    ctx: Ctx,
+    include: anytype,
+    storage_params: anytype,
+    storage_present: bool,
+    tablespace: ?ast.Name,
+) Writer.Error!void {
+    try printOptParenList(w, ctx, " INCLUDE (", include, printName);
+    if (storage_present) {
+        try printParenList(w, ctx, " WITH (", storage_params, printStorageParam);
+    }
+    try printOptKeywordName(w, ctx, " USING INDEX TABLESPACE ", tablespace);
+}
+
 pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstraint, is_first: bool) Writer.Error!void {
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
@@ -148,6 +178,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
         .null_ => try w.writeAll("NULL"),
         .unique => |uq| {
             try w.writeAll("UNIQUE");
+            try printNullsDistinct(w, uq.nulls_not_distinct);
             try printOptOnConflict(w, uq.conflict);
         },
         .check => |e| try printKeywordParenExpr(w, ctx, "CHECK (", e),
@@ -298,11 +329,40 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
     }
     switch (c.kind) {
         .primary_key => |*key| {
-            try printParenList(w, ctx, "PRIMARY KEY (", key.columns, printIndexedColumn);
+            try w.writeAll("PRIMARY KEY");
+            if (key.using_index) |idx| {
+                try w.writeAll(" USING INDEX ");
+                try printQualifiedName(w, ctx, idx);
+            } else {
+                try printParenList(w, ctx, " (", key.columns, printIndexedColumn);
+                try printConstraintIndexTail(
+                    w,
+                    ctx,
+                    key.include,
+                    key.storage_params,
+                    key.storage_present,
+                    key.tablespace,
+                );
+            }
             try printOptOnConflict(w, key.conflict);
         },
         .unique => |*key| {
-            try printParenList(w, ctx, "UNIQUE (", key.columns, printIndexedColumn);
+            try w.writeAll("UNIQUE");
+            try printNullsDistinct(w, key.nulls_not_distinct);
+            if (key.using_index) |idx| {
+                try w.writeAll(" USING INDEX ");
+                try printQualifiedName(w, ctx, idx);
+            } else {
+                try printParenList(w, ctx, " (", key.columns, printIndexedColumn);
+                try printConstraintIndexTail(
+                    w,
+                    ctx,
+                    key.include,
+                    key.storage_params,
+                    key.storage_present,
+                    key.tablespace,
+                );
+            }
             try printOptOnConflict(w, key.conflict);
         },
         .check => |*check| {
@@ -314,8 +374,47 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
             try w.writeAll(" REFERENCES ");
             try printForeignKey(w, ctx, &fkc.fk);
         },
+        .exclude => |*ex| {
+            try w.writeAll("EXCLUDE");
+            try printOptKeywordName(w, ctx, " USING ", ex.method);
+            try printParenList(w, ctx, " (", ex.elements, printExcludeElement);
+            try printConstraintIndexTail(
+                w,
+                ctx,
+                ex.include,
+                ex.storage_params,
+                ex.storage_present,
+                ex.tablespace,
+            );
+            if (ex.where) |where| {
+                try printKeywordParenExpr(w, ctx, " WHERE (", where);
+            }
+        },
         .empty => {},
     }
+    if (c.deferrable) |d| {
+        if (d.not_deferrable) try w.writeAll(" NOT");
+        try w.writeAll(" DEFERRABLE");
+        if (d.initially) |deferred| {
+            try w.writeAll(if (deferred)
+                " INITIALLY DEFERRED"
+            else
+                " INITIALLY IMMEDIATE");
+        }
+    }
+    if (c.not_valid) try w.writeAll(" NOT VALID");
+    if (c.no_inherit) try w.writeAll(" NO INHERIT");
+}
+
+/// Print one EXCLUDE element.
+pub fn printExcludeElement(
+    w: *Writer,
+    ctx: Ctx,
+    element: *const ast.TableConstraint.Exclude.Element,
+) Writer.Error!void {
+    try printIndexedColumn(w, ctx, &element.column);
+    try w.writeAll(" WITH ");
+    try printOperatorName(w, ctx, element.op);
 }
 
 /// Print one statement (without a trailing semicolon).
@@ -376,10 +475,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
             try w.writeAll("ANALYZE");
             try printOptKeywordQualifiedName(w, ctx, " ", a.name);
         },
-        .reindex => |*r| {
-            try w.writeAll("REINDEX");
-            try printOptKeywordQualifiedName(w, ctx, " ", r.name);
-        },
+        .reindex => |*r| try printReindex(w, ctx, r),
         .attach => |*a| try printAttach(w, ctx, a),
         .detach => |e| {
             try w.writeAll("DETACH ");
@@ -619,16 +715,23 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
     try w.writeAll("CREATE ");
     if (ci.unique) try w.writeAll("UNIQUE ");
     try w.writeAll("INDEX ");
+    if (ci.concurrently) try w.writeAll("CONCURRENTLY ");
     if (ci.if_not_exists) try w.writeAll("IF NOT EXISTS ");
     if (ci.name) |name| {
         try printQualifiedName(w, ctx, name);
         try w.writeByte(' ');
     }
     try w.writeAll("ON ");
+    if (ci.only) try w.writeAll("ONLY ");
     try printQualifiedName(w, ctx, ci.table);
     try printOptKeywordName(w, ctx, " USING ", ci.method);
     try printParenList(w, ctx, " (", ci.columns, printIndexedColumn);
     try printOptParenList(w, ctx, " INCLUDE (", ci.include, printName);
+    try printNullsDistinct(w, ci.nulls_not_distinct);
+    if (ci.storage_present) {
+        try printParenList(w, ctx, " WITH (", ci.storage_params, printStorageParam);
+    }
+    try printOptKeywordName(w, ctx, " TABLESPACE ", ci.tablespace);
     try printOptKeywordExpr(w, ctx, " WHERE ", ci.where);
 }
 
@@ -1138,6 +1241,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .operator_class = "OPERATOR CLASS ",
         .operator_family = "OPERATOR FAMILY ",
     }));
+    if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
     switch (d.kind) {
         .function, .procedure => {
@@ -1173,6 +1277,46 @@ fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error
     try printQualifiedName(w, ctx, at.name);
     try w.writeByte(' ');
     try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
+}
+
+fn printReindex(
+    w: *Writer,
+    ctx: Ctx,
+    r: *const ast.Statement.Reindex,
+) Writer.Error!void {
+    try w.writeAll("REINDEX");
+    if (r.verbose or r.tablespace != null or
+        (r.concurrently and r.kind == .bare))
+    {
+        try w.writeAll(" (");
+        var joiner: Joiner = .{ .sep = ", " };
+        if (r.verbose) {
+            try joiner.next(w);
+            try w.writeAll("VERBOSE");
+        }
+        if (r.concurrently and r.kind == .bare) {
+            try joiner.next(w);
+            try w.writeAll("CONCURRENTLY");
+        }
+        if (r.tablespace) |ts| {
+            try joiner.next(w);
+            try w.writeAll("TABLESPACE ");
+            try printName(w, ctx, ts);
+        }
+        try w.writeByte(')');
+    }
+    try w.writeAll(enumText(@TypeOf(r.kind), r.kind, .{
+        .bare = "",
+        .index = " INDEX",
+        .table = " TABLE",
+        .schema = " SCHEMA",
+        .database = " DATABASE",
+        .system = " SYSTEM",
+    }));
+    if (r.concurrently and r.kind != .bare) {
+        try w.writeAll(" CONCURRENTLY");
+    }
+    try printOptKeywordQualifiedName(w, ctx, " ", r.name);
 }
 
 fn printBegin(w: *Writer, ctx: Ctx, b: *const ast.Begin) Writer.Error!void {

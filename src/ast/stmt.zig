@@ -41,6 +41,12 @@ pub const IndexedColumn = struct {
     kind: Kind,
     collate: ?Name = null,
     opclass: ?QualifiedName = null,
+    /// Operator class parameters, the parenthesized
+    /// list after the operator class name
+    /// (PostgreSQL).
+    opclass_params: SmallVector(StorageParam, 2) = .{},
+    /// True when the parameter list was written.
+    opclass_params_present: bool = false,
     order: ?enum { asc, desc } = null,
     nulls: ?enum { first, last } = null,
 
@@ -140,7 +146,12 @@ pub const ColumnConstraint = struct {
         autoincrement: bool = false,
     };
     pub const NotNull = struct { conflict: ?ConflictAlgo = null };
-    pub const Unique = struct { conflict: ?ConflictAlgo = null };
+    pub const Unique = struct {
+        conflict: ?ConflictAlgo = null,
+        /// NULLS NOT DISTINCT (true) or NULLS
+        /// DISTINCT (false), PostgreSQL.
+        nulls_not_distinct: ?bool = null,
+    };
     pub const Generated = union(enum) {
         stored: *Expr,
         virtual: *Expr,
@@ -167,12 +178,20 @@ pub const TableConstraint = struct {
     name: ?Name = null,
     /// The statement form.
     kind: Kind,
+    /// DEFERRABLE / INITIALLY attributes
+    /// (PostgreSQL).
+    deferrable: ?ColumnConstraint.Deferrable = null,
+    /// True for NOT VALID (PostgreSQL).
+    not_valid: bool = false,
+    /// True for NO INHERIT (PostgreSQL).
+    no_inherit: bool = false,
 
     pub const Kind = union(enum) {
         primary_key: Key,
         unique: Key,
         check: Check,
         foreign_key: ForeignKeyConstraint,
+        exclude: Exclude,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -184,8 +203,48 @@ pub const TableConstraint = struct {
     };
 
     pub const Key = struct {
-        columns: SmallVector(IndexedColumn, 2),
+        columns: SmallVector(IndexedColumn, 2) = .{},
         conflict: ?ConflictAlgo = null,
+        /// NULLS NOT DISTINCT (true) or NULLS
+        /// DISTINCT (false), PostgreSQL UNIQUE.
+        nulls_not_distinct: ?bool = null,
+        /// INCLUDE columns (PostgreSQL).
+        include: SmallVector(Name, 2) = .{},
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
+        /// USING INDEX name: the constraint takes an
+        /// existing index (PostgreSQL ALTER TABLE).
+        using_index: ?QualifiedName = null,
+    };
+
+    /// An EXCLUDE constraint (PostgreSQL).
+    pub const Exclude = struct {
+        /// Index access method (USING ...), if
+        /// present.
+        method: ?Name = null,
+        elements: SmallVector(Element, 2),
+        /// INCLUDE columns.
+        include: SmallVector(Name, 2) = .{},
+        /// Storage parameters from WITH (...).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name.
+        tablespace: ?Name = null,
+        /// Partial-index predicate, if present.
+        where: ?*Expr = null,
+
+        /// One exclusion element: an indexed column
+        /// or expression WITH an operator.
+        pub const Element = struct {
+            column: IndexedColumn,
+            op: OperatorName,
+        };
     };
 
     pub const ForeignKeyConstraint = struct {
@@ -374,9 +433,13 @@ pub const CreateIndex = struct {
     span: Span,
     /// True for CREATE UNIQUE INDEX.
     unique: bool,
+    /// True for CONCURRENTLY (PostgreSQL).
+    concurrently: bool = false,
     /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: ?QualifiedName,
+    /// True for ON ONLY table (PostgreSQL).
+    only: bool = false,
     /// The indexed or owning table.
     table: QualifiedName,
     /// Index access method (USING ...), if present.
@@ -384,6 +447,16 @@ pub const CreateIndex = struct {
     columns: SmallVector(IndexedColumn, 2),
     /// INCLUDE columns.
     include: SmallVector(Name, 2) = .{},
+    /// NULLS NOT DISTINCT (true) or NULLS DISTINCT
+    /// (false), PostgreSQL.
+    nulls_not_distinct: ?bool = null,
+    /// Storage parameters from WITH (...)
+    /// (PostgreSQL).
+    storage_params: SmallVector(StorageParam, 4) = .{},
+    /// True when a WITH (...) clause was written.
+    storage_present: bool = false,
+    /// TABLESPACE name (PostgreSQL).
+    tablespace: ?Name = null,
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
 };
@@ -491,6 +564,9 @@ pub const Drop = struct {
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
+    /// True for DROP INDEX CONCURRENTLY
+    /// (PostgreSQL).
+    concurrently: bool = false,
     /// Names being dropped: the name-list kinds
     /// (table, index, view, trigger, type, domain,
     /// schema, sequence, extension, operator class,
@@ -1218,6 +1294,19 @@ pub const Statement = struct {
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
     pub const Analyze = struct { name: ?QualifiedName };
-    pub const Reindex = struct { name: ?QualifiedName };
+    /// REINDEX. The bare form (kind `bare`) is the
+    /// SQLite form and the PostgreSQL legacy form;
+    /// the remaining kinds and the options are
+    /// PostgreSQL forms.
+    pub const Reindex = struct {
+        kind: enum { bare, index, table, schema, database, system } = .bare,
+        /// True for CONCURRENTLY.
+        concurrently: bool = false,
+        /// True for the VERBOSE option.
+        verbose: bool = false,
+        /// TABLESPACE option name, when written.
+        tablespace: ?Name = null,
+        name: ?QualifiedName = null,
+    };
     pub const Attach = struct { expr: *Expr, name: Name, key: ?*Expr };
 };

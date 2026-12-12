@@ -612,6 +612,7 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                 .columns = try self.finish([]const u8, 4, &local_keys),
             });
         },
+        .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
         .empty => {},
     }
 }

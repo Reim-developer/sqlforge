@@ -268,6 +268,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseColumnDef = constraints_mod.parseColumnDef;
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
+        pub const parseNullsDistinct = constraints_mod.parseNullsDistinct;
+        pub const parseConstraintIndexTail = constraints_mod.parseConstraintIndexTail;
+        pub const parseConstraintAttributes = constraints_mod.parseConstraintAttributes;
+        pub const parseExcludeElement = constraints_mod.parseExcludeElement;
         pub const parseCreateTable = ddl_mod.parseCreateTable;
         pub const parseLikeSource = ddl_mod.parseLikeSource;
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
@@ -615,7 +619,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 .{ .end, &stmtCommit },          .{ .rollback, &stmtRollback },
                 .{ .savepoint, &stmtSavepoint }, .{ .release, &stmtRelease },
                 .{ .explain, &stmtExplain },     .{ .vacuum, &stmtVacuum },
-                .{ .analyze, &stmtAnalyze },
+                .{ .analyze, &stmtAnalyze },     .{ .reindex, &stmtReindex },
             };
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -623,8 +627,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{
                     .{ .replace, &stmtReplace }, .{ .pragma, &stmtPragma },
-                    .{ .reindex, &stmtReindex }, .{ .attach, &stmtAttach },
-                    .{ .detach, &stmtDetach },
+                    .{ .attach, &stmtAttach },   .{ .detach, &stmtDetach },
                 };
                 for (sqlite_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -723,9 +726,46 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtReindex(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
-            var name: ?QualifiedName = null;
-            if (self.atNameStart() or self.at(.string)) name = try self.parseQualifiedNameOrString();
-            return .{ .span = start.span, .kind = .{ .reindex = .{ .name = name } } };
+            var r: ast.Statement.Reindex = .{};
+            if (!desc.pg_fragments) {
+                if (self.atNameStart() or self.at(.string))
+                    r.name = try self.parseQualifiedNameOrString();
+                return .{ .span = start.span, .kind = .{ .reindex = r } };
+            }
+            // PostgreSQL: REINDEX [(options)]
+            // {INDEX|TABLE|SCHEMA|DATABASE|SYSTEM}
+            // [CONCURRENTLY] [name], and the legacy
+            // bare REINDEX [name].
+            if (self.eat(.lparen)) {
+                while (true) {
+                    if (self.eatWord("verbose")) {
+                        r.verbose = true;
+                    } else if (self.eatWord("concurrently")) {
+                        r.concurrently = true;
+                    } else if (self.eatWord("tablespace")) {
+                        r.tablespace = try self.parseName();
+                    } else {
+                        return self.fail(.unexpected_token, "REINDEX option");
+                    }
+                    if (!self.eat(.comma)) break;
+                }
+                _ = try self.expect(.rparen, "')'");
+            }
+            if (self.eatKw(.index)) {
+                r.kind = .index;
+            } else if (self.eatKw(.table)) {
+                r.kind = .table;
+            } else if (self.eatWord("schema")) {
+                r.kind = .schema;
+            } else if (self.eatKw(.database)) {
+                r.kind = .database;
+            } else if (self.eatWord("system")) {
+                r.kind = .system;
+            }
+            if (self.eatWord("concurrently")) r.concurrently = true;
+            if (self.atNameStart() or self.at(.string))
+                r.name = try self.parseQualifiedNameOrString();
+            return .{ .span = start.span, .kind = .{ .reindex = r } };
         }
 
         fn stmtAttach(self: *@This(), _: ?ast.With) Error!Statement {

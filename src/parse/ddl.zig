@@ -522,6 +522,12 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         .table = undefined,
         .columns = .{},
     };
+    // CONCURRENTLY is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatWord("concurrently"))
+    {
+        ci.concurrently = true;
+    }
     ci.if_not_exists = try self.eatIfNotExists();
     if (!self.atKw(.on)) {
         ci.name = try self.parseQualifiedNameOrString();
@@ -530,6 +536,9 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         return self.fail(.expected_identifier, "index name");
     }
     _ = try self.expectKw(.on, "ON");
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) {
+        ci.only = true;
+    }
     ci.table = try self.parseQualifiedNameOrString();
     // Index access methods are a PostgreSQL form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) {
@@ -543,6 +552,23 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         _ = try self.expect(.lparen, "'('");
         ci.include = try self.parseNameList(2);
         _ = try self.expect(.rparen, "')'");
+    }
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        ci.nulls_not_distinct = try self.parseNullsDistinct();
+        if (self.atKw(.with) and self.peek(1).kind == .lparen) {
+            _ = self.advance();
+            _ = self.advance();
+            ci.storage_present = true;
+            ci.storage_params = try self.parseCommaList(
+                ast.StorageParam,
+                4,
+                @TypeOf(self.*).parseStorageParam,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+        if (self.eatWord("tablespace")) {
+            ci.tablespace = try self.parseName();
+        }
     }
     if (self.eatKw(.where)) {
         ci.where = try self.parseExpr();
@@ -895,6 +921,13 @@ pub fn parseDrop(self: anytype) Error!Statement {
         },
         else => return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER"),
     }
+    // DROP INDEX CONCURRENTLY is a PostgreSQL form.
+    var concurrently = false;
+    if (kind == .index and @TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatWord("concurrently"))
+    {
+        concurrently = true;
+    }
     const if_exists = try self.eatIfExists();
     const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
@@ -911,6 +944,7 @@ pub fn parseDrop(self: anytype) Error!Statement {
             .span = start.span,
             .kind = kind,
             .if_exists = if_exists,
+            .concurrently = concurrently,
             .names = names,
             .on_table = on_table,
             .behavior = behavior,
