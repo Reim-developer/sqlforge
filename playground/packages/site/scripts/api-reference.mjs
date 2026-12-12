@@ -244,6 +244,78 @@ export function entryAnchor(entry) {
   return slugify(entry.kind === "module" ? `${entry.name} module` : entry.name);
 }
 
+// Long function signatures break at parameter
+// boundaries, one parameter per line under a
+// four-space indent, with the closing parenthesis and
+// return type back at the margin: the zig fmt shape.
+// A one-line signature left to the browser wraps at
+// whatever column the viewport ends, flush left and
+// ragged. Signatures that already span lines (the
+// container declarations) and short ones render as
+// extracted. The copy button collapses the formatted
+// form back to the canonical one-line signature.
+const SIGNATURE_WIDTH = 76;
+
+export function formatSignature(signature) {
+  if (signature.includes("\n") || signature.length <= SIGNATURE_WIDTH) {
+    return signature;
+  }
+  const open = signature.indexOf("(");
+  if (open === -1) return signature;
+  let depth = 0;
+  let close = -1;
+  let inString = false;
+  for (let i = open; i < signature.length; i += 1) {
+    const ch = signature[i];
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close === -1) return signature;
+  const params = splitTopLevel(signature.slice(open + 1, close));
+  if (params.length < 2) return signature;
+  const tail = signature.slice(close + 1).trim();
+  const lines = [signature.slice(0, open + 1)];
+  for (const param of params) lines.push(`    ${param},`);
+  lines.push(tail.length > 0 ? `) ${tail}` : ")");
+  return lines.join("\n");
+}
+
+// Split a parameter list on top-level commas only:
+// commas inside nested brackets or string literals
+// belong to the parameter.
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let inString = false;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+    else if (ch === "," && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const last = text.slice(start).trim();
+  if (last.length > 0) parts.push(last);
+  return parts.filter((part) => part.length > 0);
+}
+
 function renderEntry(entry, page, linkIndex) {
   const out = [];
   // Raw heading markup pins the anchor id: the visible
@@ -275,7 +347,7 @@ function renderEntry(entry, page, linkIndex) {
     out.push("");
   }
   out.push("```zig");
-  out.push(entry.signature);
+  out.push(formatSignature(entry.signature));
   out.push("```");
   out.push("");
   if (entry.fields.some((field) => field.doc.length > 0)) {
@@ -310,7 +382,7 @@ function renderEntry(entry, page, linkIndex) {
       out.push("");
     }
     out.push("```zig");
-    out.push(method.signature);
+    out.push(formatSignature(method.signature));
     out.push("```");
     out.push("");
     if (method.fields.some((field) => field.doc.length > 0)) {

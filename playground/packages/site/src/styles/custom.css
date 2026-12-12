@@ -367,7 +367,9 @@
 /* The index table's Kind column sizes to its badge and
    never wraps; declaration names absorb the squeeze. */
 .sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) th:nth-child(2),
-.sl-markdown-content:has(.api-tools) table:has(.api-kind-badge) td:nth-child(2) {
+.sl-markdown-content:has(.api-tools)
+  table:has(.api-kind-badge)
+  td:nth-child(2) {
   width: 1%;
   white-space: nowrap;
   overflow-wrap: normal;
@@ -422,12 +424,24 @@
   padding: 0;
 }
 
+/* Signature lines wrap at token boundaries, never
+   mid-token, and a wrapped continuation hangs at the
+   four-space parameter indent instead of falling back
+   flush left: the first line starts at the margin
+   (plus its own explicit indent), continuations align
+   under the parameter list. Long signatures arrive
+   pre-broken one parameter per line from the renderer;
+   this covers the short ones on narrow screens. */
 .sl-markdown-content:has(.api-tools) .expressive-code code,
 .sl-markdown-content:has(.api-tools) .expressive-code .ec-line,
 .sl-markdown-content:has(.api-tools) .expressive-code .ec-line .code {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.sl-markdown-content:has(.api-tools) .expressive-code .ec-line .code {
+  padding-left: calc(var(--ec-codePadInl, 1rem) + 4ch);
+  text-indent: -4ch;
 }
 
 .sl-markdown-content:has(.api-tools) h3,

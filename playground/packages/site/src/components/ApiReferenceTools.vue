@@ -52,6 +52,54 @@ function collectEntries(): EntryBlock[] {
   return blocks;
 }
 
+/**
+ * The rendered signature may break one parameter per
+ * line for layout; the copied form is the canonical
+ * one-line signature. Whitespace collapses outside
+ * string literals only, so a default value keeps its
+ * exact text.
+ */
+function canonicalSignature(text: string): string {
+  let out = "";
+  let inString = false;
+  let pendingSpace = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (inString) {
+      out += ch;
+      if (ch === "\\") {
+        out += text[i + 1] ?? "";
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      if (pendingSpace && out.length > 0) out += " ";
+      pendingSpace = false;
+      inString = true;
+      out += ch;
+    } else if (/\s/.test(ch)) {
+      pendingSpace = true;
+    } else {
+      if (
+        pendingSpace &&
+        out.length > 0 &&
+        ch !== ")" &&
+        ch !== "," &&
+        !out.endsWith("(")
+      ) {
+        out += " ";
+      }
+      pendingSpace = false;
+      // The formatted form trails a comma after the
+      // last parameter; the one-line form does not.
+      if (ch === ")" && out.endsWith(",")) out = out.slice(0, -1);
+      out += ch;
+    }
+  }
+  return out.trim();
+}
+
 function addCopyButton(heading: HTMLElement): void {
   if (heading.querySelector(".api-copy") !== null) return;
   const button = globalThis.document.createElement("button");
@@ -64,10 +112,12 @@ function addCopyButton(heading: HTMLElement): void {
       node !== null &&
       node.querySelector(":scope > h2, :scope > h3") === null
     ) {
-      const code = node.querySelector("code");
+      // The signature block, not the inline source
+      // path in the "Defined in" line before it.
+      const code = node.querySelector("pre code");
       if (code !== null) {
         void globalThis.navigator.clipboard
-          .writeText(code.textContent)
+          .writeText(canonicalSignature(code.textContent))
           .then(() => {
             button.textContent = "Copied";
             globalThis.setTimeout(() => {
