@@ -225,7 +225,7 @@ verified to produce the stated kind.
 | `arity_mismatch` | `INSERT INTO t VALUES (1)` | Supply one value per target column. |
 | `type_mismatch` | PostgreSQL: `SELECT a + b FROM t`. Never emitted under SQLite; typing is settled at execution. | Make the operand types compatible, or cast explicitly. |
 | `generated_column_write` | `INSERT INTO g (b) VALUES (1)` where `b` is generated. | Write the base columns; the generated value follows. |
-| `unknown_function` | `SELECT nosuchfn(a) FROM t` | Use a built-in function, or set `Options.unknown_functions` to report unchecked for connections with user functions. |
+| `unknown_function` | `SELECT nosuchfn(a) FROM t` | Use a catalog or modeled user function, or set `Options.unknown_functions` to report unchecked for connections with further user functions. |
 | `function_arity` | `SELECT abs(a, b) FROM t` | Pass the argument count the function takes. |
 | `aggregate_misuse` | `SELECT sum(sum(a)) FROM t` | Do not nest aggregates; aggregate in a subquery instead. |
 | `ungrouped_column` | PostgreSQL: `SELECT a, count(*) FROM t`. Never emitted under SQLite; bare columns are accepted at prepare. | Group by the column, aggregate it, or group by a primary key that determines it. |

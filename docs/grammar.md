@@ -328,8 +328,16 @@ Implemented forms:
   `REINDEX` (index, table, schema, database, and
   system kinds, `CONCURRENTLY`, `VERBOSE`, and
   `TABLESPACE` options); `DROP TABLE`,
-  `DROP INDEX`, `DROP VIEW`, and `DROP TRIGGER` with
-  `IF EXISTS`, multiple names, and `CASCADE`.
+  `DROP INDEX`, `DROP VIEW`, `DROP TRIGGER`,
+  `DROP FUNCTION`, `DROP PROCEDURE`, `DROP TYPE`,
+  `DROP DOMAIN`, `DROP SCHEMA`, `DROP SEQUENCE`,
+  `DROP EXTENSION`, `DROP CAST`, `DROP OPERATOR`,
+  `DROP AGGREGATE`, `DROP OPERATOR CLASS`, and
+  `DROP OPERATOR FAMILY` with `IF EXISTS`, multiple
+  names, and `CASCADE`; record column definition
+  lists (`FROM f() AS t(a int, b text)`) and
+  parenthesized composite field access
+  (`(col).field`).
 - Transactions and utilities: `BEGIN` with isolation
   level, read-only/read-write, and deferrable modes;
   `COMMIT` and `ROLLBACK` with `AND [NO] CHAIN`;
@@ -426,6 +434,8 @@ schema checker's verdicts (see [schema.md](schema.md)).
 | `TABLE t` command | Rejected. | Accepted. |
 | `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. | Accepted. |
 | Partitioning and `IDENTITY` DDL | Rejected; no `PARTITION BY`, `PARTITION OF`, `ATTACH`/`DETACH PARTITION`, or `IDENTITY` clause. | Accepted. |
+| `CREATE FUNCTION` / `TYPE` / `DOMAIN` / `SCHEMA` / `SEQUENCE` / `EXTENSION` / `OPERATOR CLASS` | Rejected. | Accepted; derivation registers the objects and the checker resolves against them (see [schema.md](schema.md)). |
+| `ALTER SEQUENCE` / `TYPE` / `DOMAIN` / `FUNCTION` / `INDEX` | Rejected. | Accepted. |
 | `CREATE VIRTUAL TABLE` | Accepted. | Rejected. |
 | `PRAGMA`, `ATTACH`, `VACUUM INTO` | Accepted. | Rejected. |
 | `BEGIN IMMEDIATE` / `BEGIN` isolation modes | `DEFERRED` / `IMMEDIATE` / `EXCLUSIVE` modes; isolation-level modes reject. | Isolation-level, access, and deferrable modes; SQLite modes reject. |

@@ -7,8 +7,11 @@ paths share one validation core, so a query receives the
 same verdict and the same diagnostics either way.
 
 A schema is a set of tables and views with typed columns.
-Checking a statement verifies that referenced tables and
-columns exist and that arities match. A checked query also
+Under PostgreSQL it also carries user functions and
+procedures, sequences, user types and domains, schemas,
+extensions, and operator classes. Checking a statement
+verifies that referenced tables and columns exist and
+that arities match. A checked query also
 yields its result columns: names, type classes, and
 nullability.
 
@@ -60,6 +63,15 @@ pub const Table = struct {
 pub const Schema = struct {
     tables: []const Table,
     dialect: Dialect,
+    indexes: []const Index,
+    triggers: []const Trigger,
+    // PostgreSQL object kinds:
+    functions: []const UserFunction,
+    sequences: []const Sequence,
+    types: []const UserType,
+    schemas: []const UserSchema,
+    extensions: []const Extension,
+    opclasses: []const OperatorClass,
     // ...
 };
 ```
@@ -142,7 +154,14 @@ module)` registers a virtual table with unmodeled columns.
 `addIndex` and `addTrigger` register indexes and triggers
 so that `DROP INDEX`, `REINDEX`, `INDEXED BY`, UPSERT
 target matching, and view DML resolve against them, as
-derivation from DDL does.
+derivation from DDL does. For PostgreSQL, `addSchema`,
+`addExtension`, `addSequence`, `addType`, `addEnumType`,
+and `addFunction` register the corresponding object
+kinds in the main schema. A builder schema does not
+preinstall the `plpgsql` extension; derivation from DDL
+does, as PostgreSQL does, so record it with
+`addExtension` when checking `CREATE EXTENSION plpgsql`
+or dropping it.
 
 ## Type classes
 
@@ -259,9 +278,18 @@ so the checker decides them too:
   names parameters, aggregate, ordered-set, hypothetical-set,
   and window kinds, and set-returning results. Only
   `pg_catalog` may qualify a catalog function. User
-  functions are outside the scope: they reject as unknown
-  unless `Options.unknown_functions` is `.unchecked`.
-  Collations are the set present in the generating
+  functions and procedures registered by derivation or
+  the builder resolve alongside the catalog: existence,
+  arity, argument classes, defaults, variadic and named
+  notation, `RETURNS TABLE`, `SETOF`, and `OUT`
+  parameters, and overload selection at class
+  granularity, in scalar and `FROM` positions. A
+  procedure called as a function rejects. A name the
+  schema describes but no overload matches rejects even
+  when `Options.unknown_functions` is `.unchecked`; that
+  option covers only names the schema does not describe.
+  Function and procedure bodies are unchecked (see
+  below). Collations are the set present in the generating
   database; other encodings and locales provide further
   names, which reject as unknown collations here.
 - Grouping follows PostgreSQL: selected columns must be
@@ -319,22 +347,73 @@ so the checker decides them too:
   partitions, bounds, `ATTACH` and `DETACH PARTITION`,
   unique indexes including the partition key), table
   inheritance column merging, temporary and unlogged
-  tables, `CREATE TABLE AS`, constraint naming and
-  `DROP CONSTRAINT`, index methods and operator classes
-  by known name, access methods, storage parameters, and
-  tablespaces by known name, trigger `UPDATE OF` and
-  `WHEN` validation with `OLD` and `NEW`, trigger
-  procedure existence and trigger return type within the
-  catalog scope, and dependent-object rejection on
-  `DROP` and `ALTER`.
-- The modeled schemas are `public` and `pg_temp`.
+  tables, `CREATE TABLE AS` and `SELECT INTO`, constraint
+  naming and `DROP CONSTRAINT`, index methods and
+  operator classes by known or user-created name, access
+  methods, storage parameters, and tablespaces by known
+  name, trigger `UPDATE OF` and `WHEN` validation with
+  `OLD` and `NEW`, trigger function existence and
+  `trigger` return type for catalog and user functions,
+  and dependent-object rejection on `DROP` and `ALTER`.
+- Derivation registers the PostgreSQL object kinds.
+  `CREATE FUNCTION` and `CREATE PROCEDURE` validate
+  argument and return types, parameter modes, defaults,
+  language by known name, and `OR REPLACE` return-shape
+  stability. `CREATE TYPE` registers composite, enum,
+  range, and shell types; `CREATE DOMAIN` validates the
+  base type, constraint expressions over `VALUE`,
+  default, and nullability. `CREATE SEQUENCE` validates
+  the data type, increment, cache, and bounds, and
+  `OWNED BY` table and column existence; `serial` and
+  identity columns register their implicit sequences,
+  which drop with their table or column. `CREATE SCHEMA`
+  registers the schema and derives embedded elements
+  into it. `CREATE EXTENSION` resolves against the
+  generating database's available set (`plpgsql`,
+  preinstalled, and `vector`, whose type registers in
+  the target schema); other names reject as unavailable.
+  `CREATE OPERATOR CLASS` and `OPERATOR FAMILY`
+  validate schema, access method, and input type.
+  Relation, type, and function namespaces follow
+  PostgreSQL: relations, indexes, sequences, and types
+  share a per-schema namespace, functions may share a
+  name with a relation, and trigger names are unique
+  per table. `ALTER` and `DROP` of every modeled kind
+  update the derived schema - renames, `SET SCHEMA`,
+  enum and composite and domain alterations, sequence
+  options, and `CASCADE` removal of modeled dependents
+  (dependent views, columns of a dropped type, objects
+  of a dropped schema or extension) - so later
+  statements resolve against the altered schema.
+- Column, cast, and typed-literal types resolve to user
+  types and domains, qualified or in the main schema.
+  Enum labels validate in assignments, comparisons,
+  casts, and typed literals; composite field access
+  (`(col).field`) validates the attribute; a shell type
+  rejects at use; domain `NOT NULL` and defaults carry
+  into column derivation. `nextval`, `currval`, and
+  `setval` string literals and `regclass` literals
+  resolve at prepare against modeled relations and the
+  generated catalog relation names; whether the named
+  relation is a sequence is an execution verdict and is
+  not rejected at prepare. A sequence is a readable
+  relation (`last_value`, `log_cnt`, `is_called`); a
+  composite type name is not an openable relation.
+- The modeled schemas are `public`, `pg_temp`, and every
+  schema derivation or the builder registers. Unqualified
+  names resolve in `pg_temp`, then `public`; objects in
+  user schemas resolve only qualified, as under the
+  modeled `search_path` of `public, pg_catalog`.
   `pg_catalog` and `information_schema` relations resolve
   with unknown columns and are reported unchecked. Other
-  schema qualifiers reject as unknown schemas. Unquoted
-  names fold to lower case; quoted names are
-  case-sensitive. System columns (`ctid`, `xmin`, `xmax`,
-  `cmin`, `cmax`, `tableoid`) resolve on tables, not on
-  views or subqueries, and are not insertable.
+  schema qualifiers reject as unknown schemas. Roles are
+  modeled as exactly `postgres`; other role names reject
+  as unknown where a role is named (`OWNER TO`,
+  `AUTHORIZATION`). Unquoted names fold to lower case;
+  quoted names are case-sensitive. System columns
+  (`ctid`, `xmin`, `xmax`, `cmin`, `cmax`, `tableoid`)
+  resolve on tables, not on views or subqueries, and are
+  not insertable.
 - Result column names follow PostgreSQL: aliases win,
   column references use the column name, function and
   special-form items use the function or form name
@@ -440,7 +519,7 @@ offending `name` where applicable, and a rendered
 | `unknown_index` | A referenced index does not exist, or does not belong to the named table. |
 | `unknown_trigger` | A referenced trigger does not exist. |
 | `generated_column_write` | An INSERT or UPDATE writes a generated column. |
-| `unknown_function` | A function is not in the built-in set, as a vanilla engine prepare rejects it (the default; see `unknown_functions` below). |
+| `unknown_function` | A function is not in the catalog or modeled user-function set, as prepare rejects it (the default; see `unknown_functions` below). |
 | `function_arity` | A built-in function receives the wrong number of arguments. |
 | `aggregate_misuse` | An aggregate or window function appears where aggregates are not permitted, aggregates nest, or a window-only function lacks `OVER`. |
 | `ungrouped_column` | A selected column is neither grouped nor aggregated. Never emitted under SQLite. |
@@ -462,9 +541,12 @@ Triggering inputs and fixes for every kind are cataloged
 in [api.md](api.md), "Diagnostic catalog".
 
 `Options.unknown_functions` selects whether calls to
-functions outside the catalog scope are `unknown_function`
-errors (the default) or reported unchecked, for
-connections with user functions registered. Under SQLite
+functions the schema does not describe - outside the
+catalog scope and the modeled user functions - are
+`unknown_function` errors (the default) or reported
+unchecked, for connections with further user functions
+registered. A described name with no matching overload
+rejects under either setting. Under SQLite
 the `REGEXP` operator follows the same option, because
 SQLite implements it through a user function; `MATCH` is
 accepted against any operand, because a vanilla connection
@@ -598,9 +680,8 @@ runtime values are the caller's responsibility.
 The following are reported in `unchecked` rather than
 validated:
 
-- Calls to functions outside the built-in set when
-  `unknown_functions = .unchecked`, and schema-qualified
-  calls under unknown schemas. Named-argument calls are
+- Calls to functions the schema does not describe when
+  `unknown_functions = .unchecked`. Named-argument calls are
   checked under PostgreSQL where the catalog names the
   parameters, and do not parse under SQLite.
 - Under SQLite, table functions outside the modeled
@@ -643,21 +724,37 @@ validated:
   as stated below.
 - `EXTRACT` under SQLite, which has no such construct.
 - Under PostgreSQL: `pg_catalog` and
-  `information_schema` relation columns; user-defined
-  types in modeled schemas and the operator and cast
-  surface of types in the `other` class; user-defined
-  functions outside the catalog scope when
-  `unknown_functions` is `.unchecked`, and
-  schema-qualified user functions; collations outside
-  the generating database set; arbitrary user schemas
-  and `search_path` beyond `public`, `pg_temp`, and the
-  catalog schemas; record-returning table function
-  columns; trigger procedure bodies; partition bound
-  overlap and index propagation to partitions;
-  `ON CONFLICT` inference predicates the bound prover
-  cannot decide; parameter type determination beyond
-  gaps and `$0`; and `CASCADE` dependent-object removal
-  beyond dependent views and partitions.
+  `information_schema` relation columns; the operator
+  and cast surface of types in the `other` class,
+  including range and extension type literals beyond
+  class granularity; function and procedure bodies
+  (SQL bodies are validated by PostgreSQL at `CREATE`,
+  PL/pgSQL bodies at call; neither is checked here),
+  window function definitions, `LANGUAGE c` file and
+  `LANGUAGE internal` symbol existence, and support
+  function signature compatibility beyond name
+  existence; functions the schema does not describe
+  when `unknown_functions` is `.unchecked`; collations
+  outside the generating database set; `search_path`
+  beyond the modeled `public, pg_catalog` with `pg_temp`
+  first for relations; extension versions and the
+  availability set beyond the generating database
+  (`plpgsql` and `vector`); operator class elements;
+  range subtype operator class, canonical function, and
+  subtype difference options; `DROP CAST`, `DROP
+  OPERATOR`, and `DROP AGGREGATE` targets; `REINDEX
+  DATABASE` and `REINDEX SYSTEM` targets, and
+  transaction-context verdicts (`CREATE INDEX
+  CONCURRENTLY` and `REINDEX SCHEMA` inside a
+  transaction block, using a newly added enum value
+  before commit); record-returning table function
+  columns without a column definition list; trigger
+  procedure bodies; partition bound overlap and index
+  propagation to partitions; `ON CONFLICT` inference
+  predicates the bound prover cannot decide; parameter
+  type determination beyond gaps and `$0`; and
+  `CASCADE` dependent-object removal beyond the modeled
+  dependents.
 
 ## Limitations
 

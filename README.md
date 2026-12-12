@@ -50,7 +50,7 @@ span, resolved through the checker's own resolution core
 | Dialect | Status |
 | --- | --- |
 | SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Where older SQLite versions differ from current SQLite (digit separators, hex-literal separators, expression-height accounting), sqlforge follows current SQLite. |
-| PostgreSQL | Partial. `.postgres` parses and prints the implemented surface (queries, DML, and the DDL forms in [docs/grammar.md](docs/grammar.md), including declarative partitioning and IDENTITY columns) under a differential gate against PostgreSQL 16.2; unimplemented forms fail with positioned diagnostics, and the known-gap inventory is `tools/pg_known_gaps.txt`. Schema derivation and checking run under `schema.postgres` (runtime and compile-time) against the modeled surface in [docs/schema.md](docs/schema.md), gated by a schema differential against PostgreSQL 16.2. |
+| PostgreSQL | Partial. `.postgres` parses and prints the implemented surface (queries, DML, and the DDL forms in [docs/grammar.md](docs/grammar.md), including declarative partitioning, IDENTITY columns, and CREATE FUNCTION, TYPE, DOMAIN, SCHEMA, SEQUENCE, and EXTENSION) under a differential gate against PostgreSQL 16.2; unimplemented forms fail with positioned diagnostics, and the known-gap inventory is `tools/pg_known_gaps.txt`. Schema derivation and checking run under `schema.postgres` (runtime and compile-time) against the modeled surface in [docs/schema.md](docs/schema.md) - tables, views, indexes, triggers, user functions and procedures, sequences, user types and domains, schemas, extensions, and operator classes - gated by a schema differential against PostgreSQL 16.2. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
 
@@ -113,6 +113,7 @@ Each example is a self-contained program in
 | `postgres_partitioning.zig` | Parse declarative partitioning and IDENTITY sequence options. |
 | `postgres_schema.zig` | Derive a PostgreSQL schema and check queries under prepare-stage typing. |
 | `postgres_ddl_objects.zig` | Parse CREATE FUNCTION, CREATE TYPE, CREATE EXTENSION, and DROP forms. |
+| `postgres_objects_schema.zig` | Derive PostgreSQL functions, types, sequences, and schemas and check statements against them. |
 | `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
 | `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 

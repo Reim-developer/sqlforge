@@ -50,6 +50,30 @@
   modeled surface are reported unchecked, never silently
   passed; the modeled and unchecked surfaces are
   specified in docs/schema.md.
+- PostgreSQL DDL completeness: `CREATE FUNCTION` and
+  `CREATE PROCEDURE`, `CREATE TYPE` (composite, enum,
+  range, shell), `CREATE DOMAIN`, `CREATE SCHEMA` with
+  embedded elements, `CREATE SEQUENCE`,
+  `CREATE EXTENSION`, and `CREATE OPERATOR CLASS` and
+  `OPERATOR FAMILY` parse and print, with `LIKE
+  INCLUDING` options, index options and
+  `CREATE INDEX CONCURRENTLY`, `ALTER SEQUENCE`, `TYPE`,
+  `DOMAIN`, `FUNCTION`, `TABLE`, and `INDEX` action sets,
+  `REINDEX`, and the `DROP` forms for every modeled kind.
+- PostgreSQL schema checking covers the new object
+  kinds: derivation registers user functions and
+  procedures, sequences (including `serial` and identity
+  implicit sequences), user types and domains, schemas,
+  extensions, and operator classes, and `ALTER` and
+  `DROP` update the derived schema. Calls resolve
+  against declared signatures (arity, argument classes,
+  defaults, variadic and named notation, overloads);
+  `nextval` / `currval` / `setval` and `regclass`
+  literals resolve against modeled and catalog
+  relations; column types resolve to user types and
+  domains, with enum label validation; qualified names
+  resolve against created schemas. The modeled and
+  unchecked surfaces are specified in docs/schema.md.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and
