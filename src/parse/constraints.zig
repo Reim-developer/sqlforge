@@ -390,26 +390,149 @@ pub fn parseGenerated(self: anytype) Error!ast.ColumnConstraint.Generated {
     return .{ .virtual = e };
 }
 
-pub fn parseSequenceOptions(self: anytype) Error!?[]const u8 {
+/// Parse a signed integer literal for a sequence or
+/// partition option value.
+pub fn parseSignedInt(self: anytype) Error!i64 {
+    var sign: i64 = 1;
+    if (self.eat(.minus)) {
+        sign = -1;
+    } else {
+        _ = self.eat(.plus);
+    }
+    const t = self.cur();
+    if (t.kind != .number) return self.fail(.expected_expression, "integer literal");
+    _ = self.advance();
+    var buf: [32]u8 = undefined;
+    var len: usize = 0;
+    for (t.text) |ch| {
+        if (ch == '_') continue;
+        if (len >= buf.len) return self.failAt(t.span, .unexpected_token, "integer literal");
+        buf[len] = ch;
+        len += 1;
+    }
+    const value = std.fmt.parseInt(i64, buf[0..len], 0) catch
+        return self.failAt(t.span, .unexpected_token, "integer literal");
+    return sign * value;
+}
+
+/// True when a sequence option starts here. The
+/// option words are outside the keyword table, so
+/// they match by word text.
+pub fn atSequenceOption(self: anytype) bool {
+    const words = [_][]const u8{
+        "increment", "minvalue", "maxvalue", "start",
+        "cache",     "cycle",    "restart",  "owned",
+        "sequence",
+    };
+    for (words) |word| {
+        if (self.atWord(word)) return true;
+    }
+    return self.atKw(.no);
+}
+
+/// Parse one sequence option into `opts`. PostgreSQL
+/// rejects a repeated option with a syntax-class
+/// error (42601 conflicting or redundant options),
+/// so a repeat fails here. Returns false when no
+/// option starts at the current token.
+pub fn parseSequenceOption(self: anytype, opts: *ast.SequenceOptions) Error!bool {
+    if (self.eatWord("increment")) {
+        if (opts.increment != null) return self.fail(.unexpected_token, "sequence option");
+        _ = self.eatKw(.by);
+        opts.increment = try self.parseSignedInt();
+        return true;
+    }
+    if (self.eatWord("minvalue")) {
+        if (opts.min_value != null) return self.fail(.unexpected_token, "sequence option");
+        opts.min_value = try self.parseSignedInt();
+        return true;
+    }
+    if (self.eatWord("maxvalue")) {
+        if (opts.max_value != null) return self.fail(.unexpected_token, "sequence option");
+        opts.max_value = try self.parseSignedInt();
+        return true;
+    }
+    if (self.eatWord("start")) {
+        if (opts.start != null) return self.fail(.unexpected_token, "sequence option");
+        _ = self.eatKw(.with);
+        opts.start = try self.parseSignedInt();
+        return true;
+    }
+    if (self.eatWord("cache")) {
+        if (opts.cache != null) return self.fail(.unexpected_token, "sequence option");
+        opts.cache = try self.parseSignedInt();
+        return true;
+    }
+    if (self.eatWord("cycle")) {
+        if (opts.cycle != null) return self.fail(.unexpected_token, "sequence option");
+        opts.cycle = true;
+        return true;
+    }
+    if (self.eatWord("restart")) {
+        if (opts.restart != null) return self.fail(.unexpected_token, "sequence option");
+        if (self.eatKw(.with)) {
+            opts.restart = try self.parseSignedInt();
+        } else if (self.at(.number) or self.at(.minus) or self.at(.plus)) {
+            opts.restart = try self.parseSignedInt();
+        } else {
+            opts.restart = @as(?i64, null);
+        }
+        return true;
+    }
+    if (self.eatWord("owned")) {
+        if (opts.owned_by != null) return self.fail(.unexpected_token, "sequence option");
+        _ = try self.expectKw(.by, "BY");
+        if (self.eatWord("none")) {
+            opts.owned_by = .none;
+        } else {
+            opts.owned_by = .{ .column = try self.parseQualifiedName() };
+        }
+        return true;
+    }
+    if (self.eatWord("sequence")) {
+        if (opts.sequence_name != null) return self.fail(.unexpected_token, "sequence option");
+        _ = self.eatWord("name");
+        opts.sequence_name = try self.parseQualifiedName();
+        return true;
+    }
+    if (self.atKw(.no)) {
+        // NO MINVALUE, NO MAXVALUE, or NO CYCLE.
+        const save = self.saveState();
+        _ = self.advance();
+        if (self.eatWord("minvalue")) {
+            if (opts.min_value != null) return self.fail(.unexpected_token, "sequence option");
+            opts.min_value = @as(?i64, null);
+            return true;
+        }
+        if (self.eatWord("maxvalue")) {
+            if (opts.max_value != null) return self.fail(.unexpected_token, "sequence option");
+            opts.max_value = @as(?i64, null);
+            return true;
+        }
+        if (self.eatWord("cycle")) {
+            if (opts.cycle != null) return self.fail(.unexpected_token, "sequence option");
+            opts.cycle = false;
+            return true;
+        }
+        self.restoreState(save);
+        return false;
+    }
+    return false;
+}
+
+/// Parse the optional parenthesized sequence-option
+/// list after IDENTITY. The list must hold at least
+/// one option, as in PostgreSQL.
+pub fn parseSequenceOptions(self: anytype) Error!?ast.SequenceOptions {
     if (!self.at(.lparen)) return null;
     const open = self.advance();
-    var depth: usize = 1;
-    var i = self.pos;
-    while (i < self.tokens.len) : (i += 1) {
-        switch (self.tokens[i].kind) {
-            .lparen => depth += 1,
-            .rparen => {
-                depth -= 1;
-                if (depth == 0) break;
-            },
-            .eof => return self.fail(.unexpected_eof, "')'"),
-            else => {},
-        }
-    }
-    const close = self.tokens[i];
-    const raw = try self.dupe(self.source[open.span.end()..close.span.start]);
-    self.pos = i + 1;
-    return raw;
+    var opts: ast.SequenceOptions = .{ .span = open.span };
+    var count: usize = 0;
+    while (try self.parseSequenceOption(&opts)) count += 1;
+    if (count == 0) return self.fail(.unexpected_token, "sequence option");
+    const close = try self.expect(.rparen, "')'");
+    opts.span = open.span.join(close.span);
+    return opts;
 }
 
 pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
@@ -480,6 +603,26 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
         }
     }
     def.constraints = constraints;
+    // PostgreSQL rejects a column carrying both a
+    // DEFAULT and an IDENTITY clause with a
+    // syntax-class error (42601), in either order.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        var has_default = false;
+        var has_identity = false;
+        for (constraints.constItems()) |c| {
+            switch (c.kind) {
+                .default => has_default = true,
+                .generated => |g| switch (g) {
+                    .identity_always, .identity_by_default => has_identity = true,
+                    .stored, .virtual => {},
+                },
+                else => {},
+            }
+        }
+        if (has_default and has_identity) {
+            return self.failAt(name.span, .unexpected_token, "column constraint");
+        }
+    }
     return def;
 }
 

@@ -252,12 +252,24 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDefaultExpr = constraints_mod.parseDefaultExpr;
         pub const parseGenerated = constraints_mod.parseGenerated;
         pub const parseSequenceOptions = constraints_mod.parseSequenceOptions;
+        pub const parseSequenceOption = constraints_mod.parseSequenceOption;
+        pub const atSequenceOption = constraints_mod.atSequenceOption;
+        pub const parseSignedInt = constraints_mod.parseSignedInt;
         pub const parseColumnDef = constraints_mod.parseColumnDef;
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
         pub const parseCreateTable = ddl_mod.parseCreateTable;
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
         pub const parseTableOptions = ddl_mod.parseTableOptions;
+        pub const parsePgTableTail = ddl_mod.parsePgTableTail;
+        pub const parseStorageParam = ddl_mod.parseStorageParam;
+        pub const parsePartitionSpec = ddl_mod.parsePartitionSpec;
+        pub const parsePartitionKey = ddl_mod.parsePartitionKey;
+        pub const atPartitionOpclassStart = ddl_mod.atPartitionOpclassStart;
+        pub const parsePartitionOf = ddl_mod.parsePartitionOf;
+        pub const parsePartitionColumn = ddl_mod.parsePartitionColumn;
+        pub const parsePartitionBound = ddl_mod.parsePartitionBound;
+        pub const parsePartitionBoundItem = ddl_mod.parsePartitionBoundItem;
         pub const parseCreateIndex = ddl_mod.parseCreateIndex;
         pub const parseCreateView = ddl_mod.parseCreateView;
         pub const parseCreateVirtualTable = ddl_mod.parseCreateVirtualTable;
@@ -267,6 +279,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDrop = ddl_mod.parseDrop;
         pub const parseAlterTable = ddl_mod.parseAlterTable;
         pub const parseAlterAction = ddl_mod.parseAlterAction;
+        pub const parseAttachDetach = ddl_mod.parseAttachDetach;
         pub const parseTypeParam = types_mod.parseTypeParam;
         pub const parseTypeName = types_mod.parseTypeName;
         pub const parseBegin = stmt_mod.parseBegin;
@@ -385,6 +398,13 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 return true;
             }
             return false;
+        }
+
+        /// True when the token at the given offset is
+        /// the given word, compared case-insensitively.
+        pub fn peekWordIs(self: *const @This(), offset: usize, word: []const u8) bool {
+            const t = self.peek(offset);
+            return t.kind == .word and std.ascii.eqlIgnoreCase(t.text, word);
         }
 
         /// Parse the optional sort-order and nulls-order

@@ -78,6 +78,14 @@ const DropColumn = AlterTable.DropColumn;
 const AlterColumn = AlterTable.AlterColumn;
 const DropConstraint = AlterTable.DropConstraint;
 const AlterAction = AlterTable.Action;
+const AttachPartition = AlterTable.AttachPartition;
+const DetachPartition = AlterTable.DetachPartition;
+const SequenceOptions = ast.SequenceOptions;
+const PartitionSpec = ast.PartitionSpec;
+const PartitionStrategy = PartitionSpec.Strategy;
+const PartitionOf = ast.PartitionOf;
+const PartitionColumn = ast.PartitionColumn;
+const StorageParam = ast.StorageParam;
 const ForeignKeyConstraint = TableConstraint.ForeignKeyConstraint;
 const ExplainOption = Explain.Option;
 const Vacuum = Statement.Vacuum;
@@ -280,6 +288,9 @@ fn nameRole(
     if (P == Field and isField(field, "name")) return .{ .role = .field_reference };
     if (P == Collate and isField(field, "name")) return .{ .role = .collation_reference };
     if (P == NamedArg and isField(field, "name")) return .{ .role = .named_argument };
+    if (P == CreateTable and isField(field, "access_method")) return .{ .role = .access_method };
+    if (P == PartitionColumn and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == PartitionSpec and isField(field, "strategy") and U == PartitionStrategy and isVariant(variant, "other")) return .{ .role = .partition_strategy };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -319,6 +330,13 @@ fn qnRole(
     if (P == Expr and isField(field, "kind") and U == Expr.Kind and isVariant(variant, "column")) return .{ .plain = .column_reference };
     if (P == In and isField(field, "source") and U == InSource and isVariant(variant, "table")) return .{ .plain = .table_reference };
     if (P == IndexedColumn and isField(field, "opclass")) return .{ .plain = .opclass_reference };
+    if (P == CreateTable and isField(field, "inherits")) return .{ .plain = .table_reference };
+    if (P == PartitionOf and isField(field, "parent")) return .{ .plain = .table_reference };
+    if (P == StorageParam and isField(field, "name")) return .{ .plain = .storage_parameter };
+    if (P == SequenceOptions and isField(field, "sequence_name")) return .{ .plain = .sequence_name };
+    if (P == SequenceOptions and isField(field, "owned_by") and U == SequenceOptions.OwnedBy and isVariant(variant, "column")) return .{ .plain = .column_reference };
+    if (P == AttachPartition and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == DetachPartition and isField(field, "name")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

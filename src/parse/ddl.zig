@@ -20,13 +20,14 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
+pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Statement {
     const start = try self.expectKw(.table, "TABLE");
     var ct: ast.CreateTable = .{
         .span = start.span,
         .temp = temp,
         .if_not_exists = false,
         .name = undefined,
+        .unlogged = unlogged,
     };
     if (self.eatKw(.if_)) {
         _ = try self.expectKw(.not, "NOT");
@@ -34,43 +35,352 @@ pub fn parseCreateTable(self: anytype, temp: bool) Error!Statement {
         ct.if_not_exists = true;
     }
     ct.name = try self.parseQualifiedNameOrString();
+    const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
+    // CREATE TABLE name PARTITION OF parent ... is a
+    // PostgreSQL form.
+    if (pg and self.atKw(.partition) and self.peekKw(1) == .of) {
+        ct.partition_of = try self.create(ast.PartitionOf, try self.parsePartitionOf());
+        try self.parsePgTableTail(&ct, true);
+        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+    }
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
         const save = self.saveState();
         // A column-name list before AS SELECT is a
         // PostgreSQL form; SQLite rejects it.
-        if (@TypeOf(self.*).dialect_desc.pg_fragments and try self.tryParseAsColumns(&ct)) {
+        if (pg and try self.tryParseAsColumns(&ct)) {
             return .{ .span = start.span, .kind = .{ .create_table = ct } };
         }
         self.restoreState(save);
         _ = self.advance(); // (
         var columns: SmallVector(ast.ColumnDef, 8) = .{};
         var constraints: SmallVector(ast.TableConstraint, 2) = .{};
-        while (true) {
-            if (self.atTableConstraintStart()) {
-                try constraints.append(self.arena, try self.parseTableConstraint());
-                // Further table constraints may follow
-                // without a comma (a trailing CONSTRAINT
-                // name, or a second constraint).
-                while (self.atTableConstraintStart()) {
+        // PostgreSQL accepts an empty column list.
+        if (!(pg and self.at(.rparen))) {
+            while (true) {
+                if (self.atTableConstraintStart()) {
                     try constraints.append(self.arena, try self.parseTableConstraint());
+                    // Further table constraints may follow
+                    // without a comma (a trailing CONSTRAINT
+                    // name, or a second constraint).
+                    while (self.atTableConstraintStart()) {
+                        try constraints.append(self.arena, try self.parseTableConstraint());
+                    }
+                } else {
+                    try columns.append(self.arena, try self.parseColumnDef());
                 }
-            } else {
-                try columns.append(self.arena, try self.parseColumnDef());
+                if (!self.eat(.comma)) break;
             }
-            if (!self.eat(.comma)) break;
         }
         _ = try self.expect(.rparen, "')'");
         ct.columns = columns;
         ct.constraints = constraints;
-        try self.parseTableOptions(&ct);
+        if (pg) {
+            try self.parsePgTableTail(&ct, true);
+        } else {
+            try self.parseTableOptions(&ct);
+        }
         return .{ .span = start.span, .kind = .{ .create_table = ct } };
+    }
+    if (pg) {
+        // No column list: INHERITS, USING, WITH, ON
+        // COMMIT, and TABLESPACE may precede AS, and
+        // a bare AS query may follow directly.
+        try self.parsePgTableTail(&ct, false);
+        if (self.eatKw(.as)) {
+            ct.as_query = try self.parseQuery();
+            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        }
+        if (ct.inherits.len > 0 or ct.access_method != null or
+            ct.storage_present or ct.without_oids or
+            ct.on_commit != null or ct.tablespace != null)
+        {
+            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        }
+        return self.fail(.unexpected_token, "'(' or AS");
     }
     if (self.eatKw(.as)) {
         ct.as_query = try self.parseQuery();
         return .{ .span = start.span, .kind = .{ .create_table = ct } };
     }
     return self.fail(.unexpected_token, "'(' or AS");
+}
+
+/// Parse the PostgreSQL CREATE TABLE tail in grammar
+/// order: [INHERITS (...)] [PARTITION BY ...]
+/// [USING method] [WITH (...) | WITHOUT OIDS]
+/// [ON COMMIT ...] [TABLESPACE name]. Each clause
+/// is optional; a clause out of order is left for
+/// the caller to reject as trailing input, matching
+/// the PostgreSQL syntax error.
+pub fn parsePgTableTail(self: anytype, ct: *ast.CreateTable, allow_partition_by: bool) Error!void {
+    if (self.eatWord("inherits")) {
+        _ = try self.expect(.lparen, "'('");
+        ct.inherits = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (allow_partition_by and self.atKw(.partition) and self.peekKw(1) == .by) {
+        ct.partition_by = try self.create(ast.PartitionSpec, try self.parsePartitionSpec());
+    }
+    if (self.eatKw(.using)) {
+        ct.access_method = try self.parseName();
+    }
+    if (self.atKw(.with) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
+        _ = self.advance();
+        ct.storage_present = true;
+        ct.storage_params = try self.parseCommaList(ast.StorageParam, 4, @TypeOf(self.*).parseStorageParam);
+        _ = try self.expect(.rparen, "')'");
+    } else if (self.atKw(.without) and self.peekWordIs(1, "oids")) {
+        _ = self.advance();
+        _ = self.advance();
+        ct.without_oids = true;
+    }
+    if (self.eatKw(.on)) {
+        _ = try self.expectKw(.commit, "COMMIT");
+        switch (self.curKw() orelse return self.fail(.unexpected_token, "PRESERVE ROWS, DELETE ROWS, or DROP")) {
+            .preserve => {
+                _ = self.advance();
+                _ = try self.expectKw(.rows, "ROWS");
+                ct.on_commit = .preserve_rows;
+            },
+            .delete => {
+                _ = self.advance();
+                _ = try self.expectKw(.rows, "ROWS");
+                ct.on_commit = .delete_rows;
+            },
+            .drop => {
+                _ = self.advance();
+                ct.on_commit = .drop;
+            },
+            else => return self.fail(.unexpected_token, "PRESERVE ROWS, DELETE ROWS, or DROP"),
+        }
+    }
+    if (self.eatWord("tablespace")) {
+        ct.tablespace = try self.parseName();
+    }
+}
+
+pub fn parseStorageParam(self: anytype) Error!ast.StorageParam {
+    const name = try self.parseQualifiedNameLoose();
+    var param: ast.StorageParam = .{ .span = name.span, .name = name };
+    if (self.eat(.eq)) {
+        param.value = try self.parseExpr();
+    }
+    return param;
+}
+
+/// Parse PARTITION BY strategy (key, ...). The
+/// strategy name is carried as written for an
+/// unrecognized name, which PostgreSQL rejects
+/// semantically rather than in the grammar.
+pub fn parsePartitionSpec(self: anytype) Error!ast.PartitionSpec {
+    const start = try self.expectKw(.partition, "PARTITION");
+    _ = try self.expectKw(.by, "BY");
+    var spec: ast.PartitionSpec = .{
+        .span = start.span,
+        .strategy = undefined,
+        .keys = .{},
+    };
+    if (self.eatKw(.range)) {
+        spec.strategy = .range;
+    } else if (self.eatWord("list")) {
+        spec.strategy = .list;
+    } else if (self.eatWord("hash")) {
+        spec.strategy = .hash;
+    } else {
+        spec.strategy = .{ .other = try self.parseName() };
+    }
+    _ = try self.expect(.lparen, "'('");
+    spec.keys = try self.parseCommaList(ast.IndexedColumn, 2, @TypeOf(self.*).parsePartitionKey);
+    _ = try self.expect(.rparen, "')'");
+    return spec;
+}
+
+/// Parse one partition key: a column name or a
+/// parenthesized expression, with an optional
+/// COLLATE clause and operator class. Sort order
+/// is not part of the grammar and is not consumed.
+pub fn parsePartitionKey(self: anytype) Error!ast.IndexedColumn {
+    const parenthesized = self.at(.lparen);
+    const e = try self.parseExpr();
+    var col: ast.IndexedColumn = .{ .span = e.span, .kind = undefined };
+    var inner = e;
+    if (e.kind == .collate) {
+        col.collate = e.kind.collate.name;
+        inner = e.kind.collate.expr;
+    }
+    if (inner.kind == .column and inner.kind.column.parts.len == 1) {
+        col.kind = .{ .column = inner.kind.column.parts.constItems()[0] };
+    } else {
+        col.kind = .{ .expr = e };
+        col.collate = null;
+    }
+    if ((col.kind == .column or parenthesized or inner.kind == .function_call) and
+        self.atPartitionOpclassStart())
+    {
+        col.opclass = try self.parseQualifiedNameLoose();
+    }
+    return col;
+}
+
+/// True when an operator class name starts here in
+/// a partition key: a loose name that is not a
+/// clause keyword of the CREATE TABLE tail.
+pub fn atPartitionOpclassStart(self: anytype) bool {
+    if (!self.atLooseNameStart()) return false;
+    switch (self.curKw() orelse return true) {
+        .asc, .desc, .nulls, .using, .with, .without, .on, .partition => return false,
+        else => {},
+    }
+    if (self.atWord("tablespace") or self.atWord("inherits")) return false;
+    return true;
+}
+
+/// Parse PARTITION OF parent [(elements)] bound.
+/// The PARTITION OF keywords are current on entry.
+pub fn parsePartitionOf(self: anytype) Error!ast.PartitionOf {
+    const start = try self.expectKw(.partition, "PARTITION");
+    _ = try self.expectKw(.of, "OF");
+    var po: ast.PartitionOf = .{
+        .span = start.span,
+        .parent = try self.parseQualifiedName(),
+        .bound = undefined,
+    };
+    if (self.eat(.lparen)) {
+        po.elements_present = true;
+        var columns: SmallVector(ast.PartitionColumn, 4) = .{};
+        var constraints: SmallVector(ast.TableConstraint, 2) = .{};
+        if (!self.at(.rparen)) {
+            while (true) {
+                if (self.atTableConstraintStart()) {
+                    try constraints.append(self.arena, try self.parseTableConstraint());
+                } else {
+                    try columns.append(self.arena, try self.parsePartitionColumn());
+                }
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+        po.columns = columns;
+        po.constraints = constraints;
+    }
+    po.bound = try self.parsePartitionBound();
+    return po;
+}
+
+/// Parse one PARTITION OF column element: a column
+/// name, the optional WITH OPTIONS marker, and
+/// column constraints (no type name).
+pub fn parsePartitionColumn(self: anytype) Error!ast.PartitionColumn {
+    const name = try self.parseName();
+    var col: ast.PartitionColumn = .{ .span = name.span, .name = name };
+    if (self.atKw(.with) and self.peekWordIs(1, "options")) {
+        _ = self.advance();
+        _ = self.advance();
+        col.with_options = true;
+    }
+    var constraints: SmallVector(ast.ColumnConstraint, 2) = .{};
+    self.prev_generated_implicit = false;
+    if (self.atGeneratedClause()) {
+        _ = self.advance();
+        try constraints.append(self.arena, .{
+            .span = name.span,
+            .name = null,
+            .kind = .{ .generated = try self.parseGenerated() },
+        });
+        self.prev_generated_implicit = !self.last_generated_explicit;
+    }
+    while (true) {
+        var cname: ?Name = null;
+        if (self.eatKw(.constraint)) {
+            cname = try self.parseNameOrString();
+        }
+        const kw = self.curKw() orelse {
+            if (cname) |n| {
+                try constraints.append(self.arena, .{
+                    .span = n.span,
+                    .name = n,
+                    .kind = .empty,
+                });
+            }
+            break;
+        };
+        switch (kw) {
+            .primary, .not, .null, .unique, .check, .default, .references, .collate, .generated, .as, .deferrable => {
+                const c = try self.parseColumnConstraint(cname);
+                try constraints.append(self.arena, c);
+                self.prev_generated_implicit = c.kind == .generated and
+                    !self.last_generated_explicit;
+            },
+            else => {
+                if (cname) |n| {
+                    try constraints.append(self.arena, .{
+                        .span = n.span,
+                        .name = n,
+                        .kind = .empty,
+                    });
+                }
+                if (kw != .constraint) break;
+            },
+        }
+    }
+    col.constraints = constraints;
+    return col;
+}
+
+/// Parse a partition bound: DEFAULT, or FOR VALUES
+/// with an IN, FROM/TO, or WITH specification.
+pub fn parsePartitionBound(self: anytype) Error!ast.PartitionBound {
+    if (self.eatKw(.default)) return .default;
+    _ = try self.expectKw(.for_, "FOR");
+    _ = try self.expectKw(.values, "VALUES");
+    if (self.eatKw(.in_)) {
+        _ = try self.expect(.lparen, "'('");
+        const values = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
+        _ = try self.expect(.rparen, "')'");
+        return .{ .in_ = values };
+    }
+    if (self.eatKw(.from)) {
+        _ = try self.expect(.lparen, "'('");
+        const from = try self.parseCommaList(ast.PartitionBoundItem, 2, @TypeOf(self.*).parsePartitionBoundItem);
+        _ = try self.expect(.rparen, "')'");
+        _ = try self.expectKw(.to, "TO");
+        _ = try self.expect(.lparen, "'('");
+        const to = try self.parseCommaList(ast.PartitionBoundItem, 2, @TypeOf(self.*).parsePartitionBoundItem);
+        _ = try self.expect(.rparen, "')'");
+        return .{ .range = .{ .from = from, .to = to } };
+    }
+    if (self.eatKw(.with)) {
+        _ = try self.expect(.lparen, "'('");
+        var modulus: ?i64 = null;
+        var remainder: ?i64 = null;
+        while (true) {
+            if (self.eatWord("modulus")) {
+                modulus = try self.parseSignedInt();
+            } else if (self.eatWord("remainder")) {
+                remainder = try self.parseSignedInt();
+            } else {
+                return self.fail(.unexpected_token, "MODULUS or REMAINDER");
+            }
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+        // PostgreSQL rejects a hash bound missing
+        // either value with a syntax-class error
+        // (42601), so the grammar rejects it too.
+        if (modulus == null or remainder == null) {
+            return self.fail(.unexpected_token, "MODULUS and REMAINDER");
+        }
+        return .{ .hash = .{ .modulus = modulus.?, .remainder = remainder.? } };
+    }
+    return self.fail(.unexpected_token, "IN, FROM, or WITH");
+}
+
+pub fn parsePartitionBoundItem(self: anytype) Error!ast.PartitionBoundItem {
+    if (self.eatWord("minvalue")) return .minvalue;
+    if (self.eatWord("maxvalue")) return .maxvalue;
+    return .{ .expr = try self.parseExpr() };
 }
 
 pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
@@ -478,7 +788,10 @@ pub fn parseCreate(self: anytype) Error!Statement {
     const scoped = self.eatKw(.global) or self.eatKw(.local);
     var temp = false;
     if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
-    if (self.atKw(.table)) return try self.parseCreateTable(temp);
+    // UNLOGGED is a PostgreSQL form.
+    var unlogged = false;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("unlogged")) unlogged = true;
+    if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
     if (self.atKw(.view)) return try self.parseCreateView(temp);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -552,17 +865,51 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
         _ = try self.expectKw(.exists, "EXISTS");
         if_exists = true;
     }
+    // ALTER TABLE ONLY name is a PostgreSQL form.
+    var only = false;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) only = true;
     const name = try self.parseQualifiedNameOrString();
-    const actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
+    // ATTACH PARTITION and DETACH PARTITION cannot
+    // combine with other actions in PostgreSQL.
+    var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        (self.atWord("attach") or self.atWord("detach")))
+    {
+        try actions.append(self.arena, try self.parseAttachDetach());
+    } else {
+        actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
+    }
     return .{
         .span = start.span,
         .kind = .{ .alter_table = .{
             .span = start.span,
             .if_exists = if_exists,
+            .only = only,
             .name = name,
             .actions = actions,
         } },
     };
+}
+
+/// Parse ATTACH PARTITION name bound or DETACH
+/// PARTITION name [CONCURRENTLY | FINALIZE].
+pub fn parseAttachDetach(self: anytype) Error!ast.AlterTable.Action {
+    if (self.eatWord("attach")) {
+        _ = try self.expectKw(.partition, "PARTITION");
+        const name = try self.parseQualifiedName();
+        const bound = try self.parsePartitionBound();
+        return .{ .attach_partition = .{ .name = name, .bound = bound } };
+    }
+    _ = self.eatWord("detach");
+    _ = try self.expectKw(.partition, "PARTITION");
+    const name = try self.parseQualifiedName();
+    var mode: @FieldType(ast.AlterTable.DetachPartition, "mode") = .plain;
+    if (self.eatWord("concurrently")) {
+        mode = .concurrently;
+    } else if (self.eatWord("finalize")) {
+        mode = .finalize;
+    }
+    return .{ .detach_partition = .{ .name = name, .mode = mode } };
 }
 
 pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
@@ -619,6 +966,74 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.alter)) {
         _ = self.eatKw(.column);
         const cname = try self.parseName();
+        if (self.eatKw(.add)) {
+            // ADD GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY.
+            _ = try self.expectKw(.generated, "GENERATED");
+            var always = true;
+            if (self.eatKw(.always)) {
+                always = true;
+            } else if (self.eatKw(.by)) {
+                _ = try self.expectKw(.default, "DEFAULT");
+                always = false;
+            } else {
+                return self.fail(.unexpected_token, "ALWAYS or BY DEFAULT");
+            }
+            _ = try self.expectKw(.as, "AS");
+            _ = try self.expectKw(.identity, "IDENTITY");
+            const options = try self.parseSequenceOptions();
+            return .{ .alter_column = .{ .name = cname, .action = .{ .add_identity = .{ .always = always, .options = options } } } };
+        }
+        if (self.atKw(.drop) and self.peekKw(1) == .identity) {
+            _ = self.advance();
+            _ = self.advance();
+            var if_exists = false;
+            if (self.eatKw(.if_)) {
+                _ = try self.expectKw(.exists, "EXISTS");
+                if_exists = true;
+            }
+            return .{ .alter_column = .{ .name = cname, .action = .{ .drop_identity = .{ .if_exists = if_exists } } } };
+        }
+        if (self.atKw(.set) and (self.peekKw(1) == .generated or self.peekWordIs(1, "increment") or
+            self.peekWordIs(1, "minvalue") or self.peekWordIs(1, "maxvalue") or
+            self.peekWordIs(1, "start") or self.peekWordIs(1, "cache") or
+            self.peekWordIs(1, "cycle") or self.peekKw(1) == .no))
+        {
+            // The identity SET clause: SET GENERATED,
+            // SET sequence options, and RESTART in one
+            // action, each part optional but at least
+            // one present.
+            var set_id: ast.AlterTable.SetIdentity = .{
+                .options = .{ .span = self.cur().span },
+            };
+            while (self.eatKw(.set)) {
+                if (self.eatKw(.generated)) {
+                    if (set_id.generated_always != null)
+                        return self.fail(.unexpected_token, "SET GENERATED");
+                    if (self.eatKw(.always)) {
+                        set_id.generated_always = true;
+                    } else if (self.eatKw(.by)) {
+                        _ = try self.expectKw(.default, "DEFAULT");
+                        set_id.generated_always = false;
+                    } else {
+                        return self.fail(.unexpected_token, "ALWAYS or BY DEFAULT");
+                    }
+                } else if (!try self.parseSequenceOption(&set_id.options)) {
+                    return self.fail(.unexpected_token, "sequence option");
+                }
+            }
+            if (self.atWord("restart")) {
+                if (!try self.parseSequenceOption(&set_id.options))
+                    return self.fail(.unexpected_token, "RESTART");
+            }
+            return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
+        }
+        if (self.atWord("restart")) {
+            var set_id: ast.AlterTable.SetIdentity = .{
+                .options = .{ .span = self.cur().span },
+            };
+            _ = try self.parseSequenceOption(&set_id.options);
+            return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
+        }
         if (self.eatKw(.set)) {
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");

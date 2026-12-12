@@ -180,6 +180,16 @@ pub const PgHooks = struct {
     }
 };
 
+/// PostgreSQL hard-reserved keywords: the SQLite
+/// set plus WITH, which PostgreSQL reserves.
+pub const pg_hard_reserved = @import("sqlite.zig").sqlite_hard_reserved ++
+    [_]dialect.Keyword{.with};
+
+/// PostgreSQL bare-alias stop keywords: the SQLite
+/// set plus WITH.
+pub const pg_alias_stop = @import("sqlite.zig").sqlite_alias_stop ++
+    [_]dialect.Keyword{.with};
+
 /// Explicit PostgreSQL mode.
 pub const postgres: dialect.Desc = .{
     .mode = .postgres,
@@ -209,11 +219,14 @@ pub const postgres: dialect.Desc = .{
     .max_expr_depth = 1000,
     .height_mode = .plain,
     .bare_compound_arms = false,
-    // Keyword tables carried from the SQLite base
-    // until the PostgreSQL round calibrates its own
-    // reserved and alias-stop sets.
-    .hard_reserved = &@import("sqlite.zig").sqlite_hard_reserved,
-    .alias_stop = &@import("sqlite.zig").sqlite_alias_stop,
+    // Keyword tables: the SQLite base plus the
+    // PostgreSQL reserved calibration. WITH is
+    // reserved in PostgreSQL (CREATE TABLE foo
+    // (with baz) is a syntax error) and cannot be a
+    // bare alias; ORDINALITY is not reserved and
+    // remains an ordinary identifier.
+    .hard_reserved = &pg_hard_reserved,
+    .alias_stop = &pg_alias_stop,
     .table_alias_stop = &@import("sqlite.zig").sqlite_table_alias_stop,
     .type_words = &@import("sqlite.zig").sqlite_type_words,
     .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,

@@ -91,7 +91,8 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                 const continues = switch (mode) {
                     .typed_literal => isTypeWord(self, kw),
                     .type_name => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
-                    .column_def => !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw) and
+                    .column_def => ((names.len > 0 and isTypeWord(self, kw)) or
+                        !@TypeOf(self.*).isHardReserved(kw)) and !isJoinKeyword(self, kw) and
                         (kw != .generated or !self.atGeneratedClause()),
                     // After :: the type name follows
                     // PostgreSQL rules: plain type words
