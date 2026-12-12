@@ -20,7 +20,7 @@ fn addTestRun(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 /// Create the `test` step and its satellite steps.
-pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step {
+pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cli_test_step: ?*std.Build.Step) *std.Build.Step {
     const test_step = b.step("test", "Run all tests");
     const mod = mods.sqlforge;
 
@@ -88,6 +88,8 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
     // Playground bridge tests: the wire model and its
     // reflective builder, compiled natively (the wasm
     // entry module itself is freestanding-only).
+    if (cli_test_step) |step| test_step.dependOn(step);
+
     const bridge_run = addTestRun(b, target, optimize, mod, "playground/packages/wasm-bridge/zig/model.zig");
     b.step("test-playground-bridge", "Run the playground bridge tests").dependOn(&bridge_run.step);
     test_step.dependOn(&bridge_run.step);

@@ -4,7 +4,10 @@
 const std = @import("std");
 const modules = @import("modules.zig");
 
-pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+/// Returns the CLI end-to-end test step when the
+/// clap dependency is materialized, for the test step
+/// to depend on.
+pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Step {
     const mod = mods.sqlforge;
 
     // API reference: Zig autodoc over the public module,
@@ -89,4 +92,63 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         });
         bench_step.dependOn(&b.addRunArtifact(bench).step);
     }
+
+    // The sqlforge CLI: argument parsing by zig-clap, a
+    // lazy dependency, so library consumers never fetch
+    // it; it materializes only when the cli or test step
+    // runs.
+    const cli_step = b.step("cli", "Build the sqlforge CLI");
+    if (b.lazyDependency("clap", .{})) |clap_dep| {
+        const cli_exe = b.addExecutable(.{
+            .name = "sqlforge",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("cli/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "sqlforge", .module = mod },
+                    .{ .name = "clap", .module = clap_dep.module("clap") },
+                },
+            }),
+        });
+        cli_step.dependOn(&b.addInstallArtifact(cli_exe, .{}).step);
+
+        // End-to-end checks on the real binary.
+        const cli_test_step = b.step("test-cli", "Run CLI end-to-end checks");
+        const valid = b.addRunArtifact(cli_exe);
+        valid.addArgs(&.{ "ast", "--type", "sqlite" });
+        valid.setStdIn(.{ .bytes = "SELECT id, name FROM people WHERE age > 18;" });
+        valid.expectStdOutMatch("\"version\":1,\"dialect\":\"sqlite\",\"ok\":true");
+        valid.expectStdOutMatch("\"kind\":\"Statement\"");
+        valid.expectStdOutMatch("\"text\":\"people\"");
+        cli_test_step.dependOn(&valid.step);
+
+        const invalid = b.addRunArtifact(cli_exe);
+        invalid.addArgs(&.{ "ast", "--type", "sqlite" });
+        invalid.setStdIn(.{ .bytes = "SELECT * FORM people;" });
+        invalid.expectExitCode(1);
+        invalid.expectStdOutMatch("\"ok\":false,\"diagnostic\":{\"kind\":\"unexpected_token\"");
+        cli_test_step.dependOn(&invalid.step);
+
+        const missing_type = b.addRunArtifact(cli_exe);
+        missing_type.addArgs(&.{"ast"});
+        missing_type.setStdIn(.{ .bytes = "SELECT 1;" });
+        missing_type.expectExitCode(2);
+        missing_type.expectStdErrMatch("--type is required");
+        cli_test_step.dependOn(&missing_type.step);
+
+        const file_input = b.addRunArtifact(cli_exe);
+        file_input.addArgs(&.{ "ast", "--type", "postgres" });
+        file_input.addFileArg(b.path("tests/corpus/cli/postgres.sql"));
+        file_input.expectStdOutMatch("\"dialect\":\"postgres\",\"ok\":true");
+        cli_test_step.dependOn(&file_input.step);
+
+        const version = b.addRunArtifact(cli_exe);
+        version.addArgs(&.{"--version"});
+        version.expectStdOutMatch("sqlforge ");
+        cli_test_step.dependOn(&version.step);
+
+        return cli_test_step;
+    }
+    return null;
 }

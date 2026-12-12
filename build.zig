@@ -22,8 +22,8 @@ pub fn build(b: *std.Build) void {
     const mods = modules.makeModules(b, target, optimize, false);
     _ = b.modules.getOrPutValue(b.graph.arena, b.graph.dupeString("sqlforge"), mods.sqlforge) catch @panic("OOM");
 
-    _ = tests.add(b, mods, target, optimize);
+    const cli_test_step = tools.add(b, mods, target, optimize);
+    _ = tests.add(b, mods, target, optimize, cli_test_step);
     fuzz.add(b, mods, target);
     playground.add(b);
-    tools.add(b, mods, target, optimize);
 }
