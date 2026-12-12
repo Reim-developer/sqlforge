@@ -47,6 +47,7 @@ pub const FunctionParam = model.FunctionParam;
 pub const UserFunction = model.UserFunction;
 pub const UserType = model.UserType;
 pub const Objects = model.Objects;
+pub const OperatorClass = model.OperatorClass;
 
 /// Derive a schema from DDL text. See derive.zig.
 pub const fromDdl = derive.fromDdl;

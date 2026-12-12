@@ -42,7 +42,8 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
         return true;
     }
     for (self.indexes) |idx| {
-        if (!std.mem.eql(u8, idx.table_key, table.key)) continue;
+        if (!std.mem.eql(u8, idx.table_key, table.key) or
+            !std.mem.eql(u8, idx.schema_key, table.schema_key)) continue;
         var references = false;
         for (idx.columns) |ck| {
             if (std.mem.eql(u8, ck, dropped.key)) references = true;
@@ -69,7 +70,7 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
             return true;
         }
     }
-    const identity: model.Identity = .{ .table = table.key, .column = dropped.key };
+    const identity: model.Identity = .{ .table = table.key, .column = dropped.key, .schema = table.schema_key };
     for (self.tables) |*t| {
         for (t.view_refs) |ref| {
             if (ref.eql(identity)) {
@@ -96,13 +97,13 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
     const key = try self.nameKey(parts[parts.len - 1]);
     const found_table = if (parts.len == 2) blk: {
         const schema_key = try self.nameKey(parts[0]);
-        if (!self.dialect.isKnownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+        if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
             if (!alter.if_exists) {
                 try self.fail(alter.name.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
             }
             return null;
         }
-        break :blk self.findTableIn(key, std.mem.eql(u8, schema_key, self.dialect.temp_schema));
+        break :blk self.findTableInSchema(key, schema_key);
     } else self.findTable(key);
     const table = found_table orelse {
         if (!alter.if_exists) {
@@ -119,7 +120,7 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         try self.fail(alter.span, .constraint_violation, table.name, "view {s} may not be altered", .{table.name});
         return null;
     }
-    var state: AlterState = .{ .name = table.name, .table_key = table.key };
+    var state: AlterState = .{ .name = table.name, .table_key = table.key, .schema_key = table.schema_key, .temp = table.temp };
     for (table.columns) |c| try state.columns.append(self.alloc, c);
     for (table.constraints) |c| try state.constraints.append(self.alloc, c);
     for (table.uniques) |set| try state.uniques.append(self.alloc, set);
@@ -171,8 +172,30 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                     try self.fail(rename.from.span, .constraint_violation, self.nameText(rename.from), "constraint does not exist: {s}", .{self.nameText(rename.from)});
                 }
             },
-            .owner_to,
-            .set_schema,
+            .owner_to => |role| {
+                _ = try self.checkRole(role);
+            },
+            .set_schema => |schema_name| {
+                const schema_key = try self.nameKey(schema_name);
+                if (self.dialect.isCatalogSchema(schema_key)) {
+                    try self.fail(schema_name.span, .constraint_violation, self.nameText(schema_name), "permission denied for schema: {s}", .{self.nameText(schema_name)});
+                } else if (!self.knownSchema(schema_key)) {
+                    try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
+                } else if (state.temp and !std.mem.eql(u8, schema_key, self.dialect.temp_schema)) {
+                    try self.fail(schema_name.span, .constraint_violation, self.nameText(schema_name), "cannot move temporary relation to non-temporary schema", .{});
+                } else if (!state.temp and std.mem.eql(u8, schema_key, self.dialect.temp_schema)) {
+                    try self.fail(schema_name.span, .constraint_violation, self.nameText(schema_name), "cannot move relation to temporary schema", .{});
+                } else {
+                    const target_schema = self.relationSchemaKey(schema_key);
+                    if (!std.mem.eql(u8, target_schema, state.schema_key) and
+                        self.relationNameTaken(state.table_key, target_schema))
+                    {
+                        try self.fail(schema_name.span, .duplicate_table, state.name, "relation already exists in schema: {s}", .{state.name});
+                    } else {
+                        state.schema_key = target_schema;
+                    }
+                }
+            },
             .row_level_security,
             .cluster_on,
             .set_without_cluster,
@@ -209,6 +232,8 @@ const AlterState = struct {
     fk_refs: SmallVector(model.Identity, 2) = .{},
     name: []const u8,
     table_key: []const u8,
+    schema_key: []const u8 = "",
+    temp: bool = false,
 };
 
 fn alterAttachPartition(self: anytype, table: *const Table, state: *AlterState, attach: @FieldType(ast.AlterTable.Action, "attach_partition")) CheckError!void {
@@ -321,6 +346,8 @@ fn alterAddColumn(self: anytype, table: *const Table, alter: *const ast.AlterTab
         .without_rowid = table.without_rowid,
         .strict = table.strict,
         .is_view = table.is_view,
+        .temp = state.temp,
+        .schema_key = state.schema_key,
     };
     try self.validateColumnDefExprs(add.column, state.columns.len - 1, state.columns.items(), scope, &provisional);
 }
@@ -370,7 +397,12 @@ fn alterRenameTo(self: anytype, table: *const Table, alter: *const ast.AlterTabl
     _ = table;
     _ = alter;
     const new_key = try self.nameKey(new_name);
-    if (self.findTable(new_key) != null and !std.mem.eql(u8, new_key, state.table_key)) {
+    const collides = if (self.dialect.object_namespace == .postgres)
+        !std.mem.eql(u8, new_key, state.table_key) and
+            self.relationNameTaken(new_key, if (state.temp) self.dialect.temp_schema else state.schema_key)
+    else
+        self.findTable(new_key) != null and !std.mem.eql(u8, new_key, state.table_key);
+    if (collides) {
         try self.fail(new_name.span, .duplicate_table, self.nameText(new_name), "table already exists: {s}", .{self.nameText(new_name)});
     } else {
         state.name = self.nameText(new_name);
@@ -433,6 +465,8 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
                         .class = ti.class,
                         .nullable = old.nullable,
                         .element_class = ti.element_class,
+                        .type_key = ti.type_key,
+                        .type_schema_key = ti.type_schema_key,
                     }, info, false);
                 }
             } else if (self.dialect.default_type_checked) {
@@ -441,7 +475,7 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
                 }
             }
             if (self.dialect.drop_dependent_reject) {
-                const identity: model.Identity = .{ .table = state.table_key, .column = old.key };
+                const identity: model.Identity = .{ .table = state.table_key, .column = old.key, .schema = state.schema_key };
                 for (self.tables) |*t| {
                     for (t.view_refs) |ref| {
                         if (ref.eql(identity)) {
@@ -453,6 +487,8 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
             state.columns.items()[index.?].declared = ti.declared;
             state.columns.items()[index.?].class = ti.class;
             state.columns.items()[index.?].element_class = ti.element_class;
+            state.columns.items()[index.?].type_key = ti.type_key;
+            state.columns.items()[index.?].type_schema_key = ti.type_schema_key;
         },
         .set_default => |e| {
             const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
@@ -465,6 +501,8 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
                     .class = col.class,
                     .nullable = col.nullable,
                     .element_class = col.element_class,
+                    .type_key = col.type_key,
+                    .type_schema_key = col.type_schema_key,
                 }, info, false);
             }
             state.columns.items()[index.?].has_default = true;
@@ -651,6 +689,8 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                 .without_rowid = table.without_rowid,
                 .strict = table.strict,
                 .is_view = table.is_view,
+                .temp = state.temp,
+                .schema_key = state.schema_key,
                 .uniques = state.uniques.constItems(),
             };
             try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, &provisional);
@@ -792,6 +832,10 @@ fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) Ch
         .partition_strategy = table.partition_strategy,
         .partition_key_cols = table.partition_key_cols,
         .partition_parent_key = table.partition_parent_key,
+        .partition_parent_schema_key = table.partition_parent_schema_key,
         .view_updatable = table.view_updatable,
+        .schema_key = state.schema_key,
+        .is_sequence = table.is_sequence,
+        .view_function_keys = table.view_function_keys,
     };
 }

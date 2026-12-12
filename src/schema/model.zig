@@ -77,10 +77,14 @@ pub const Column = struct {
 pub const Identity = struct {
     table: []const u8,
     column: []const u8,
+    /// Match key of the table's schema; empty for
+    /// the main schema.
+    schema: []const u8 = "",
 
     pub fn eql(self: Identity, other: Identity) bool {
         return std.mem.eql(u8, self.table, other.table) and
-            std.mem.eql(u8, self.column, other.column);
+            std.mem.eql(u8, self.column, other.column) and
+            std.mem.eql(u8, self.schema, other.schema);
     }
 };
 
@@ -153,6 +157,16 @@ pub const Table = struct {
     /// schema. Temporary relations carry `temp` and
     /// an empty schema key.
     schema_key: []const u8 = "",
+    /// True for a sequence relation binding
+    /// (PostgreSQL): readable, never writable.
+    is_sequence: bool = false,
+    /// Match key of the partitioned parent's
+    /// schema; empty for the main schema.
+    partition_parent_schema_key: []const u8 = "",
+    /// User functions a view body calls, as
+    /// `schema.key` identities, for DROP FUNCTION
+    /// dependency checks.
+    view_function_keys: []const []const u8 = &.{},
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -360,6 +374,9 @@ pub const UserFunction = struct {
     /// STRICT / RETURNS NULL ON NULL INPUT.
     strict: bool = false,
     volatility: enum { immutable, stable, volatile_ } = .volatile_,
+    /// Language match key (`sql`, `plpgsql`, and
+    /// the rest), for extension dependency checks.
+    language_key: []const u8 = "",
 };
 
 /// One user-defined type or domain (PostgreSQL
@@ -370,7 +387,7 @@ pub const UserType = struct {
     /// Match key of its schema; empty for the main
     /// schema.
     schema_key: []const u8 = "",
-    kind: enum { composite, enum_, range, domain, shell },
+    kind: enum { composite, enum_, range, domain, shell, extension },
     /// The type class of values of this type: the
     /// base class for a domain, `other` otherwise.
     class: TypeClass = .other,
@@ -389,6 +406,22 @@ pub const UserType = struct {
     has_default: bool = false,
     /// Match keys of named domain constraints.
     constraint_keys: []const []const u8 = &.{},
+    /// The type accepts type parameters, as the
+    /// `vector` extension type does.
+    type_params: bool = false,
+};
+
+/// One operator class or family (PostgreSQL
+/// `CREATE OPERATOR CLASS` / `FAMILY`).
+pub const OperatorClass = struct {
+    name: []const u8,
+    key: []const u8,
+    schema_key: []const u8 = "",
+    /// Access method match key (`btree`, `hash`,
+    /// and the rest).
+    method_key: []const u8 = "",
+    /// True for an operator family.
+    family: bool = false,
 };
 
 /// Every modeled object of a schema, bundled for
@@ -402,6 +435,7 @@ pub const Objects = struct {
     types: []const UserType = &.{},
     schemas: []const UserSchema = &.{},
     extensions: []const Extension = &.{},
+    opclasses: []const OperatorClass = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -430,6 +464,9 @@ pub const Schema = struct {
     schemas: []const UserSchema = &.{},
     /// Modeled installed extensions (PostgreSQL).
     extensions: []const Extension = &.{},
+    /// Modeled operator classes and families
+    /// (PostgreSQL).
+    opclasses: []const OperatorClass = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -444,6 +481,7 @@ pub const Schema = struct {
             .types = self.types,
             .schemas = self.schemas,
             .extensions = self.extensions,
+            .opclasses = self.opclasses,
         };
     }
 

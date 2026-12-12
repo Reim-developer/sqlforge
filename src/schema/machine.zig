@@ -1523,7 +1523,15 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                 },
                 .typed_literal => |t| {
                     const ti = try self.typeNameInfo(t.type_name, .cast);
-                    if (self.dialect.literal_validation_strict and ti.class != .text) {
+                    if (std.mem.eql(u8, ti.declared, "regclass")) {
+                        try self.checkRegclassLiteral(f.expr.span, t.value, false);
+                    } else if (ti.type_key.len > 0) {
+                        if (self.findTypeIn(ti.type_key, ti.type_schema_key, false)) |ty| {
+                            if (!self.userTypeLiteralValid(ty, t.value)) {
+                                try self.fail(f.expr.span, .invalid_literal, t.value, "invalid input syntax for {s}: \"{s}\"", .{ ti.declared, t.value });
+                            }
+                        }
+                    } else if (self.dialect.literal_validation_strict and ti.class != .text) {
                         if (!context_mod.literalValidForClass(ti.class, t.value, ti.element_class)) {
                             try self.fail(f.expr.span, .invalid_literal, t.value, "invalid input syntax for {s}: \"{s}\"", .{ className(ti.class), t.value });
                         }
@@ -1537,6 +1545,9 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                         .class = ti.class,
                         .nullable = false,
                         .element_class = ti.element_class,
+                        .declared = ti.declared,
+                        .type_key = ti.type_key,
+                        .type_schema_key = ti.type_schema_key,
                         .literal = .{ .class = ti.class, .text = t.value, .is_string = ti.class == .text },
                     });
                 },
@@ -1752,17 +1763,28 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 },
                 .cast => |c| {
                     const ti = try self.typeNameInfo(c.type_name, .cast);
-                    if (f.a.literal != null and f.a.literal.?.is_string and
+                    const string_literal = if (f.a.literal) |lit| if (lit.is_string) lit.text else null else null;
+                    if (string_literal != null and std.mem.eql(u8, ti.declared, "regclass")) {
+                        try self.checkRegclassLiteral(frame.span, string_literal.?, false);
+                    } else if (string_literal != null and ti.type_key.len > 0) {
+                        if (self.findTypeIn(ti.type_key, ti.type_schema_key, false)) |ty| {
+                            if (!self.userTypeLiteralValid(ty, string_literal.?)) {
+                                try self.fail(frame.span, .invalid_literal, string_literal.?, "invalid input syntax for {s}: \"{s}\"", .{ ti.declared, string_literal.? });
+                            }
+                        }
+                    } else if (string_literal != null and
                         self.dialect.literal_validation_strict and
-                        !context_mod.literalValidForClass(ti.class, f.a.literal.?.text, ti.element_class))
+                        !context_mod.literalValidForClass(ti.class, string_literal.?, ti.element_class))
                     {
-                        try self.fail(frame.span, .invalid_literal, f.a.literal.?.text, "invalid input syntax for {s}: \"{s}\"", .{ className(ti.class), f.a.literal.?.text });
+                        try self.fail(frame.span, .invalid_literal, string_literal.?, "invalid input syntax for {s}: \"{s}\"", .{ className(ti.class), string_literal.? });
                     } else if (!self.castCompatDeclared(f.a, ti.class, ti.element_class, ti.declared)) {
                         try self.fail(frame.span, .type_mismatch, "", "cannot cast {s} to {s}", .{ className(f.a.class), className(ti.class) });
                     }
                     f.a.reclassify(ti.class);
                     f.a.element_class = ti.element_class;
                     f.a.declared = ti.declared;
+                    f.a.type_key = ti.type_key;
+                    f.a.type_schema_key = ti.type_schema_key;
                     f.stage = .spine_next;
                 },
                 .collate => |c| {
@@ -1784,9 +1806,36 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                     f.sub_infos = .{};
                     f.stage = .spine_sub_next;
                 },
-                .field => {
-                    try self.noteUnchecked(frame.span, "composite field access");
-                    f.a.reclassify(.any);
+                .field => |field| {
+                    const field_key = try self.nameKey(field.name);
+                    if (f.a.type_key.len > 0) {
+                        if (self.compositeAttrs(f.a.type_key, f.a.type_schema_key)) |attrs| {
+                            var found: ?model.Column = null;
+                            for (attrs) |attr| {
+                                if (std.mem.eql(u8, attr.key, field_key)) found = attr;
+                            }
+                            if (found) |attr| {
+                                try self.recordResolution(field.name.span, .field, .resolved, attr.name, "", 0);
+                                const nullable = f.a.nullable;
+                                f.a.reclassify(attr.class);
+                                f.a.nullable = nullable;
+                                f.a.element_class = attr.element_class;
+                                f.a.declared = attr.declared;
+                                f.a.type_key = attr.type_key;
+                                f.a.type_schema_key = attr.type_schema_key;
+                            } else {
+                                try self.fail(field.name.span, .unknown_column, self.nameText(field.name), "column does not exist: {s}", .{self.nameText(field.name)});
+                                try self.recordResolution(field.name.span, .field, .unresolved, "", "", 0);
+                                f.a.reclassify(.any);
+                            }
+                        } else {
+                            try self.noteUnchecked(frame.span, "composite field access");
+                            f.a.reclassify(.any);
+                        }
+                    } else {
+                        try self.noteUnchecked(frame.span, "composite field access");
+                        f.a.reclassify(.any);
+                    }
                     f.stage = .spine_next;
                 },
                 .quantified => |q| {
@@ -2566,6 +2615,12 @@ pub const FuncFrame = struct {
     /// pg_proc: coalesce, greatest, least, nullif.
     special: enum { none, coalesce, greatest, least, nullif } = .none,
     qualifier_failed: bool = false,
+    /// Normalized schema qualifier of a qualified
+    /// PostgreSQL call; null when unqualified.
+    qualifier_schema_key: ?[]const u8 = null,
+    /// The qualifier is pg_catalog, so only the
+    /// catalog resolves.
+    qualifier_catalog: bool = false,
     window_only: bool = false,
     wg_infos: SmallVector(ExprInfo, 2) = .{},
     pg_over_ok: bool = false,
@@ -2586,16 +2641,15 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             var qualified_known = true;
             if (name_parts.len > 1) {
                 const schema_key = try self.nameKey(name_parts[name_parts.len - 2]);
-                if (f.pg_mode and self.dialect.function_qualifier_catalog_only) {
-                    // Only pg_catalog qualification
-                    // resolves; a modeled schema has no
-                    // modeled functions, and an unknown
-                    // schema is its own error.
+                if (f.pg_mode) {
                     if (std.mem.eql(u8, schema_key, "pg_catalog")) {
                         qualified_known = true;
-                    } else if (self.dialect.isKnownSchema(schema_key) or
-                        self.dialect.isCatalogSchema(schema_key))
-                    {
+                        f.qualifier_catalog = true;
+                        f.qualifier_schema_key = schema_key;
+                    } else if (self.knownSchema(schema_key)) {
+                        qualified_known = true;
+                        f.qualifier_schema_key = self.relationSchemaKey(schema_key);
+                    } else if (self.dialect.isCatalogSchema(schema_key)) {
                         qualified_known = false;
                         f.qualifier_failed = true;
                     } else {
@@ -2625,6 +2679,16 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                     const kinds = self.pgFunctionKinds(f.fn_name, arg_count, f.call.within_group != null);
                     f.is_aggregate = kinds.aggregate;
                     f.window_only = kinds.window_only;
+                    if (!f.qualifier_catalog and
+                        self.userFunctionNameVisible(try self.nameKey(name_parts[name_parts.len - 1]), f.qualifier_schema_key))
+                    {
+                        // A modeled user function is
+                        // scalar or set-returning, never
+                        // an aggregate or window
+                        // function.
+                        f.is_aggregate = false;
+                        f.window_only = false;
+                    }
                 }
                 if (f.call.star and std.mem.eql(u8, f.fn_name, "count")) f.is_aggregate = true;
             } else {
@@ -2850,7 +2914,11 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
 }
 
 fn unknownFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
-    switch (self.options.unknown_functions) {
+    return unknownFuncTailForced(self, f, false);
+}
+
+fn unknownFuncTailForced(self: anytype, f: *FuncFrame, force_error: bool) CheckError!void {
+    switch (if (force_error) .@"error" else self.options.unknown_functions) {
         .unchecked => {
             try self.noteUnchecked(f.span, "unknown function");
             try self.recordResolution(f.call.name.span, .function, .unchecked, "", "", 0);
@@ -2943,8 +3011,70 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         return;
     }
     const wg: ?[]const ExprInfo = if (f.call.within_group != null) f.wg_infos.constItems() else null;
-    const match = self.matchPgFunction(f.fn_name, f.arg_infos.constItems(), f.arg_names.constItems(), wg);
-    if (match) |m| {
+    const catalog_match = if (f.qualifier_schema_key == null or f.qualifier_catalog)
+        self.matchPgFunction(f.fn_name, f.arg_infos.constItems(), f.arg_names.constItems(), wg)
+    else
+        null;
+    const name_key = try self.nameKey(f.call.name.parts.constItems()[f.call.name.parts.len - 1]);
+    const user_match = if (f.qualifier_catalog or wg != null)
+        .none
+    else
+        self.matchUserFunction(name_key, f.qualifier_schema_key, f.arg_infos.constItems(), f.arg_names.constItems());
+    switch (user_match) {
+        .ambiguous => {
+            try self.fail(f.call.name.span, .constraint_violation, f.name_text, "function is not unique: {s}", .{f.name_text});
+            try self.recordResolution(f.call.name.span, .function, .ambiguous, "", "", 0);
+            f.info.class = .any;
+            f.info.nullable = true;
+            return;
+        },
+        .procedure => |procedure| {
+            if (catalog_match == null) {
+                try self.fail(f.call.name.span, .constraint_violation, f.name_text, "{s} is a procedure; use CALL", .{procedure.name});
+                try self.recordResolution(f.call.name.span, .function, .resolved, procedure.name, "", 0);
+                f.info.class = .any;
+                f.info.nullable = true;
+                return;
+            }
+        },
+        .matched => |matched| {
+            if (catalog_match == null or matched.score >= catalog_match.?.score) {
+                const function = matched.function;
+                try self.recordResolution(f.call.name.span, .function, .resolved, function.name, "", 0);
+                if (self.function_ref_collector) |collector| {
+                    const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ function.schema_key, function.key });
+                    var known = false;
+                    for (collector.constItems()) |used| {
+                        if (std.mem.eql(u8, used, identity)) known = true;
+                    }
+                    if (!known) try collector.append(self.alloc, identity);
+                }
+                f.info.class = function.return_class;
+                f.info.element_class = function.return_element_class;
+                f.info.declared = function.return_declared;
+                f.info.nullable = true;
+                if (std.mem.indexOfScalar(u8, function.return_type_id, '.')) |dot| {
+                    var rest = function.return_type_id[dot + 1 ..];
+                    while (std.mem.endsWith(u8, rest, "[]")) rest = rest[0 .. rest.len - 2];
+                    f.info.type_schema_key = function.return_type_id[0..dot];
+                    f.info.type_key = rest;
+                }
+                f.is_aggregate = false;
+                f.window_only = false;
+                f.pg_over_ok = false;
+                f.pg_ret_set = function.returns_setof;
+                if (f.call.distinct) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "DISTINCT requires an aggregate function: {s}", .{f.name_text});
+                }
+                if (f.call.order_by.len > 0) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "ORDER BY requires an aggregate function: {s}", .{f.name_text});
+                }
+                return;
+            }
+        },
+        .none => {},
+    }
+    if (catalog_match) |m| {
         try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
         f.info.class = m.class;
         f.info.element_class = m.element_class;
@@ -2964,8 +3094,24 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
                 try self.validateCollationUse(ai);
             }
         }
+        // The sequence family and regclass(text)
+        // constant-fold a string literal argument
+        // at prepare time.
+        const sequence_family = std.mem.eql(u8, f.fn_name, "nextval") or
+            std.mem.eql(u8, f.fn_name, "currval") or
+            std.mem.eql(u8, f.fn_name, "setval");
+        if ((sequence_family or std.mem.eql(u8, f.fn_name, "regclass")) and
+            f.arg_infos.len > 0)
+        {
+            const first = f.arg_infos.constItems()[0];
+            if (first.literal != null and first.literal.?.is_string) {
+                try self.checkRegclassLiteral(f.span, first.literal.?.text, sequence_family);
+            }
+        }
     } else {
-        try unknownFuncTail(self, f);
+        const described = !f.qualifier_catalog and
+            self.userFunctionNameVisible(name_key, f.qualifier_schema_key);
+        try unknownFuncTailForced(self, f, described or f.qualifier_schema_key != null);
     }
 }
 

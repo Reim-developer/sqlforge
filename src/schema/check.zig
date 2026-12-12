@@ -179,45 +179,45 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
         },
         .create_function => |cf| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, if (cf.procedure)
-                "CREATE PROCEDURE"
-            else
-                "CREATE FUNCTION");
+            _ = try self.checkCreateFunction(cf);
             return &.{};
         },
-        .create_type => {
+        .create_type => |ct| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE TYPE");
+            _ = try self.checkCreateType(ct);
             return &.{};
         },
-        .create_domain => {
+        .create_domain => |cd| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE DOMAIN");
+            _ = try self.checkCreateDomain(cd);
             return &.{};
         },
-        .create_schema => {
+        .create_schema => |cs| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE SCHEMA");
+            _ = try self.checkCreateSchema(cs);
+            if (cs.elements.len > 0) {
+                try self.noteUnchecked(stmt.span, "CREATE SCHEMA elements");
+            }
             return &.{};
         },
-        .create_sequence => {
+        .create_sequence => |cs| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE SEQUENCE");
+            _ = try self.checkCreateSequence(cs);
             return &.{};
         },
-        .create_extension => {
+        .create_extension => |ce| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE EXTENSION");
+            _ = try self.checkCreateExtension(ce);
             return &.{};
         },
-        .create_operator_class => {
+        .create_operator_class => |coc| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE OPERATOR CLASS");
+            _ = try self.checkCreateOperatorClass(coc);
             return &.{};
         },
-        .create_operator_family => {
+        .create_operator_family => |cof| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "CREATE OPERATOR FAMILY");
+            _ = try self.checkCreateOperatorFamily(cof);
             return &.{};
         },
         .drop => |*drop| {
@@ -230,32 +230,29 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.applyAlter(alter);
             return &.{};
         },
-        .alter_index => {
+        .alter_index => |ai| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "ALTER INDEX");
+            _ = try self.alterIndex(ai);
             return &.{};
         },
-        .alter_sequence => {
+        .alter_sequence => |as| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "ALTER SEQUENCE");
+            _ = try self.alterSequence(as);
             return &.{};
         },
-        .alter_type => {
+        .alter_type => |at| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "ALTER TYPE");
+            _ = try self.alterType(at);
             return &.{};
         },
-        .alter_domain => {
+        .alter_domain => |ad| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, "ALTER DOMAIN");
+            _ = try self.alterDomain(ad);
             return &.{};
         },
         .alter_function => |af| {
             self.statement_kind = .ddl;
-            try self.noteUnchecked(stmt.span, if (af.procedure)
-                "ALTER PROCEDURE"
-            else
-                "ALTER FUNCTION");
+            _ = try self.alterFunction(af);
             return &.{};
         },
         .explain => |*explain| {
@@ -271,7 +268,15 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             if (a.name) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
-                if (self.findTable(key) == null and self.findIndex(key) != null) {
+                const idx = if (parts.len == 2)
+                    self.findIndexInSchema(key, try self.nameKey(parts[0]))
+                else
+                    self.findIndex(key);
+                const tbl = if (parts.len == 2)
+                    self.findTableInSchema(key, try self.nameKey(parts[0]))
+                else
+                    self.findTable(key);
+                if (tbl == null and idx != null) {
                     try self.recordResolution(qn.span, .index, .resolved, self.nameText(parts[parts.len - 1]), "", 0);
                 } else {
                     _ = try self.resolveTable(qn);
@@ -281,14 +286,48 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
         },
         .reindex => |r| {
             self.statement_kind = .other;
+            if (r.kind == .schema) {
+                if (r.name) |qn| {
+                    const parts = qn.parts.constItems();
+                    const schema_key = try self.nameKey(parts[parts.len - 1]);
+                    if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+                        try self.fail(qn.span, .unknown_schema, self.nameText(parts[parts.len - 1]), "schema does not exist: {s}", .{self.nameText(parts[parts.len - 1])});
+                    }
+                }
+                return &.{};
+            }
+            if (r.kind == .database or r.kind == .system) {
+                // Database identity is outside the
+                // modeled schema; existence of the
+                // named database is unchecked.
+                try self.noteUnchecked(stmt.span, "REINDEX DATABASE/SYSTEM target");
+                return &.{};
+            }
             if (r.name) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
-                if (self.findIndex(key)) |idx| {
-                    try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
-                } else if (self.findTable(key)) |table| {
-                    try self.recordResolution(qn.span, .table, .resolved, table.name, "", 0);
+                if (parts.len == 2) {
+                    const schema_key = try self.nameKey(parts[0]);
+                    if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+                        try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+                        try self.recordResolution(qn.span, .index, .unresolved, "", "", 0);
+                        return &.{};
+                    }
+                }
+                const idx = if (parts.len == 2)
+                    self.findIndexInSchema(key, try self.nameKey(parts[0]))
+                else
+                    self.findIndex(key);
+                const tbl = if (parts.len == 2)
+                    self.findTableInSchema(key, try self.nameKey(parts[0]))
+                else
+                    self.findTable(key);
+                const want_index = r.kind == .index or (r.kind == .bare and idx != null);
+                if (want_index and idx != null) {
+                    try self.recordResolution(qn.span, .index, .resolved, idx.?.name, "", 0);
+                } else if (r.kind != .index and tbl != null and !tbl.?.is_view) {
+                    try self.recordResolution(qn.span, .table, .resolved, tbl.?.name, "", 0);
                 } else if (self.dialect.collation_mode == .sqlite_at_use and (std.mem.eql(u8, key, "binary") or std.mem.eql(u8, key, "nocase") or std.mem.eql(u8, key, "rtrim"))) {
                     try self.recordResolution(qn.span, .collation, .resolved, display, "", 0);
                 } else {

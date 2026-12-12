@@ -38,6 +38,20 @@ fn stringLiteral(info: ExprInfo) ?[]const u8 {
     return null;
 }
 
+/// True when a string literal is valid input for
+/// the user type or domain an expression carries;
+/// true when it carries none.
+fn userLiteralOk(self: anytype, info: ExprInfo, text: []const u8) bool {
+    if (info.type_key.len == 0) return true;
+    const ty = self.findTypeIn(info.type_key, info.type_schema_key, false) orelse return true;
+    return self.userTypeLiteralValid(ty, text);
+}
+
+fn sameUserType(a: ExprInfo, b: ExprInfo) bool {
+    return a.type_key.len > 0 and std.mem.eql(u8, a.type_key, b.type_key) and
+        std.mem.eql(u8, a.type_schema_key, b.type_schema_key);
+}
+
 /// Element classes of two arrays are compatible when
 /// either is unknown, they are equal, or both are in the
 /// numeric family.
@@ -58,10 +72,13 @@ pub fn compareCompat(self: anytype, a: ExprInfo, b: ExprInfo) bool {
     // An unknown string literal coerces to the other
     // side's type; its input syntax is validated at
     // prepare time.
+    if (sameUserType(a, b)) return true;
     if (stringLiteral(a)) |text| {
+        if (!userLiteralOk(self, b, text)) return false;
         if (b.class != .text) return literalValidForClass(b.class, text, b.element_class);
     }
     if (stringLiteral(b)) |text| {
+        if (!userLiteralOk(self, a, text)) return false;
         if (a.class != .text) return literalValidForClass(a.class, text, a.element_class);
     }
     if (a.class == .array and b.class == .array) {
@@ -76,6 +93,22 @@ pub fn checkComparison(self: anytype, span: Span, a: ExprInfo, b: ExprInfo) Chec
     try self.validateCollationUse(a);
     try self.validateCollationUse(b);
     if (self.dialect.literal_validation_strict) {
+        if (stringLiteral(a)) |text| {
+            if (!userLiteralOk(self, b, text)) {
+                try self.fail(span, .invalid_literal, text, "invalid input syntax for {s}: \"{s}\"", .{
+                    b.declared, text,
+                });
+                return;
+            }
+        }
+        if (stringLiteral(b)) |text| {
+            if (!userLiteralOk(self, a, text)) {
+                try self.fail(span, .invalid_literal, text, "invalid input syntax for {s}: \"{s}\"", .{
+                    a.declared, text,
+                });
+                return;
+            }
+        }
         if (stringLiteral(a)) |text| {
             if (b.class != .text and b.class != .any and
                 !literalValidForClass(b.class, text, b.element_class))
@@ -184,6 +217,16 @@ pub fn checkAssignable(self: anytype, span: Span, target: *const ColInfo, src: E
     // or an omitted column is not a checker rejection.
     if (self.dialect.literal_validation_strict) {
         if (stringLiteral(src)) |text| {
+            if (target.type_key.len > 0) {
+                if (self.findTypeIn(target.type_key, target.type_schema_key, false)) |ty| {
+                    if (!self.userTypeLiteralValid(ty, text)) {
+                        try self.fail(span, .invalid_literal, text, "invalid input syntax for {s}: \"{s}\"", .{
+                            target.declared, text,
+                        });
+                        return;
+                    }
+                }
+            }
             if (target.class != .text and target.class != .any and
                 !literalValidForClass(target.class, text, target.element_class))
             {
@@ -194,7 +237,10 @@ pub fn checkAssignable(self: anytype, span: Span, target: *const ColInfo, src: E
             }
         }
     }
-    if (!self.assignCompatElem(target.class, target.element_class, src, strict_table)) {
+    const same_type = target.type_key.len > 0 and
+        std.mem.eql(u8, target.type_key, src.type_key) and
+        std.mem.eql(u8, target.type_schema_key, src.type_schema_key);
+    if (!same_type and !self.assignCompatElem(target.class, target.element_class, src, strict_table)) {
         try self.fail(span, .type_mismatch, target.name, "cannot assign {s} to {s} column: {s}", .{
             className(src.class), className(target.class), target.name,
         });

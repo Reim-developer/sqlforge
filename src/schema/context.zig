@@ -43,6 +43,8 @@ const dml_mod = @import("dml.zig");
 const ddl_mod = @import("ddl.zig");
 const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
+const objects_mod = @import("objects.zig");
+const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
 const Span = span_mod.Span;
@@ -956,6 +958,7 @@ pub fn Ctx(comptime InternerT: type) type {
         types: []const model.UserType = &.{},
         schemas: []const model.UserSchema = &.{},
         extensions: []const model.Extension = &.{},
+        opclasses: []const model.OperatorClass = &.{},
         /// Collation spans already validated, so a
         /// collation propagated through nested
         /// comparisons reports once.
@@ -967,6 +970,10 @@ pub fn Ctx(comptime InternerT: type) type {
         /// Column identities (view-body
         /// dependency collection).
         ref_collector: ?*SmallVector(model.Identity, 8) = null,
+        /// When set, resolved user-function calls
+        /// append `schema.key` identities (view-body
+        /// dependency collection).
+        function_ref_collector: ?*SmallVector([]const u8, 4) = null,
         interner: *const InternerT,
         source: []const u8,
         options: Options,
@@ -1005,6 +1012,11 @@ pub fn Ctx(comptime InternerT: type) type {
         param_max: u32 = 0,
         param_seen: u256 = 0,
         param_span: Span = .{ .start = 0, .len = 0 },
+        /// Schema unqualified object creation and
+        /// resolution target first, inside
+        /// `CREATE SCHEMA` embedded elements.
+        /// Empty means the main schema.
+        default_schema_key: []const u8 = "",
 
         const Self = @This();
 
@@ -1049,6 +1061,7 @@ pub fn Ctx(comptime InternerT: type) type {
                 .types = objs.types,
                 .schemas = objs.schemas,
                 .extensions = objs.extensions,
+                .opclasses = objs.opclasses,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1135,6 +1148,17 @@ pub fn Ctx(comptime InternerT: type) type {
             /// False when the name did not resolve (a
             /// diagnostic was already emitted).
             known: bool = true,
+            /// User type or domain identity, when the
+            /// name resolves to one.
+            type_key: []const u8 = "",
+            type_schema_key: []const u8 = "",
+            /// Canonical type identity for signature
+            /// matching (see model.FunctionParam).
+            type_id: []const u8 = "",
+            /// A domain declared NOT NULL.
+            not_null: bool = false,
+            /// A domain with a DEFAULT expression.
+            has_default: bool = false,
         };
 
         pub fn typeNameClass(self: *Self, ty: ast.TypeName) CheckError!TypeClass {
@@ -1191,19 +1215,105 @@ pub fn Ctx(comptime InternerT: type) type {
                 qualifier = first;
                 base_text = try self.finish(u8, 32, &rest);
             }
+            // User types and domains resolve before
+            // the catalog for a single-word name (the
+            // search path puts the main schema first)
+            // and in their schema when qualified. A
+            // table name is its row type.
+            const last_name = ty.names.constItems()[ty.names.len - 1];
+            const last_key = try self.nameKey(last_name);
+            const single_word = ty.names.len == 1 and
+                std.mem.indexOfScalar(u8, base_text, ' ') == null;
+            var user_type: ?*const model.UserType = null;
+            var row_table: ?*const Table = null;
             if (qualifier) |q| {
-                if (self.dialect.isKnownSchema(q)) {
-                    // A user-defined type in a modeled
-                    // schema: valid, unmodeled.
-                    try self.noteUnchecked(ty.span, "user-defined type");
-                    try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
-                    return .{ .class = .other, .declared = base_text };
-                }
-                if (!self.dialect.isCatalogSchema(q)) {
+                if (self.knownSchema(q)) {
+                    const schema_key = self.relationSchemaKey(q);
+                    user_type = self.findTypeIn(last_key, schema_key, false);
+                    if (user_type == null and ty.names.len == 2) {
+                        row_table = self.findTableInSchema(last_key, q);
+                    }
+                    if (user_type == null and row_table == null and ty.names.len == 2) {
+                        try self.fail(ty.span, .unknown_type, base_text, "type does not exist: {s}", .{base_text});
+                        try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                        return .{ .class = .any, .declared = base_text, .known = false };
+                    }
+                } else if (!self.dialect.isCatalogSchema(q)) {
                     try self.fail(ty.span, .unknown_schema, q, "schema does not exist: {s}", .{q});
                     try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
                     return .{ .class = .any, .declared = base_text, .known = false };
                 }
+            } else if (single_word) {
+                user_type = self.findTypeIn(last_key, "", true);
+                if (user_type == null) {
+                    row_table = self.findTable(last_key);
+                }
+            }
+            if (user_type) |ut| {
+                if (ut.kind == .shell) {
+                    try self.fail(ty.span, .unknown_type, base_text, "type is only a shell: {s}", .{base_text});
+                    try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                    return .{ .class = .any, .declared = base_text, .known = false };
+                }
+                if (ty.params.len > 0 and !ut.type_params) {
+                    try self.fail(ty.span, .invalid_literal, base_text, "type {s} takes no type parameters", .{base_text});
+                }
+                try self.recordResolution(ty.span, .type_name, .resolved, ut.name, "", 0);
+                const type_id = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ ut.schema_key, ut.key });
+                if (ty.array_dims.len > 0) {
+                    var id = type_id;
+                    for (ty.array_dims.constItems()) |_| {
+                        id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{id});
+                    }
+                    return .{
+                        .class = .array,
+                        .element_class = ut.class,
+                        .declared = base_text,
+                        .type_key = ut.key,
+                        .type_schema_key = ut.schema_key,
+                        .type_id = id,
+                        .not_null = ut.not_null,
+                        .has_default = ut.has_default,
+                    };
+                }
+                return .{
+                    .class = ut.class,
+                    .element_class = ut.element_class,
+                    .declared = base_text,
+                    .type_key = ut.key,
+                    .type_schema_key = ut.schema_key,
+                    .type_id = type_id,
+                    .not_null = ut.not_null,
+                    .has_default = ut.has_default,
+                };
+            }
+            if (row_table) |table| {
+                if (ty.params.len > 0) {
+                    try self.fail(ty.span, .invalid_literal, base_text, "type {s} takes no type parameters", .{base_text});
+                }
+                try self.recordResolution(ty.span, .type_name, .resolved, table.name, "", 0);
+                const type_id = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ table.schema_key, table.key });
+                if (ty.array_dims.len > 0) {
+                    var id = type_id;
+                    for (ty.array_dims.constItems()) |_| {
+                        id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{id});
+                    }
+                    return .{
+                        .class = .array,
+                        .element_class = .other,
+                        .declared = base_text,
+                        .type_key = table.key,
+                        .type_schema_key = table.schema_key,
+                        .type_id = id,
+                    };
+                }
+                return .{
+                    .class = .other,
+                    .declared = base_text,
+                    .type_key = table.key,
+                    .type_schema_key = table.schema_key,
+                    .type_id = type_id,
+                };
             }
             var class: ?TypeClass = self.dialect.class_of_declared(base_text);
             var pseudo = false;
@@ -1231,10 +1341,14 @@ pub fn Ctx(comptime InternerT: type) type {
                 try self.noteUnchecked(ty.span, "unmodeled type");
             }
             try self.recordResolution(ty.span, .type_name, .resolved, base_text, "", 0);
+            var type_id = try self.canonicalTypeId(base_text);
             if (ty.array_dims.len > 0) {
-                return .{ .class = .array, .element_class = class.?, .declared = base_text };
+                for (ty.array_dims.constItems()) |_| {
+                    type_id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{type_id});
+                }
+                return .{ .class = .array, .element_class = class.?, .declared = base_text, .type_id = type_id };
             }
-            return .{ .class = class.?, .declared = base_text };
+            return .{ .class = class.?, .declared = base_text, .type_id = type_id };
         }
 
         /// PostgreSQL type-parameter bounds: lengths at
@@ -1376,6 +1490,11 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const Lookup = resolve_mod.Lookup;
         pub const findTable = resolve_mod.findTable;
         pub const findTableIn = resolve_mod.findTableIn;
+        pub const findTableInSchema = resolve_mod.findTableInSchema;
+        pub const relationSchemaKey = resolve_mod.relationSchemaKey;
+        pub const findIndexInSchema = resolve_mod.findIndexInSchema;
+        pub const sequenceTable = resolve_mod.sequenceTable;
+        pub const compositeTable = resolve_mod.compositeTable;
         pub const findIndex = resolve_mod.findIndex;
         pub const findTrigger = resolve_mod.findTrigger;
         pub const resolveTable = resolve_mod.resolveTable;
@@ -1559,6 +1678,49 @@ pub fn Ctx(comptime InternerT: type) type {
         /// and IF EXISTS applies.
         pub const applyAlter = alter_mod.applyAlter;
         pub const dropColumnBlocked = alter_mod.dropColumnBlocked;
+
+        // -- PostgreSQL object kinds (objects.zig) ----------------------
+
+        pub const findSequenceIn = objects_mod.findSequenceIn;
+        pub const findTypeIn = objects_mod.findTypeIn;
+        pub const findSchema = objects_mod.findSchema;
+        pub const findExtension = objects_mod.findExtension;
+        pub const objectSchemaKey = objects_mod.objectSchemaKey;
+        pub const relationNameTaken = objects_mod.relationNameTaken;
+        pub const typeNameTaken = objects_mod.typeNameTaken;
+        pub const canonicalTypeId = objects_mod.canonicalTypeId;
+        pub const roleKnown = objects_mod.roleKnown;
+        pub const checkRole = objects_mod.checkRole;
+        pub const checkCreateSchema = objects_mod.checkCreateSchema;
+        pub const validateSequenceOptions = objects_mod.validateSequenceOptions;
+        pub const validateOwnedBy = objects_mod.validateOwnedBy;
+        pub const checkCreateSequence = objects_mod.checkCreateSequence;
+        pub const checkCreateType = objects_mod.checkCreateType;
+        pub const checkCreateDomain = objects_mod.checkCreateDomain;
+        pub const checkCreateExtension = objects_mod.checkCreateExtension;
+        pub const accessMethodKnown = objects_mod.accessMethodKnown;
+        pub const findOperatorClass = objects_mod.findOperatorClass;
+        pub const checkCreateOperatorClass = objects_mod.checkCreateOperatorClass;
+        pub const checkCreateOperatorFamily = objects_mod.checkCreateOperatorFamily;
+        pub const checkRegclassLiteral = objects_mod.checkRegclassLiteral;
+        pub const userTypeLiteralValid = objects_mod.userTypeLiteralValid;
+        pub const compositeAttrs = objects_mod.compositeAttrs;
+        pub const alterSequence = objects_mod.alterSequence;
+        pub const alterType = objects_mod.alterType;
+        pub const alterDomain = objects_mod.alterDomain;
+        pub const alterIndex = objects_mod.alterIndex;
+        pub const checkDropObject = objects_mod.checkDropObject;
+        pub const typeHasDependents = objects_mod.typeHasDependents;
+
+        // -- user functions (functions.zig) ---------------------------
+
+        pub const identityParams = functions_mod.identityParams;
+        pub const findFunctionIndex = functions_mod.findFunctionIndex;
+        pub const checkCreateFunction = functions_mod.checkCreateFunction;
+        pub const matchUserFunction = functions_mod.matchUserFunction;
+        pub const resolveFunctionSignature = functions_mod.resolveFunctionSignature;
+        pub const alterFunction = functions_mod.alterFunction;
+        pub const userFunctionNameVisible = functions_mod.userFunctionNameVisible;
 
         // -- statement dispatch -------------------------------------------
 

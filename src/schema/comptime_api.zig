@@ -203,6 +203,7 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .types = model.constCopy([]const model.UserType, objects.types),
         .schemas = model.constCopy([]const model.UserSchema, objects.schemas),
         .extensions = model.constCopy([]const model.Extension, objects.extensions),
+        .opclasses = model.constCopy([]const model.OperatorClass, objects.opclasses),
         .arena = null,
     };
 }
