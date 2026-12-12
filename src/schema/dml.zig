@@ -36,9 +36,92 @@ pub fn cteScope(self: anytype, with: ?ast.With) CheckError!*Scope {
     return scope;
 }
 
-pub fn checkReturning(self: anytype, returning: []const ast.SelectItem, scope: *Scope) CheckError![]const ResultColumn {
-    if (returning.len == 0) return &.{};
-    const items = try self.checkSelectItems(returning, scope, .{
+/// Check a RETURNING clause against `scope`,
+/// which carries the target binding and any
+/// FROM, USING, or source bindings. In
+/// PostgreSQL mode the old and new row images
+/// of the target bind as qualified-only
+/// relations: under the WITH aliases where
+/// written, under the default names old and
+/// new otherwise, unless a scope binding
+/// already carries that name (the existing
+/// binding wins, as in PostgreSQL). An
+/// explicit alias colliding with a scope
+/// binding, a repeated OLD or NEW entry, and
+/// two aliases of one name reject, as in
+/// PostgreSQL. `merge` admits MERGE_ACTION()
+/// in the items.
+pub fn checkReturning(
+    self: anytype,
+    returning: ast.Returning,
+    scope: *Scope,
+    table: *const Table,
+    cols: []const ColInfo,
+    merge: bool,
+) CheckError![]const ResultColumn {
+    if (returning.items.len == 0) return &.{};
+    if (self.dialect.mode == .postgres) {
+        var old_name: ?ast.Name = null;
+        var new_name: ?ast.Name = null;
+        for (returning.aliases.constItems()) |alias| {
+            const slot = if (alias.old) &old_name else &new_name;
+            if (slot.* != null) {
+                const word: []const u8 = if (alias.old) "OLD" else "NEW";
+                try self.fail(alias.span, .constraint_violation, word, "{s} cannot be specified multiple times", .{word});
+                continue;
+            }
+            slot.* = alias.name;
+            const key = try self.nameKey(alias.name);
+            for (scope.bindings.constItems()) |b| {
+                if (std.mem.eql(u8, b.key, key)) {
+                    try self.fail(alias.name.span, .duplicate_table, self.nameText(alias.name), "table name specified more than once: {s}", .{self.nameText(alias.name)});
+                }
+            }
+            for (returning.aliases.constItems()) |earlier| {
+                if (earlier.name.span.start >= alias.name.span.start) continue;
+                if (std.mem.eql(u8, try self.nameKey(earlier.name), key)) {
+                    try self.fail(alias.name.span, .duplicate_table, self.nameText(alias.name), "table name specified more than once: {s}", .{self.nameText(alias.name)});
+                }
+            }
+        }
+        // The row images carry the target columns
+        // with every column nullable: the old
+        // image of an INSERT and the new image
+        // of a DELETE are null rows.
+        var image_cols: SmallVector(ColInfo, 8) = .{};
+        for (cols) |c| {
+            var copy = c;
+            copy.nullable = true;
+            try image_cols.append(self.alloc, copy);
+        }
+        const image = try self.finish(ColInfo, 8, &image_cols);
+        for ([_]struct { name: ?ast.Name, word: []const u8 }{
+            .{ .name = old_name, .word = "old" },
+            .{ .name = new_name, .word = "new" },
+        }) |side| {
+            const key = if (side.name) |name|
+                try self.nameKey(name)
+            else
+                try self.rawKey(side.word);
+            const display = if (side.name) |name|
+                self.nameText(name)
+            else
+                side.word;
+            var shadowed = false;
+            for (scope.bindings.constItems()) |b| {
+                if (std.mem.eql(u8, b.key, key)) shadowed = true;
+            }
+            if (shadowed and side.name == null) continue;
+            var binding = self.makeBinding(key, display, image, table);
+            binding.qualified_only = true;
+            if (side.name) |name| binding.name_span = name.span;
+            try scope.bindings.append(self.alloc, binding);
+        }
+    }
+    const saved_merge = self.merge_returning;
+    self.merge_returning = merge;
+    defer self.merge_returning = saved_merge;
+    const items = try self.checkSelectItems(returning.items.constItems(), scope, .{
         .allow_agg = false,
         .allow_window = false,
     });
@@ -208,6 +291,9 @@ pub fn resolveInsertTargets(
             try self.fail(target.name.span, .generated_column_write, cols[found.?].name, "cannot insert into column: {s}", .{cols[found.?].name});
         }
         if (target.path.len > 0) {
+            if (target.path[target.path.len - 1] == .star) {
+                try self.fail(target.span, .constraint_violation, self.nameText(target.name), "row expansion via \"*\" is not supported here", .{});
+            }
             try self.noteUnchecked(target.span, "INSERT target indirection");
             for (target.path) |step| {
                 if (step == .subscript) {
@@ -233,7 +319,9 @@ pub fn checkDmlTail(
     where: ?*const Expr,
     order_by: []const ast.OrderItem,
     limit: ?ast.Limit,
-    returning: []const ast.SelectItem,
+    returning: ast.Returning,
+    table: *const Table,
+    cols: []const ColInfo,
 ) CheckError![]const ResultColumn {
     if (where) |w| {
         const info = try self.checkExpr(w, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
@@ -246,10 +334,13 @@ pub fn checkDmlTail(
         if (lim.count) |count| try self.checkLimitExpr(count, scope, "LIMIT");
         if (lim.offset) |offset| try self.checkLimitExpr(offset, scope, "OFFSET");
     }
-    return self.checkReturning(returning, scope);
+    return self.checkReturning(returning, scope, table, cols, false);
 }
 
 pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const ResultColumn {
+    const saved_merge_returning = self.merge_returning;
+    self.merge_returning = false;
+    defer self.merge_returning = saved_merge_returning;
     const saved_overriding = self.overriding_system;
     self.overriding_system = ins.overriding_system orelse false;
     defer self.overriding_system = saved_overriding;
@@ -288,7 +379,7 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         for (ins.on_conflicts.constItems()) |oc| {
             try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
         }
-        return self.checkReturning(ins.returning.constItems(), target_scope);
+        return self.checkReturning(ins.returning, target_scope, table, cols, false);
     }
 
     // Target columns.
@@ -375,7 +466,7 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
     for (ins.on_conflicts.constItems()) |oc| {
         try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
     }
-    return self.checkReturning(ins.returning.constItems(), target_scope);
+    return self.checkReturning(ins.returning, target_scope, table, cols, false);
 }
 
 pub fn isIntegerPk(table: *const Table, col: ColInfo) bool {
@@ -452,6 +543,7 @@ pub fn checkOnConflict(self: anytype, oc: ast.Insert.OnConflict, target_scope: *
             }
             const excluded_key = try self.rawKey("excluded");
             try scope.bindings.append(self.alloc, self.makeBinding(excluded_key, "excluded", cols, table));
+            try self.checkAssignmentDuplicates(update.assignments.constItems(), cols);
             for (update.assignments.constItems()) |assignment| {
                 try self.checkAssignment(assignment, scope, table, cols, strict_table);
             }
@@ -911,14 +1003,104 @@ fn boundImplies(fb: model.PredicateBound, ib: model.PredicateBound) bool {
     };
 }
 
+/// Resolve SET assignment targets to column
+/// indexes. A plain target duplicates an
+/// earlier target of the same column in the
+/// same list; an indirection target (field
+/// or subscript path) duplicates only an
+/// earlier plain target, as in PostgreSQL.
+/// The indirection steps are installation
+/// properties of the column type and stay
+/// unchecked with an inventory entry, while
+/// subscript expressions check in `scope`. A
+/// trailing star step rejects, as in
+/// PostgreSQL. An unknown root column
+/// rejects: a qualified target such as
+/// SET t.b reads as column t with a field
+/// path, so it rejects unless a column t
+/// exists, exactly as PostgreSQL decides it.
+pub fn resolveAssignmentTargets(
+    self: anytype,
+    targets: []const ast.InsertTarget,
+    table: *const Table,
+    cols: []const ColInfo,
+    scope: *Scope,
+) CheckError![]const usize {
+    var resolved: SmallVector(usize, 8) = .{};
+    for (targets, 0..) |target, i| {
+        const key = try self.nameKey(target.name);
+        const found = findDmlTarget(self, cols, table, key);
+        if (found == null) {
+            try self.failRes(target.name.span, target.name.span, .unknown_column, self.nameText(target.name), .column, .unresolved, table.name, "", "no such column: {s}", .{self.nameText(target.name)});
+            continue;
+        }
+        try self.recordResolution(target.name.span, .column, .resolved, table.name, cols[found.?].name, 0);
+        if (self.dialect.duplicate_dml_targets_reject) {
+            for (targets[0..i]) |earlier| {
+                const earlier_key = try self.nameKey(earlier.name);
+                if (!std.mem.eql(u8, earlier_key, key)) continue;
+                if (target.path.len == 0 or earlier.path.len == 0) {
+                    try self.fail(target.name.span, .duplicate_column, cols[found.?].name, "multiple assignments to column: {s}", .{cols[found.?].name});
+                }
+            }
+        }
+        if (target.path.len > 0) {
+            if (target.path[target.path.len - 1] == .star) {
+                try self.fail(target.span, .constraint_violation, self.nameText(target.name), "row expansion via \"*\" is not supported here", .{});
+            }
+            try self.noteUnchecked(target.span, "assignment target indirection");
+            for (target.path) |step| {
+                if (step == .subscript) {
+                    if (step.subscript.lower) |lower| {
+                        _ = try self.checkExpr(lower, scope, .{ .allow_agg = false, .allow_window = false });
+                    }
+                    if (step.subscript.upper) |upper| {
+                        _ = try self.checkExpr(upper, scope, .{ .allow_agg = false, .allow_window = false });
+                    }
+                }
+            }
+        }
+        try resolved.append(self.alloc, found.?);
+    }
+    return self.finish(usize, 8, &resolved);
+}
+
+/// Reject a column assigned more than once
+/// across a SET list, under the plain and
+/// indirection rule of resolveAssignmentTargets.
+/// PostgreSQL only; SQLite admits repeats.
+pub fn checkAssignmentDuplicates(
+    self: anytype,
+    assignments: []const ast.Assignment,
+    cols: []const ColInfo,
+) CheckError!void {
+    if (!self.dialect.duplicate_dml_targets_reject) return;
+    var seen: SmallVector(struct { index: usize, plain: bool }, 8) = .{};
+    for (assignments) |assignment| {
+        for (assignment.columns.constItems()) |target| {
+            const key = try self.nameKey(target.name);
+            for (cols, 0..) |c, ci| {
+                if (!std.mem.eql(u8, c.key, key)) continue;
+                const plain = target.path.len == 0;
+                for (seen.constItems()) |earlier| {
+                    if (earlier.index == ci and (plain or earlier.plain)) {
+                        try self.fail(target.name.span, .duplicate_column, c.name, "multiple assignments to column: {s}", .{c.name});
+                    }
+                }
+                try seen.append(self.alloc, .{ .index = ci, .plain = plain });
+            }
+        }
+    }
+}
+
 pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope, table: *const Table, cols: []const ColInfo, strict_table: bool) CheckError!void {
     if (table.virtual and table.columns.len == 0) {
         // Assignment targets are module-defined columns:
         // unchecked, while the assigned expressions still
         // validate against the scope.
         try self.noteUnchecked(assignment.span, "assignment to virtual table column");
-        for (assignment.columns.constItems()) |col_name| {
-            try self.recordResolution(col_name.span, .column, .unchecked, table.name, "", 0);
+        for (assignment.columns.constItems()) |target| {
+            try self.recordResolution(target.name.span, .column, .unchecked, table.name, "", 0);
         }
         switch (assignment.value) {
             .default => {},
@@ -932,18 +1114,23 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
         return;
     }
     var targets: SmallVector(usize, 4) = .{};
-    for (try self.resolveTargets(assignment.columns.constItems(), table, cols, null)) |t| {
+    for (try self.resolveAssignmentTargets(assignment.columns.constItems(), table, cols, scope)) |t| {
         try targets.append(self.alloc, t);
     }
     const row_value = assignment.value == .expr and assignment.value.expr.kind == .row;
     if (assignment.value != .default and !row_value) {
-        for (targets.constItems()) |ti| {
+        for (targets.constItems(), 0..) |ti, i| {
+            if (i < assignment.columns.len and assignment.columns.constItems()[i].path.len > 0) continue;
             try checkGeneratedWrite(self, assignment.span, &cols[ti], false);
         }
     }
     switch (assignment.value) {
         .default => {
-            for (targets.constItems()) |ti| {
+            for (targets.constItems(), 0..) |ti, i| {
+                if (i < assignment.columns.len and assignment.columns.constItems()[i].path.len > 0) {
+                    try self.fail(assignment.span, .constraint_violation, cols[ti].name, "cannot set a subfield to DEFAULT", .{});
+                    continue;
+                }
                 if (!cols[ti].updatable) {
                     try self.fail(assignment.span, .generated_column_write, cols[ti].name, "cannot update column: {s}", .{cols[ti].name});
                 }
@@ -957,7 +1144,8 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                         try self.fail(assignment.span, .arity_mismatch, "", "assignment subquery returns {d} columns for {d} target columns", .{ outcome.cols.len, targets.len });
                     }
                     const n = @min(outcome.cols.len, targets.len);
-                    for (outcome.cols[0..n], targets.constItems()[0..n]) |src, ti| {
+                    for (outcome.cols[0..n], targets.constItems()[0..n], 0..) |src, ti, i| {
+                        if (i < assignment.columns.len and assignment.columns.constItems()[i].path.len > 0) continue;
                         try self.checkAssignable(assignment.span, &cols[ti], .{
                             .class = src.class,
                             .nullable = src.nullable,
@@ -971,16 +1159,19 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                         try self.fail(assignment.span, .arity_mismatch, "", "assignment row has {d} expressions for {d} columns", .{ elems.len, targets.len });
                     }
                     const n = @min(elems.len, targets.len);
-                    for (elems[0..n], targets.constItems()[0..n]) |e, ti| {
+                    for (elems[0..n], targets.constItems()[0..n], 0..) |e, ti, i| {
+                        const indirection = i < assignment.columns.len and assignment.columns.constItems()[i].path.len > 0;
                         if (e.kind == .default) {
-                            if (!cols[ti].updatable) {
+                            if (indirection) {
+                                try self.fail(e.span, .constraint_violation, cols[ti].name, "cannot set a subfield to DEFAULT", .{});
+                            } else if (!cols[ti].updatable) {
                                 try self.fail(e.span, .generated_column_write, cols[ti].name, "cannot update column: {s}", .{cols[ti].name});
                             }
                             continue;
                         }
-                        try checkGeneratedWrite(self, e.span, &cols[ti], false);
+                        if (!indirection) try checkGeneratedWrite(self, e.span, &cols[ti], false);
                         const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false });
-                        try self.checkAssignable(e.span, &cols[ti], info, strict_table);
+                        if (!indirection) try self.checkAssignable(e.span, &cols[ti], info, strict_table);
                     }
                 } else {
                     _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
@@ -988,7 +1179,9 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                 }
             } else if (targets.len == 1) {
                 const info = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
-                try self.checkAssignable(expr.span, &cols[targets.constItems()[0]], info, strict_table);
+                if (assignment.columns.len == 0 or assignment.columns.constItems()[0].path.len == 0) {
+                    try self.checkAssignable(expr.span, &cols[targets.constItems()[0]], info, strict_table);
+                }
             } else {
                 _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
             }
@@ -999,7 +1192,8 @@ pub fn checkAssignment(self: anytype, assignment: ast.Assignment, scope: *Scope,
                 try self.fail(assignment.span, .arity_mismatch, "", "assignment subquery returns {d} columns for {d} target columns", .{ outcome.cols.len, targets.len });
             }
             const n = @min(outcome.cols.len, targets.len);
-            for (outcome.cols[0..n], targets.constItems()[0..n]) |src, ti| {
+            for (outcome.cols[0..n], targets.constItems()[0..n], 0..) |src, ti, i| {
+                if (i < assignment.columns.len and assignment.columns.constItems()[i].path.len > 0) continue;
                 try self.checkAssignable(assignment.span, &cols[ti], .{
                     .class = src.class,
                     .nullable = src.nullable,
@@ -1025,6 +1219,9 @@ fn checkDuplicateBindings(self: anytype, scope: *Scope, span: Span) CheckError!v
 }
 
 pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const ResultColumn {
+    const saved_merge_returning = self.merge_returning;
+    self.merge_returning = false;
+    defer self.merge_returning = saved_merge_returning;
     const ctes = try self.cteScope(upd.with);
     const table = try self.dmlTarget(upd.table.name, upd.span, .update) orelse return &.{};
     const cols = try self.dmlCols(table);
@@ -1034,28 +1231,17 @@ pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const Res
         try self.addTableExpr(scope, table_expr, ctes);
     }
     try checkDuplicateBindings(self, scope, upd.span);
-    var assigned: SmallVector(usize, 4) = .{};
+    try self.checkAssignmentDuplicates(upd.assignments.constItems(), cols);
     for (upd.assignments.constItems()) |assignment| {
-        if (self.dialect.duplicate_dml_targets_reject) {
-            for (assignment.columns.constItems()) |col_name| {
-                const key = try self.nameKey(col_name);
-                for (cols, 0..) |c, ci| {
-                    if (!std.mem.eql(u8, c.key, key)) continue;
-                    for (assigned.constItems()) |a| {
-                        if (a == ci) {
-                            try self.fail(col_name.span, .duplicate_column, c.name, "multiple assignments to column: {s}", .{c.name});
-                        }
-                    }
-                    try assigned.append(self.alloc, ci);
-                }
-            }
-        }
         try self.checkAssignment(assignment, scope, table, cols, table.strict);
     }
-    return self.checkDmlTail(scope, upd.where, upd.order_by.constItems(), upd.limit, upd.returning.constItems());
+    return self.checkDmlTail(scope, upd.where, upd.order_by.constItems(), upd.limit, upd.returning, table, cols);
 }
 
 pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const ResultColumn {
+    const saved_merge_returning = self.merge_returning;
+    self.merge_returning = false;
+    defer self.merge_returning = saved_merge_returning;
     const ctes = try self.cteScope(del.with);
     const table = try self.dmlTarget(del.table.name, del.span, .delete) orelse return &.{};
     const cols = try self.dmlCols(table);
@@ -1065,7 +1251,7 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
         try self.addTableExpr(scope, table_expr, ctes);
     }
     try checkDuplicateBindings(self, scope, del.span);
-    return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning.constItems());
+    return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning, table, cols);
 }
 
 /// Check MERGE (PostgreSQL): the target and
@@ -1076,6 +1262,9 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
 /// covering every action event, or as an
 /// auto-updatable view.
 pub fn checkMerge(self: anytype, merge: *const ast.Merge) CheckError![]const ResultColumn {
+    const saved_merge_returning = self.merge_returning;
+    self.merge_returning = false;
+    defer self.merge_returning = saved_merge_returning;
     const ctes = try self.cteScope(merge.with);
     const table = try self.resolveTable(merge.target.name) orelse return &.{};
     if (table.is_materialized_view) {
@@ -1119,8 +1308,11 @@ pub fn checkMerge(self: anytype, merge: *const ast.Merge) CheckError![]const Res
     try self.checkGeneratedWriteLoops(table, merge.span);
     const cols = try self.dmlCols(table);
     const scope = try self.newScope(ctes);
-    try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, merge.target.alias, table.key, table.name, table));
+    // The source binding precedes the target:
+    // a RETURNING star expands source columns
+    // before target columns, as in PostgreSQL.
     try self.addTableExpr(scope, &merge.source, ctes);
+    try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, merge.target.alias, table.key, table.name, table));
     try checkDuplicateBindings(self, scope, merge.span);
 
     const on_info = try self.checkExpr(merge.on, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
@@ -1134,20 +1326,8 @@ pub fn checkMerge(self: anytype, merge: *const ast.Merge) CheckError![]const Res
         switch (action.action) {
             .do_nothing, .delete => {},
             .update => |assignments| {
-                var assigned: SmallVector(usize, 4) = .{};
+                try self.checkAssignmentDuplicates(assignments.constItems(), cols);
                 for (assignments.constItems()) |assignment| {
-                    for (assignment.columns.constItems()) |col_name| {
-                        const key = try self.nameKey(col_name);
-                        for (cols, 0..) |c, ci| {
-                            if (!std.mem.eql(u8, c.key, key)) continue;
-                            for (assigned.constItems()) |a| {
-                                if (a == ci) {
-                                    try self.fail(col_name.span, .duplicate_column, c.name, "multiple assignments to column: {s}", .{c.name});
-                                }
-                            }
-                            try assigned.append(self.alloc, ci);
-                        }
-                    }
                     try self.checkAssignment(assignment, scope, table, cols, table.strict);
                 }
             },
@@ -1156,7 +1336,7 @@ pub fn checkMerge(self: anytype, merge: *const ast.Merge) CheckError![]const Res
             },
         }
     }
-    return &.{};
+    return self.checkReturning(merge.returning, scope, table, cols, true);
 }
 
 /// Check one MERGE INSERT action against the

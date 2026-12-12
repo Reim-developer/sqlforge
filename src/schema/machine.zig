@@ -664,29 +664,28 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                 .insert => |ins| {
                     const cols = try self.checkInsert(ins);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
-                    if (ins.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
+                    if (ins.returning.items.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
                 .update => |upd| {
                     const cols = try self.checkUpdate(upd);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
-                    if (upd.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
+                    if (upd.returning.items.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
                 .delete => |del| {
                     const cols = try self.checkDelete(del);
                     try self.registerCteCols(f.scope, f.cte, f.key, cols);
-                    if (del.returning.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
+                    if (del.returning.items.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
-                .merge => {
-                    // PostgreSQL parses MERGE in WITH
-                    // and rejects it semantically.
-                    try self.fail(f.cte.span, .constraint_violation, self.nameText(f.cte.name), "MERGE is not supported in a WITH query", .{});
-                    try self.registerCteCols(f.scope, f.cte, f.key, &.{});
+                .merge => |merge| {
+                    const cols = try self.checkMerge(merge);
+                    try self.registerCteCols(f.scope, f.cte, f.key, cols);
+                    if (merge.returning.items.len == 0) f.scope.ctes.items()[f.scope.ctes.len - 1].no_returning = true;
                     popFrame(self);
                     return;
                 },
@@ -2781,7 +2780,7 @@ pub const FuncFrame = struct {
     pg_mode: bool = false,
     /// Special form parsed as a call but absent from
     /// pg_proc: coalesce, greatest, least, nullif.
-    special: enum { none, coalesce, greatest, least, nullif } = .none,
+    special: enum { none, coalesce, greatest, least, nullif, merge_action } = .none,
     qualifier_failed: bool = false,
     /// Normalized schema qualifier of a qualified
     /// PostgreSQL call; null when unqualified.
@@ -2838,6 +2837,7 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 if (std.mem.eql(u8, f.fn_name, "greatest")) f.special = .greatest;
                 if (std.mem.eql(u8, f.fn_name, "least")) f.special = .least;
                 if (std.mem.eql(u8, f.fn_name, "nullif")) f.special = .nullif;
+                if (std.mem.eql(u8, f.fn_name, "merge_action")) f.special = .merge_action;
             }
             f.builtin = if (!f.pg_mode and qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
 
@@ -3113,6 +3113,15 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
         if (f.call.distinct or f.call.order_by.len > 0 or f.call.within_group != null) {
             try self.fail(f.span, .aggregate_misuse, f.name_text, "{s} is not an aggregate function", .{f.name_text});
+        }
+        if (f.special == .merge_action) {
+            if (!self.merge_returning) {
+                try self.fail(f.span, .constraint_violation, f.name_text, "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command", .{});
+            }
+            f.info.class = .text;
+            f.info.declared = "text";
+            f.info.nullable = true;
+            return;
         }
         if (f.special == .nullif) {
             if (arg_count != 2) {

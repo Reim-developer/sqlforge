@@ -426,10 +426,19 @@ pub fn printOptOnConflict(w: *Writer, opt: ?ast.ConflictAlgo) Writer.Error!void 
 }
 
 /// Print a RETURNING clause when the list is non-empty.
-pub fn printReturning(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Writer.Error!void {
-    if (items.len == 0) return;
+pub fn printReturning(w: *Writer, ctx: Ctx, returning: ast.Returning) Writer.Error!void {
+    if (returning.items.len == 0) return;
     try w.writeAll(" RETURNING ");
-    try query_mod.printSelectList(w, ctx, items);
+    if (returning.aliases.len > 0) {
+        try w.writeAll("WITH (");
+        for (returning.aliases.constItems(), 0..) |alias, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.writeAll(if (alias.old) "OLD AS " else "NEW AS ");
+            try printName(w, ctx, alias.name);
+        }
+        try w.writeAll(") ");
+    }
+    try query_mod.printSelectList(w, ctx, returning.items.constItems());
 }
 
 /// Print a CREATE head: CREATE [OR REPLACE]

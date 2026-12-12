@@ -47,6 +47,7 @@ const Cte = ast.Cte;
 const TableAlias = ast.TableAlias;
 const Insert = ast.Insert;
 const Assignment = ast.Assignment;
+const ReturningAlias = ast.Returning.Alias;
 const ForeignKey = ast.ForeignKey;
 const TableConstraint = ast.TableConstraint;
 const IndexedColumn = ast.IndexedColumn;
@@ -356,6 +357,7 @@ fn nameRole(
     if (P == CreateTrigger.Referencing and isField(field, "name")) return .{ .role = .alias_definition };
     if (P == MergeInsertAction and isField(field, "columns")) return .{ .role = .column_target };
     if (P == Assignment and isField(field, "columns")) return .{ .role = .column_target };
+    if (P == ReturningAlias and isField(field, "name")) return .{ .role = .alias_definition };
     if (P == AliasedExpr and isField(field, "alias")) return .{ .role = .alias_definition };
     if (P == ForeignKey and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == ForeignKeyConstraint and isField(field, "columns")) return .{ .role = .column_reference };

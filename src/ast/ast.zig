@@ -105,6 +105,7 @@ pub const Insert = stmt_mod.Insert;
 pub const InsertTarget = stmt_mod.InsertTarget;
 pub const OfType = stmt_mod.OfType;
 pub const Assignment = stmt_mod.Assignment;
+pub const Returning = stmt_mod.Returning;
 pub const Update = stmt_mod.Update;
 pub const Delete = stmt_mod.Delete;
 pub const Merge = stmt_mod.Merge;

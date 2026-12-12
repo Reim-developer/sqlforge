@@ -64,10 +64,10 @@ pub fn conflictAlgoText(algo: ast.ConflictAlgo) []const u8 {
 
 pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Error!void {
     if (a.columns.len == 1) {
-        try printName(w, ctx, a.columns.constItems()[0]);
+        try printInsertTarget(w, ctx, &a.columns.constItems()[0]);
     } else {
         try w.writeByte('(');
-        try printCommaList(w, ctx, a.columns, ", ", printName);
+        try printCommaList(w, ctx, a.columns, ", ", printInsertTarget);
         try w.writeByte(')');
     }
     try w.writeAll(" = ");
@@ -523,6 +523,7 @@ pub fn printInsertTarget(w: *Writer, ctx: Ctx, target: *const ast.InsertTarget) 
                 try w.writeByte('.');
                 try printName(w, ctx, field);
             },
+            .star => try w.writeAll(".*"),
             .subscript => |sub| {
                 try w.writeByte('[');
                 if (sub.lower) |lower| try writeExpr(w, ctx, lower, 0);
@@ -570,7 +571,7 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
             },
         }
     }
-    try printReturning(w, ctx, ins.returning.constItems());
+    try printReturning(w, ctx, ins.returning);
 }
 
 pub fn printUpdate(w: *Writer, ctx: Ctx, upd: *const ast.Update) Writer.Error!void {
@@ -583,7 +584,7 @@ pub fn printUpdate(w: *Writer, ctx: Ctx, upd: *const ast.Update) Writer.Error!vo
     try printAssignments(w, ctx, upd.assignments.constItems());
     try printOptKeywordList(w, ctx, " FROM ", upd.from, printTableExpr);
     try printOptKeywordExpr(w, ctx, " WHERE ", upd.where);
-    try printReturning(w, ctx, upd.returning.constItems());
+    try printReturning(w, ctx, upd.returning);
     try printOrderLimit(w, ctx, upd.order_by.constItems(), upd.limit);
 }
 
@@ -593,7 +594,7 @@ pub fn printDelete(w: *Writer, ctx: Ctx, del: *const ast.Delete) Writer.Error!vo
     try printTableRef(w, ctx, &del.table);
     try printOptKeywordList(w, ctx, " USING ", del.using, printTableExpr);
     try printOptKeywordExpr(w, ctx, " WHERE ", del.where);
-    try printReturning(w, ctx, del.returning.constItems());
+    try printReturning(w, ctx, del.returning);
     try printOrderLimit(w, ctx, del.order_by.constItems(), del.limit);
 }
 
@@ -645,6 +646,7 @@ pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!vo
             },
         }
     }
+    try printReturning(w, ctx, merge.returning);
 }
 
 /// Print SET.

@@ -188,6 +188,8 @@ pub fn expandStar(
             if (b.key.len == 0) continue;
             if (only) |o| {
                 if (!std.mem.eql(u8, b.key, o.key)) continue;
+            } else if (b.qualified_only) {
+                continue;
             }
             for (bindings[i + 1 ..]) |*other| {
                 if (std.mem.eql(u8, b.key, other.key)) {
@@ -202,6 +204,8 @@ pub fn expandStar(
     for (scope.bindings.items()) |*b| {
         if (only) |o| {
             if (b.id != o.id) continue;
+        } else if (b.qualified_only) {
+            continue;
         }
         if (b.unknown_columns) {
             try self.noteUnchecked(span, "star over a relation with unknown columns");

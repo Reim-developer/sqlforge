@@ -353,6 +353,7 @@ pub fn lookupUnqualified(self: anytype, scope: *Scope, key: []const u8) CheckErr
         var ambiguous = false;
         var saw_unknown = false;
         for (s.bindings.items()) |*b| {
+            if (b.qualified_only) continue;
             if (b.unknown_columns) {
                 saw_unknown = true;
                 continue;
