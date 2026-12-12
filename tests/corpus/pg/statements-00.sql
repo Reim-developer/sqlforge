@@ -158,11 +158,18 @@ select unique1, unique2 from onek2
 -- source: select.sql:242
 SELECT 1 AS x ORDER BY x;
 --#
+-- source: select.sql:245
+create function sillysrf(int) returns setof int as
+  'values (1),(10),(2),($1)' language sql immutable;
+--#
 -- source: select.sql:248
 select sillysrf(42);
 --#
 -- source: select.sql:249
 select sillysrf(-1) order by 1;
+--#
+-- source: select.sql:251
+drop function sillysrf(int);
 --#
 -- source: select.sql:255
 select * from (values (2),(null),(1)) v(k) where k = k order by k;
@@ -185,6 +192,11 @@ drop table list_parted_tbl;
 --#
 -- source: create_table.sql:6
 CREATE TABLE unknowntab (
+	u unknown    
+);
+--#
+-- source: create_table.sql:10
+CREATE TYPE unknown_comptype AS (
 	u unknown    
 );
 --#
@@ -316,10 +328,16 @@ CREATE TABLE partitioned (
 	a2 int
 ) PARTITION BY LIST (a1, a2);
 --#
+-- source: create_table.sql:116
+CREATE FUNCTION retset (a int) RETURNS SETOF int AS $$ SELECT 1; $$ LANGUAGE SQL IMMUTABLE;
+--#
 -- source: create_table.sql:117
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE (retset(a));
+--#
+-- source: create_table.sql:120
+DROP FUNCTION retset(int);
 --#
 -- source: create_table.sql:122
 CREATE TABLE partitioned (
@@ -342,10 +360,16 @@ CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE ((42));
 --#
+-- source: create_table.sql:139
+CREATE FUNCTION const_func () RETURNS int AS $$ SELECT 1; $$ LANGUAGE SQL IMMUTABLE;
+--#
 -- source: create_table.sql:140
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE (const_func());
+--#
+-- source: create_table.sql:143
+DROP FUNCTION const_func();
 --#
 -- source: create_table.sql:146
 CREATE TABLE partitioned (
@@ -374,10 +398,16 @@ CREATE TABLE partitioned (
 	b int
 ) PARTITION BY RANGE (a, ('unknown'));
 --#
+-- source: create_table.sql:171
+CREATE FUNCTION immut_func (a int) RETURNS int AS $$ SELECT a + random()::int; $$ LANGUAGE SQL;
+--#
 -- source: create_table.sql:172
 CREATE TABLE partitioned (
 	a int
 ) PARTITION BY RANGE (immut_func(a));
+--#
+-- source: create_table.sql:175
+DROP FUNCTION immut_func(int);
 --#
 -- source: create_table.sql:178
 CREATE TABLE partitioned (
@@ -399,6 +429,9 @@ CREATE TABLE partitioned (
 	a point
 ) PARTITION BY RANGE (a point_ops);
 --#
+-- source: create_table.sql:198
+CREATE FUNCTION plusone(a int) RETURNS INT AS $$ SELECT a+1; $$ LANGUAGE SQL;
+--#
 -- source: create_table.sql:200
 CREATE TABLE partitioned (
 	a int,
@@ -409,6 +442,9 @@ CREATE TABLE partitioned (
 --#
 -- source: create_table.sql:208
 SELECT relkind FROM pg_class WHERE relname = 'partitioned';
+--#
+-- source: create_table.sql:211
+DROP FUNCTION plusone(int);
 --#
 -- source: create_table.sql:214
 CREATE TABLE partitioned2 (
@@ -463,6 +499,9 @@ create table partitioned2
 explain (costs off)
 select * from partitioned where partitioned = '(1,2)'::partitioned;
 --#
+-- source: create_table.sql:254
+create domain intdom1 as int;
+--#
 -- source: create_table.sql:256
 create table partitioned (
 	a intdom1,
@@ -471,6 +510,12 @@ create table partitioned (
 --#
 -- source: create_table.sql:261
 alter table partitioned drop column a;
+--#
+-- source: create_table.sql:263
+drop domain intdom1;
+--#
+-- source: create_table.sql:265
+drop domain intdom1 cascade;
 --#
 -- source: create_table.sql:267
 table partitioned;
@@ -966,6 +1011,16 @@ CREATE TABLE range_parted4_3 PARTITION OF range_parted4 FOR VALUES FROM (6, 8, M
 -- source: create_table.sql:627
 DROP TABLE range_parted4;
 --#
+-- source: create_table.sql:630
+CREATE FUNCTION my_int4_sort(int4,int4) RETURNS int LANGUAGE sql
+  AS $$ SELECT CASE WHEN $1 = $2 THEN 0 WHEN $1 > $2 THEN 1 ELSE -1 END; $$;
+--#
+-- source: create_table.sql:632
+CREATE OPERATOR CLASS test_int4_ops FOR TYPE int4 USING btree AS
+  OPERATOR 1 < (int4,int4), OPERATOR 2 <= (int4,int4),
+  OPERATOR 3 = (int4,int4), OPERATOR 4 >= (int4,int4),
+  OPERATOR 5 > (int4,int4), FUNCTION 1 my_int4_sort(int4,int4);
+--#
 -- source: create_table.sql:636
 CREATE TABLE partkey_t (a int4) PARTITION BY RANGE (a test_int4_ops);
 --#
@@ -983,6 +1038,12 @@ DROP TABLE parted, list_parted, range_parted, list_parted2, range_parted2, range
 --#
 -- source: create_table.sql:643
 DROP TABLE partkey_t, hash_parted, hash_parted2;
+--#
+-- source: create_table.sql:644
+DROP OPERATOR CLASS test_int4_ops USING btree;
+--#
+-- source: create_table.sql:645
+DROP FUNCTION my_int4_sort(int4,int4);
 --#
 -- source: create_table.sql:648
 CREATE TABLE parted_col_comment (a int, b text) PARTITION BY LIST (a);
@@ -1041,6 +1102,14 @@ drop table temp_parted cascade;
 -- source: create_table.sql:681
 create table tab_part_create (a int) partition by list (a);
 --#
+-- source: create_table.sql:682
+create or replace function func_part_create() returns trigger
+  language plpgsql as $$
+  begin
+    execute 'create table tab_part_create_1 partition of tab_part_create for values in (1)';
+    return null;
+  end $$;
+--#
 -- source: create_table.sql:688
 create trigger trig_part_create before insert on tab_part_create
   for each statement execute procedure func_part_create();
@@ -1050,6 +1119,9 @@ insert into tab_part_create values (1);
 --#
 -- source: create_table.sql:691
 drop table tab_part_create;
+--#
+-- source: create_table.sql:692
+drop function func_part_create();
 --#
 -- source: create_table.sql:695
 create table volatile_partbound_test (partkey timestamp) partition by range (partkey);
@@ -1201,6 +1273,9 @@ INSERT INTO large_tuple_test (select 4, repeat('a', 8126));
 -- source: insert.sql:60
 DROP TABLE large_tuple_test;
 --#
+-- source: insert.sql:68
+create type insert_test_type as (if1 int, if2 text[]);
+--#
 -- source: insert.sql:70
 create table inserttest (f1 int, f2 int[],
                          f3 insert_test_type, f4 insert_test_type[]);
@@ -1210,6 +1285,9 @@ create table inserttest2 (f1 bigint, f2 text);
 --#
 -- source: insert.sql:106
 drop table inserttest2;
+--#
+-- source: insert.sql:108
+drop type insert_test_type;
 --#
 -- source: insert.sql:111
 create table range_parted (
@@ -1568,12 +1646,26 @@ insert into mlparted (a, b) values (1, 5);
 -- source: insert.sql:322
 alter table mlparted add constraint check_b check (b = 3);
 --#
+-- source: insert.sql:325
+create function mlparted11_trig_fn()
+returns trigger AS
+$$
+begin
+  NEW.b := 4;
+  return NEW;
+end;
+$$
+language plpgsql;
+--#
 -- source: insert.sql:334
 create trigger mlparted11_trig before insert ON mlparted11
   for each row execute procedure mlparted11_trig_fn();
 --#
 -- source: insert.sql:341
 drop trigger mlparted11_trig on mlparted11;
+--#
+-- source: insert.sql:342
+drop function mlparted11_trig_fn();
 --#
 -- source: insert.sql:347
 insert into mlparted1 (a, b) values (2, 3);
@@ -1642,6 +1734,9 @@ alter table mlparted add constraint check_b check (a = 1 and b < 45);
 --#
 -- source: insert.sql:375
 insert into mlparted values (1, 45, 'a');
+--#
+-- source: insert.sql:376
+create function mlparted5abrtrig_func() returns trigger as $$ begin new.c = 'b'; return new; end; $$ language plpgsql;
 --#
 -- source: insert.sql:377
 create trigger mlparted5abrtrig before insert on mlparted5a for each row execute procedure mlparted5abrtrig_func();
@@ -1847,6 +1942,9 @@ create table brtrigpartcon (a int, b text) partition by list (a);
 -- source: insert.sql:514
 create table brtrigpartcon1 partition of brtrigpartcon for values in (1);
 --#
+-- source: insert.sql:515
+create or replace function brtrigpartcon1trigf() returns trigger as $$begin new.a := 2; return new; end$$ language plpgsql;
+--#
 -- source: insert.sql:516
 create trigger brtrigpartcon1trig before insert on brtrigpartcon1 for each row execute procedure brtrigpartcon1trigf();
 --#
@@ -1869,6 +1967,9 @@ drop table inserttest3;
 -- source: insert.sql:537
 drop table brtrigpartcon;
 --#
+-- source: insert.sql:538
+drop function brtrigpartcon1trigf();
+--#
 -- source: insert.sql:541
 create table donothingbrtrig_test (a int, b text) partition by list (a);
 --#
@@ -1880,6 +1981,9 @@ create table donothingbrtrig_test2 (c text, b text, a int);
 --#
 -- source: insert.sql:544
 alter table donothingbrtrig_test2 drop column c;
+--#
+-- source: insert.sql:545
+create or replace function donothingbrtrig_func() returns trigger as $$begin raise notice 'b: %', new.b; return NULL; end$$ language plpgsql;
 --#
 -- source: insert.sql:546
 create trigger donothingbrtrig1 before insert on donothingbrtrig_test1 for each row execute procedure donothingbrtrig_func();
@@ -1904,6 +2008,9 @@ select tableoid::regclass, * from donothingbrtrig_test;
 --#
 -- source: insert.sql:558
 drop table donothingbrtrig_test;
+--#
+-- source: insert.sql:559
+drop function donothingbrtrig_func();
 --#
 -- source: insert.sql:562
 create table mcrparted (a text, b int) partition by range(a, b);
@@ -2228,6 +2335,18 @@ DROP VIEW upview;
 -- source: update.sql:259
 UPDATE range_parted set c = 95 WHERE a = 'b' and b > 10 and c > 100 returning (range_parted), *;
 --#
+-- source: update.sql:266
+CREATE FUNCTION trans_updatetrigfunc() RETURNS trigger LANGUAGE plpgsql AS
+$$
+  begin
+    raise notice 'trigger = %, old table = %, new table = %',
+                 TG_NAME,
+                 (select string_agg(old_table::text, ', ' ORDER BY a) FROM old_table),
+                 (select string_agg(new_table::text, ', ' ORDER BY a) FROM new_table);
+    return null;
+  end;
+$$;
+--#
 -- source: update.sql:281
 UPDATE range_parted set c = (case when c = 96 then 110 else c + 1 end ) WHERE a = 'b' and b > 10 and c >= 96;
 --#
@@ -2239,6 +2358,13 @@ DROP TRIGGER trans_deletetrig ON range_parted;
 --#
 -- source: update.sql:297
 DROP TRIGGER trans_inserttrig ON range_parted;
+--#
+-- source: update.sql:307
+CREATE FUNCTION func_parted_mod_b() RETURNS trigger AS $$
+BEGIN
+   NEW.b = NEW.b + 1;
+   return NEW;
+END $$ language plpgsql;
 --#
 -- source: update.sql:312
 CREATE TRIGGER trig_c1_100 BEFORE UPDATE OR INSERT ON part_c_1_100
@@ -2270,8 +2396,18 @@ DROP TRIGGER trig_d1_15 ON part_d_1_15;
 -- source: update.sql:335
 DROP TRIGGER trig_d15_20 ON part_d_15_20;
 --#
+-- source: update.sql:336
+DROP FUNCTION func_parted_mod_b();
+--#
 -- source: update.sql:351
 UPDATE range_parted set a = 'b', c = 151 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:355
+CREATE FUNCTION func_d_1_15() RETURNS trigger AS $$
+BEGIN
+   NEW.c = NEW.c + 1; -- Make even numbers odd, or vice versa
+   return NEW;
+END $$ LANGUAGE plpgsql;
 --#
 -- source: update.sql:360
 CREATE TRIGGER trig_d_1_15 BEFORE INSERT ON part_d_1_15
@@ -2282,6 +2418,9 @@ UPDATE range_parted set a = 'b', c = 150 WHERE a = 'a' and c = 200;
 --#
 -- source: update.sql:381
 DROP TRIGGER trig_d_1_15 ON part_d_1_15;
+--#
+-- source: update.sql:382
+DROP FUNCTION func_d_1_15();
 --#
 -- source: update.sql:392
 UPDATE range_parted set a = 'b', c = 122 WHERE a = 'a' and c = 200;
@@ -2297,6 +2436,16 @@ UPDATE range_parted set a = 'b', c = 116 WHERE a = 'a' and c = 200;
 --#
 -- source: update.sql:418
 DROP TABLE mintab;
+--#
+-- source: update.sql:426
+CREATE FUNCTION trigfunc() returns trigger language plpgsql as
+$$
+  begin
+    raise notice 'trigger = % fired on table % during %',
+                 TG_NAME, TG_TABLE_NAME, TG_OP;
+    return null;
+  end;
+$$;
 --#
 -- source: update.sql:435
 CREATE TRIGGER parent_delete_trig
@@ -2533,6 +2682,13 @@ SELECT tableoid::regclass::text, * FROM list_parted WHERE a = 2 ORDER BY 1;
 -- source: update.sql:589
 UPDATE list_parted set b = c + a WHERE a = 2;
 --#
+-- source: update.sql:594
+CREATE FUNCTION func_parted_mod_b() returns trigger as $$
+BEGIN
+   NEW.b = 2; -- This is changing partition key column.
+   return NEW;
+END $$ LANGUAGE plpgsql;
+--#
 -- source: update.sql:599
 CREATE TRIGGER parted_mod_b before update on sub_part1
    for each row execute procedure func_parted_mod_b();
@@ -2546,160 +2702,9 @@ UPDATE list_parted set c = 70 WHERE b  = 1;
 -- source: update.sql:609
 DROP TRIGGER parted_mod_b ON sub_part1;
 --#
--- source: update.sql:618
-CREATE TRIGGER trig_skip_delete before delete on sub_part2
-   for each row execute procedure func_parted_mod_b();
---#
--- source: update.sql:620
-UPDATE list_parted set b = 1 WHERE c = 70;
---#
--- source: update.sql:623
-DROP TRIGGER trig_skip_delete ON sub_part2;
---#
--- source: update.sql:631
-CREATE TABLE non_parted (id int);
---#
--- source: update.sql:632
-INSERT into non_parted VALUES (1), (1), (1), (2), (2), (2), (3), (3), (3);
---#
--- source: update.sql:633
-UPDATE list_parted t1 set a = 2 FROM non_parted t2 WHERE t1.a = t2.id and a = 1;
---#
--- source: update.sql:635
-DROP TABLE non_parted;
---#
--- source: update.sql:647
-create table hash_parted (
-	a int,
-	b int
-) partition by hash (a custom_opclass, b custom_opclass);
---#
--- source: update.sql:651
-create table hpart1 partition of hash_parted for values with (modulus 2, remainder 1);
---#
--- source: update.sql:653
-create table hpart3 partition of hash_parted for values with (modulus 8, remainder 0);
---#
--- source: update.sql:654
-create table hpart4 partition of hash_parted for values with (modulus 8, remainder 4);
---#
--- source: update.sql:655
-insert into hpart1 values (1, 1);
---#
--- source: update.sql:656
-insert into hpart2 values (2, 5);
---#
--- source: update.sql:657
-insert into hpart4 values (3, 4);
---#
--- source: update.sql:660
-update hpart1 set a = 3, b=4 where a = 1;
---#
--- source: update.sql:662
-update hash_parted set b = b - 1 where b = 1;
---#
--- source: update.sql:664
-update hash_parted set b = b + 8 where b = 1;
---#
--- source: delete.sql:1
-CREATE TABLE delete_test (
-    id SERIAL PRIMARY KEY,
-    a INT,
-    b text
-);
---#
--- source: delete.sql:7
-INSERT INTO delete_test (a) VALUES (10);
---#
--- source: delete.sql:8
-INSERT INTO delete_test (a, b) VALUES (50, repeat('x', 10000));
---#
--- source: delete.sql:9
-INSERT INTO delete_test (a) VALUES (100);
---#
--- source: delete.sql:12
-DELETE FROM delete_test AS dt WHERE dt.a > 75;
---#
--- source: delete.sql:16
-DELETE FROM delete_test dt WHERE delete_test.a > 25;
---#
--- source: delete.sql:18
-SELECT id, a, char_length(b) FROM delete_test;
---#
--- source: delete.sql:21
-DELETE FROM delete_test WHERE a > 25;
---#
--- source: delete.sql:25
-DROP TABLE delete_test;
---#
--- source: with.sql:6
-WITH q1(x,y) AS (SELECT 1,2)
-SELECT * FROM q1, q1 AS q2;
---#
--- source: with.sql:10
-SELECT count(*) FROM (
-  WITH q1(x) AS (SELECT random() FROM generate_series(1, 5))
-    SELECT * FROM q1
-  UNION
-    SELECT * FROM q1
-) ss;
---#
--- source: with.sql:20
-WITH RECURSIVE t(n) AS (
-    VALUES (1)
-UNION ALL
-    SELECT n+1 FROM t WHERE n < 100
-)
-SELECT sum(n) FROM t;
---#
--- source: with.sql:27
-WITH RECURSIVE t(n) AS (
-    SELECT (VALUES(1))
-UNION ALL
-    SELECT n+1 FROM t WHERE n < 5
-)
-SELECT * FROM t;
---#
--- source: with.sql:35
-WITH RECURSIVE t(n) AS (
-    VALUES (1::money)
-UNION
-    SELECT n+1::money FROM t WHERE n < 100::money
-)
-SELECT sum(n) FROM t;
---#
--- source: with.sql:48
-SELECT * FROM nums;
---#
--- source: with.sql:58
-WITH RECURSIVE t(n) AS (
-    SELECT 1
-UNION
-    SELECT 10-n FROM t)
-SELECT * FROM t;
---#
--- source: with.sql:65
-WITH RECURSIVE t(n) AS (
-    VALUES (1)
-UNION ALL
-    SELECT n+1 FROM t)
-SELECT * FROM t LIMIT 10;
---#
--- source: with.sql:72
-WITH RECURSIVE t(n) AS (
-    SELECT 1
-UNION
-    SELECT n+1 FROM t)
-SELECT * FROM t LIMIT 10;
---#
--- source: with.sql:79
-WITH q AS (SELECT 'foo' AS x)
-SELECT x, pg_typeof(x) FROM q;
---#
--- source: with.sql:82
-WITH RECURSIVE t(n) AS (
-    SELECT 'foo'
-UNION ALL
-    SELECT n || ' bar' FROM t WHERE length(n) < 20
-)
-SELECT n, pg_typeof(n) FROM t;
+-- source: update.sql:613
+CREATE OR REPLACE FUNCTION func_parted_mod_b() returns trigger as $$
+BEGIN
+   raise notice 'Trigger: Got OLD row %, but returning NULL', OLD;
+   return NULL;
+END $$ LANGUAGE plpgsql;

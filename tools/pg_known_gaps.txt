@@ -6,25 +6,8 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=2094 agree=1739 gaps=355 duplicates=553
+# harvest=2094 agree=1796 gaps=298 duplicates=553
 # excluded={'copy-file-or-program': 2, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
-
-## sqlforge-rejects-pg-accepts / create: 78 case(s)
-# select.sql:245: create function sillysrf(int) returns setof int as 'values (1),(10),(2),($1)' language sql immutable;
-#   postgresql: ok
-#   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:10: CREATE TYPE unknown_comptype AS ( u unknown );
-#   postgresql: semantic 42P16 ERROR:  column "u" has pseudo-type unknown
-#   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:28: unexpected identifier, expected SELECT
-# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:42: unexpected identifier, expected SELECT
-# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
-#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
-#   sqlforge: 1:47: expected identifier, found identifier
 
 ## sqlforge-rejects-pg-accepts / merge: 75 case(s)
 # identity.sql:363: MERGE INTO itest15 t USING (SELECT 10 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.s_a, s.s_b);
@@ -43,6 +26,23 @@
 #   postgresql: semantic 42P01 ERROR:  relation "itest16" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
 
+## sqlforge-rejects-pg-accepts / create: 45 case(s)
+# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
+#   postgresql: ok
+#   sqlforge: 1:28: unexpected identifier, expected SELECT
+# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
+#   postgresql: ok
+#   sqlforge: 1:42: unexpected identifier, expected SELECT
+# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
+#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
+#   sqlforge: 1:47: expected identifier, found identifier
+# create_table.sql:110: CREATE TABLE partitioned ( a int, EXCLUDE USING gist (a WITH &&) ) PARTITION BY RANGE (a);
+#   postgresql: semantic 0A000 ERROR:  exclusion constraints are not supported on partitioned tables
+#   sqlforge: 3:10: unexpected identifier, expected ')'
+# create_table.sql:192: CREATE TABLE partitioned ( a int, CONSTRAINT check_a CHECK (a > 0) NO INHERIT ) PARTITION BY RANGE (a);
+#   postgresql: semantic 42P16 ERROR:  cannot add NO INHERIT constraint to partitioned table "partitioned"
+#   sqlforge: 3:35: unexpected identifier, expected ')'
+
 ## sqlforge-rejects-pg-accepts / with: 37 case(s)
 # with.sql:327: WITH RECURSIVE t(id, path) AS ( VALUES(1,ARRAY[]::integer[]) UNION ALL SELECT tree.id, t.path || tree.id FROM tree JOIN t ON (tree.parent_id = t.id) ) SELECT t1
 #   postgresql: semantic 42P01 ERROR:  relation "tree" does not exist
@@ -59,23 +59,6 @@
 # with.sql:408: with recursive search_graph(f, t, label) as ( select * from graph0 g union distinct select g.* from graph0 g, search_graph sg where g.f = sg.t ) search breadth 
 #   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
 #   sqlforge: 7:3: unexpected identifier, expected SELECT
-
-## sqlforge-rejects-pg-accepts / drop: 35 case(s)
-# select.sql:251: drop function sillysrf(int);
-#   postgresql: semantic 42883 ERROR:  function sillysrf(integer) does not exist
-#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:120: DROP FUNCTION retset(int);
-#   postgresql: semantic 42883 ERROR:  function retset(integer) does not exist
-#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:143: DROP FUNCTION const_func();
-#   postgresql: semantic 42883 ERROR:  function const_func() does not exist
-#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:175: DROP FUNCTION immut_func(int);
-#   postgresql: semantic 42883 ERROR:  function immut_func(integer) does not exist
-#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# create_table.sql:211: DROP FUNCTION plusone(int);
-#   postgresql: semantic 42883 ERROR:  function plusone(integer) does not exist
-#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
 
 ## sqlforge-rejects-pg-accepts / insert: 30 case(s)
 # insert.sql:73: insert into inserttest (f2[1], f2[2]) values (1,2);
@@ -144,6 +127,23 @@
 # insert.sql:447: reset role;
 #   postgresql: ok
 #   sqlforge: 1:1: expected statement, found identifier
+
+## sqlforge-rejects-pg-accepts / drop: 11 case(s)
+# insert.sql:458: drop role regress_insert_other_user;
+#   postgresql: semantic 42704 ERROR:  role "regress_insert_other_user" does not exist
+#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# insert.sql:535: drop role regress_coldesc_role;
+#   postgresql: semantic 42704 ERROR:  role "regress_coldesc_role" does not exist
+#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# update.sql:413: DROP POLICY policy_range_parted ON range_parted;
+#   postgresql: semantic 42P01 ERROR:  relation "range_parted" does not exist
+#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# update.sql:414: DROP POLICY policy_range_parted_subplan ON range_parted;
+#   postgresql: semantic 42P01 ERROR:  relation "range_parted" does not exist
+#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# update.sql:415: DROP POLICY policy_range_parted_wholerow ON range_parted;
+#   postgresql: semantic 42P01 ERROR:  relation "range_parted" does not exist
+#   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
 
 ## sqlforge-rejects-pg-accepts / select: 11 case(s)
 # select.sql:15: SELECT onek.unique1, onek.stringu1 FROM onek WHERE onek.unique1 < 20 ORDER BY unique1 using >;
