@@ -14,6 +14,15 @@ surface defined below. Every breaking change is listed in
 introduces it, with the migration stated where a mechanical
 one exists.
 
+Three versions evolve independently: the library
+version (this document), the CLI version reported by
+`sqlforge --version`, and the JSON document schema
+version. The CLI follows the same Semantic Versioning
+rules against the CLI surface below; a library release
+does not by itself change the CLI version, and a JSON
+schema change increments `schema_version` whether or
+not either of the other versions moves.
+
 ## API surface
 
 The API surface is:
