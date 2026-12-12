@@ -40,25 +40,27 @@ const NAMED_MODULES = new Map([
 ]);
 
 // Reference pages, one per public module. The sidebar in
-// astro.config.mjs lists the same modules.
+// astro.config.mjs lists the same modules. A title is the
+// display name: the module name alone, without its
+// qualified path; the id is the stable route.
 export const MODULES = [
   { id: "sqlforge", title: "sqlforge", entry: "src/root.zig" },
-  { id: "ast", title: "sqlforge.ast", entry: "src/ast/ast.zig" },
-  { id: "ast-walk", title: "sqlforge.ast.walk", entry: "src/ast/walk.zig" },
-  { id: "schema", title: "sqlforge.schema", entry: "src/schema/schema.zig" },
-  { id: "utils", title: "sqlforge.utils", entry: "src/utils/utils.zig" },
-  { id: "diag", title: "sqlforge.diag", entry: "src/diag/errors.zig" },
-  { id: "lex", title: "sqlforge.lex", entry: "src/lex/lexer.zig" },
+  { id: "ast", title: "ast", entry: "src/ast/ast.zig" },
+  { id: "ast-walk", title: "walk", entry: "src/ast/walk.zig" },
+  { id: "schema", title: "schema", entry: "src/schema/schema.zig" },
+  { id: "utils", title: "utils", entry: "src/utils/utils.zig" },
+  { id: "diag", title: "diag", entry: "src/diag/errors.zig" },
+  { id: "lex", title: "lex", entry: "src/lex/lexer.zig" },
   {
     id: "dialect",
-    title: "sqlforge.dialect",
+    title: "dialect",
     entry: "src/dialect/dialect.zig",
   },
-  { id: "printer", title: "sqlforge.printer", entry: "src/print/printer.zig" },
-  { id: "parser", title: "sqlforge.parser", entry: "src/parse/parser.zig" },
-  { id: "mem", title: "sqlforge.mem", entry: "src/mem/mem.zig" },
-  { id: "span", title: "sqlforge.span", entry: "src/ast/span.zig" },
-  { id: "interner", title: "sqlforge.interner", entry: "src/lex/interner.zig" },
+  { id: "printer", title: "printer", entry: "src/print/printer.zig" },
+  { id: "parser", title: "parser", entry: "src/parse/parser.zig" },
+  { id: "mem", title: "mem", entry: "src/mem/mem.zig" },
+  { id: "span", title: "span", entry: "src/ast/span.zig" },
+  { id: "interner", title: "interner", entry: "src/lex/interner.zig" },
 ];
 
 const fileCache = new Map();
@@ -845,7 +847,12 @@ function renderEntry(entry, module, linkIndex) {
     out.push("");
   }
   for (const method of entry.methods) {
-    out.push(`#### ${entry.name}.${method.name}`);
+    // The heading is the method name alone; the anchor
+    // keeps its established qualified form so existing
+    // links keep working.
+    out.push(
+      `<div class="sl-heading-wrapper level-h4"><h4 id="${slugify(`${entry.name}.${method.name}`)}">${method.name}</h4></div>`,
+    );
     out.push("");
     if (method.doc.length > 0) {
       out.push(escapeMdx(method.doc));
