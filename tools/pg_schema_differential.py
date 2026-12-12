@@ -37,7 +37,8 @@ Usage:
 
 The oracle DSN defaults to the local PostgreSQL 16.2
 instance (socket /tmp, port 55432) and can be overridden
-with the PG_DSN environment variable.
+with the SQLFORGE_PG_DSN environment variable
+(PG_DSN is accepted as a fallback).
 """
 
 import argparse
@@ -176,7 +177,9 @@ def main() -> int:
     args = parser.parse_args()
 
     cases = json.loads(Path(args.corpus).read_text())
-    dsn = os.environ.get("PG_DSN", DEFAULT_DSN)
+    dsn = os.environ.get(
+        "SQLFORGE_PG_DSN", os.environ.get("PG_DSN", DEFAULT_DSN)
+    )
     divergences = []
     unchecked_counter: Counter = Counter()
     agree = 0
