@@ -603,23 +603,40 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
         }
     }
     def.constraints = constraints;
-    // PostgreSQL rejects a column carrying both a
-    // DEFAULT and an IDENTITY clause with a
-    // syntax-class error (42601), in either order.
+    // PostgreSQL rejects these identity combinations
+    // with syntax-class errors (42601), in either
+    // order: identity with DEFAULT (a serial type
+    // carries an implicit default), more than one
+    // identity specification, and identity with an
+    // explicit NULL constraint (identity implies
+    // NOT NULL).
     if (@TypeOf(self.*).dialect_desc.pg_fragments) {
         var has_default = false;
-        var has_identity = false;
+        var has_null = false;
+        var identity_count: usize = 0;
         for (constraints.constItems()) |c| {
             switch (c.kind) {
                 .default => has_default = true,
+                .null_ => has_null = true,
                 .generated => |g| switch (g) {
-                    .identity_always, .identity_by_default => has_identity = true,
+                    .identity_always, .identity_by_default => identity_count += 1,
                     .stored, .virtual => {},
                 },
                 else => {},
             }
         }
-        if (has_default and has_identity) {
+        var serial_type = false;
+        if (def.type_name) |type_name| {
+            if (type_name.names.len > 0) {
+                const last = self.interner.str(type_name.names.constItems()[type_name.names.len - 1].id);
+                serial_type = std.ascii.eqlIgnoreCase(last, "serial") or
+                    std.ascii.eqlIgnoreCase(last, "smallserial") or
+                    std.ascii.eqlIgnoreCase(last, "bigserial");
+            }
+        }
+        if (identity_count > 1 or
+            (identity_count == 1 and (has_default or has_null or serial_type)))
+        {
             return self.failAt(name.span, .unexpected_token, "column constraint");
         }
     }
