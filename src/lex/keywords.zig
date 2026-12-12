@@ -295,6 +295,7 @@ pub const Keyword = enum {
     localtime,
     localtimestamp,
     match,
+    merge,
     materialized,
     national,
     natural,

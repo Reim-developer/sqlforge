@@ -135,6 +135,7 @@ const AddAttribute = AlterType.AddAttribute;
 const AlterAttribute = AlterType.AlterAttribute;
 const DropAttribute = AlterType.DropAttribute;
 const RenameAttribute = AlterType.RenameAttribute;
+const MergeInsertAction = ast.Merge.InsertAction;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -293,6 +294,7 @@ fn nameRole(
     if (P == TableAlias and isField(field, "columns")) return .{ .role = .column_definition };
     if (P == Insert and isField(field, "alias")) return .{ .role = .alias_definition };
     if (P == Insert and isField(field, "columns")) return .{ .role = .column_target };
+    if (P == MergeInsertAction and isField(field, "columns")) return .{ .role = .column_target };
     if (P == Assignment and isField(field, "columns")) return .{ .role = .column_target };
     if (P == AliasedExpr and isField(field, "alias")) return .{ .role = .alias_definition };
     if (P == ForeignKey and isField(field, "columns")) return .{ .role = .column_reference };

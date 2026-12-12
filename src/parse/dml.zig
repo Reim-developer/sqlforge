@@ -65,6 +65,10 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }
+    var overriding_system: ?bool = null;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        overriding_system = try self.parseOverriding();
+    }
     var source: ast.Insert.Source = undefined;
     if (self.curKw()) |source_kw| switch (source_kw) {
         .default => {
@@ -132,6 +136,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             .table = table,
             .alias = alias,
             .columns = columns,
+            .overriding_system = overriding_system,
             .source = source,
             .on_conflicts = on_conflicts,
             .returning = returning,
@@ -348,3 +353,131 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
 }
 
 // -- DDL ----------------------------------------------------------------
+
+/// Parse an OVERRIDING {SYSTEM|USER} VALUE clause
+/// (PostgreSQL INSERT and MERGE INSERT actions).
+/// Returns true for SYSTEM, false for USER, and
+/// null when no clause was written.
+pub fn parseOverriding(self: anytype) Error!?bool {
+    if (!self.eatWord("overriding")) return null;
+    var system: bool = undefined;
+    if (self.eatWord("system")) {
+        system = true;
+    } else if (self.eatWord("user")) {
+        system = false;
+    } else {
+        return self.fail(.unexpected_token, "SYSTEM or USER");
+    }
+    if (!self.eatWord("value")) {
+        return self.fail(.unexpected_token, "VALUE");
+    }
+    return system;
+}
+
+/// Parse MERGE (PostgreSQL). The MERGE keyword is
+/// current on entry. UPDATE assignments reuse the
+/// UPDATE clause parser and the INSERT action
+/// reuses the INSERT column and OVERRIDING clause
+/// parsers.
+pub fn parseMerge(self: anytype, with: ?ast.With) Error!Statement {
+    const start = try self.expectKw(.merge, "MERGE");
+    _ = try self.expectKw(.into, "INTO");
+    const target = try self.parseTableRef();
+    if (target.alias) |alias| {
+        if (alias.columns.len > 0) {
+            return self.fail(.unexpected_token, "alias column list");
+        }
+    }
+    _ = try self.expectKw(.using, "USING");
+    const source = try self.parseTableExpr();
+    _ = try self.expectKw(.on, "ON");
+    const on = try self.parseExpr();
+    var actions: SmallVector(ast.Merge.Action, 2) = .{};
+    while (self.atKw(.when)) {
+        try actions.append(self.arena, try self.parseMergeAction());
+    }
+    if (actions.len == 0) {
+        return self.fail(.unexpected_token, "WHEN");
+    }
+    const merge = try self.create(ast.Merge, .{
+        .span = start.span,
+        .with = with,
+        .target = target,
+        .source = source,
+        .on = on,
+        .actions = actions,
+    });
+    return .{ .span = start.span, .kind = .{ .merge = merge } };
+}
+
+/// Parse one MERGE WHEN clause. The action forms
+/// are restricted by match kind in the grammar:
+/// matched clauses take UPDATE, DELETE, or DO
+/// NOTHING; not-matched clauses take INSERT or
+/// DO NOTHING; NOT MATCHED BY SOURCE also takes
+/// UPDATE and DELETE.
+pub fn parseMergeAction(self: anytype) Error!ast.Merge.Action {
+    const start = try self.expectKw(.when, "WHEN");
+    var match: ast.Merge.Match = undefined;
+    if (self.eatWord("matched")) {
+        match = .matched;
+    } else if (self.eatKw(.not)) {
+        if (!self.eatWord("matched")) {
+            return self.fail(.unexpected_token, "MATCHED");
+        }
+        match = .not_matched;
+        if (self.eatKw(.by)) {
+            if (self.eatWord("source")) {
+                match = .not_matched_by_source;
+            } else if (self.eatWord("target")) {
+                match = .not_matched_by_target;
+            } else {
+                return self.fail(.unexpected_token, "SOURCE or TARGET");
+            }
+        }
+    } else {
+        return self.fail(.unexpected_token, "MATCHED or NOT MATCHED");
+    }
+    var condition: ?*Expr = null;
+    if (self.eatKw(.and_)) {
+        condition = try self.parseExpr();
+    }
+    _ = try self.expectKw(.then, "THEN");
+    const can_update_delete = match == .matched or
+        match == .not_matched_by_source;
+    const can_insert = match == .not_matched or
+        match == .not_matched_by_target;
+    var action: ast.Merge.Kind = undefined;
+    if (self.eatKw(.do)) {
+        _ = try self.expectKw(.nothing, "NOTHING");
+        action = .do_nothing;
+    } else if (can_update_delete and self.eatKw(.update)) {
+        _ = try self.expectKw(.set, "SET");
+        action = .{ .update = try self.parseAssignments() };
+    } else if (can_update_delete and self.eatKw(.delete)) {
+        action = .delete;
+    } else if (can_insert and self.eatKw(.insert)) {
+        var insert: ast.Merge.InsertAction = .{ .values = .{} };
+        if (self.eat(.lparen)) {
+            insert.columns = try self.parseNameListOrString(4);
+            _ = try self.expect(.rparen, "')'");
+        }
+        insert.overriding_system = try self.parseOverriding();
+        _ = try self.expectKw(.values, "VALUES");
+        _ = try self.expect(.lparen, "'('");
+        const saved = self.allow_default;
+        self.allow_default = true;
+        insert.values = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
+        self.allow_default = saved;
+        _ = try self.expect(.rparen, "')'");
+        action = .{ .insert = insert };
+    } else {
+        return self.fail(.unexpected_token, "merge action");
+    }
+    return .{
+        .span = start.span,
+        .match = match,
+        .condition = condition,
+        .action = action,
+    };
+}

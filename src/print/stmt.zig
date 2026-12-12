@@ -424,6 +424,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .insert => |*ins| try printInsert(w, ctx, ins),
         .update => |*upd| try printUpdate(w, ctx, upd),
         .delete => |*del| try printDelete(w, ctx, del),
+        .merge => |m| try printMerge(w, ctx, m),
         .create_table => |ct| try printCreateTable(w, ctx, ct),
         .create_index => |*ci| try printCreateIndex(w, ctx, ci),
         .create_view => |*cv| try printCreateView(w, ctx, cv),
@@ -497,6 +498,7 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
     try printQualifiedName(w, ctx, ins.table);
     try printOptKeywordName(w, ctx, " AS ", ins.alias);
     try printOptParenList(w, ctx, " (", ins.columns, printName);
+    try printOverriding(w, ins.overriding_system);
     try w.writeByte(' ');
     switch (ins.source) {
         .values => |rows| try printValues(w, ctx, rows),
@@ -547,6 +549,52 @@ pub fn printDelete(w: *Writer, ctx: Ctx, del: *const ast.Delete) Writer.Error!vo
     try printOptKeywordExpr(w, ctx, " WHERE ", del.where);
     try printReturning(w, ctx, del.returning.constItems());
     try printOrderLimit(w, ctx, del.order_by.constItems(), del.limit);
+}
+
+/// Print an OVERRIDING SYSTEM/USER VALUE clause.
+pub fn printOverriding(w: *Writer, overriding_system: ?bool) Writer.Error!void {
+    if (overriding_system) |system| {
+        try w.writeAll(if (system)
+            " OVERRIDING SYSTEM VALUE"
+        else
+            " OVERRIDING USER VALUE");
+    }
+}
+
+/// Print MERGE.
+pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!void {
+    try printOptWith(w, ctx, merge.with);
+    try w.writeAll("MERGE INTO ");
+    try printTableRef(w, ctx, &merge.target);
+    try w.writeAll(" USING ");
+    try printTableExpr(w, ctx, &merge.source);
+    try w.writeAll(" ON ");
+    try writeExpr(w, ctx, merge.on, 0);
+    for (merge.actions.constItems()) |*action| {
+        try w.writeAll(" WHEN ");
+        try w.writeAll(enumText(ast.Merge.Match, action.match, .{
+            .matched = "MATCHED",
+            .not_matched = "NOT MATCHED",
+            .not_matched_by_source = "NOT MATCHED BY SOURCE",
+            .not_matched_by_target = "NOT MATCHED BY TARGET",
+        }));
+        try printOptKeywordExpr(w, ctx, " AND ", action.condition);
+        try w.writeAll(" THEN ");
+        switch (action.action) {
+            .do_nothing => try w.writeAll("DO NOTHING"),
+            .update => |assignments| {
+                try w.writeAll("UPDATE SET ");
+                try printAssignments(w, ctx, assignments.constItems());
+            },
+            .delete => try w.writeAll("DELETE"),
+            .insert => |*insert| {
+                try w.writeAll("INSERT");
+                try printOptParenList(w, ctx, " (", insert.columns, printName);
+                try printOverriding(w, insert.overriding_system);
+                try printParenList(w, ctx, " VALUES (", insert.values, printExpr);
+            },
+        }
+    }
 }
 
 fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Error!void {

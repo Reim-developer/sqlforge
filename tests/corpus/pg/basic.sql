@@ -303,3 +303,6 @@ ALTER FUNCTION add_one(int) RESET search_path;
 ALTER FUNCTION add_one(int) OWNER TO CURRENT_ROLE;
 ALTER FUNCTION add_one(int) SET SCHEMA public;
 ALTER PROCEDURE proc_one(int) RENAME TO proc_one_renamed;
+
+MERGE INTO accounts t USING (SELECT 10 AS s_id, 'ada' AS s_owner) s ON t.id = s.s_id WHEN MATCHED AND s.s_owner IS NOT NULL THEN UPDATE SET owner = s.s_owner WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id, owner) OVERRIDING USER VALUE VALUES (s.s_id, s.s_owner);
+WITH src AS (SELECT id, owner FROM accounts) MERGE INTO accounts t USING src ON t.id = src.id WHEN MATCHED THEN DO NOTHING WHEN NOT MATCHED THEN INSERT (owner) VALUES (src.owner);

@@ -1067,6 +1067,9 @@ pub const Insert = struct {
     /// Target alias for UPSERT references, if present.
     alias: ?Name = null,
     columns: SmallVector(Name, 4) = .{},
+    /// OVERRIDING SYSTEM VALUE (true) or
+    /// OVERRIDING USER VALUE (false), PostgreSQL.
+    overriding_system: ?bool = null,
     /// VALUES rows, a query, or DEFAULT VALUES.
     source: Source,
     /// ON CONFLICT clauses.
@@ -1118,6 +1121,64 @@ pub const Assignment = struct {
         /// The view query.
         query: *Query,
         default,
+    };
+};
+
+/// MERGE (a PostgreSQL form). The WHEN clauses
+/// keep written order. The BY SOURCE and BY
+/// TARGET match kinds are the PostgreSQL 17
+/// forms; PostgreSQL 16.2 accepts only the plain
+/// MATCHED and NOT MATCHED kinds.
+pub const Merge = struct {
+    span: Span,
+    with: ?With,
+    /// Target table reference. The inheritance
+    /// star does not parse here.
+    target: TableExpr.TableRef,
+    /// Source table reference.
+    source: TableExpr,
+    /// Join condition.
+    on: *Expr,
+    actions: SmallVector(Action, 2),
+
+    /// One WHEN clause.
+    pub const Action = struct {
+        span: Span,
+        match: Match,
+        /// AND condition, if present.
+        condition: ?*Expr = null,
+        action: Kind,
+    };
+
+    /// The match kind of a WHEN clause.
+    pub const Match = enum {
+        matched,
+        not_matched,
+        not_matched_by_source,
+        not_matched_by_target,
+    };
+
+    /// The action of a WHEN clause. UPDATE and
+    /// DELETE actions belong to matched clauses
+    /// (and NOT MATCHED BY SOURCE), INSERT to
+    /// not-matched clauses; the parser rejects
+    /// the other combinations, as PostgreSQL
+    /// does with a syntax error.
+    pub const Kind = union(enum) {
+        do_nothing,
+        update: SmallVector(Assignment, 4),
+        delete,
+        insert: InsertAction,
+    };
+
+    /// INSERT [(columns)] [OVERRIDING ...]
+    /// VALUES (expressions).
+    pub const InsertAction = struct {
+        columns: SmallVector(Name, 4) = .{},
+        /// OVERRIDING SYSTEM VALUE (true) or
+        /// OVERRIDING USER VALUE (false).
+        overriding_system: ?bool = null,
+        values: SmallVector(*Expr, 4),
     };
 };
 
@@ -1564,6 +1625,9 @@ pub const Statement = struct {
         update: Update,
         /// DELETE.
         delete: Delete,
+        /// MERGE. Boxed like the other
+        /// PostgreSQL statement payloads.
+        merge: *Merge,
         /// CREATE TABLE. Boxed: the payload is an
         /// order of magnitude larger than the other
         /// core forms, and Statement values travel

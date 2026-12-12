@@ -185,6 +185,9 @@ pub fn checkDmlTail(
 }
 
 pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const ResultColumn {
+    const saved_overriding = self.overriding_system;
+    self.overriding_system = ins.overriding_system orelse false;
+    defer self.overriding_system = saved_overriding;
     const ctes = try self.cteScope(ins.with);
     const table = try self.dmlTarget(ins.table, ins.span, .insert) orelse return &.{};
     const cols = try self.dmlCols(table);
@@ -316,7 +319,12 @@ fn checkGeneratedWrite(self: anytype, span: Span, target: *const ColInfo, is_def
     }
     if (is_default) return;
     switch (target.generated_kind) {
-        .stored, .virtual, .identity_always => {
+        .identity_always => {
+            if (!self.overriding_system) {
+                try self.fail(span, .generated_column_write, target.name, "cannot write generated column: {s}", .{target.name});
+            }
+        },
+        .stored, .virtual => {
             try self.fail(span, .generated_column_write, target.name, "cannot write generated column: {s}", .{target.name});
         },
         .none, .identity_by_default => {
@@ -985,4 +993,132 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
     }
     try checkDuplicateBindings(self, scope, del.span);
     return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning.constItems());
+}
+
+/// Check MERGE (PostgreSQL): the target and
+/// source bindings share one scope for the join
+/// condition, WHEN conditions, UPDATE
+/// assignments, and INSERT values. A view target
+/// is writable only through INSTEAD OF triggers
+/// covering every action event, or as an
+/// auto-updatable view.
+pub fn checkMerge(self: anytype, merge: *const ast.Merge) CheckError![]const ResultColumn {
+    const ctes = try self.cteScope(merge.with);
+    const table = try self.resolveTable(merge.target.name) orelse return &.{};
+    if (table.is_materialized_view) {
+        const display = try self.qualifiedText(merge.target.name);
+        try self.fail(merge.span, .constraint_violation, display, "cannot change materialized view: {s}", .{display});
+        return &.{};
+    }
+    if (table.is_sequence) {
+        const display = try self.qualifiedText(merge.target.name);
+        try self.fail(merge.span, .constraint_violation, display, "cannot change sequence: {s}", .{display});
+        return &.{};
+    }
+    if (table.is_view and !(self.dialect.view_updatable_dml and table.view_updatable)) {
+        var covered = true;
+        for (merge.actions.constItems()) |action| {
+            const event: ?DmlEvent = switch (action.action) {
+                .update => .update,
+                .delete => .delete,
+                .insert => .insert,
+                .do_nothing => null,
+            };
+            const ev = event orelse continue;
+            var found = false;
+            for (self.triggers) |trg| {
+                if (!trg.instead_of or !std.mem.eql(u8, trg.table_key, table.key)) continue;
+                found = switch (ev) {
+                    .insert => trg.on_insert,
+                    .update => trg.on_update,
+                    .delete => trg.on_delete,
+                };
+                if (found) break;
+            }
+            if (!found) covered = false;
+        }
+        if (!covered) {
+            const display = try self.qualifiedText(merge.target.name);
+            try self.fail(merge.span, .constraint_violation, display, "cannot modify view: {s}", .{display});
+            return &.{};
+        }
+    }
+    try self.checkGeneratedWriteLoops(table, merge.span);
+    const cols = try self.dmlCols(table);
+    const scope = try self.newScope(ctes);
+    try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, merge.target.alias, table.key, table.name, table));
+    try self.addTableExpr(scope, &merge.source, ctes);
+    try checkDuplicateBindings(self, scope, merge.span);
+
+    const on_info = try self.checkExpr(merge.on, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
+    try self.checkBooleanOperand(merge.on.span, on_info, "ON");
+
+    for (merge.actions.constItems()) |action| {
+        if (action.condition) |condition| {
+            const info = try self.checkExpr(condition, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
+            try self.checkBooleanOperand(condition.span, info, "WHEN condition");
+        }
+        switch (action.action) {
+            .do_nothing, .delete => {},
+            .update => |assignments| {
+                var assigned: SmallVector(usize, 4) = .{};
+                for (assignments.constItems()) |assignment| {
+                    for (assignment.columns.constItems()) |col_name| {
+                        const key = try self.nameKey(col_name);
+                        for (cols, 0..) |c, ci| {
+                            if (!std.mem.eql(u8, c.key, key)) continue;
+                            for (assigned.constItems()) |a| {
+                                if (a == ci) {
+                                    try self.fail(col_name.span, .duplicate_column, c.name, "multiple assignments to column: {s}", .{c.name});
+                                }
+                            }
+                            try assigned.append(self.alloc, ci);
+                        }
+                    }
+                    try self.checkAssignment(assignment, scope, table, cols, table.strict);
+                }
+            },
+            .insert => |insert| {
+                try checkMergeInsert(self, merge, &insert, scope, table, cols);
+            },
+        }
+    }
+    return &.{};
+}
+
+/// Check one MERGE INSERT action against the
+/// target columns, mirroring the INSERT column
+/// list, arity, generated-column, and
+/// assignability verdicts.
+fn checkMergeInsert(
+    self: anytype,
+    merge: *const ast.Merge,
+    insert: *const ast.Merge.InsertAction,
+    scope: *Scope,
+    table: *const Table,
+    cols: []const ColInfo,
+) CheckError!void {
+    var targets: SmallVector(usize, 8) = .{};
+    if (insert.columns.len > 0) {
+        for (try self.resolveTargets(insert.columns.constItems(), table, cols, "duplicate column in INSERT list")) |t| {
+            try targets.append(self.alloc, t);
+        }
+    } else {
+        for (cols, 0..) |c, ci| {
+            if (!c.insert_excluded and !c.aux) try targets.append(self.alloc, ci);
+        }
+    }
+    if (insert.values.len != targets.len and insert.values.len > targets.len) {
+        try self.fail(merge.span, .arity_mismatch, "", "INSERT VALUES row has {d} expressions for {d} target columns", .{ insert.values.len, targets.len });
+    }
+    const saved = self.overriding_system;
+    self.overriding_system = insert.overriding_system orelse false;
+    defer self.overriding_system = saved;
+    const n = @min(insert.values.len, targets.len);
+    for (insert.values.constItems()[0..n], targets.constItems()[0..n]) |expr, ti| {
+        try self.checkInsertValue(expr, &cols[ti], scope, .{ .allow_agg = false, .allow_window = false }, table.strict);
+    }
+    for (insert.values.constItems()[n..]) |expr| {
+        _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
+    }
 }

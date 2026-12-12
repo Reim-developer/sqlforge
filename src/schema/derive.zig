@@ -198,6 +198,13 @@ fn deriveInto(
         .schemas = outcome.objects.schemas,
         .extensions = outcome.objects.extensions,
         .opclasses = outcome.objects.opclasses,
+        .roles = outcome.objects.roles,
+        .policies = outcome.objects.policies,
+        .rules = outcome.objects.rules,
+        .casts = outcome.objects.casts,
+        .operators = outcome.objects.operators,
+        .aggregates = outcome.objects.aggregates,
+        .prepared = outcome.objects.prepared,
         .arena = arena,
     };
 }
@@ -307,6 +314,13 @@ pub fn deriveCore(
             .schemas = try model.deepCopy(alloc, []const model.UserSchema, state.schemas.constItems()),
             .extensions = try model.deepCopy(alloc, []const model.Extension, state.extensions.constItems()),
             .opclasses = try model.deepCopy(alloc, []const model.OperatorClass, state.opclasses.constItems()),
+            .roles = try model.deepCopy(alloc, []const model.Role, state.roles.constItems()),
+            .policies = try model.deepCopy(alloc, []const model.Policy, state.policies.constItems()),
+            .rules = try model.deepCopy(alloc, []const model.Rule, state.rules.constItems()),
+            .casts = try model.deepCopy(alloc, []const model.Cast, state.casts.constItems()),
+            .operators = try model.deepCopy(alloc, []const model.Operator, state.operators.constItems()),
+            .aggregates = try model.deepCopy(alloc, []const model.Aggregate, state.aggregates.constItems()),
+            .prepared = try model.deepCopy(alloc, []const model.Prepared, state.prepared.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -325,6 +339,13 @@ const DeriveState = struct {
     schemas: mem.SmallVector(model.UserSchema, 2) = .{},
     extensions: mem.SmallVector(model.Extension, 2) = .{},
     opclasses: mem.SmallVector(model.OperatorClass, 2) = .{},
+    roles: mem.SmallVector(model.Role, 2) = .{},
+    policies: mem.SmallVector(model.Policy, 2) = .{},
+    rules: mem.SmallVector(model.Rule, 2) = .{},
+    casts: mem.SmallVector(model.Cast, 2) = .{},
+    operators: mem.SmallVector(model.Operator, 2) = .{},
+    aggregates: mem.SmallVector(model.Aggregate, 2) = .{},
+    prepared: mem.SmallVector(model.Prepared, 2) = .{},
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL
@@ -1005,6 +1026,13 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.schemas = state.schemas.constItems();
     ctx.extensions = state.extensions.constItems();
     ctx.opclasses = state.opclasses.constItems();
+    ctx.roles = state.roles.constItems();
+    ctx.policies = state.policies.constItems();
+    ctx.rules = state.rules.constItems();
+    ctx.casts = state.casts.constItems();
+    ctx.operators = state.operators.constItems();
+    ctx.aggregates = state.aggregates.constItems();
+    ctx.prepared = state.prepared.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {

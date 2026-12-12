@@ -959,6 +959,18 @@ pub fn Ctx(comptime InternerT: type) type {
         schemas: []const model.UserSchema = &.{},
         extensions: []const model.Extension = &.{},
         opclasses: []const model.OperatorClass = &.{},
+        roles: []const model.Role = &.{},
+        policies: []const model.Policy = &.{},
+        rules: []const model.Rule = &.{},
+        casts: []const model.Cast = &.{},
+        operators: []const model.Operator = &.{},
+        aggregates: []const model.Aggregate = &.{},
+        prepared: []const model.Prepared = &.{},
+        /// OVERRIDING SYSTEM VALUE is in force for
+        /// the INSERT or MERGE action being checked:
+        /// identity-always columns accept explicit
+        /// values.
+        overriding_system: bool = false,
         /// Collation spans already validated, so a
         /// collation propagated through nested
         /// comparisons reports once.
@@ -1062,6 +1074,13 @@ pub fn Ctx(comptime InternerT: type) type {
                 .schemas = objs.schemas,
                 .extensions = objs.extensions,
                 .opclasses = objs.opclasses,
+                .roles = objs.roles,
+                .policies = objs.policies,
+                .rules = objs.rules,
+                .casts = objs.casts,
+                .operators = objs.operators,
+                .aggregates = objs.aggregates,
+                .prepared = objs.prepared,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1621,6 +1640,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkUpdate = dml_mod.checkUpdate;
 
         pub const checkDelete = dml_mod.checkDelete;
+        pub const checkMerge = dml_mod.checkMerge;
 
         // -- DDL validation and derivation --------------------------------
         //

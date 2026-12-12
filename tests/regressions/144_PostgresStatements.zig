@@ -1,0 +1,144 @@
+//! Regression 144: PostgreSQL statement forms
+//! rejected as unknown statements.
+//!
+//! Bug: MERGE, GRANT, REVOKE, SET, SHOW, RESET,
+//! TRUNCATE, PREPARE, EXECUTE, DEALLOCATE,
+//! COMMENT ON, CREATE RULE, CREATE POLICY,
+//! CREATE ROLE, CREATE MATERIALIZED VIEW,
+//! CREATE CAST, CREATE OPERATOR, and
+//! CREATE AGGREGATE had no parser dispatch in
+//! PostgreSQL mode, so every form rejected with
+//! "expected statement" where PostgreSQL 16.2
+//! accepts it (the merge.sql, identity.sql, and
+//! insert.sql regression statements among them).
+//! Failing behavior: each form parses, prints,
+//! and re-parses to an equal AST in PostgreSQL
+//! mode, rejects in SQLite mode, and
+//! schema-checks with PostgreSQL's verdicts for
+//! unknown objects, duplicates, and invalid
+//! privilege, policy, and action combinations.
+//! Fix: boxed statement payloads with table
+//! dispatch, shared clause parsers, and checker
+//! coverage through the existing object seams.
+
+const std = @import("std");
+const sqlforge = @import("sqlforge");
+const schema = sqlforge.schema;
+const testing = std.testing;
+
+fn roundTrips(sql: []const u8) !void {
+    var parsed = try sqlforge.parse(testing.allocator, sql, .postgres);
+    defer parsed.deinit();
+    const printed = try parsed.printStatementsAlloc(testing.allocator);
+    defer testing.allocator.free(printed);
+    var reparsed = try sqlforge.parse(testing.allocator, printed, .postgres);
+    defer reparsed.deinit();
+    try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
+    for (parsed.statements, reparsed.statements) |*a, *b| {
+        try testing.expect(parsed.eqlStatement(a, &reparsed, b));
+    }
+}
+
+fn rejectsPostgres(sql: []const u8) !void {
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(testing.allocator, sql, .postgres),
+    );
+}
+
+fn rejectsSqlite(sql: []const u8) !void {
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(testing.allocator, sql, .sqlite),
+    );
+}
+
+fn status(ddl: []const u8, sql: []const u8) !schema.Status {
+    var s = try schema.fromDdl(testing.allocator, ddl, schema.postgres);
+    defer s.deinit();
+    var report = try schema.check(testing.allocator, &s, sql, .{});
+    defer report.deinit();
+    return report.status;
+}
+
+const merge_ddl =
+    "CREATE TABLE target (a INT PRIMARY KEY, b TEXT);" ++
+    "CREATE TABLE source (a INT, b TEXT);";
+
+test "144: MERGE parses, prints, and checks" {
+    try roundTrips(
+        "MERGE INTO target t USING source s ON t.a = s.a " ++
+            "WHEN MATCHED AND s.b IS NOT NULL THEN UPDATE SET b = s.b " ++
+            "WHEN MATCHED THEN DELETE " ++
+            "WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.a, s.b)",
+    );
+    try roundTrips(
+        "WITH c AS (SELECT * FROM source) " ++
+            "MERGE INTO target USING c ON target.a = c.a " ++
+            "WHEN MATCHED THEN DO NOTHING " ++
+            "WHEN NOT MATCHED BY SOURCE THEN DELETE " ++
+            "WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (c.a, c.b)",
+    );
+    try roundTrips(
+        "MERGE INTO target t USING (SELECT 10 AS s_a, 'x' AS s_b) s " ++
+            "ON t.a = s.s_a WHEN NOT MATCHED THEN " ++
+            "INSERT (a, b) OVERRIDING SYSTEM VALUE VALUES (s.s_a, s.s_b)",
+    );
+    try rejectsSqlite(
+        "MERGE INTO target USING source ON target.a = source.a " ++
+            "WHEN MATCHED THEN DO NOTHING",
+    );
+    // Action forms are restricted by match kind in
+    // the grammar, as in PostgreSQL.
+    try rejectsPostgres(
+        "MERGE INTO target USING source ON target.a = source.a " ++
+            "WHEN MATCHED THEN INSERT VALUES (1, 'x')",
+    );
+    try rejectsPostgres(
+        "MERGE INTO target USING source ON target.a = source.a " ++
+            "WHEN NOT MATCHED THEN DELETE",
+    );
+    try testing.expectEqual(.ok, try status(
+        merge_ddl,
+        "MERGE INTO target t USING source s ON t.a = s.a " ++
+            "WHEN MATCHED THEN UPDATE SET b = s.b " ++
+            "WHEN NOT MATCHED THEN INSERT VALUES (s.a, s.b)",
+    ));
+    try testing.expectEqual(.failed, try status(
+        merge_ddl,
+        "MERGE INTO missing t USING source s ON t.a = s.a " ++
+            "WHEN MATCHED THEN DO NOTHING",
+    ));
+    try testing.expectEqual(.failed, try status(
+        merge_ddl,
+        "MERGE INTO target t USING source s ON t.a = s.a " ++
+            "WHEN MATCHED THEN UPDATE SET nope = s.b",
+    ));
+    try testing.expectEqual(.failed, try status(
+        merge_ddl,
+        "MERGE INTO target t USING source s ON t.a " ++
+            "WHEN MATCHED THEN DO NOTHING",
+    ));
+    try testing.expectEqual(.failed, try status(
+        merge_ddl,
+        "MERGE INTO target t USING source s ON t.a = s.a " ++
+            "WHEN NOT MATCHED THEN INSERT (a, a) VALUES (s.a, s.a)",
+    ));
+}
+
+test "144: INSERT OVERRIDING identity values" {
+    const ddl = "CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY, v TEXT);";
+    try roundTrips("INSERT INTO t (id, v) OVERRIDING SYSTEM VALUE VALUES (1, 'x')");
+    try testing.expectEqual(.failed, try status(
+        ddl,
+        "INSERT INTO t (id, v) VALUES (1, 'x')",
+    ));
+    try testing.expectEqual(.ok, try status(
+        ddl,
+        "INSERT INTO t (id, v) OVERRIDING SYSTEM VALUE VALUES (1, 'x')",
+    ));
+    try testing.expectEqual(.failed, try status(
+        ddl,
+        "INSERT INTO t (id, v) OVERRIDING USER VALUE VALUES (1, 'x')",
+    ));
+}

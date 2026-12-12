@@ -251,6 +251,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
+        pub const parseMerge = dml_mod.parseMerge;
+        pub const parseMergeAction = dml_mod.parseMergeAction;
+        pub const parseOverriding = dml_mod.parseOverriding;
         pub const parseIndexedColumn = constraints_mod.parseIndexedColumn;
         pub const atGeneratedClause = types_mod.atGeneratedClause;
         pub const atOpclassStart = constraints_mod.atOpclassStart;
@@ -631,6 +634,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
             }
+            if (desc.pg_fragments) {
+                const pg_entries = .{
+                    .{ .merge, &stmtMerge },
+                };
+                for (pg_entries) |entry| {
+                    table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+                }
+            }
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{
                     .{ .replace, &stmtReplace }, .{ .pragma, &stmtPragma },
@@ -675,6 +686,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtDelete(self: *@This(), with: ?ast.With) Error!Statement {
             return try self.parseDelete(with);
+        }
+
+        fn stmtMerge(self: *@This(), with: ?ast.With) Error!Statement {
+            return try self.parseMerge(with);
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {
@@ -811,7 +826,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 // After WITH, only DML and query handlers are valid.
                 if (self.curKw()) |kw| {
                     switch (kw) {
-                        .insert, .replace, .update, .delete => {
+                        .insert, .replace, .update, .delete, .merge => {
                             // SQLite trigger bodies allow WITH
                             // only before SELECT.
                             if (self.in_trigger_body)

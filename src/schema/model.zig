@@ -157,6 +157,10 @@ pub const Table = struct {
     /// schema. Temporary relations carry `temp` and
     /// an empty schema key.
     schema_key: []const u8 = "",
+    /// True for a materialized view
+    /// (PostgreSQL): readable and truncatable,
+    /// never directly writable.
+    is_materialized_view: bool = false,
     /// True for a sequence relation binding
     /// (PostgreSQL): readable, never writable.
     is_sequence: bool = false,
@@ -424,6 +428,82 @@ pub const OperatorClass = struct {
     family: bool = false,
 };
 
+/// One role (PostgreSQL `CREATE ROLE` / `USER` /
+/// `GROUP`). The bootstrap superuser and the
+/// predefined roles are catalog constants and are
+/// not listed here.
+pub const Role = struct {
+    name: []const u8,
+    key: []const u8,
+    login: bool = false,
+    superuser: bool = false,
+};
+
+/// One row-level-security policy (PostgreSQL
+/// `CREATE POLICY`), bound to its table.
+pub const Policy = struct {
+    name: []const u8,
+    key: []const u8,
+    table_key: []const u8,
+    table_schema_key: []const u8 = "",
+};
+
+/// One rewrite rule (PostgreSQL `CREATE RULE`),
+/// bound to its relation.
+pub const Rule = struct {
+    name: []const u8,
+    key: []const u8,
+    table_key: []const u8,
+    table_schema_key: []const u8 = "",
+    event: enum { select, insert, update, delete } = .insert,
+    instead: bool = false,
+};
+
+/// One user cast (PostgreSQL `CREATE CAST`).
+/// Type identities are canonical type ids:
+/// internal pg_type names for catalog types,
+/// `schema.key` for user types, with one `[]`
+/// suffix per array dimension.
+pub const Cast = struct {
+    source_id: []const u8,
+    target_id: []const u8,
+};
+
+/// One user operator (PostgreSQL
+/// `CREATE OPERATOR`). Operand identities are
+/// canonical type ids as on `Cast`; an empty
+/// left identity is a prefix operator.
+pub const Operator = struct {
+    schema_key: []const u8 = "",
+    text: []const u8,
+    left_id: []const u8 = "",
+    right_id: []const u8,
+};
+
+/// One user aggregate (PostgreSQL
+/// `CREATE AGGREGATE`). Argument identities are
+/// canonical type ids; `ordered_ids` are the
+/// WITHIN GROUP argument types of an
+/// ordered-set aggregate.
+pub const Aggregate = struct {
+    name: []const u8,
+    key: []const u8,
+    schema_key: []const u8 = "",
+    arg_ids: []const []const u8 = &.{},
+    ordered_ids: []const []const u8 = &.{},
+    star: bool = false,
+};
+
+/// One prepared statement (PostgreSQL
+/// `PREPARE`), with its parameter type
+/// identities and result columns.
+pub const Prepared = struct {
+    name: []const u8,
+    key: []const u8,
+    param_ids: []const []const u8 = &.{},
+    result_columns: []const ResultColumn = &.{},
+};
+
 /// Every modeled object of a schema, bundled for
 /// the checker and derivation cores.
 pub const Objects = struct {
@@ -436,6 +516,13 @@ pub const Objects = struct {
     schemas: []const UserSchema = &.{},
     extensions: []const Extension = &.{},
     opclasses: []const OperatorClass = &.{},
+    roles: []const Role = &.{},
+    policies: []const Policy = &.{},
+    rules: []const Rule = &.{},
+    casts: []const Cast = &.{},
+    operators: []const Operator = &.{},
+    aggregates: []const Aggregate = &.{},
+    prepared: []const Prepared = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -467,6 +554,22 @@ pub const Schema = struct {
     /// Modeled operator classes and families
     /// (PostgreSQL).
     opclasses: []const OperatorClass = &.{},
+    /// Modeled roles (PostgreSQL).
+    roles: []const Role = &.{},
+    /// Modeled row-level-security policies
+    /// (PostgreSQL).
+    policies: []const Policy = &.{},
+    /// Modeled rewrite rules (PostgreSQL).
+    rules: []const Rule = &.{},
+    /// Modeled user casts (PostgreSQL).
+    casts: []const Cast = &.{},
+    /// Modeled user operators (PostgreSQL).
+    operators: []const Operator = &.{},
+    /// Modeled user aggregates (PostgreSQL).
+    aggregates: []const Aggregate = &.{},
+    /// Modeled prepared statements
+    /// (PostgreSQL).
+    prepared: []const Prepared = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -482,6 +585,13 @@ pub const Schema = struct {
             .schemas = self.schemas,
             .extensions = self.extensions,
             .opclasses = self.opclasses,
+            .roles = self.roles,
+            .policies = self.policies,
+            .rules = self.rules,
+            .casts = self.casts,
+            .operators = self.operators,
+            .aggregates = self.aggregates,
+            .prepared = self.prepared,
         };
     }
 

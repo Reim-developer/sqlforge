@@ -98,6 +98,7 @@ pub const Insert = stmt_mod.Insert;
 pub const Assignment = stmt_mod.Assignment;
 pub const Update = stmt_mod.Update;
 pub const Delete = stmt_mod.Delete;
+pub const Merge = stmt_mod.Merge;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;
 pub const Rollback = stmt_mod.Rollback;

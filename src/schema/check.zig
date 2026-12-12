@@ -148,6 +148,10 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             self.statement_kind = .delete;
             return self.checkDelete(del);
         },
+        .merge => |m| {
+            self.statement_kind = .other;
+            return self.checkMerge(m);
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {
