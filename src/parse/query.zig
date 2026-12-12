@@ -522,6 +522,10 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
             const t = self.advance();
             return try self.internName(t.span, try self.decodeString(t));
         }
+        // A PostgreSQL column label after AS may be
+        // any keyword, including reserved words
+        // (SELECT 1 AS with).
+        if (@TypeOf(self.*).dialect_desc.pg_fragments) return try self.parseNameLoose();
         return try self.parseName();
     }
     if (self.at(.string) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {

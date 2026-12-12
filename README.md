@@ -50,7 +50,7 @@ span, resolved through the checker's own resolution core
 | Dialect | Status |
 | --- | --- |
 | SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Where older SQLite versions differ from current SQLite (digit separators, hex-literal separators, expression-height accounting), sqlforge follows current SQLite. |
-| PostgreSQL | Partial. `.postgres` parses and prints the implemented surface (queries, DML, and the DDL forms in [docs/grammar.md](docs/grammar.md)) under a differential gate against PostgreSQL 16.2; unimplemented forms fail with positioned diagnostics, and the known-gap inventory is `tools/pg_known_gaps.txt`. Schema checking for PostgreSQL is not implemented yet. |
+| PostgreSQL | Partial. `.postgres` parses and prints the implemented surface (queries, DML, and the DDL forms in [docs/grammar.md](docs/grammar.md), including declarative partitioning and IDENTITY columns) under a differential gate against PostgreSQL 16.2; unimplemented forms fail with positioned diagnostics, and the known-gap inventory is `tools/pg_known_gaps.txt`. Schema checking for PostgreSQL is not implemented yet. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
 

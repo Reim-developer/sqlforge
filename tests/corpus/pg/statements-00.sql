@@ -59,6 +59,9 @@ SELECT 2+2, 57
 UNION ALL
 TABLE int8_tbl;
 --#
+-- source: select.sql:147
+CREATE TEMP TABLE nocols();
+--#
 -- source: select.sql:148
 INSERT INTO nocols DEFAULT VALUES;
 --#
@@ -167,6 +170,13 @@ select * from (values (2),(null),(1)) v(k) where k = k order by k;
 -- source: select.sql:256
 select * from (values (2),(null),(1)) v(k) where k = k;
 --#
+-- source: select.sql:260
+create table list_parted_tbl (a int,b int) partition by list (a);
+--#
+-- source: select.sql:261
+create table list_parted_tbl1 partition of list_parted_tbl
+  for values in (1) partition by list(b);
+--#
 -- source: select.sql:263
 explain (costs off) select * from list_parted_tbl;
 --#
@@ -177,6 +187,12 @@ drop table list_parted_tbl;
 CREATE TABLE unknowntab (
 	u unknown    
 );
+--#
+-- source: create_table.sql:15
+CREATE TABLE tas_case WITH ("Fillfactor" = 10) AS SELECT 1 a;
+--#
+-- source: create_table.sql:17
+CREATE UNLOGGED TABLE unlogged1 (a int primary key);
 --#
 -- source: create_table.sql:18
 CREATE TEMPORARY TABLE unlogged2 (a int primary key);
@@ -189,6 +205,12 @@ DROP TABLE unlogged2;
 --#
 -- source: create_table.sql:24
 INSERT INTO unlogged1 VALUES (42);
+--#
+-- source: create_table.sql:25
+CREATE UNLOGGED TABLE public.unlogged2 (a int primary key);
+--#
+-- source: create_table.sql:26
+CREATE UNLOGGED TABLE pg_temp.unlogged3 (a int primary key);
 --#
 -- source: create_table.sql:27
 CREATE TABLE pg_temp.implicitly_temp (a int primary key);
@@ -223,8 +245,20 @@ SELECT firstc, lastc FROM extra_wide_table;
 -- source: create_table.sql:57
 CREATE TABLE withoid() WITH OIDS;
 --#
+-- source: create_table.sql:58
+CREATE TABLE withoid() WITH (oids);
+--#
+-- source: create_table.sql:59
+CREATE TABLE withoid() WITH (oids = true);
+--#
+-- source: create_table.sql:62
+CREATE TEMP TABLE withoutoid() WITHOUT OIDS;
+--#
 -- source: create_table.sql:62
 DROP TABLE withoutoid;
+--#
+-- source: create_table.sql:63
+CREATE TEMP TABLE withoutoid() WITH (oids = false);
 --#
 -- source: create_table.sql:67
 CREATE TABLE default_expr_column (id int DEFAULT (id));
@@ -271,14 +305,140 @@ ALTER TABLE remember_node_subid ALTER c TYPE bigint;
 -- source: create_table.sql:90
 DROP TABLE remember_node_subid;
 --#
+-- source: create_table.sql:99
+CREATE TABLE partitioned (
+	a int
+) INHERITS (some_table) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:104
+CREATE TABLE partitioned (
+	a1 int,
+	a2 int
+) PARTITION BY LIST (a1, a2);
+--#
+-- source: create_table.sql:117
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE (retset(a));
+--#
+-- source: create_table.sql:122
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE ((avg(a)));
+--#
+-- source: create_table.sql:126
+CREATE TABLE partitioned (
+	a int,
+	b int
+) PARTITION BY RANGE ((avg(a) OVER (PARTITION BY b)));
+--#
+-- source: create_table.sql:131
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY LIST ((a LIKE (SELECT 1)));
+--#
+-- source: create_table.sql:135
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE ((42));
+--#
+-- source: create_table.sql:140
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE (const_func());
+--#
+-- source: create_table.sql:146
+CREATE TABLE partitioned (
+    a int
+) PARTITION BY MAGIC (a);
+--#
+-- source: create_table.sql:151
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE (b);
+--#
+-- source: create_table.sql:156
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE (xmin);
+--#
+-- source: create_table.sql:161
+CREATE TABLE partitioned (
+	a int,
+	b int
+) PARTITION BY RANGE (((a, b)));
+--#
+-- source: create_table.sql:165
+CREATE TABLE partitioned (
+	a int,
+	b int
+) PARTITION BY RANGE (a, ('unknown'));
+--#
+-- source: create_table.sql:172
+CREATE TABLE partitioned (
+	a int
+) PARTITION BY RANGE (immut_func(a));
+--#
+-- source: create_table.sql:178
+CREATE TABLE partitioned (
+	a point
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:181
+CREATE TABLE partitioned (
+	a point
+) PARTITION BY LIST (a point_ops);
+--#
+-- source: create_table.sql:184
+CREATE TABLE partitioned (
+	a point
+) PARTITION BY RANGE (a);
+--#
+-- source: create_table.sql:187
+CREATE TABLE partitioned (
+	a point
+) PARTITION BY RANGE (a point_ops);
+--#
+-- source: create_table.sql:200
+CREATE TABLE partitioned (
+	a int,
+	b int,
+	c text,
+	d text
+) PARTITION BY RANGE (a oid_ops, plusone(b), c collate "default", d collate "C");
+--#
 -- source: create_table.sql:208
 SELECT relkind FROM pg_class WHERE relname = 'partitioned';
+--#
+-- source: create_table.sql:214
+CREATE TABLE partitioned2 (
+	a int,
+	b text
+) PARTITION BY RANGE ((a+1), substr(b, 1, 5));
+--#
+-- source: create_table.sql:218
+CREATE TABLE fail () INHERITS (partitioned2);
 --#
 -- source: create_table.sql:224
 INSERT INTO partitioned2 VALUES (1, 'hello');
 --#
+-- source: create_table.sql:225
+CREATE TABLE part2_1 PARTITION OF partitioned2 FOR VALUES FROM (-1, 'aaaaa') TO (100, 'ccccc');
+--#
 -- source: create_table.sql:228
 DROP TABLE partitioned, partitioned2;
+--#
+-- source: create_table.sql:231
+create table partitioned (a int, b int)
+  partition by list ((row(a, b)::partitioned));
+--#
+-- source: create_table.sql:233
+create table partitioned1
+  partition of partitioned for values in ('(1,2)'::partitioned);
+--#
+-- source: create_table.sql:235
+create table partitioned2
+  partition of partitioned for values in ('(2,4)'::partitioned);
 --#
 -- source: create_table.sql:237
 explain (costs off)
@@ -287,9 +447,27 @@ select * from partitioned where row(a,b)::partitioned = '(1,2)'::partitioned;
 -- source: create_table.sql:239
 drop table partitioned;
 --#
+-- source: create_table.sql:242
+create table partitioned (a int, b int)
+  partition by list ((partitioned));
+--#
+-- source: create_table.sql:244
+create table partitioned1
+  partition of partitioned for values in ('(1,2)');
+--#
+-- source: create_table.sql:246
+create table partitioned2
+  partition of partitioned for values in ('(2,4)');
+--#
 -- source: create_table.sql:248
 explain (costs off)
 select * from partitioned where partitioned = '(1,2)'::partitioned;
+--#
+-- source: create_table.sql:256
+create table partitioned (
+	a intdom1,
+	b text
+) partition by range (a);
 --#
 -- source: create_table.sql:261
 alter table partitioned drop column a;
@@ -297,39 +475,389 @@ alter table partitioned drop column a;
 -- source: create_table.sql:267
 table partitioned;
 --#
+-- source: create_table.sql:272
+create table partitioned (
+	a intdom1,
+	b text
+) partition by range (plusone(a));
+--#
+-- source: create_table.sql:292
+CREATE TABLE list_parted (
+	a int
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:295
+CREATE TABLE part_p1 PARTITION OF list_parted FOR VALUES IN ('1');
+--#
+-- source: create_table.sql:296
+CREATE TABLE part_p2 PARTITION OF list_parted FOR VALUES IN (2);
+--#
+-- source: create_table.sql:297
+CREATE TABLE part_p3 PARTITION OF list_parted FOR VALUES IN ((2+1));
+--#
+-- source: create_table.sql:298
+CREATE TABLE part_null PARTITION OF list_parted FOR VALUES IN (null);
+--#
+-- source: create_table.sql:302
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (somename);
+--#
+-- source: create_table.sql:303
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (somename.somename);
+--#
+-- source: create_table.sql:304
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (a);
+--#
+-- source: create_table.sql:305
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(a));
+--#
+-- source: create_table.sql:306
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(somename));
+--#
+-- source: create_table.sql:307
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (sum(1));
+--#
+-- source: create_table.sql:308
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN ((select 1));
+--#
+-- source: create_table.sql:309
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN (generate_series(4, 6));
+--#
+-- source: create_table.sql:310
+CREATE TABLE part_bogus_expr_fail PARTITION OF list_parted FOR VALUES IN ((1+1) collate "POSIX");
+--#
 -- source: create_table.sql:313
 CREATE TABLE fail_part PARTITION OF list_parted FOR VALUES IN ();
+--#
+-- source: create_table.sql:315
+CREATE TABLE fail_part PARTITION OF list_parted FOR VALUES FROM (1) TO (2);
+--#
+-- source: create_table.sql:317
+CREATE TABLE fail_part PARTITION OF list_parted FOR VALUES WITH (MODULUS 10, REMAINDER 1);
+--#
+-- source: create_table.sql:320
+CREATE TABLE part_default PARTITION OF list_parted DEFAULT;
+--#
+-- source: create_table.sql:321
+CREATE TABLE fail_default_part PARTITION OF list_parted DEFAULT;
+--#
+-- source: create_table.sql:324
+CREATE TABLE bools (
+	a bool
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:327
+CREATE TABLE bools_true PARTITION OF bools FOR VALUES IN (1);
 --#
 -- source: create_table.sql:328
 DROP TABLE bools;
 --#
+-- source: create_table.sql:331
+CREATE TABLE moneyp (
+	a money
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:334
+CREATE TABLE moneyp_10 PARTITION OF moneyp FOR VALUES IN (10);
+--#
+-- source: create_table.sql:335
+CREATE TABLE moneyp_11 PARTITION OF moneyp FOR VALUES IN ('11');
+--#
+-- source: create_table.sql:336
+CREATE TABLE moneyp_12 PARTITION OF moneyp FOR VALUES IN (to_char(12, '99')::int);
+--#
 -- source: create_table.sql:337
 DROP TABLE moneyp;
 --#
+-- source: create_table.sql:340
+CREATE TABLE bigintp (
+	a bigint
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:343
+CREATE TABLE bigintp_10 PARTITION OF bigintp FOR VALUES IN (10);
+--#
+-- source: create_table.sql:345
+CREATE TABLE bigintp_10_2 PARTITION OF bigintp FOR VALUES IN ('10');
+--#
 -- source: create_table.sql:346
 DROP TABLE bigintp;
+--#
+-- source: create_table.sql:348
+CREATE TABLE range_parted (
+	a date
+) PARTITION BY RANGE (a);
+--#
+-- source: create_table.sql:353
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (somename) TO ('2019-01-01');
+--#
+-- source: create_table.sql:355
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (somename.somename) TO ('2019-01-01');
+--#
+-- source: create_table.sql:357
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (a) TO ('2019-01-01');
+--#
+-- source: create_table.sql:359
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (max(a)) TO ('2019-01-01');
+--#
+-- source: create_table.sql:361
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (max(somename)) TO ('2019-01-01');
+--#
+-- source: create_table.sql:363
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (max('2019-02-01'::date)) TO ('2019-01-01');
+--#
+-- source: create_table.sql:365
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM ((select 1)) TO ('2019-01-01');
+--#
+-- source: create_table.sql:367
+CREATE TABLE part_bogus_expr_fail PARTITION OF range_parted
+  FOR VALUES FROM (generate_series(1, 3)) TO ('2019-01-01');
+--#
+-- source: create_table.sql:371
+CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES IN ('a');
+--#
+-- source: create_table.sql:373
+CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES WITH (MODULUS 10, REMAINDER 1);
+--#
+-- source: create_table.sql:376
+CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES FROM ('a', 1) TO ('z');
+--#
+-- source: create_table.sql:377
+CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES FROM ('a') TO ('z', 1);
+--#
+-- source: create_table.sql:380
+CREATE TABLE fail_part PARTITION OF range_parted FOR VALUES FROM (null) TO (maxvalue);
+--#
+-- source: create_table.sql:386
+CREATE TABLE hash_parted (
+	a int
+) PARTITION BY HASH (a);
+--#
+-- source: create_table.sql:389
+CREATE TABLE hpart_1 PARTITION OF hash_parted FOR VALUES WITH (MODULUS 10, REMAINDER 0);
+--#
+-- source: create_table.sql:390
+CREATE TABLE hpart_2 PARTITION OF hash_parted FOR VALUES WITH (MODULUS 50, REMAINDER 1);
+--#
+-- source: create_table.sql:391
+CREATE TABLE hpart_3 PARTITION OF hash_parted FOR VALUES WITH (MODULUS 200, REMAINDER 2);
+--#
+-- source: create_table.sql:392
+CREATE TABLE hpart_4 PARTITION OF hash_parted FOR VALUES WITH (MODULUS 10, REMAINDER 3);
+--#
+-- source: create_table.sql:394
+CREATE TABLE fail_part PARTITION OF hash_parted FOR VALUES WITH (MODULUS 25, REMAINDER 3);
+--#
+-- source: create_table.sql:396
+CREATE TABLE fail_part PARTITION OF hash_parted FOR VALUES WITH (MODULUS 150, REMAINDER 3);
+--#
+-- source: create_table.sql:398
+CREATE TABLE fail_part PARTITION OF hash_parted FOR VALUES WITH (MODULUS 100, REMAINDER 3);
+--#
+-- source: create_table.sql:400
+CREATE TABLE fail_part PARTITION OF hash_parted FOR VALUES FROM ('a', 1) TO ('z');
+--#
+-- source: create_table.sql:402
+CREATE TABLE fail_part PARTITION OF hash_parted FOR VALUES IN (1000);
+--#
+-- source: create_table.sql:405
+CREATE TABLE fail_default_part PARTITION OF hash_parted DEFAULT;
 --#
 -- source: create_table.sql:410
 CREATE TABLE unparted (
 	a int
 );
 --#
+-- source: create_table.sql:413
+CREATE TABLE fail_part PARTITION OF unparted FOR VALUES IN ('a');
+--#
+-- source: create_table.sql:414
+CREATE TABLE fail_part PARTITION OF unparted FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+--#
 -- source: create_table.sql:415
 DROP TABLE unparted;
+--#
+-- source: create_table.sql:418
+CREATE TEMP TABLE temp_parted (
+	a int
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:421
+CREATE TABLE fail_part PARTITION OF temp_parted FOR VALUES IN ('a');
 --#
 -- source: create_table.sql:422
 DROP TABLE temp_parted;
 --#
+-- source: create_table.sql:426
+CREATE TABLE list_parted2 (
+	a varchar
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:429
+CREATE TABLE part_null_z PARTITION OF list_parted2 FOR VALUES IN (null, 'z');
+--#
+-- source: create_table.sql:430
+CREATE TABLE part_ab PARTITION OF list_parted2 FOR VALUES IN ('a', 'b');
+--#
+-- source: create_table.sql:431
+CREATE TABLE list_parted2_def PARTITION OF list_parted2 DEFAULT;
+--#
+-- source: create_table.sql:433
+CREATE TABLE fail_part PARTITION OF list_parted2 FOR VALUES IN (null);
+--#
+-- source: create_table.sql:434
+CREATE TABLE fail_part PARTITION OF list_parted2 FOR VALUES IN ('b', 'c');
+--#
 -- source: create_table.sql:436
 INSERT INTO list_parted2 VALUES('X');
 --#
+-- source: create_table.sql:437
+CREATE TABLE fail_part PARTITION OF list_parted2 FOR VALUES IN ('W', 'X', 'Y');
+--#
+-- source: create_table.sql:439
+CREATE TABLE range_parted2 (
+	a int
+) PARTITION BY RANGE (a);
+--#
+-- source: create_table.sql:444
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (1) TO (0);
+--#
+-- source: create_table.sql:446
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (1) TO (1);
+--#
+-- source: create_table.sql:448
+CREATE TABLE part0 PARTITION OF range_parted2 FOR VALUES FROM (minvalue) TO (1);
+--#
+-- source: create_table.sql:449
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (minvalue) TO (2);
+--#
+-- source: create_table.sql:450
+CREATE TABLE part1 PARTITION OF range_parted2 FOR VALUES FROM (1) TO (10);
+--#
+-- source: create_table.sql:451
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (-1) TO (1);
+--#
+-- source: create_table.sql:452
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (9) TO (maxvalue);
+--#
+-- source: create_table.sql:453
+CREATE TABLE part2 PARTITION OF range_parted2 FOR VALUES FROM (20) TO (30);
+--#
+-- source: create_table.sql:454
+CREATE TABLE part3 PARTITION OF range_parted2 FOR VALUES FROM (30) TO (40);
+--#
+-- source: create_table.sql:455
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (10) TO (30);
+--#
+-- source: create_table.sql:456
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (10) TO (50);
+--#
+-- source: create_table.sql:459
+CREATE TABLE range2_default PARTITION OF range_parted2 DEFAULT;
+--#
+-- source: create_table.sql:462
+CREATE TABLE fail_default_part PARTITION OF range_parted2 DEFAULT;
+--#
 -- source: create_table.sql:465
 INSERT INTO range_parted2 VALUES (85);
+--#
+-- source: create_table.sql:466
+CREATE TABLE fail_part PARTITION OF range_parted2 FOR VALUES FROM (80) TO (90);
+--#
+-- source: create_table.sql:467
+CREATE TABLE part4 PARTITION OF range_parted2 FOR VALUES FROM (90) TO (100);
+--#
+-- source: create_table.sql:470
+CREATE TABLE range_parted3 (
+	a int,
+	b int
+) PARTITION BY RANGE (a, (b+1));
+--#
+-- source: create_table.sql:475
+CREATE TABLE part00 PARTITION OF range_parted3 FOR VALUES FROM (0, minvalue) TO (0, maxvalue);
+--#
+-- source: create_table.sql:476
+CREATE TABLE fail_part PARTITION OF range_parted3 FOR VALUES FROM (0, minvalue) TO (0, 1);
+--#
+-- source: create_table.sql:478
+CREATE TABLE part10 PARTITION OF range_parted3 FOR VALUES FROM (1, minvalue) TO (1, 1);
+--#
+-- source: create_table.sql:479
+CREATE TABLE part11 PARTITION OF range_parted3 FOR VALUES FROM (1, 1) TO (1, 10);
+--#
+-- source: create_table.sql:480
+CREATE TABLE part12 PARTITION OF range_parted3 FOR VALUES FROM (1, 10) TO (1, maxvalue);
+--#
+-- source: create_table.sql:481
+CREATE TABLE fail_part PARTITION OF range_parted3 FOR VALUES FROM (1, 10) TO (1, 20);
+--#
+-- source: create_table.sql:482
+CREATE TABLE range3_default PARTITION OF range_parted3 DEFAULT;
+--#
+-- source: create_table.sql:487
+CREATE TABLE fail_part PARTITION OF range_parted3 FOR VALUES FROM (1, minvalue) TO (1, maxvalue);
+--#
+-- source: create_table.sql:490
+CREATE TABLE hash_parted2 (
+	a varchar
+) PARTITION BY HASH (a);
+--#
+-- source: create_table.sql:493
+CREATE TABLE h2part_1 PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 4, REMAINDER 2);
+--#
+-- source: create_table.sql:494
+CREATE TABLE h2part_2 PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 8, REMAINDER 0);
+--#
+-- source: create_table.sql:495
+CREATE TABLE h2part_3 PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 8, REMAINDER 4);
+--#
+-- source: create_table.sql:496
+CREATE TABLE h2part_4 PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 8, REMAINDER 5);
+--#
+-- source: create_table.sql:498
+CREATE TABLE fail_part PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+--#
+-- source: create_table.sql:500
+CREATE TABLE fail_part PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 0, REMAINDER 1);
+--#
+-- source: create_table.sql:502
+CREATE TABLE fail_part PARTITION OF hash_parted2 FOR VALUES WITH (MODULUS 8, REMAINDER 8);
+--#
+-- source: create_table.sql:506
+CREATE TABLE parted (
+	a text,
+	b int NOT NULL DEFAULT 0,
+	CONSTRAINT check_a CHECK (length(a) > 0)
+) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:512
+CREATE TABLE part_a PARTITION OF parted FOR VALUES IN ('a');
 --#
 -- source: create_table.sql:515
 SELECT attname, attislocal, attinhcount FROM pg_attribute
   WHERE attrelid = 'part_a'::regclass and attnum > 0
   ORDER BY attnum;
+--#
+-- source: create_table.sql:522
+CREATE TABLE part_b PARTITION OF parted (
+	b NOT NULL,
+	b DEFAULT 1,
+	b CHECK (b >= 0),
+	CONSTRAINT check_a CHECK (length(a) > 0)
+) FOR VALUES IN ('b');
+--#
+-- source: create_table.sql:529
+CREATE TABLE part_b PARTITION OF parted (
+	b NOT NULL DEFAULT 1,
+	CONSTRAINT check_a CHECK (length(a) > 0),
+	CONSTRAINT check_b CHECK (b >= 0)
+) FOR VALUES IN ('b');
 --#
 -- source: create_table.sql:535
 SELECT conislocal, coninhcount FROM pg_constraint WHERE conrelid = 'part_b'::regclass ORDER BY conislocal, coninhcount;
@@ -349,26 +877,100 @@ ALTER TABLE part_b DROP CONSTRAINT check_b;
 -- source: create_table.sql:548
 ALTER TABLE parted DROP CONSTRAINT check_a, DROP CONSTRAINT check_b;
 --#
+-- source: create_table.sql:552
+CREATE TABLE fail_part_col_not_found PARTITION OF parted FOR VALUES IN ('c') PARTITION BY RANGE (c);
+--#
+-- source: create_table.sql:553
+CREATE TABLE part_c PARTITION OF parted (b WITH OPTIONS NOT NULL DEFAULT 0) FOR VALUES IN ('c') PARTITION BY RANGE ((b));
+--#
+-- source: create_table.sql:556
+CREATE TABLE part_c_1_10 PARTITION OF part_c FOR VALUES FROM (1) TO (10);
+--#
+-- source: create_table.sql:559
+create table parted_notnull_inh_test (a int default 1, b int not null default 0) partition by list (a);
+--#
+-- source: create_table.sql:560
+create table parted_notnull_inh_test1 partition of parted_notnull_inh_test (a not null, b default 1) for values in (1);
+--#
 -- source: create_table.sql:561
 insert into parted_notnull_inh_test (b) values (null);
 --#
 -- source: create_table.sql:564
 drop table parted_notnull_inh_test;
 --#
+-- source: create_table.sql:567
+create table parted_boolean_col (a bool, b text) partition by list(a);
+--#
+-- source: create_table.sql:568
+create table parted_boolean_less partition of parted_boolean_col
+  for values in ('foo' < 'bar');
+--#
+-- source: create_table.sql:570
+create table parted_boolean_greater partition of parted_boolean_col
+  for values in ('foo' > 'bar');
+--#
 -- source: create_table.sql:572
 drop table parted_boolean_col;
+--#
+-- source: create_table.sql:575
+create table parted_collate_must_match (a text collate "C", b text collate "C")
+  partition by range (a);
+--#
+-- source: create_table.sql:578
+create table parted_collate_must_match1 partition of parted_collate_must_match
+  (a collate "POSIX") for values from ('a') to ('m');
+--#
+-- source: create_table.sql:581
+create table parted_collate_must_match2 partition of parted_collate_must_match
+  (b collate "POSIX") for values from ('m') to ('z');
 --#
 -- source: create_table.sql:583
 drop table parted_collate_must_match;
 --#
+-- source: create_table.sql:588
+create table test_part_coll_posix (a text) partition by range (a collate "POSIX");
+--#
+-- source: create_table.sql:590
+create table test_part_coll partition of test_part_coll_posix for values from ('a' collate "C") to ('g');
+--#
+-- source: create_table.sql:592
+create table test_part_coll2 partition of test_part_coll_posix for values from ('g') to ('m');
+--#
+-- source: create_table.sql:594
+create table test_part_coll_cast partition of test_part_coll_posix for values from (name 'm' collate "C") to ('s');
+--#
+-- source: create_table.sql:596
+create table test_part_coll_cast2 partition of test_part_coll_posix for values from (name 's') to ('z');
+--#
 -- source: create_table.sql:598
 drop table test_part_coll_posix;
+--#
+-- source: create_table.sql:617
+CREATE TABLE range_parted4 (a int, b int, c int) PARTITION BY RANGE (abs(a), abs(b), c);
+--#
+-- source: create_table.sql:618
+CREATE TABLE unbounded_range_part PARTITION OF range_parted4 FOR VALUES FROM (MINVALUE, MINVALUE, MINVALUE) TO (MAXVALUE, MAXVALUE, MAXVALUE);
 --#
 -- source: create_table.sql:620
 DROP TABLE unbounded_range_part;
 --#
+-- source: create_table.sql:621
+CREATE TABLE range_parted4_1 PARTITION OF range_parted4 FOR VALUES FROM (MINVALUE, MINVALUE, MINVALUE) TO (1, MAXVALUE, MAXVALUE);
+--#
+-- source: create_table.sql:623
+CREATE TABLE range_parted4_2 PARTITION OF range_parted4 FOR VALUES FROM (3, 4, 5) TO (6, 7, MAXVALUE);
+--#
+-- source: create_table.sql:625
+CREATE TABLE range_parted4_3 PARTITION OF range_parted4 FOR VALUES FROM (6, 8, MINVALUE) TO (9, MAXVALUE, MAXVALUE);
+--#
 -- source: create_table.sql:627
 DROP TABLE range_parted4;
+--#
+-- source: create_table.sql:636
+CREATE TABLE partkey_t (a int4) PARTITION BY RANGE (a test_int4_ops);
+--#
+-- source: create_table.sql:637
+CREATE TABLE partkey_t_1 PARTITION OF partkey_t FOR VALUES FROM (0) TO (1000);
 --#
 -- source: create_table.sql:638
 INSERT INTO partkey_t VALUES (100);
@@ -382,23 +984,62 @@ DROP TABLE parted, list_parted, range_parted, list_parted2, range_parted2, range
 -- source: create_table.sql:643
 DROP TABLE partkey_t, hash_parted, hash_parted2;
 --#
+-- source: create_table.sql:648
+CREATE TABLE parted_col_comment (a int, b text) PARTITION BY LIST (a);
+--#
 -- source: create_table.sql:651
 SELECT obj_description('parted_col_comment'::regclass);
 --#
 -- source: create_table.sql:653
 DROP TABLE parted_col_comment;
 --#
+-- source: create_table.sql:656
+CREATE TABLE parted_col_comment (a int, b text) PARTITION BY LIST (a) WITH (fillfactor=100);
+--#
+-- source: create_table.sql:659
+CREATE TABLE arrlp (a int[]) PARTITION BY LIST (a);
+--#
+-- source: create_table.sql:660
+CREATE TABLE arrlp12 PARTITION OF arrlp FOR VALUES IN ('{1}', '{2}');
+--#
 -- source: create_table.sql:662
 DROP TABLE arrlp;
 --#
+-- source: create_table.sql:665
+create table boolspart (a bool) partition by list (a);
+--#
+-- source: create_table.sql:666
+create table boolspart_t partition of boolspart for values in (true);
+--#
+-- source: create_table.sql:667
+create table boolspart_f partition of boolspart for values in (false);
+--#
 -- source: create_table.sql:669
 drop table boolspart;
+--#
+-- source: create_table.sql:672
+create table perm_parted (a int) partition by list (a);
+--#
+-- source: create_table.sql:673
+create temporary table temp_parted (a int) partition by list (a);
+--#
+-- source: create_table.sql:674
+create table perm_part partition of temp_parted default;
+--#
+-- source: create_table.sql:675
+create temp table temp_part partition of perm_parted default;
+--#
+-- source: create_table.sql:676
+create temp table temp_part partition of temp_parted default;
 --#
 -- source: create_table.sql:677
 drop table perm_parted cascade;
 --#
 -- source: create_table.sql:678
 drop table temp_parted cascade;
+--#
+-- source: create_table.sql:681
+create table tab_part_create (a int) partition by list (a);
 --#
 -- source: create_table.sql:688
 create trigger trig_part_create before insert on tab_part_create
@@ -410,6 +1051,15 @@ insert into tab_part_create values (1);
 -- source: create_table.sql:691
 drop table tab_part_create;
 --#
+-- source: create_table.sql:695
+create table volatile_partbound_test (partkey timestamp) partition by range (partkey);
+--#
+-- source: create_table.sql:696
+create table volatile_partbound_test1 partition of volatile_partbound_test for values from (minvalue) to (current_timestamp);
+--#
+-- source: create_table.sql:697
+create table volatile_partbound_test2 partition of volatile_partbound_test for values from (current_timestamp) to (maxvalue);
+--#
 -- source: create_table.sql:699
 insert into volatile_partbound_test values (current_timestamp);
 --#
@@ -419,20 +1069,42 @@ select tableoid::regclass from volatile_partbound_test;
 -- source: create_table.sql:701
 drop table volatile_partbound_test;
 --#
+-- source: create_table.sql:705
+create table defcheck (a int, b int) partition by list (b);
+--#
 -- source: create_table.sql:706
 create table defcheck_def (a int, c int, b int);
 --#
 -- source: create_table.sql:707
 alter table defcheck_def drop c;
 --#
+-- source: create_table.sql:708
+alter table defcheck attach partition defcheck_def default;
+--#
 -- source: create_table.sql:709
 alter table defcheck_def add check (b <= 0 and b is not null);
+--#
+-- source: create_table.sql:710
+create table defcheck_1 partition of defcheck for values in (1, null);
 --#
 -- source: create_table.sql:713
 insert into defcheck_def values (0, 0);
 --#
+-- source: create_table.sql:714
+create table defcheck_0 partition of defcheck for values in (0);
+--#
 -- source: create_table.sql:715
 drop table defcheck;
+--#
+-- source: create_table.sql:719
+create table part_column_drop (
+  useless_1 int,
+  id int,
+  useless_2 int,
+  d int,
+  b int,
+  useless_3 int
+) partition by range (id);
 --#
 -- source: create_table.sql:727
 alter table part_column_drop drop column useless_1;
@@ -454,6 +1126,10 @@ create index part_column_drop_d_pred on part_column_drop(d) where d = 2;
 --#
 -- source: create_table.sql:733
 create index part_column_drop_d_expr on part_column_drop((d = 2));
+--#
+-- source: create_table.sql:734
+create table part_column_drop_1_10 partition of
+  part_column_drop for values from (1) to (10);
 --#
 -- source: create_table.sql:738
 drop table part_column_drop;
@@ -504,6 +1180,9 @@ select col1, col2, char_length(col3) from inserttest;
 -- source: insert.sql:38
 drop table inserttest;
 --#
+-- source: insert.sql:43
+CREATE TABLE large_tuple_test (a int, b text) WITH (fillfactor = 10);
+--#
 -- source: insert.sql:47
 INSERT INTO large_tuple_test (select 1, NULL);
 --#
@@ -532,8 +1211,26 @@ create table inserttest2 (f1 bigint, f2 text);
 -- source: insert.sql:106
 drop table inserttest2;
 --#
+-- source: insert.sql:111
+create table range_parted (
+	a text,
+	b int
+) partition by range (a, (b+0));
+--#
 -- source: insert.sql:117
 insert into range_parted values ('a', 11);
+--#
+-- source: insert.sql:119
+create table part1 partition of range_parted for values from ('a', 1) to ('a', 10);
+--#
+-- source: insert.sql:120
+create table part2 partition of range_parted for values from ('a', 10) to ('a', 20);
+--#
+-- source: insert.sql:121
+create table part3 partition of range_parted for values from ('b', 1) to ('b', 10);
+--#
+-- source: insert.sql:122
+create table part4 partition of range_parted for values from ('b', 10) to ('b', 20);
 --#
 -- source: insert.sql:125
 insert into part1 values ('a', 11);
@@ -559,6 +1256,21 @@ insert into part1 values (null);
 -- source: insert.sql:138
 insert into part1 values (1);
 --#
+-- source: insert.sql:140
+create table list_parted (
+	a text,
+	b int
+) partition by list (lower(a));
+--#
+-- source: insert.sql:144
+create table part_aa_bb partition of list_parted FOR VALUES IN ('aa', 'bb');
+--#
+-- source: insert.sql:145
+create table part_cc_dd partition of list_parted FOR VALUES IN ('cc', 'dd');
+--#
+-- source: insert.sql:146
+create table part_null partition of list_parted FOR VALUES IN (null);
+--#
 -- source: insert.sql:149
 insert into part_aa_bb values ('cc', 1);
 --#
@@ -574,6 +1286,18 @@ insert into part_cc_dd values ('cC', 1);
 -- source: insert.sql:154
 insert into part_null values (null, 0);
 --#
+-- source: insert.sql:157
+create table part_ee_ff partition of list_parted for values in ('ee', 'ff') partition by range (b);
+--#
+-- source: insert.sql:158
+create table part_ee_ff1 partition of part_ee_ff for values from (1) to (10);
+--#
+-- source: insert.sql:159
+create table part_ee_ff2 partition of part_ee_ff for values from (10) to (20);
+--#
+-- source: insert.sql:162
+create table part_default partition of list_parted default;
+--#
 -- source: insert.sql:165
 insert into part_default values ('aa', 2);
 --#
@@ -585,6 +1309,24 @@ insert into part_default values ('Zz', 2);
 --#
 -- source: insert.sql:171
 drop table part_default;
+--#
+-- source: insert.sql:172
+create table part_xx_yy partition of list_parted for values in ('xx', 'yy') partition by list (a);
+--#
+-- source: insert.sql:173
+create table part_xx_yy_p1 partition of part_xx_yy for values in ('xx');
+--#
+-- source: insert.sql:174
+create table part_xx_yy_defpart partition of part_xx_yy default;
+--#
+-- source: insert.sql:175
+create table part_default partition of list_parted default partition by range(b);
+--#
+-- source: insert.sql:176
+create table part_default_p1 partition of part_default for values from (20) to (30);
+--#
+-- source: insert.sql:177
+create table part_default_p2 partition of part_default for values from (30) to (40);
 --#
 -- source: insert.sql:180
 insert into part_ee_ff1 values ('EE', 11);
@@ -643,6 +1385,9 @@ insert into range_parted values ('b', 10);
 -- source: insert.sql:208
 insert into range_parted values ('a');
 --#
+-- source: insert.sql:211
+create table part_def partition of range_parted default;
+--#
 -- source: insert.sql:213
 insert into part_def values ('b', 10);
 --#
@@ -682,6 +1427,30 @@ insert into list_parted values ('EE', 1);
 -- source: insert.sql:230
 insert into part_ee_ff values ('EE', 10);
 --#
+-- source: insert.sql:234
+create table part_gg partition of list_parted for values in ('gg') partition by range (b);
+--#
+-- source: insert.sql:235
+create table part_gg1 partition of part_gg for values from (minvalue) to (1);
+--#
+-- source: insert.sql:236
+create table part_gg2 partition of part_gg for values from (1) to (10) partition by range (b);
+--#
+-- source: insert.sql:237
+create table part_gg2_1 partition of part_gg2 for values from (1) to (5);
+--#
+-- source: insert.sql:238
+create table part_gg2_2 partition of part_gg2 for values from (5) to (10);
+--#
+-- source: insert.sql:240
+create table part_ee_ff3 partition of part_ee_ff for values from (20) to (30) partition by range (b);
+--#
+-- source: insert.sql:241
+create table part_ee_ff3_1 partition of part_ee_ff3 for values from (20) to (25);
+--#
+-- source: insert.sql:242
+create table part_ee_ff3_2 partition of part_ee_ff3 for values from (25) to (30);
+--#
 -- source: insert.sql:245
 insert into list_parted values ('aa'), ('cc');
 --#
@@ -696,6 +1465,23 @@ insert into list_parted (b) values (1);
 --#
 -- source: insert.sql:249
 select tableoid::regclass::text, a, min(b) as min_b, max(b) as max_b from list_parted group by 1, 2 order by 1;
+--#
+-- source: insert.sql:253
+create table hash_parted (
+	a int
+) partition by hash (a part_test_int4_ops);
+--#
+-- source: insert.sql:256
+create table hpart0 partition of hash_parted for values with (modulus 4, remainder 0);
+--#
+-- source: insert.sql:257
+create table hpart1 partition of hash_parted for values with (modulus 4, remainder 1);
+--#
+-- source: insert.sql:258
+create table hpart2 partition of hash_parted for values with (modulus 4, remainder 2);
+--#
+-- source: insert.sql:259
+create table hpart3 partition of hash_parted for values with (modulus 4, remainder 3);
 --#
 -- source: insert.sql:261
 insert into hash_parted values(generate_series(1,10));
@@ -719,6 +1505,9 @@ drop table range_parted, list_parted;
 -- source: insert.sql:280
 drop table hash_parted;
 --#
+-- source: insert.sql:284
+create table list_parted (a int) partition by list (a);
+--#
 -- source: insert.sql:287
 insert into part_default values (null);
 --#
@@ -733,6 +1522,12 @@ select tableoid::regclass, a from list_parted;
 --#
 -- source: insert.sql:292
 drop table list_parted;
+--#
+-- source: insert.sql:295
+create table mlparted (a int, b int) partition by range (a, b);
+--#
+-- source: insert.sql:296
+create table mlparted1 (b int not null, a int not null) partition by range ((b+0));
 --#
 -- source: insert.sql:297
 create table mlparted11 (like mlparted1);
@@ -754,6 +1549,12 @@ where attname = 'a'
    or attrelid = 'mlparted1'::regclass
    or attrelid = 'mlparted11'::regclass)
 order by attrelid::regclass::text;
+--#
+-- source: insert.sql:311
+alter table mlparted1 attach partition mlparted11 for values from (2) to (5);
+--#
+-- source: insert.sql:312
+alter table mlparted attach partition mlparted1 for values from (1, 2) to (1, 10);
 --#
 -- source: insert.sql:315
 insert into mlparted values (1, 2);
@@ -777,6 +1578,12 @@ drop trigger mlparted11_trig on mlparted11;
 -- source: insert.sql:347
 insert into mlparted1 (a, b) values (2, 3);
 --#
+-- source: insert.sql:350
+create table lparted_nonullpart (a int, b char) partition by list (b);
+--#
+-- source: insert.sql:351
+create table lparted_nonullpart_a partition of lparted_nonullpart for values in ('a');
+--#
 -- source: insert.sql:352
 insert into lparted_nonullpart values (1);
 --#
@@ -786,8 +1593,17 @@ drop table lparted_nonullpart;
 -- source: insert.sql:356
 alter table mlparted drop constraint check_b;
 --#
+-- source: insert.sql:357
+create table mlparted12 partition of mlparted1 for values from (5) to (10);
+--#
 -- source: insert.sql:358
 create table mlparted2 (b int not null, a int not null);
+--#
+-- source: insert.sql:359
+alter table mlparted attach partition mlparted2 for values from (1, 10) to (1, 20);
+--#
+-- source: insert.sql:360
+create table mlparted3 partition of mlparted for values from (1, 20) to (1, 30);
 --#
 -- source: insert.sql:361
 create table mlparted4 (like mlparted);
@@ -798,6 +1614,9 @@ alter table mlparted4 drop a;
 -- source: insert.sql:363
 alter table mlparted4 add a int not null;
 --#
+-- source: insert.sql:364
+alter table mlparted attach partition mlparted4 for values from (1, 30) to (1, 40);
+--#
 -- source: insert.sql:365
 with ins (a, b, c) as
   (insert into mlparted (b, a) select s.a, 1 from generate_series(2, 39) s(a) returning tableoid::regclass, *)
@@ -806,8 +1625,17 @@ with ins (a, b, c) as
 -- source: insert.sql:369
 alter table mlparted add c text;
 --#
+-- source: insert.sql:370
+create table mlparted5 (c text, a int not null, b int not null) partition by list (c);
+--#
 -- source: insert.sql:371
 create table mlparted5a (a int not null, c text, b int not null);
+--#
+-- source: insert.sql:372
+alter table mlparted5 attach partition mlparted5a for values in ('a');
+--#
+-- source: insert.sql:373
+alter table mlparted attach partition mlparted5 for values from (1, 40) to (1, 50);
 --#
 -- source: insert.sql:374
 alter table mlparted add constraint check_b check (a = 1 and b < 45);
@@ -823,6 +1651,15 @@ insert into mlparted5 (a, b, c) values (1, 40, 'a');
 --#
 -- source: insert.sql:379
 drop table mlparted5;
+--#
+-- source: insert.sql:383
+create table mlparted_def partition of mlparted default partition by range(a);
+--#
+-- source: insert.sql:384
+create table mlparted_def1 partition of mlparted_def for values from (40) to (50);
+--#
+-- source: insert.sql:385
+create table mlparted_def2 partition of mlparted_def for values from (50) to (60);
 --#
 -- source: insert.sql:386
 insert into mlparted values (40, 100);
@@ -842,6 +1679,9 @@ insert into mlparted_def1 values (52, 50);
 -- source: insert.sql:392
 insert into mlparted_def2 values (34, 50);
 --#
+-- source: insert.sql:394
+create table mlparted_defd partition of mlparted_def default;
+--#
 -- source: insert.sql:397
 select tableoid::regclass, * from mlparted_def;
 --#
@@ -851,8 +1691,26 @@ alter table mlparted add d int, add e int;
 -- source: insert.sql:402
 alter table mlparted drop e;
 --#
+-- source: insert.sql:403
+create table mlparted5 partition of mlparted
+  for values from (1, 40) to (1, 50) partition by range (c);
+--#
+-- source: insert.sql:405
+create table mlparted5_ab partition of mlparted5
+  for values from ('a') to ('c') partition by list (c);
+--#
+-- source: insert.sql:408
+create table mlparted5_cd partition of mlparted5
+  for values from ('c') to ('e') partition by list (c);
+--#
+-- source: insert.sql:410
+create table mlparted5_a partition of mlparted5_ab for values in ('a');
+--#
 -- source: insert.sql:411
 create table mlparted5_b (d int, b int, c text, a int);
+--#
+-- source: insert.sql:412
+alter table mlparted5_ab attach partition mlparted5_b for values in ('b');
 --#
 -- source: insert.sql:414
 insert into mlparted values (1, 2, 'a', 1);
@@ -878,6 +1736,12 @@ alter table mlparted drop d;
 -- source: insert.sql:423
 alter table mlparted add e int, add d int;
 --#
+-- source: insert.sql:436
+create table key_desc (a int, b int) partition by list ((a+0));
+--#
+-- source: insert.sql:437
+create table key_desc_1 partition of key_desc for values in (1) partition by range (b);
+--#
 -- source: insert.sql:445
 insert into key_desc values (1, 1);
 --#
@@ -886,6 +1750,36 @@ insert into key_desc values (2, 1);
 --#
 -- source: insert.sql:459
 drop table key_desc, key_desc_1;
+--#
+-- source: insert.sql:462
+create table mcrparted (a int, b int, c int) partition by range (a, abs(b), c);
+--#
+-- source: insert.sql:463
+create table mcrparted0 partition of mcrparted for values from (minvalue, 0, 0) to (1, maxvalue, maxvalue);
+--#
+-- source: insert.sql:464
+create table mcrparted2 partition of mcrparted for values from (10, 6, minvalue) to (10, maxvalue, minvalue);
+--#
+-- source: insert.sql:465
+create table mcrparted4 partition of mcrparted for values from (21, minvalue, 0) to (30, 20, minvalue);
+--#
+-- source: insert.sql:469
+create table mcrparted0 partition of mcrparted for values from (minvalue, minvalue, minvalue) to (1, maxvalue, maxvalue);
+--#
+-- source: insert.sql:470
+create table mcrparted1 partition of mcrparted for values from (2, 1, minvalue) to (10, 5, 10);
+--#
+-- source: insert.sql:471
+create table mcrparted2 partition of mcrparted for values from (10, 6, minvalue) to (10, maxvalue, maxvalue);
+--#
+-- source: insert.sql:472
+create table mcrparted3 partition of mcrparted for values from (11, 1, 1) to (20, 10, 10);
+--#
+-- source: insert.sql:473
+create table mcrparted4 partition of mcrparted for values from (21, minvalue, minvalue) to (30, 20, maxvalue);
+--#
+-- source: insert.sql:474
+create table mcrparted5 partition of mcrparted for values from (30, 21, 20) to (maxvalue, maxvalue, maxvalue);
 --#
 -- source: insert.sql:477
 insert into mcrparted values (null, null, null);
@@ -947,6 +1841,12 @@ select tableoid::regclass::text, * from mcrparted order by 1;
 -- source: insert.sql:510
 drop table mcrparted;
 --#
+-- source: insert.sql:513
+create table brtrigpartcon (a int, b text) partition by list (a);
+--#
+-- source: insert.sql:514
+create table brtrigpartcon1 partition of brtrigpartcon for values in (1);
+--#
 -- source: insert.sql:516
 create trigger brtrigpartcon1trig before insert on brtrigpartcon1 for each row execute procedure brtrigpartcon1trigf();
 --#
@@ -969,6 +1869,9 @@ drop table inserttest3;
 -- source: insert.sql:537
 drop table brtrigpartcon;
 --#
+-- source: insert.sql:541
+create table donothingbrtrig_test (a int, b text) partition by list (a);
+--#
 -- source: insert.sql:542
 create table donothingbrtrig_test1 (b text, a int);
 --#
@@ -984,6 +1887,12 @@ create trigger donothingbrtrig1 before insert on donothingbrtrig_test1 for each 
 -- source: insert.sql:547
 create trigger donothingbrtrig2 before insert on donothingbrtrig_test2 for each row execute procedure donothingbrtrig_func();
 --#
+-- source: insert.sql:548
+alter table donothingbrtrig_test attach partition donothingbrtrig_test1 for values in (1);
+--#
+-- source: insert.sql:549
+alter table donothingbrtrig_test attach partition donothingbrtrig_test2 for values in (2);
+--#
 -- source: insert.sql:550
 insert into donothingbrtrig_test values (1, 'foo'), (2, 'bar');
 --#
@@ -996,6 +1905,33 @@ select tableoid::regclass, * from donothingbrtrig_test;
 -- source: insert.sql:558
 drop table donothingbrtrig_test;
 --#
+-- source: insert.sql:562
+create table mcrparted (a text, b int) partition by range(a, b);
+--#
+-- source: insert.sql:563
+create table mcrparted1_lt_b partition of mcrparted for values from (minvalue, minvalue) to ('b', minvalue);
+--#
+-- source: insert.sql:564
+create table mcrparted2_b partition of mcrparted for values from ('b', minvalue) to ('c', minvalue);
+--#
+-- source: insert.sql:565
+create table mcrparted3_c_to_common partition of mcrparted for values from ('c', minvalue) to ('common', minvalue);
+--#
+-- source: insert.sql:566
+create table mcrparted4_common_lt_0 partition of mcrparted for values from ('common', minvalue) to ('common', 0);
+--#
+-- source: insert.sql:567
+create table mcrparted5_common_0_to_10 partition of mcrparted for values from ('common', 0) to ('common', 10);
+--#
+-- source: insert.sql:568
+create table mcrparted6_common_ge_10 partition of mcrparted for values from ('common', 10) to ('common', maxvalue);
+--#
+-- source: insert.sql:569
+create table mcrparted7_gt_common_lt_d partition of mcrparted for values from ('common', maxvalue) to ('d', minvalue);
+--#
+-- source: insert.sql:570
+create table mcrparted8_ge_d partition of mcrparted for values from ('d', minvalue) to (maxvalue, maxvalue);
+--#
 -- source: insert.sql:582
 insert into mcrparted values ('aaa', 0), ('b', 0), ('bz', 10), ('c', -10),
     ('comm', -10), ('common', -10), ('common', 0), ('common', 10),
@@ -1003,6 +1939,12 @@ insert into mcrparted values ('aaa', 0), ('b', 0), ('bz', 10), ('c', -10),
 --#
 -- source: insert.sql:585
 select tableoid::regclass, * from mcrparted order by a, b;
+--#
+-- source: insert.sql:589
+create table returningwrtest (a int) partition by list (a);
+--#
+-- source: insert.sql:590
+create table returningwrtest1 partition of returningwrtest for values in (1);
 --#
 -- source: insert.sql:591
 insert into returningwrtest values (1) returning returningwrtest;
@@ -1015,6 +1957,9 @@ create table returningwrtest2 (b text, c int, a int);
 --#
 -- source: insert.sql:596
 alter table returningwrtest2 drop c;
+--#
+-- source: insert.sql:597
+alter table returningwrtest attach partition returningwrtest2 for values in (2);
 --#
 -- source: insert.sql:598
 insert into returningwrtest values (2, 'foo') returning returningwrtest;
@@ -1140,8 +2085,20 @@ DROP TABLE update_test;
 -- source: update.sql:131
 DROP TABLE upsert_test;
 --#
+-- source: update.sql:135
+CREATE TABLE upsert_test (
+    a   INT PRIMARY KEY,
+    b   TEXT
+) PARTITION BY LIST (a);
+--#
+-- source: update.sql:140
+CREATE TABLE upsert_test_1 PARTITION OF upsert_test FOR VALUES IN (1);
+--#
 -- source: update.sql:141
 CREATE TABLE upsert_test_2 (b TEXT, a INT PRIMARY KEY);
+--#
+-- source: update.sql:142
+ALTER TABLE upsert_test ATTACH PARTITION upsert_test_2 FOR VALUES IN (2);
 --#
 -- source: update.sql:144
 INSERT INTO upsert_test VALUES(1, 'Boo'), (2, 'Zoo');
@@ -1151,11 +2108,41 @@ WITH aaa AS (SELECT 1 AS ctea, ' Foo' AS cteb) INSERT INTO upsert_test
   VALUES (1, 'Bar'), (2, 'Baz') ON CONFLICT(a)
   DO UPDATE SET (b, a) = (SELECT upsert_test.b||cteb, upsert_test.a FROM aaa) RETURNING *;
 --#
+-- source: update.sql:169
+CREATE TABLE range_parted (
+	a text,
+	b bigint,
+	c numeric,
+	d int,
+	e varchar
+) PARTITION BY RANGE (a, b);
+--#
 -- source: update.sql:179
 CREATE TABLE part_b_20_b_30 (e varchar, c numeric, a text, b bigint, d int);
 --#
+-- source: update.sql:180
+ALTER TABLE range_parted ATTACH PARTITION part_b_20_b_30 FOR VALUES FROM ('b', 20) TO ('b', 30);
+--#
+-- source: update.sql:181
+CREATE TABLE part_b_10_b_20 (e varchar, c numeric, a text, b bigint, d int) PARTITION BY RANGE (c);
+--#
+-- source: update.sql:182
+CREATE TABLE part_b_1_b_10 PARTITION OF range_parted FOR VALUES FROM ('b', 1) TO ('b', 10);
+--#
+-- source: update.sql:183
+ALTER TABLE range_parted ATTACH PARTITION part_b_10_b_20 FOR VALUES FROM ('b', 10) TO ('b', 20);
+--#
+-- source: update.sql:184
+CREATE TABLE part_a_10_a_20 PARTITION OF range_parted FOR VALUES FROM ('a', 10) TO ('a', 20);
+--#
+-- source: update.sql:185
+CREATE TABLE part_a_1_a_10 PARTITION OF range_parted FOR VALUES FROM ('a', 1) TO ('a', 10);
+--#
 -- source: update.sql:189
 UPDATE part_b_10_b_20 set b = b - 6;
+--#
+-- source: update.sql:194
+CREATE TABLE part_c_100_200 (e varchar, c numeric, a text, b bigint, d int) PARTITION BY range (abs(d));
 --#
 -- source: update.sql:195
 ALTER TABLE part_c_100_200 DROP COLUMN e, DROP COLUMN c, DROP COLUMN a;
@@ -1169,8 +2156,20 @@ ALTER TABLE part_c_100_200 DROP COLUMN b;
 -- source: update.sql:198
 ALTER TABLE part_c_100_200 ADD COLUMN b bigint;
 --#
+-- source: update.sql:199
+CREATE TABLE part_d_1_15 PARTITION OF part_c_100_200 FOR VALUES FROM (1) TO (15);
+--#
+-- source: update.sql:200
+CREATE TABLE part_d_15_20 PARTITION OF part_c_100_200 FOR VALUES FROM (15) TO (20);
+--#
+-- source: update.sql:202
+ALTER TABLE part_b_10_b_20 ATTACH PARTITION part_c_100_200 FOR VALUES FROM (100) TO (200);
+--#
 -- source: update.sql:204
 CREATE TABLE part_c_1_100 (e varchar, d int, c numeric, b bigint, a text);
+--#
+-- source: update.sql:205
+ALTER TABLE part_b_10_b_20 ATTACH PARTITION part_c_1_100 FOR VALUES FROM (1) TO (100);
 --#
 -- source: update.sql:209
 :init_range_parted;
@@ -1413,6 +2412,18 @@ UPDATE range_parted set a = 'b' WHERE a = 'bd';
 -- source: update.sql:510
 DROP TABLE range_parted;
 --#
+-- source: update.sql:512
+CREATE TABLE list_parted (
+	a text,
+	b int
+) PARTITION BY list (a);
+--#
+-- source: update.sql:516
+CREATE TABLE list_part1  PARTITION OF list_parted for VALUES in ('a', 'b');
+--#
+-- source: update.sql:517
+CREATE TABLE list_default PARTITION OF list_parted default;
+--#
 -- source: update.sql:518
 INSERT into list_part1 VALUES ('a', 1);
 --#
@@ -1428,6 +2439,9 @@ UPDATE list_default set a = 'x' WHERE a = 'd';
 -- source: update.sql:526
 DROP TABLE list_parted;
 --#
+-- source: update.sql:531
+create table utrtest (a int, b text) partition by list (a);
+--#
 -- source: update.sql:532
 create table utr1 (a int check (a in (1)), q text, b text);
 --#
@@ -1436,6 +2450,12 @@ create table utr2 (a int check (a in (2)), b text);
 --#
 -- source: update.sql:534
 alter table utr1 drop column q;
+--#
+-- source: update.sql:535
+alter table utrtest attach partition utr1 for values in (1);
+--#
+-- source: update.sql:536
+alter table utrtest attach partition utr2 for values in (2);
 --#
 -- source: update.sql:538
 insert into utrtest values (1, 'foo')
@@ -1468,14 +2488,29 @@ delete from utrtest
 -- source: update.sql:557
 drop table utrtest;
 --#
+-- source: update.sql:566
+CREATE TABLE list_parted (a numeric, b int, c int8) PARTITION BY list (a);
+--#
+-- source: update.sql:567
+CREATE TABLE sub_parted PARTITION OF list_parted for VALUES in (1) PARTITION BY list (b);
+--#
 -- source: update.sql:569
 CREATE TABLE sub_part1(b int, c int8, a numeric);
+--#
+-- source: update.sql:570
+ALTER TABLE sub_parted ATTACH PARTITION sub_part1 for VALUES in (1);
 --#
 -- source: update.sql:571
 CREATE TABLE sub_part2(b int, c int8, a numeric);
 --#
+-- source: update.sql:572
+ALTER TABLE sub_parted ATTACH PARTITION sub_part2 for VALUES in (2);
+--#
 -- source: update.sql:574
 CREATE TABLE list_part1(a numeric, b int, c int8);
+--#
+-- source: update.sql:575
+ALTER TABLE list_parted ATTACH PARTITION list_part1 for VALUES in (2,3);
 --#
 -- source: update.sql:577
 INSERT into list_parted VALUES (2,5,50);
@@ -1532,6 +2567,21 @@ UPDATE list_parted t1 set a = 2 FROM non_parted t2 WHERE t1.a = t2.id and a = 1;
 --#
 -- source: update.sql:635
 DROP TABLE non_parted;
+--#
+-- source: update.sql:647
+create table hash_parted (
+	a int,
+	b int
+) partition by hash (a custom_opclass, b custom_opclass);
+--#
+-- source: update.sql:651
+create table hpart1 partition of hash_parted for values with (modulus 2, remainder 1);
+--#
+-- source: update.sql:653
+create table hpart3 partition of hash_parted for values with (modulus 8, remainder 0);
+--#
+-- source: update.sql:654
+create table hpart4 partition of hash_parted for values with (modulus 8, remainder 4);
 --#
 -- source: update.sql:655
 insert into hpart1 values (1, 1);
@@ -1653,1559 +2703,3 @@ UNION ALL
     SELECT n || ' bar' FROM t WHERE length(n) < 20
 )
 SELECT n, pg_typeof(n) FROM t;
---#
--- source: with.sql:91
-WITH RECURSIVE t(n) AS (
-    SELECT '7'
-UNION ALL
-    SELECT n+1 FROM t WHERE n < 10
-)
-SELECT n, pg_typeof(n) FROM t;
---#
--- source: with.sql:100
-WITH RECURSIVE w1(c1) AS
- (WITH w2(c2) AS
-  (WITH w3(c3) AS
-   (WITH w4(c4) AS
-    (WITH w5(c5) AS
-     (WITH RECURSIVE w6(c6) AS
-      (WITH w6(c6) AS
-       (WITH w8(c8) AS
-        (SELECT 1)
-        SELECT * FROM w8)
-       SELECT * FROM w6)
-      SELECT * FROM w6)
-     SELECT * FROM w5)
-    SELECT * FROM w4)
-   SELECT * FROM w3)
-  SELECT * FROM w2)
-SELECT * FROM w1;
---#
--- source: with.sql:118
-WITH RECURSIVE outermost(x) AS (
- SELECT 1
- UNION (WITH innermost1 AS (
-  SELECT 2
-  UNION (WITH innermost2 AS (
-   SELECT 3
-   UNION (WITH innermost3 AS (
-    SELECT 4
-    UNION (WITH innermost4 AS (
-     SELECT 5
-     UNION (WITH innermost5 AS (
-      SELECT 6
-      UNION (WITH innermost6 AS
-       (SELECT 7)
-       SELECT * FROM innermost6))
-      SELECT * FROM innermost5))
-     SELECT * FROM innermost4))
-    SELECT * FROM innermost3))
-   SELECT * FROM innermost2))
-  SELECT * FROM outermost
-  UNION SELECT * FROM innermost1)
- )
- SELECT * FROM outermost ORDER BY 1;
---#
--- source: with.sql:152
-CREATE TEMP TABLE department (
-	id INTEGER PRIMARY KEY,  
-	parent_department INTEGER REFERENCES department, 
-	name TEXT 
-);
---#
--- source: with.sql:158
-INSERT INTO department VALUES (0, NULL, 'ROOT');
---#
--- source: with.sql:159
-INSERT INTO department VALUES (1, 0, 'A');
---#
--- source: with.sql:160
-INSERT INTO department VALUES (2, 1, 'B');
---#
--- source: with.sql:161
-INSERT INTO department VALUES (3, 2, 'C');
---#
--- source: with.sql:162
-INSERT INTO department VALUES (4, 2, 'D');
---#
--- source: with.sql:163
-INSERT INTO department VALUES (5, 0, 'E');
---#
--- source: with.sql:164
-INSERT INTO department VALUES (6, 4, 'F');
---#
--- source: with.sql:165
-INSERT INTO department VALUES (7, 5, 'G');
---#
--- source: with.sql:169
-WITH RECURSIVE subdepartment AS
-(
-	
-	SELECT name as root_name, * FROM department WHERE name = 'A'
-
-	UNION ALL
-
-	
-	SELECT sd.root_name, d.* FROM department AS d, subdepartment AS sd
-		WHERE d.parent_department = sd.id
-)
-SELECT * FROM subdepartment ORDER BY name;
---#
--- source: with.sql:183
-WITH RECURSIVE subdepartment(level, id, parent_department, name) AS
-(
-	
-	SELECT 1, * FROM department WHERE name = 'A'
-
-	UNION ALL
-
-	
-	SELECT sd.level + 1, d.* FROM department AS d, subdepartment AS sd
-		WHERE d.parent_department = sd.id
-)
-SELECT * FROM subdepartment ORDER BY name;
---#
--- source: with.sql:198
-WITH RECURSIVE subdepartment(level, id, parent_department, name) AS
-(
-	
-	SELECT 1, * FROM department WHERE name = 'A'
-
-	UNION ALL
-
-	
-	SELECT sd.level + 1, d.* FROM department AS d, subdepartment AS sd
-		WHERE d.parent_department = sd.id
-)
-SELECT * FROM subdepartment WHERE level >= 2 ORDER BY name;
---#
--- source: with.sql:212
-WITH RECURSIVE subdepartment AS
-(
-	
-	SELECT * FROM department WHERE name = 'A'
-)
-SELECT * FROM subdepartment ORDER BY name;
---#
--- source: with.sql:220
-SELECT count(*) FROM (
-    WITH RECURSIVE t(n) AS (
-        SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 500
-    )
-    SELECT * FROM t) AS t WHERE n < (
-        SELECT count(*) FROM (
-            WITH RECURSIVE t(n) AS (
-                   SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 100
-                )
-            SELECT * FROM t WHERE n < 50000
-         ) AS t WHERE n < 100);
---#
--- source: with.sql:233
-WITH q1(x,y) AS (
-    SELECT hundred, sum(ten) FROM tenk1 GROUP BY hundred
-  )
-SELECT count(*) FROM q1 WHERE y > (SELECT sum(y)/100 FROM q1 qsub);
---#
--- source: with.sql:239
-CREATE TEMPORARY VIEW vsubdepartment AS
-	WITH RECURSIVE subdepartment AS
-	(
-		 
-		SELECT * FROM department WHERE name = 'A'
-		UNION ALL
-		
-		SELECT d.* FROM department AS d, subdepartment AS sd
-			WHERE d.parent_department = sd.id
-	)
-	SELECT * FROM subdepartment;
---#
--- source: with.sql:251
-SELECT * FROM vsubdepartment ORDER BY name;
---#
--- source: with.sql:254
-SELECT pg_get_viewdef('vsubdepartment'::regclass);
---#
--- source: with.sql:255
-SELECT pg_get_viewdef('vsubdepartment'::regclass, true);
---#
--- source: with.sql:258
-CREATE VIEW sums_1_100 AS
-WITH RECURSIVE t(n) AS (
-    VALUES (1)
-UNION ALL
-    SELECT n+1 FROM t WHERE n < 100
-)
-SELECT sum(n) FROM t;
---#
--- source: with.sql:269
-with recursive q as (
-      select * from department
-    union all
-      (with x as (select * from q)
-       select * from x)
-    )
-select * from q limit 24;
---#
--- source: with.sql:277
-with recursive q as (
-      select * from department
-    union all
-      (with recursive x as (
-           select * from department
-         union all
-           (select * from q union all select * from x)
-        )
-       select * from x)
-    )
-select * from q limit 32;
---#
--- source: with.sql:290
-WITH RECURSIVE t(i,j) AS (
-	VALUES (1,2)
-	UNION ALL
-	SELECT t2.i, t.j+1 FROM
-		(SELECT 2 AS i UNION ALL SELECT 3 AS i) AS t2
-		JOIN t ON (t2.i = t.i+1))
-
-	SELECT * FROM t;
---#
--- source: with.sql:302
-CREATE TEMPORARY TABLE tree(
-    id INTEGER PRIMARY KEY,
-    parent_id INTEGER REFERENCES tree(id)
-);
---#
--- source: with.sql:307
-INSERT INTO tree
-VALUES (1, NULL), (2, 1), (3,1), (4,2), (5,2), (6,2), (7,3), (8,3),
-       (9,4), (10,4), (11,7), (12,7), (13,7), (14, 9), (15,11), (16,11);
---#
--- source: with.sql:314
-WITH RECURSIVE t(id, path) AS (
-    VALUES(1,ARRAY[]::integer[])
-UNION ALL
-    SELECT tree.id, t.path || tree.id
-    FROM tree JOIN t ON (tree.parent_id = t.id)
-)
-SELECT t1.*, t2.* FROM t AS t1 JOIN t AS t2 ON
-	(t1.path[1] = t2.path[1] AND
-	array_upper(t1.path,1) = 1 AND
-	array_upper(t2.path,1) > 1)
-	ORDER BY t1.id, t2.id;
---#
--- source: with.sql:341
-WITH RECURSIVE t(id, path) AS (
-    VALUES(1,ARRAY[]::integer[])
-UNION ALL
-    SELECT tree.id, t.path || tree.id
-    FROM tree JOIN t ON (tree.parent_id = t.id)
-)
-SELECT t1.id, t2.path, t2 FROM t AS t1 JOIN t AS t2 ON
-(t1.id=t2.id);
---#
--- source: with.sql:352
-create temp table graph0( f int, t int, label text );
---#
--- source: with.sql:354
-insert into graph0 values
-	(1, 2, 'arc 1 -> 2'),
-	(1, 3, 'arc 1 -> 3'),
-	(2, 3, 'arc 2 -> 3'),
-	(1, 4, 'arc 1 -> 4'),
-	(4, 5, 'arc 4 -> 5');
---#
--- source: with.sql:523
-select pg_get_viewdef('v_search');
---#
--- source: with.sql:525
-select * from v_search;
---#
--- source: with.sql:530
-create temp table graph( f int, t int, label text );
---#
--- source: with.sql:532
-insert into graph values
-	(1, 2, 'arc 1 -> 2'),
-	(1, 3, 'arc 1 -> 3'),
-	(2, 3, 'arc 2 -> 3'),
-	(1, 4, 'arc 1 -> 4'),
-	(4, 5, 'arc 4 -> 5'),
-	(5, 1, 'arc 5 -> 1');
---#
--- source: with.sql:540
-with recursive search_graph(f, t, label, is_cycle, path) as (
-	select *, false, array[row(g.f, g.t)] from graph g
-	union all
-	select g.*, row(g.f, g.t) = any(path), path || row(g.f, g.t)
-	from graph g, search_graph sg
-	where g.f = sg.t and not is_cycle
-)
-select * from search_graph;
---#
--- source: with.sql:550
-with recursive search_graph(f, t, label, is_cycle, path) as (
-	select *, false, array[row(g.f, g.t)] from graph g
-	union distinct
-	select g.*, row(g.f, g.t) = any(path), path || row(g.f, g.t)
-	from graph g, search_graph sg
-	where g.f = sg.t and not is_cycle
-)
-select * from search_graph;
---#
--- source: with.sql:560
-with recursive search_graph(f, t, label, is_cycle, path) as (
-	select *, false, array[row(g.f, g.t)] from graph g
-	union all
-	select g.*, row(g.f, g.t) = any(path), path || row(g.f, g.t)
-	from graph g, search_graph sg
-	where g.f = sg.t and not is_cycle
-)
-select * from search_graph order by path;
---#
--- source: with.sql:778
-select pg_get_viewdef('v_cycle1');
---#
--- source: with.sql:779
-select pg_get_viewdef('v_cycle2');
---#
--- source: with.sql:781
-select * from v_cycle1;
---#
--- source: with.sql:782
-select * from v_cycle2;
---#
--- source: with.sql:787
-WITH RECURSIVE
-  y (id) AS (VALUES (1)),
-  x (id) AS (SELECT * FROM y UNION ALL SELECT id+1 FROM x WHERE id < 5)
-SELECT * FROM x;
---#
--- source: with.sql:793
-WITH RECURSIVE
-    x(id) AS (SELECT * FROM y UNION ALL SELECT id+1 FROM x WHERE id < 5),
-    y(id) AS (values (1))
- SELECT * FROM x;
---#
--- source: with.sql:798
-WITH RECURSIVE
-   x(id) AS
-     (VALUES (1) UNION ALL SELECT id+1 FROM x WHERE id < 5),
-   y(id) AS
-     (VALUES (1) UNION ALL SELECT id+1 FROM y WHERE id < 10)
- SELECT y.*, x.* FROM y LEFT JOIN x USING (id);
---#
--- source: with.sql:805
-WITH RECURSIVE
-   x(id) AS
-     (VALUES (1) UNION ALL SELECT id+1 FROM x WHERE id < 5),
-   y(id) AS
-     (VALUES (1) UNION ALL SELECT id+1 FROM x WHERE id < 10)
- SELECT y.*, x.* FROM y LEFT JOIN x USING (id);
---#
--- source: with.sql:812
-WITH RECURSIVE
-   x(id) AS
-     (SELECT 1 UNION ALL SELECT id+1 FROM x WHERE id < 3 ),
-   y(id) AS
-     (SELECT * FROM x UNION ALL SELECT * FROM x),
-   z(id) AS
-     (SELECT * FROM x UNION ALL SELECT id+1 FROM z WHERE id < 10)
- SELECT * FROM z;
---#
--- source: with.sql:821
-WITH RECURSIVE
-   x(id) AS
-     (SELECT 1 UNION ALL SELECT id+1 FROM x WHERE id < 3 ),
-   y(id) AS
-     (SELECT * FROM x UNION ALL SELECT * FROM x),
-   z(id) AS
-     (SELECT * FROM y UNION ALL SELECT id+1 FROM z WHERE id < 10)
- SELECT * FROM z;
---#
--- source: with.sql:834
-CREATE TEMPORARY TABLE y (a INTEGER);
---#
--- source: with.sql:835
-INSERT INTO y SELECT generate_series(1, 10);
---#
--- source: with.sql:837
-WITH t AS (
-	SELECT a FROM y
-)
-INSERT INTO y
-SELECT a+20 FROM t RETURNING *;
---#
--- source: with.sql:843
-SELECT * FROM y;
---#
--- source: with.sql:845
-WITH t AS (
-	SELECT a FROM y
-)
-UPDATE y SET a = y.a-10 FROM t WHERE y.a > 20 AND t.a = y.a RETURNING y.a;
---#
--- source: with.sql:852
-WITH RECURSIVE t(a) AS (
-	SELECT 11
-	UNION ALL
-	SELECT a+1 FROM t WHERE a < 50
-)
-DELETE FROM y USING t WHERE t.a = y.a RETURNING y.a;
---#
--- source: with.sql:861
-DROP TABLE y;
---#
--- source: with.sql:867
-WITH x(n, b) AS (SELECT 1)
-SELECT * FROM x;
---#
--- source: with.sql:871
-WITH RECURSIVE x(n) AS (SELECT 1 INTERSECT SELECT n+1 FROM x)
-	SELECT * FROM x;
---#
--- source: with.sql:874
-WITH RECURSIVE x(n) AS (SELECT 1 INTERSECT ALL SELECT n+1 FROM x)
-	SELECT * FROM x;
---#
--- source: with.sql:878
-WITH RECURSIVE x(n) AS (SELECT 1 EXCEPT SELECT n+1 FROM x)
-	SELECT * FROM x;
---#
--- source: with.sql:881
-WITH RECURSIVE x(n) AS (SELECT 1 EXCEPT ALL SELECT n+1 FROM x)
-	SELECT * FROM x;
---#
--- source: with.sql:885
-WITH RECURSIVE x(n) AS (SELECT n FROM x)
-	SELECT * FROM x;
---#
--- source: with.sql:889
-WITH RECURSIVE x(n) AS (SELECT n FROM x UNION ALL SELECT 1)
-	SELECT * FROM x;
---#
--- source: with.sql:897
-WITH RECURSIVE x(n) AS (SELECT a FROM y WHERE a = 1
-	UNION ALL
-	SELECT x.n+1 FROM y LEFT JOIN x ON x.n = y.a WHERE n < 10)
-SELECT * FROM x;
---#
--- source: with.sql:903
-WITH RECURSIVE x(n) AS (SELECT a FROM y WHERE a = 1
-	UNION ALL
-	SELECT x.n+1 FROM x RIGHT JOIN y ON x.n = y.a WHERE n < 10)
-SELECT * FROM x;
---#
--- source: with.sql:909
-WITH RECURSIVE x(n) AS (SELECT a FROM y WHERE a = 1
-	UNION ALL
-	SELECT x.n+1 FROM x FULL JOIN y ON x.n = y.a WHERE n < 10)
-SELECT * FROM x;
---#
--- source: with.sql:915
-WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x
-                          WHERE n IN (SELECT * FROM x))
-  SELECT * FROM x;
---#
--- source: with.sql:920
-WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT count(*) FROM x)
-  SELECT * FROM x;
---#
--- source: with.sql:923
-WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT sum(n) FROM x)
-  SELECT * FROM x;
---#
--- source: with.sql:927
-WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x ORDER BY 1)
-  SELECT * FROM x;
---#
--- source: with.sql:931
-WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x LIMIT 10 OFFSET 1)
-  SELECT * FROM x;
---#
--- source: with.sql:939
-WITH RECURSIVE x(id) AS (values (1)
-    UNION ALL
-    SELECT (SELECT * FROM x) FROM x WHERE id < 5
-) SELECT * FROM x;
---#
--- source: with.sql:945
-WITH RECURSIVE
-  x (id) AS (SELECT 1 UNION ALL SELECT id+1 FROM y WHERE id < 5),
-  y (id) AS (SELECT 1 UNION ALL SELECT id+1 FROM x WHERE id < 5)
-SELECT * FROM x;
---#
--- source: with.sql:951
-WITH RECURSIVE foo(i) AS
-    (values (1)
-    UNION ALL
-       (SELECT i+1 FROM foo WHERE i < 10
-          UNION ALL
-       SELECT i+1 FROM foo WHERE i < 5)
-) SELECT * FROM foo;
---#
--- source: with.sql:959
-WITH RECURSIVE foo(i) AS
-    (values (1)
-    UNION ALL
-	   SELECT * FROM
-       (SELECT i+1 FROM foo WHERE i < 10
-          UNION ALL
-       SELECT i+1 FROM foo WHERE i < 5) AS t
-) SELECT * FROM foo;
---#
--- source: with.sql:968
-WITH RECURSIVE foo(i) AS
-    (values (1)
-    UNION ALL
-       (SELECT i+1 FROM foo WHERE i < 10
-          EXCEPT
-       SELECT i+1 FROM foo WHERE i < 5)
-) SELECT * FROM foo;
---#
--- source: with.sql:976
-WITH RECURSIVE foo(i) AS
-    (values (1)
-    UNION ALL
-       (SELECT i+1 FROM foo WHERE i < 10
-          INTERSECT
-       SELECT i+1 FROM foo WHERE i < 5)
-) SELECT * FROM foo;
---#
--- source: with.sql:985
-WITH RECURSIVE foo(i) AS
-   (SELECT i FROM (VALUES(1),(2)) t(i)
-   UNION ALL
-   SELECT (i+1)::numeric(10,0) FROM foo WHERE i < 10)
-SELECT * FROM foo;
---#
--- source: with.sql:992
-WITH RECURSIVE foo(i) AS
-   (SELECT i::numeric(3,0) FROM (VALUES(1),(2)) t(i)
-   UNION ALL
-   SELECT (i+1)::numeric(10,0) FROM foo WHERE i < 10)
-SELECT * FROM foo;
---#
--- source: with.sql:999
-CREATE TEMPORARY TABLE x (n integer);
---#
--- source: with.sql:1006
-with cte(foo) as ( values(42) ) values((select foo from cte));
---#
--- source: with.sql:1007
-with cte(foo) as ( select 42 ) select * from ((select foo from cte)) q;
---#
--- source: with.sql:1011
-select ( with cte(foo) as ( values(f1) )
-         select (select foo from cte) )
-from int4_tbl;
---#
--- source: with.sql:1015
-select ( with cte(foo) as ( values(f1) )
-          values((select foo from cte)) )
-from int4_tbl;
---#
--- source: with.sql:1022
-WITH RECURSIVE t(j) AS (
-    WITH RECURSIVE s(i) AS (
-        VALUES (1)
-        UNION ALL
-        SELECT i+1 FROM s WHERE i < 10
-    )
-    SELECT i FROM s
-    UNION ALL
-    SELECT j+1 FROM t WHERE j < 10
-)
-SELECT * FROM t;
---#
--- source: with.sql:1038
-WITH outermost(x) AS (
-  SELECT 1
-  UNION (WITH innermost as (SELECT 2)
-         SELECT * FROM innermost
-         UNION SELECT 3)
-)
-SELECT * FROM outermost ORDER BY 1;
---#
--- source: with.sql:1046
-WITH outermost(x) AS (
-  SELECT 1
-  UNION (WITH innermost as (SELECT 2)
-         SELECT * FROM outermost  
-         UNION SELECT * FROM innermost)
-)
-SELECT * FROM outermost ORDER BY 1;
---#
--- source: with.sql:1054
-WITH RECURSIVE outermost(x) AS (
-  SELECT 1
-  UNION (WITH innermost as (SELECT 2)
-         SELECT * FROM outermost
-         UNION SELECT * FROM innermost)
-)
-SELECT * FROM outermost ORDER BY 1;
---#
--- source: with.sql:1062
-WITH RECURSIVE outermost(x) AS (
-  WITH innermost as (SELECT 2 FROM outermost) 
-    SELECT * FROM innermost
-    UNION SELECT * from outermost
-)
-SELECT * FROM outermost ORDER BY 1;
---#
--- source: with.sql:1077
-with
-A as ( select q2 as id, (select q1) as x from int8_tbl ),
-B as ( select id, row_number() over (partition by id) as r from A ),
-C as ( select A.id, array(select B.id from B where B.id = A.id) from A )
-select * from C;
---#
--- source: with.sql:1087
-WITH RECURSIVE
-  tab(id_key,link) AS (VALUES (1,17), (2,17), (3,17), (4,17), (6,17), (5,17)),
-  iter (id_key, row_type, link) AS (
-      SELECT 0, 'base', 17
-    UNION ALL (
-      WITH remaining(id_key, row_type, link, min) AS (
-        SELECT tab.id_key, 'true'::text, iter.link, MIN(tab.id_key) OVER ()
-        FROM tab INNER JOIN iter USING (link)
-        WHERE tab.id_key > iter.id_key
-      ),
-      first_remaining AS (
-        SELECT id_key, row_type, link
-        FROM remaining
-        WHERE id_key=min
-      ),
-      effect AS (
-        SELECT tab.id_key, 'new'::text, tab.link
-        FROM first_remaining e INNER JOIN tab ON e.id_key=tab.id_key
-        WHERE e.row_type = 'false'
-      )
-      SELECT * FROM first_remaining
-      UNION ALL SELECT * FROM effect
-    )
-  )
-SELECT * FROM iter;
---#
--- source: with.sql:1113
-WITH RECURSIVE
-  tab(id_key,link) AS (VALUES (1,17), (2,17), (3,17), (4,17), (6,17), (5,17)),
-  iter (id_key, row_type, link) AS (
-      SELECT 0, 'base', 17
-    UNION (
-      WITH remaining(id_key, row_type, link, min) AS (
-        SELECT tab.id_key, 'true'::text, iter.link, MIN(tab.id_key) OVER ()
-        FROM tab INNER JOIN iter USING (link)
-        WHERE tab.id_key > iter.id_key
-      ),
-      first_remaining AS (
-        SELECT id_key, row_type, link
-        FROM remaining
-        WHERE id_key=min
-      ),
-      effect AS (
-        SELECT tab.id_key, 'new'::text, tab.link
-        FROM first_remaining e INNER JOIN tab ON e.id_key=tab.id_key
-        WHERE e.row_type = 'false'
-      )
-      SELECT * FROM first_remaining
-      UNION ALL SELECT * FROM effect
-    )
-  )
-SELECT * FROM iter;
---#
--- source: with.sql:1144
-WITH t AS (
-    INSERT INTO y
-    VALUES
-        (11),
-        (12),
-        (13),
-        (14),
-        (15),
-        (16),
-        (17),
-        (18),
-        (19),
-        (20)
-    RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1164
-WITH t AS (
-    UPDATE y
-    SET a=a+1
-    RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1174
-WITH t AS (
-    DELETE FROM y
-    WHERE a <= 10
-    RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1184
-WITH RECURSIVE t AS (
-	INSERT INTO y
-		SELECT a+5 FROM t2 WHERE a > 5
-	RETURNING *
-), t2 AS (
-	UPDATE y SET a=a-11 RETURNING *
-)
-SELECT * FROM t
-UNION ALL
-SELECT * FROM t2;
---#
--- source: with.sql:1201
-WITH t AS (
-	DELETE FROM y RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1211
-CREATE TEMP TABLE bug6051 AS
-  select i from generate_series(1,3) as t(i);
---#
--- source: with.sql:1214
-SELECT * FROM bug6051;
---#
--- source: with.sql:1216
-WITH t1 AS ( DELETE FROM bug6051 RETURNING * )
-INSERT INTO bug6051 SELECT * FROM t1;
---#
--- source: with.sql:1221
-CREATE TEMP TABLE bug6051_2 (i int);
---#
--- source: with.sql:1231
-SELECT * FROM bug6051_2;
---#
--- source: with.sql:1243
-CREATE TEMP TABLE bug6051_3 AS
-  SELECT a FROM generate_series(11,13) AS a;
---#
--- source: with.sql:1251
-WITH t1 AS ( DELETE FROM bug6051_3 RETURNING * )
-  INSERT INTO bug6051_3 SELECT * FROM t1;
---#
--- source: with.sql:1256
-SELECT * FROM bug6051_3;
---#
--- source: with.sql:1259
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT q1 FROM
-(
-  WITH t_cte AS (SELECT * FROM int8_tbl t)
-  SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
-  FROM int8_tbl i8
-) ss;
---#
--- source: with.sql:1267
-SELECT q1 FROM
-(
-  WITH t_cte AS (SELECT * FROM int8_tbl t)
-  SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
-  FROM int8_tbl i8
-) ss;
---#
--- source: with.sql:1274
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT q1 FROM
-(
-  WITH t_cte AS MATERIALIZED (SELECT * FROM int8_tbl t)
-  SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
-  FROM int8_tbl i8
-) ss;
---#
--- source: with.sql:1282
-SELECT q1 FROM
-(
-  WITH t_cte AS MATERIALIZED (SELECT * FROM int8_tbl t)
-  SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
-  FROM int8_tbl i8
-) ss;
---#
--- source: with.sql:1290
-WITH RECURSIVE t(a) AS (
-	SELECT 0
-		UNION ALL
-	SELECT a+1 FROM t WHERE a+1 < 5
-), t2 as (
-	INSERT INTO y
-		SELECT * FROM t RETURNING *
-)
-SELECT * FROM t2 JOIN y USING (a) ORDER BY a;
---#
--- source: with.sql:1303
-WITH t AS (
-    DELETE FROM y
-    WHERE a <= 10
-    RETURNING *
-)
-INSERT INTO y SELECT -a FROM t RETURNING *;
---#
--- source: with.sql:1313
-WITH t AS (
-    UPDATE y SET a = a * 100 RETURNING *
-)
-SELECT * FROM t LIMIT 10;
---#
--- source: with.sql:1321
-CREATE TABLE withz AS SELECT i AS k, (i || ' v')::text v FROM generate_series(1, 16, 3) i;
---#
--- source: with.sql:1322
-ALTER TABLE withz ADD UNIQUE (k);
---#
--- source: with.sql:1333
-WITH aa AS (
-    INSERT INTO withz VALUES(1, 5) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v
-    WHERE withz.k != EXCLUDED.k
-    RETURNING *
-)
-SELECT * FROM aa;
---#
--- source: with.sql:1341
-SELECT * FROM withz ORDER BY k;
---#
--- source: with.sql:1347
-WITH aa AS (SELECT 1 a, 2 b)
-INSERT INTO withz VALUES(1, 'insert')
-ON CONFLICT (k) DO UPDATE SET v = (SELECT b || ' update' FROM aa WHERE a = 1 LIMIT 1);
---#
--- source: with.sql:1350
-WITH aa AS (SELECT 1 a, 2 b)
-INSERT INTO withz VALUES(1, 'insert')
-ON CONFLICT (k) DO UPDATE SET v = ' update' WHERE withz.k = (SELECT a FROM aa);
---#
--- source: with.sql:1356
-WITH aa AS (SELECT 'a' a, 'b' b UNION ALL SELECT 'a' a, 'b' b)
-INSERT INTO withz VALUES(1, 'insert')
-ON CONFLICT (k) DO UPDATE SET v = (SELECT b || ' update' FROM aa WHERE a = 'a' LIMIT 1);
---#
--- source: with.sql:1359
-WITH aa AS (SELECT 1 a, 2 b)
-INSERT INTO withz VALUES(1, (SELECT b || ' insert' FROM aa WHERE a = 1 ))
-ON CONFLICT (k) DO UPDATE SET v = (SELECT b || ' update' FROM aa WHERE a = 1 LIMIT 1);
---#
--- source: with.sql:1366
-WITH simpletup AS (
-  SELECT 2 k, 'Green' v),
-upsert_cte AS (
-  INSERT INTO withz VALUES(2, 'Blue') ON CONFLICT (k) DO
-    UPDATE SET (k, v) = (SELECT k, v FROM simpletup WHERE simpletup.k = withz.k)
-    RETURNING k, v)
-INSERT INTO withz VALUES(2, 'Red') ON CONFLICT (k) DO
-UPDATE SET (k, v) = (SELECT k, v FROM upsert_cte WHERE upsert_cte.k = withz.k)
-RETURNING k, v;
---#
--- source: with.sql:1376
-DROP TABLE withz;
---#
--- source: with.sql:1379
-CREATE TABLE m AS SELECT i AS k, (i || ' v')::text v FROM generate_series(1, 16, 3) i;
---#
--- source: with.sql:1380
-ALTER TABLE m ADD UNIQUE (k);
---#
--- source: with.sql:1382
-WITH RECURSIVE cte_basic AS (SELECT 1 a, 'cte_basic val' b)
-MERGE INTO m USING (select 0 k, 'merge source SubPlan' v) o ON m.k=o.k
-WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_basic WHERE cte_basic.a = m.k LIMIT 1)
-WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
---#
--- source: with.sql:1393
-SELECT * FROM m where k = 0;
---#
--- source: with.sql:1408
-SELECT * FROM m where k = 1;
---#
--- source: with.sql:1423
-SELECT * FROM m where k = 15;
---#
--- source: with.sql:1432
-DROP TABLE m;
---#
--- source: with.sql:1437
-INSERT INTO y SELECT generate_series(1, 3);
---#
--- source: with.sql:1438
-CREATE TEMPORARY TABLE yy (a INTEGER);
---#
--- source: with.sql:1440
-WITH RECURSIVE t1 AS (
-  INSERT INTO y SELECT * FROM y RETURNING *
-), t2 AS (
-  INSERT INTO yy SELECT * FROM t1 RETURNING *
-)
-SELECT 1;
---#
--- source: with.sql:1448
-SELECT * FROM yy;
---#
--- source: with.sql:1450
-WITH RECURSIVE t1 AS (
-  INSERT INTO yy SELECT * FROM t2 RETURNING *
-), t2 AS (
-  INSERT INTO y SELECT * FROM y RETURNING *
-)
-SELECT 1;
---#
--- source: with.sql:1472
-CREATE TRIGGER y_trig BEFORE INSERT ON y FOR EACH ROW
-    EXECUTE PROCEDURE y_trigger();
---#
--- source: with.sql:1475
-WITH t AS (
-    INSERT INTO y
-    VALUES
-        (21),
-        (22),
-        (23)
-    RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1487
-DROP TRIGGER y_trig ON y;
---#
--- source: with.sql:1489
-CREATE TRIGGER y_trig AFTER INSERT ON y FOR EACH ROW
-    EXECUTE PROCEDURE y_trigger();
---#
--- source: with.sql:1492
-WITH t AS (
-    INSERT INTO y
-    VALUES
-        (31),
-        (32),
-        (33)
-    RETURNING *
-)
-SELECT * FROM t LIMIT 1;
---#
--- source: with.sql:1513
-CREATE TRIGGER y_trig AFTER INSERT ON y FOR EACH STATEMENT
-    EXECUTE PROCEDURE y_trigger();
---#
--- source: with.sql:1516
-WITH t AS (
-    INSERT INTO y
-    VALUES
-        (41),
-        (42),
-        (43)
-    RETURNING *
-)
-SELECT * FROM t;
---#
--- source: with.sql:1533
-CREATE TEMP TABLE parent ( id int, val text );
---#
--- source: with.sql:1537
-INSERT INTO parent VALUES ( 1, 'p1' );
---#
--- source: with.sql:1538
-INSERT INTO child1 VALUES ( 11, 'c11' ),( 12, 'c12' );
---#
--- source: with.sql:1539
-INSERT INTO child2 VALUES ( 23, 'c21' ),( 24, 'c22' );
---#
--- source: with.sql:1541
-WITH rcte AS ( SELECT sum(id) AS totalid FROM parent )
-UPDATE parent SET id = id + totalid FROM rcte;
---#
--- source: with.sql:1544
-SELECT * FROM parent;
---#
--- source: with.sql:1546
-WITH wcte AS ( INSERT INTO child1 VALUES ( 42, 'new' ) RETURNING id AS newid )
-UPDATE parent SET id = id + newid FROM wcte;
---#
--- source: with.sql:1551
-WITH rcte AS ( SELECT max(id) AS maxid FROM parent )
-DELETE FROM parent USING rcte WHERE id = maxid;
---#
--- source: with.sql:1556
-WITH wcte AS ( INSERT INTO child2 VALUES ( 42, 'new2' ) RETURNING id AS newid )
-DELETE FROM parent USING wcte WHERE id = newid;
---#
--- source: with.sql:1563
-EXPLAIN (VERBOSE, COSTS OFF)
-WITH wcte AS ( INSERT INTO int8_tbl VALUES ( 42, 47 ) RETURNING q2 )
-DELETE FROM a_star USING wcte WHERE aa = q2;
---#
--- source: with.sql:1570
-WITH RECURSIVE t AS (
-	INSERT INTO y
-		SELECT * FROM t
-)
-VALUES(FALSE);
---#
--- source: with.sql:1577
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-SELECT * FROM t;
---#
--- source: with.sql:1583
-SELECT * FROM (
-	WITH t AS (UPDATE y SET a=a+1 RETURNING *)
-	SELECT * FROM t
-) ss;
---#
--- source: with.sql:1590
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-VALUES(FALSE);
---#
--- source: with.sql:1609
-CREATE OR REPLACE RULE y_rule AS ON INSERT TO y
-  DO INSTEAD (NOTIFY foo;
---#
--- source: with.sql:1610
-NOTIFY bar);
---#
--- source: with.sql:1620
-with ordinality as (select 1 as x) select * from ordinality;
---#
--- source: with.sql:1623
-WITH with_test AS (SELECT 42) INSERT INTO with_test VALUES (1);
---#
--- source: with.sql:1628
-create temp table with_test (i int);
---#
--- source: with.sql:1629
-with with_test as (select 42) insert into with_test select * from with_test;
---#
--- source: with.sql:1630
-select * from with_test;
---#
--- source: with.sql:1631
-drop table with_test;
---#
--- source: partition_join.sql:16
-INSERT INTO prt1 SELECT i, i % 25, to_char(i, 'FM0000') FROM generate_series(0, 599) i WHERE i % 2 = 0;
---#
--- source: partition_join.sql:17
-CREATE INDEX iprt1_p1_a on prt1_p1(a);
---#
--- source: partition_join.sql:18
-CREATE INDEX iprt1_p2_a on prt1_p2(a);
---#
--- source: partition_join.sql:19
-CREATE INDEX iprt1_p3_a on prt1_p3(a);
---#
--- source: partition_join.sql:20
-ANALYZE prt1;
---#
--- source: partition_join.sql:26
-INSERT INTO prt2 SELECT i % 25, i, to_char(i, 'FM0000') FROM generate_series(0, 599) i WHERE i % 3 = 0;
---#
--- source: partition_join.sql:27
-CREATE INDEX iprt2_p1_b on prt2_p1(b);
---#
--- source: partition_join.sql:28
-CREATE INDEX iprt2_p2_b on prt2_p2(b);
---#
--- source: partition_join.sql:29
-CREATE INDEX iprt2_p3_b on prt2_p3(b);
---#
--- source: partition_join.sql:30
-ANALYZE prt2;
---#
--- source: partition_join.sql:33
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:35
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:38
-EXPLAIN (COSTS OFF)
-SELECT COUNT(*) FROM prt1 t1
-  LEFT JOIN prt1 t2 ON t1.a = t2.a
-  LEFT JOIN prt1 t3 ON t2.a = t3.a;
---#
--- source: partition_join.sql:42
-SELECT COUNT(*) FROM prt1 t1
-  LEFT JOIN prt1 t2 ON t1.a = t2.a
-  LEFT JOIN prt1 t3 ON t2.a = t3.a;
---#
--- source: partition_join.sql:47
-EXPLAIN (COSTS OFF)
-SELECT t1, t2 FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:49
-SELECT t1, t2 FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:52
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:54
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:57
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:59
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:62
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a < 450 AND t2.b > 250 AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:64
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a < 450 AND t2.b > 250 AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:67
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:69
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:72
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 FULL JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 OR t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:74
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 FULL JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 OR t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:77
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t2.b FROM prt2 t2 WHERE t2.a = 0) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:79
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t2.b FROM prt2 t2 WHERE t2.a = 0) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:82
-EXPLAIN (COSTS OFF)
-SELECT sum(t1.a), avg(t1.a), sum(t1.b), avg(t1.b) FROM prt1 t1 WHERE NOT EXISTS (SELECT 1 FROM prt2 t2 WHERE t1.a = t2.b);
---#
--- source: partition_join.sql:84
-SELECT sum(t1.a), avg(t1.a), sum(t1.b), avg(t1.b) FROM prt1 t1 WHERE NOT EXISTS (SELECT 1 FROM prt2 t2 WHERE t1.a = t2.b);
---#
--- source: partition_join.sql:87
-EXPLAIN (COSTS OFF)
-SELECT * FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
-			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:91
-SELECT * FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
-			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:95
-EXPLAIN (COSTS OFF)
-SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t3.a AS t3a, t2.b t2b, t2.c t2c, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
-			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:99
-SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t3.a AS t3a, t2.b t2b, t2.c t2c, least(t1.a,t2.a,t3.a) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
-			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:113
-EXPLAIN (COSTS OFF)
-SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.a;
---#
--- source: partition_join.sql:117
-SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.a;
---#
--- source: partition_join.sql:121
-EXPLAIN (COSTS OFF)
-SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.b;
---#
--- source: partition_join.sql:125
-SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.b;
---#
--- source: partition_join.sql:134
-EXPLAIN (COSTS OFF)
-SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
-  WHERE a BETWEEN 490 AND 510
-  GROUP BY 1, 2 ORDER BY 1, 2;
---#
--- source: partition_join.sql:138
-SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
-  WHERE a BETWEEN 490 AND 510
-  GROUP BY 1, 2 ORDER BY 1, 2;
---#
--- source: partition_join.sql:152
-INSERT INTO prt1_e SELECT i, i, i % 25 FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:153
-CREATE INDEX iprt1_e_p1_ab2 on prt1_e_p1(((a+b)/2));
---#
--- source: partition_join.sql:154
-CREATE INDEX iprt1_e_p2_ab2 on prt1_e_p2(((a+b)/2));
---#
--- source: partition_join.sql:155
-CREATE INDEX iprt1_e_p3_ab2 on prt1_e_p3(((a+b)/2));
---#
--- source: partition_join.sql:156
-ANALYZE prt1_e;
---#
--- source: partition_join.sql:162
-INSERT INTO prt2_e SELECT i, i, i % 25 FROM generate_series(0, 599, 3) i;
---#
--- source: partition_join.sql:163
-ANALYZE prt2_e;
---#
--- source: partition_join.sql:165
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_e t1, prt2_e t2 WHERE (t1.a + t1.b)/2 = (t2.b + t2.a)/2 AND t1.c = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:167
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_e t1, prt2_e t2 WHERE (t1.a + t1.b)/2 = (t2.b + t2.a)/2 AND t1.c = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:172
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM prt1 t1, prt2 t2, prt1_e t3 WHERE t1.a = t2.b AND t1.a = (t3.a + t3.b)/2 AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:174
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM prt1 t1, prt2 t2, prt1_e t3 WHERE t1.a = t2.b AND t1.a = (t3.a + t3.b)/2 AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:176
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) LEFT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:178
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) LEFT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:180
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:182
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:187
-EXPLAIN (COSTS OFF)
-SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
---#
--- source: partition_join.sql:190
-SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
---#
--- source: partition_join.sql:196
-EXPLAIN (COSTS OFF)
-SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b) FULL JOIN prt1 p4 (a,b,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
---#
--- source: partition_join.sql:199
-SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b) FULL JOIN prt1 p4 (a,b,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
---#
--- source: partition_join.sql:204
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.phv, t2.b, t2.phv, t3.a + t3.b, t3.phv FROM ((SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b)) FULL JOIN (SELECT 50 phv, * FROM prt1_e WHERE prt1_e.c = 0) t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.a = t1.phv OR t2.b = t2.phv OR (t3.a + t3.b)/2 = t3.phv ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:206
-SELECT t1.a, t1.phv, t2.b, t2.phv, t3.a + t3.b, t3.phv FROM ((SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b)) FULL JOIN (SELECT 50 phv, * FROM prt1_e WHERE prt1_e.c = 0) t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.a = t1.phv OR t2.b = t2.phv OR (t3.a + t3.b)/2 = t3.phv ORDER BY t1.a, t2.b, t3.a + t3.b;
---#
--- source: partition_join.sql:209
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1, prt1_e t2 WHERE t1.a = 0 AND t1.b = (t2.a + t2.b)/2) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:211
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1, prt1_e t2 WHERE t1.a = 0 AND t1.b = (t2.a + t2.b)/2) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:213
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:215
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:231
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:233
-SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:237
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a;
---#
--- source: partition_join.sql:239
-SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a;
---#
--- source: partition_join.sql:251
-INSERT INTO prt1_m SELECT i, i, i % 25 FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:252
-ANALYZE prt1_m;
---#
--- source: partition_join.sql:258
-INSERT INTO prt2_m SELECT i, i, i % 25 FROM generate_series(0, 599, 3) i;
---#
--- source: partition_join.sql:259
-ANALYZE prt2_m;
---#
--- source: partition_join.sql:261
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_m WHERE prt1_m.c = 0) t1 FULL JOIN (SELECT * FROM prt2_m WHERE prt2_m.c = 0) t2 ON (t1.a = (t2.b + t2.a)/2 AND t2.b = (t1.a + t1.b)/2) ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:263
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_m WHERE prt1_m.c = 0) t1 FULL JOIN (SELECT * FROM prt2_m WHERE prt2_m.c = 0) t2 ON (t1.a = (t2.b + t2.a)/2 AND t2.b = (t1.a + t1.b)/2) ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:272
-INSERT INTO plt1 SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:273
-ANALYZE plt1;
---#
--- source: partition_join.sql:279
-INSERT INTO plt2 SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 3) i;
---#
--- source: partition_join.sql:280
-ANALYZE plt2;
---#
--- source: partition_join.sql:289
-INSERT INTO plt1_e SELECT i, i, 'A' || to_char(i/50, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:290
-ANALYZE plt1_e;
---#
--- source: partition_join.sql:293
-EXPLAIN (COSTS OFF)
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM plt1 t1, plt2 t2, plt1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
---#
--- source: partition_join.sql:295
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM plt1 t1, plt2 t2, plt1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
---#
--- source: partition_join.sql:298
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a = 1 AND t1.a = 2;
---#
--- source: partition_join.sql:301
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 LEFT JOIN prt2 t2 ON t1.a = t2.b;
---#
--- source: partition_join.sql:304
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b, prt1 t3 WHERE t2.b = t3.a;
---#
--- source: partition_join.sql:307
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 FULL JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:317
-INSERT INTO pht1 SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:318
-ANALYZE pht1;
---#
--- source: partition_join.sql:324
-INSERT INTO pht2 SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 3) i;
---#
--- source: partition_join.sql:325
-ANALYZE pht2;
---#
--- source: partition_join.sql:334
-INSERT INTO pht1_e SELECT i, i, 'A' || to_char(i/50, 'FM0000') FROM generate_series(0, 299, 2) i;
---#
--- source: partition_join.sql:335
-ANALYZE pht1_e;
---#
--- source: partition_join.sql:338
-EXPLAIN (COSTS OFF)
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM pht1 t1, pht2 t2, pht1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
---#
--- source: partition_join.sql:340
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM pht1 t1, pht2 t2, pht1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
---#
--- source: partition_join.sql:361
-EXPLAIN (COSTS OFF)
-SELECT avg(t1.a), avg(t2.b), t1.c, t2.c FROM plt1 t1 RIGHT JOIN plt2 t2 ON t1.c = t2.c WHERE t1.a % 25 = 0 GROUP BY t1.c, t2.c ORDER BY t1.c, t2.c;
---#
--- source: partition_join.sql:374
-INSERT INTO prt1_l SELECT i, i % 25, to_char(i % 4, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:375
-ANALYZE prt1_l;
---#
--- source: partition_join.sql:385
-INSERT INTO prt2_l SELECT i % 25, i, to_char(i % 4, 'FM0000') FROM generate_series(0, 599, 3) i;
---#
--- source: partition_join.sql:386
-ANALYZE prt2_l;
---#
--- source: partition_join.sql:389
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:391
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:394
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 LEFT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:396
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 LEFT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t1.b = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:399
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:401
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t2.a = 0 ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:404
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE prt1_l.b = 0) t1 FULL JOIN (SELECT * FROM prt2_l WHERE prt2_l.a = 0) t2 ON (t1.a = t2.b AND t1.c = t2.c) ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:406
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE prt1_l.b = 0) t1 FULL JOIN (SELECT * FROM prt2_l WHERE prt2_l.a = 0) t2 ON (t1.a = t2.b AND t1.c = t2.c) ORDER BY t1.a, t2.b;
---#
--- source: partition_join.sql:409
-EXPLAIN (COSTS OFF)
-SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t2.c AS t2c, t2.b AS t2b, t3.b AS t3b, least(t1.a,t2.a,t3.b) FROM prt1_l t2 JOIN prt2_l t3 ON (t2.a = t3.b AND t2.c = t3.c)) ss
-			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:413
-SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
-			  (SELECT t2.a AS t2a, t2.c AS t2c, t2.b AS t2b, t3.b AS t3b, least(t1.a,t2.a,t3.b) FROM prt1_l t2 JOIN prt2_l t3 ON (t2.a = t3.b AND t2.c = t3.c)) ss
-			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a;
---#
--- source: partition_join.sql:427
-EXPLAIN (COSTS OFF)
-SELECT COUNT(*) FROM prt1_l t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2_l t2) s
-			  ON t1.a = s.b AND t1.b = s.a AND t1.c = s.c
-			  WHERE s.t1b = s.a;
---#
--- source: partition_join.sql:432
-SELECT COUNT(*) FROM prt1_l t1 LEFT JOIN LATERAL
-			  (SELECT t1.b AS t1b, t2.* FROM prt2_l t2) s
-			  ON t1.a = s.b AND t1.b = s.a AND t1.c = s.c
-			  WHERE s.t1b = s.a;
---#
--- source: partition_join.sql:439
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.b = t2.a AND t1.c = t2.c;
---#
--- source: partition_join.sql:446
-EXPLAIN (COSTS OFF)
-DELETE FROM prt1_l
-WHERE EXISTS (
-  SELECT 1
-    FROM int4_tbl,
-         LATERAL (SELECT int4_tbl.f1 FROM int8_tbl LIMIT 2) ss
-    WHERE prt1_l.c IS NULL);
---#
--- source: partition_join.sql:460
-INSERT INTO prt1_n SELECT i, i, to_char(i, 'FM0000') FROM generate_series(0, 499, 2) i;
---#
--- source: partition_join.sql:461
-ANALYZE prt1_n;
---#
--- source: partition_join.sql:466
-INSERT INTO prt2_n SELECT i, i, to_char(i/50, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:467
-ANALYZE prt2_n;
---#
--- source: partition_join.sql:474
-ANALYZE prt3_n;
---#
--- source: partition_join.sql:480
-INSERT INTO prt4_n SELECT i, i, to_char(i, 'FM0000') FROM generate_series(0, 599, 2) i;
---#
--- source: partition_join.sql:481
-ANALYZE prt4_n;
---#
--- source: partition_join.sql:484
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2 WHERE t1.a = t2.a;
---#
--- source: partition_join.sql:486
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2, prt2 t3 WHERE t1.a = t2.a and t1.a = t3.b;
---#
--- source: partition_join.sql:491
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN prt2 t2 ON (t1.a < t2.b);
---#
--- source: partition_join.sql:496
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1, prt2_m t2 WHERE t1.a = (t2.b + t2.a)/2;
---#
--- source: partition_join.sql:501
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.a = t2.b;
---#
--- source: partition_join.sql:505
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.c = t2.c;
---#
--- source: partition_join.sql:510
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 LEFT JOIN prt2_n t2 ON (t1.c = t2.c);
---#
--- source: partition_join.sql:515
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 JOIN prt2_n t2 ON (t1.c = t2.c) JOIN plt1 t3 ON (t1.c = t3.c);
---#
--- source: partition_join.sql:520
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 FULL JOIN prt1 t2 ON (t1.c = t2.c);
---#
--- source: partition_join.sql:537
-insert into prtx1 select 1 + i%30, i, i
-  from generate_series(1,1000) i;
---#
--- source: partition_join.sql:539
-insert into prtx2 select 1 + i%30, i, i
-  from generate_series(1,500) i, generate_series(1,10) j;
---#
--- source: partition_join.sql:541
-create index on prtx2 (b);
---#
--- source: partition_join.sql:542
-create index on prtx2 (c);
---#
--- source: partition_join.sql:543
-analyze prtx1;
---#
--- source: partition_join.sql:544
-analyze prtx2;
---#
--- source: partition_join.sql:546
-explain (costs off)
-select * from prtx1
-where not exists (select 1 from prtx2
-                  where prtx2.a=prtx1.a and prtx2.b=prtx1.b and prtx2.c=123)
-  and a<20 and c=120;
---#
--- source: partition_join.sql:552
-select * from prtx1
-where not exists (select 1 from prtx2
-                  where prtx2.a=prtx1.a and prtx2.b=prtx1.b and prtx2.c=123)
-  and a<20 and c=120;
---#
--- source: partition_join.sql:557
-explain (costs off)
-select * from prtx1
-where not exists (select 1 from prtx2
-                  where prtx2.a=prtx1.a and (prtx2.b=prtx1.b+1 or prtx2.c=99))
-  and a<20 and c=91;

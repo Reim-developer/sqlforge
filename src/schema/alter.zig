@@ -127,6 +127,13 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             .alter_column => |alter_col| try alterAlterColumn(self, table, alter, &state, alter_col),
             .add_constraint => |constraint| try alterAddConstraint(self, table, alter, &state, constraint),
             .drop_constraint => try alterDropConstraint(self, alter),
+            // Partition attach/detach is a PostgreSQL
+            // form; the schema layer does not model
+            // partitions yet, so it reports the action
+            // rather than silently accepting it.
+            .attach_partition, .detach_partition => {
+                try self.fail(alter.span, .constraint_violation, state.name, "partition attach/detach is not supported by schema checking: {s}", .{state.name});
+            },
         }
     }
     return try finishAlteredTable(self, table, &state);
@@ -302,6 +309,17 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
         .drop_default => state.columns.items()[index.?].has_default = false,
         .set_not_null => state.columns.items()[index.?].nullable = false,
         .drop_not_null => state.columns.items()[index.?].nullable = true,
+        // Identity actions: the column gains or loses
+        // a generated default.
+        .add_identity => {
+            state.columns.items()[index.?].generated = true;
+            state.columns.items()[index.?].has_default = true;
+        },
+        .drop_identity => {
+            state.columns.items()[index.?].generated = false;
+            state.columns.items()[index.?].has_default = false;
+        },
+        .set_identity => {},
     }
 }
 

@@ -31,6 +31,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         "comment_trivia",
         "utils_names",
         "utils_unresolved",
+        "postgres_partitioning",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

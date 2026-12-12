@@ -217,7 +217,17 @@ FETCH FIRST, SELECT INTO, data-modifying CTEs, and the
 TABLE command), INSERT/UPDATE/DELETE with RETURNING and
 ON CONFLICT, and the CREATE TABLE, CREATE INDEX, ALTER
 TABLE, DROP, trigger, transaction, and EXPLAIN forms the
-corpus exercises. PostgreSQL lexical rules apply:
+corpus exercises. CREATE TABLE includes declarative
+partitioning (PARTITION BY RANGE, LIST, and HASH with
+column or expression keys, collations, and operator
+classes; PARTITION OF with IN, FROM/TO, hash, and
+DEFAULT bounds and WITH OPTIONS column elements),
+INHERITS, access methods (USING), storage parameters
+(WITH (...)), UNLOGGED, and structured IDENTITY
+sequence options; ALTER TABLE includes ATTACH and
+DETACH PARTITION and the identity ADD, DROP, and SET
+forms. WITH is a reserved word in PostgreSQL mode and
+cannot name a column; ORDINALITY is not reserved. PostgreSQL lexical rules apply:
 dollar-quoted and E-strings, dollar parameters, nested
 block comments, and PostgreSQL operator precedence.
 
@@ -227,8 +237,8 @@ the hand-written corpus plus a harvested shard of the
 PostgreSQL regression suite must agree with the oracle
 verdict, with round-trip, on every statement. Statement
 forms outside the implemented surface (for example MERGE,
-CREATE FUNCTION and other CREATE forms, partitioning
-clauses, GRANT/REVOKE, and SET/SHOW) fail with positioned
+CREATE FUNCTION and other CREATE forms, GRANT/REVOKE,
+and SET/SHOW) fail with positioned
 diagnostics; the harvested forms that are known gaps are
 inventoried in tools/pg_known_gaps.txt. In SQLite mode,
 constructs outside the SQLite grammar are rejected,
@@ -257,6 +267,8 @@ PostgreSQL form of each construct listed.
 | `||` precedence | Binds tighter than `+` / `-` (power 80). |
 | String literal as identifier (`'t'.a`, `x 'y'`) | Accepted under the `nm` rule. |
 | `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. |
+| Partitioning and IDENTITY DDL | Rejected; no PARTITION BY, PARTITION OF, ATTACH/DETACH PARTITION, or IDENTITY clause. |
+| `WITH` as a column name | Accepted as an identifier; reserved in PostgreSQL mode. |
 | Type checking at prepare | Typing is settled at execution; the checker mirrors prepare verdicts only (see [schema.md](schema.md)). |
 
 ## Limitations

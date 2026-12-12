@@ -127,6 +127,14 @@ pub const Role = enum {
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,
+    /// A table access method name (USING method).
+    access_method,
+    /// A sequence name (SEQUENCE NAME, OWNED BY).
+    sequence_name,
+    /// A storage parameter name in WITH (...).
+    storage_parameter,
+    /// A partition strategy name (PARTITION BY name).
+    partition_strategy,
 
     /// True for roles that introduce a binding.
     pub fn isDefinition(role: Role) bool {

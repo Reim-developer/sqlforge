@@ -6,59 +6,42 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=1939 agree=1080 gaps=859 duplicates=528
-# excluded={'copy-file-or-program': 2, 'do-block-executes': 6, 'psql-meta': 1}
+# harvest=2094 agree=1739 gaps=355 duplicates=553
+# excluded={'copy-file-or-program': 2, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
 
-## sqlforge-rejects-pg-accepts / create: 559 case(s)
-# select.sql:147: CREATE TEMP TABLE nocols();
-#   postgresql: ok
-#   sqlforge: 1:26: expected identifier, found ')'
+## sqlforge-rejects-pg-accepts / create: 78 case(s)
 # select.sql:245: create function sillysrf(int) returns setof int as 'values (1),(10),(2),($1)' language sql immutable;
 #   postgresql: ok
 #   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
-# select.sql:260: create table list_parted_tbl (a int,b int) partition by list (a);
-#   postgresql: ok
-#   sqlforge: 1:44: unexpected identifier, expected ';' or end of input
-# select.sql:261: create table list_parted_tbl1 partition of list_parted_tbl for values in (1) partition by list(b);
-#   postgresql: semantic 42P01 ERROR:  relation "list_parted_tbl" does not exist
-#   sqlforge: 1:31: unexpected identifier, expected '(' or AS
 # create_table.sql:10: CREATE TYPE unknown_comptype AS ( u unknown );
 #   postgresql: semantic 42P16 ERROR:  column "u" has pseudo-type unknown
 #   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
+#   postgresql: ok
+#   sqlforge: 1:28: unexpected identifier, expected SELECT
+# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
+#   postgresql: ok
+#   sqlforge: 1:42: unexpected identifier, expected SELECT
+# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
+#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
+#   sqlforge: 1:47: expected identifier, found identifier
 
-## sqlforge-rejects-pg-accepts / merge: 69 case(s)
-# merge.sql:85: MERGE INTO target USING target ON tid = tid WHEN MATCHED THEN DO NOTHING;
-#   postgresql: semantic 42P01 ERROR:  relation "target" does not exist
+## sqlforge-rejects-pg-accepts / merge: 75 case(s)
+# identity.sql:363: MERGE INTO itest15 t USING (SELECT 10 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.s_a, s.s_b);
+#   postgresql: semantic 42P01 ERROR:  relation "itest15" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
-# merge.sql:103: MERGE INTO tv t USING source s ON t.tid = s.sid WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
-#   postgresql: semantic 42P01 ERROR:  relation "tv" does not exist
+# identity.sql:370: MERGE INTO itest15 t USING (SELECT 20 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) OVERRIDING USER VALUE VALUES (s.s
+#   postgresql: semantic 42P01 ERROR:  relation "itest15" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
-# merge.sql:112: MERGE INTO mv t USING source s ON t.tid = s.sid WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
-#   postgresql: semantic 42P01 ERROR:  relation "mv" does not exist
+# identity.sql:376: MERGE INTO itest15 t USING (SELECT 30 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) OVERRIDING SYSTEM VALUE VALUES (s
+#   postgresql: semantic 42P01 ERROR:  relation "itest15" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
-# merge.sql:121: MERGE INTO target USING source2 ON target.tid = source2.sid WHEN MATCHED THEN UPDATE SET balance = 0;
-#   postgresql: semantic 42P01 ERROR:  relation "target" does not exist
+# identity.sql:382: MERGE INTO itest16 t USING (SELECT 10 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.s_a, s.s_b);
+#   postgresql: semantic 42P01 ERROR:  relation "itest16" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
-# merge.sql:139: MERGE INTO target2 USING source ON target2.tid = source.sid WHEN MATCHED THEN DELETE;
-#   postgresql: semantic 42P01 ERROR:  relation "target2" does not exist
+# identity.sql:388: MERGE INTO itest16 t USING (SELECT 20 AS s_a, 'inserted by merge' AS s_b) s ON t.a = s.s_a WHEN NOT MATCHED THEN INSERT (a, b) OVERRIDING USER VALUE VALUES (s.s
+#   postgresql: semantic 42P01 ERROR:  relation "itest16" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
-
-## sqlforge-rejects-pg-accepts / alter: 58 case(s)
-# create_table.sql:708: alter table defcheck attach partition defcheck_def default;
-#   postgresql: semantic 42P01 ERROR:  relation "defcheck" does not exist
-#   sqlforge: 1:22: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-# insert.sql:44: ALTER TABLE large_tuple_test ALTER COLUMN b SET STORAGE plain;
-#   postgresql: semantic 42P01 ERROR:  relation "large_tuple_test" does not exist
-#   sqlforge: 1:49: unexpected identifier, expected DATA TYPE, DEFAULT, or NOT NULL
-# insert.sql:311: alter table mlparted1 attach partition mlparted11 for values from (2) to (5);
-#   postgresql: semantic 42P01 ERROR:  relation "mlparted1" does not exist
-#   sqlforge: 1:23: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-# insert.sql:312: alter table mlparted attach partition mlparted1 for values from (1, 2) to (1, 10);
-#   postgresql: semantic 42P01 ERROR:  relation "mlparted" does not exist
-#   sqlforge: 1:22: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-# insert.sql:359: alter table mlparted attach partition mlparted2 for values from (1, 10) to (1, 20);
-#   postgresql: semantic 42P01 ERROR:  relation "mlparted" does not exist
-#   sqlforge: 1:22: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
 
 ## sqlforge-rejects-pg-accepts / with: 37 case(s)
 # with.sql:327: WITH RECURSIVE t(id, path) AS ( VALUES(1,ARRAY[]::integer[]) UNION ALL SELECT tree.id, t.path || tree.id FROM tree JOIN t ON (tree.parent_id = t.id) ) SELECT t1
@@ -77,7 +60,7 @@
 #   postgresql: semantic 42P01 ERROR:  relation "graph0" does not exist
 #   sqlforge: 7:3: unexpected identifier, expected SELECT
 
-## sqlforge-rejects-pg-accepts / drop: 33 case(s)
+## sqlforge-rejects-pg-accepts / drop: 35 case(s)
 # select.sql:251: drop function sillysrf(int);
 #   postgresql: semantic 42883 ERROR:  function sillysrf(integer) does not exist
 #   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
@@ -94,7 +77,24 @@
 #   postgresql: semantic 42883 ERROR:  function plusone(integer) does not exist
 #   sqlforge: 1:6: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
 
-## sqlforge-rejects-pg-accepts / set: 18 case(s)
+## sqlforge-rejects-pg-accepts / insert: 30 case(s)
+# insert.sql:73: insert into inserttest (f2[1], f2[2]) values (1,2);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
+#   sqlforge: 1:27: unexpected '[', expected ')'
+# insert.sql:74: insert into inserttest (f2[1], f2[2]) values (3,4), (5,6);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
+#   sqlforge: 1:27: unexpected '[', expected ')'
+# insert.sql:75: insert into inserttest (f2[1], f2[2]) select 7,8;
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
+#   sqlforge: 1:27: unexpected '[', expected ')'
+# insert.sql:76: insert into inserttest (f2[1], f2[2]) values (1,default);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
+#   sqlforge: 1:27: unexpected '[', expected ')'
+# insert.sql:78: insert into inserttest (f3.if1, f3.if2) values (1,array['foo']);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
+#   sqlforge: 1:27: unexpected '.', expected ')'
+
+## sqlforge-rejects-pg-accepts / set: 19 case(s)
 # select.sql:67: SET enable_seqscan TO off;
 #   postgresql: ok
 #   sqlforge: 1:1: expected statement, found identifier
@@ -128,24 +128,7 @@
 #   postgresql: ok
 #   sqlforge: 7:3: unexpected identifier, expected SELECT
 
-## sqlforge-rejects-pg-accepts / insert: 14 case(s)
-# insert.sql:73: insert into inserttest (f2[1], f2[2]) values (1,2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:74: insert into inserttest (f2[1], f2[2]) values (3,4), (5,6);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:75: insert into inserttest (f2[1], f2[2]) select 7,8;
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:76: insert into inserttest (f2[1], f2[2]) values (1,default);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:78: insert into inserttest (f3.if1, f3.if2) values (1,array['foo']);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '.', expected ')'
-
-## sqlforge-rejects-pg-accepts / reset: 11 case(s)
+## sqlforge-rejects-pg-accepts / reset: 12 case(s)
 # select.sql:89: RESET enable_seqscan;
 #   postgresql: ok
 #   sqlforge: 1:1: expected statement, found identifier
@@ -179,7 +162,24 @@
 #   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
 #   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
 
-## sqlforge-rejects-pg-accepts / grant: 8 case(s)
+## sqlforge-rejects-pg-accepts / alter: 10 case(s)
+# insert.sql:44: ALTER TABLE large_tuple_test ALTER COLUMN b SET STORAGE plain;
+#   postgresql: semantic 42P01 ERROR:  relation "large_tuple_test" does not exist
+#   sqlforge: 1:49: unexpected identifier, expected DATA TYPE, DEFAULT, or NOT NULL
+# update.sql:341: ALTER TABLE range_parted ENABLE ROW LEVEL SECURITY;
+#   postgresql: semantic 42P01 ERROR:  relation "range_parted" does not exist
+#   sqlforge: 1:26: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
+# identity.sql:241: ALTER SEQUENCE itest6_a_seq OWNED BY NONE;
+#   postgresql: semantic 42P01 ERROR:  relation "itest6_a_seq" does not exist
+#   sqlforge: 1:7: unexpected identifier, expected TABLE
+# merge.sql:18: ALTER TABLE target OWNER TO regress_merge_privs;
+#   postgresql: semantic 42P01 ERROR:  relation "target" does not exist
+#   sqlforge: 1:20: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
+# merge.sql:19: ALTER TABLE source OWNER TO regress_merge_privs;
+#   postgresql: semantic 42P01 ERROR:  relation "source" does not exist
+#   sqlforge: 1:20: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
+
+## sqlforge-rejects-pg-accepts / grant: 9 case(s)
 # insert.sql:440: grant select (a) on key_desc_1 to regress_insert_other_user;
 #   postgresql: semantic 42P01 ERROR:  relation "key_desc_1" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
@@ -248,14 +248,6 @@
 # update.sql:81: UPDATE update_test SET (a,b) = (v.*) FROM (VALUES(21, 101)) AS v(i, j) WHERE update_test.a = v.i;
 #   postgresql: semantic 42P01 ERROR:  relation "update_test" does not exist
 #   sqlforge: 1:35: expected identifier, found '*'
-
-## sqlforge-accepts-pg-rejects / create: 2 case(s)
-# with.sql:1618: create table foo (with baz);
-#   postgresql: 42601 ERROR:  syntax error at or near "with"
-#   sqlforge: ok
-# with.sql:1619: create table foo (with ordinality);
-#   postgresql: 42601 ERROR:  syntax error at or near "with"
-#   sqlforge: ok
 
 ## sqlforge-rejects-pg-accepts / comment: 2 case(s)
 # create_table.sql:649: COMMENT ON TABLE parted_col_comment IS 'Am partitioned table';
