@@ -61,10 +61,9 @@ pub fn keywordIn(table: []const Keyword, kw: Keyword) bool {
     return false;
 }
 
-/// The dialect selection. SQLite is the only
-/// implemented dialect; PostgreSQL is reserved and
-/// selecting it returns error.NotImplemented (see
-/// the root parse entry points).
+/// The dialect selection. SQLite is complete;
+/// PostgreSQL parses the implemented surface (see
+/// docs/grammar.md).
 pub const Mode = enum { sqlite, postgres };
 
 /// One token-kind to binary-operator table entry.

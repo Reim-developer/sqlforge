@@ -9,7 +9,7 @@
 // corpus).
 // Fix: == maps to the equality operator in SQLite
 // mode; PostgreSQL keeps it a custom operator
-// (PostgreSQL support is parked).
+// (a custom operator there).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -21,10 +21,8 @@ test "regression 054: == equality operator" {
     const printed = try parsed.printStatementsAlloc(testing.allocator);
     defer testing.allocator.free(printed);
     try testing.expect(std.mem.indexOf(u8, printed, "a = b") != null);
-    // PostgreSQL selection returns NotImplemented
-    // while PostgreSQL support is parked.
-    try testing.expectError(
-        error.NotImplemented,
-        sqlforge.parseOne(testing.allocator, "SELECT a == b FROM t", .postgres),
-    );
+    // PostgreSQL reads == as a custom operator; the
+    // parse accepts it (name resolution is semantic).
+    var pg = try sqlforge.parseOne(testing.allocator, "SELECT a == b FROM t", .postgres);
+    defer pg.deinit();
 }

@@ -1,10 +1,8 @@
 //! Dialect-mode tests.
 //!
-//! SQLite is the only implemented dialect.
 //! PostgreSQL-only constructs must be rejected in
-//! SQLite mode; selecting PostgreSQL returns
-//! error.NotImplemented before any lexing. Operator
-//! precedence follows SQLite.
+//! SQLite mode and parse in PostgreSQL mode.
+//! Operator precedence is dialect-relative.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -120,18 +118,14 @@ test "hook constructs (SELECT INTO, DML CTEs) reject in sqlite mode" {
     }
 }
 
-test "postgres selection returns NotImplemented" {
-    try testing.expectError(
-        error.NotImplemented,
-        sqlforge.parseOne(testing.allocator, "SELECT 1", .postgres),
-    );
+test "postgres selection parses" {
+    try expectRoundTrips(.postgres, "SELECT 1");
     var diag: sqlforge.Diagnostic = undefined;
     try testing.expectError(
-        error.NotImplemented,
-        sqlforge.parseOneWithDiagnostic(testing.allocator, "SELECT 1", .postgres, &diag),
+        error.ParseError,
+        sqlforge.parseOneWithDiagnostic(testing.allocator, "SELECT * FORM t", .postgres, &diag),
     );
-    try testing.expectEqual(sqlforge.errors.Kind.not_implemented, diag.kind);
-    try testing.expect(std.mem.indexOf(u8, diag.expected, "not implemented") != null);
+    try testing.expect(diag.span.start > 0);
 }
 
 test "accept corpus round-trips in sqlite mode" {
@@ -224,11 +218,8 @@ test "hostile inputs fail cleanly" {
 }
 
 /// Parse `sql` with the internal PostgreSQL parser
-/// type (the public `.postgres` entry point returns
-/// error.NotImplemented; the seam fragments are
-/// exercised here at the ParserType level only) and
-/// round-trip it through the printer in PostgreSQL
-/// mode.
+/// type and round-trip it through the printer in
+/// PostgreSQL mode.
 fn expectPgSeamRoundTrips(sql: []const u8) !void {
     const alloc = testing.allocator;
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -257,9 +248,6 @@ fn expectPgSeamRoundTrips(sql: []const u8) !void {
 }
 
 test "pg seam fragments round-trip at the ParserType level" {
-    // Public entry point stays parked.
-    try testing.expectError(error.NotImplemented, sqlforge.parseOne(testing.allocator, "SELECT 1", .postgres));
-
     // SELECT INTO (afterSelectList hook).
     try expectPgSeamRoundTrips("SELECT id INTO TEMP TABLE tmp_ids FROM accounts");
     try expectPgSeamRoundTrips("SELECT id, tags INTO accounts_copy FROM accounts");

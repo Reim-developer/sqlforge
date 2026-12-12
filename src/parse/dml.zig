@@ -43,11 +43,12 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         or_conflict = try self.parseConflictAlgo() orelse
             return self.fail(.unexpected_token, "conflict algorithm");
     }
-    if (replace) {
-        // REPLACE is SQLite-only and requires INTO.
+    if (replace or @TypeOf(self.*).dialect_desc.mode == .postgres) {
+        // REPLACE requires INTO, and so does PostgreSQL
+        // INSERT (the oracle rejects INSERT without it).
         _ = try self.expectKw(.into, "INTO");
     } else {
-        _ = self.eatKw(.into); // INTO is optional in PostgreSQL.
+        _ = self.eatKw(.into); // INTO is optional in SQLite.
     }
     const table = try self.parseQualifiedNameOrString();
     var alias: ?Name = null;
