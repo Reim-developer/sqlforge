@@ -90,6 +90,9 @@ importers:
       '@astrojs/vue':
         specifier: ^7.1.7
         version: 7.1.7(@types/node@24.19.5)(astro@7.5.0(@types/node@24.19.5)(@typescript-eslint/types@8.75.0)(esbuild@0.27.7)(yaml@2.9.1))(esbuild@0.27.7)(vue@3.5.47(typescript@5.9.3))(yaml@2.9.1)
+      '@fontsource-variable/jetbrains-mono':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@sqlforge/playground':
         specifier: workspace:*
         version: link:../playground
@@ -845,6 +848,9 @@ packages:
 
   '@expressive-code/plugin-text-markers@0.44.4':
     resolution: {integrity: sha512-cfjqsNh4oYikxFeylXKhZ0BxvrwIIztu+g5JFFObYMO3YTmHwv66DrHCh91wTgTGz0q4+Tj/iTIYkngqCpX0Cg==}
+
+  '@fontsource-variable/jetbrains-mono@5.3.1':
+    resolution: {integrity: sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -4971,6 +4977,8 @@ snapshots:
   '@expressive-code/plugin-text-markers@0.44.4':
     dependencies:
       '@expressive-code/core': 0.44.4
+
+  '@fontsource-variable/jetbrains-mono@5.3.1': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

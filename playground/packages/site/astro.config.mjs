@@ -26,7 +26,17 @@ export default defineConfig({
       description:
         "sqlforge is a SQL parser library for Zig: a typed AST with a source span on every node, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking that mirrors SQLite prepare verdicts.",
       favicon: "/favicon.svg",
-      customCss: ["@/styles/custom.css"],
+      // JetBrains Mono (variable, weight axis only) is
+      // self-hosted from the Fontsource package through
+      // the build: no CDN, unicode-range subsets, and
+      // font-display: swap from the package stylesheet.
+      customCss: [
+        "@fontsource-variable/jetbrains-mono/wght.css",
+        "@/styles/custom.css",
+      ],
+      components: {
+        Head: "./src/components/Head.astro",
+      },
       social: [
         {
           icon: "github",
@@ -66,7 +76,7 @@ export default defineConfig({
         styleOverrides: {
           borderRadius: "0.5rem",
           codeFontFamily:
-            "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+            '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         },
       },
       sidebar: [

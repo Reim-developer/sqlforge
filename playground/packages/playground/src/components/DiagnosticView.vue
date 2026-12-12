@@ -45,8 +45,17 @@ defineProps<{
   margin: 0 0 0.4rem;
 }
 .diagnostic-kind {
-  font-family:
-    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: var(
+    --sl-font-mono,
+    "JetBrains Mono Variable",
+    "JetBrains Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    "Liberation Mono",
+    monospace
+  );
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--sl-color-red-high, var(--sl-color-red, #b3261e));
@@ -69,7 +78,16 @@ defineProps<{
   color: var(--sl-color-gray-2, #5a5a5a);
 }
 .diagnostic-excerpt code {
-  font-family:
-    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: var(
+    --sl-font-mono,
+    "JetBrains Mono Variable",
+    "JetBrains Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    "Liberation Mono",
+    monospace
+  );
 }
 </style>

@@ -156,8 +156,17 @@ const spanLabel = computed<string>(() => {
 <style scoped>
 .tree-node,
 .scalar-row {
-  font-family:
-    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: var(
+    --sl-font-mono,
+    "JetBrains Mono Variable",
+    "JetBrains Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    "Liberation Mono",
+    monospace
+  );
   font-size: 0.875rem;
   line-height: 1.55;
 }
