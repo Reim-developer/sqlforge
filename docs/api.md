@@ -47,10 +47,10 @@ methods use it. The free printing functions take the dialect
 explicitly because precedence-driven parentheses are
 dialect-relative.
 
-The schema layer mirrors the contract: `schema.postgres` is a
-reserved dialect value, and derivation and checking with it
-return `error.NotImplemented`; the compile-time schema layer
-rejects it at compile time.
+The schema layer mirrors the contract: `schema.postgres`
+derives and checks under PostgreSQL prepare-stage semantics
+(see [schema.md](schema.md)), at runtime and at compile
+time.
 
 `Parsed` provides method forms of printing and equality that
 use its own interner: `printStatement`, `printStatementsAlloc`,
