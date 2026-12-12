@@ -823,6 +823,7 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 popFrame(self);
                 return;
             }
+            const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
             const name = try self.parseQualifiedNameOrString();
             if (self.at(.lparen)) {
                 f.stage = .fn_done;
@@ -830,7 +831,7 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 return;
             }
             const alias = try self.parseOptionalTableAlias();
-            var ref: ast.TableExpr.TableRef = .{ .name = name, .alias = alias };
+            var ref: ast.TableExpr.TableRef = .{ .only = only, .name = name, .alias = alias };
             try self.parseIndexedSuffix(&ref);
             self.res_table = .{
                 .span = name.span,

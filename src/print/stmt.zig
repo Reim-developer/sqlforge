@@ -793,6 +793,7 @@ pub fn printExplainOption(w: *Writer, ctx: Ctx, opt: *const ast.Explain.Option) 
 }
 
 pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) Writer.Error!void {
+    if (ref.only) try w.writeAll("ONLY ");
     try printQualifiedName(w, ctx, ref.name);
     if (ref.alias) |alias| try printTableAlias(w, ctx, alias);
     if (ref.indexed_by) |idx| {
