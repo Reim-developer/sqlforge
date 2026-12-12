@@ -2410,6 +2410,23 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 return;
             }
             if (self.at(.rparen)) {
+                // The JSON, JSON_SCALAR, and
+                // JSON_SERIALIZE special forms
+                // require an argument; the empty
+                // call is a syntax error in
+                // PostgreSQL, not a zero-argument
+                // function call.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    f.name.parts.len == 1)
+                {
+                    const called = self.interner.str(f.name.parts.constItems()[0].id);
+                    if (std.ascii.eqlIgnoreCase(called, "json") or
+                        std.ascii.eqlIgnoreCase(called, "json_scalar") or
+                        std.ascii.eqlIgnoreCase(called, "json_serialize"))
+                    {
+                        return self.fail(.unexpected_token, "expression");
+                    }
+                }
                 f.stage = .close;
                 return;
             }
