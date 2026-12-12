@@ -323,6 +323,12 @@ pub fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error
     try printOptParenList(w, ctx, " (", alias.columns, printName);
 }
 
+/// Print an ordering suffix: " ASC" or " DESC" when
+/// `order` is present, then " NULLS FIRST" or
+/// " NULLS LAST" when `nulls` is present. Each
+/// argument is an optional enum with those variant
+/// names; a null argument writes nothing. The
+/// leading spaces are part of the output.
 pub fn printOrderNulls(w: *Writer, order: anytype, nulls: anytype) Writer.Error!void {
     if (order) |o| try w.writeAll(enumText(@TypeOf(o), o, .{ .asc = " ASC", .desc = " DESC" }));
     if (nulls) |n| try w.writeAll(enumText(@TypeOf(n), n, .{ .first = " NULLS FIRST", .last = " NULLS LAST" }));
@@ -393,13 +399,17 @@ pub fn printQualifiedName(w: *Writer, ctx: Ctx, qn: ast.QualifiedName) Writer.Er
     try printCommaList(w, ctx, qn.parts, ".", printName);
 }
 
-/// Canonical operator spellings, indexed by operator tag.
-/// Custom operators print their stored text.
-/// Print a type name.
+/// Print one type-name parameter (an integer literal
+/// such as a length or precision).
 fn printTypeParam(w: *Writer, _: Ctx, p: i64) Writer.Error!void {
     try w.print("{d}", .{p});
 }
 
+/// Print a type name: its name parts separated by
+/// spaces, the parenthesized parameters when
+/// present, and one bracket pair per array
+/// dimension (with the dimension length when the
+/// source carried one).
 pub fn printTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
     try printCommaList(w, ctx, ty.names, " ", printName);
     try printOptParenList(w, ctx, "(", ty.params, printTypeParam);

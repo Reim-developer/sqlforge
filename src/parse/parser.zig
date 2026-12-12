@@ -30,6 +30,12 @@ const constraints_mod = @import("constraints.zig");
 const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
 
+/// Errors returned by the parser. `ParseError` is a
+/// syntax failure: the positioned diagnostic is
+/// available from the parse entry points that report
+/// one. `OutOfMemory` is an allocation failure from
+/// the parse arena. Hostile input yields
+/// `ParseError`, never a panic.
 pub const Error = error{ ParseError, OutOfMemory };
 
 /// Nesting carries no parser budget: query and
@@ -46,17 +52,6 @@ const QueryBody = ast.QueryBody;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
-/// The parser, generic over the interner implementation
-/// and the dialect descriptor: the runtime `Parser` uses
-/// the allocator-backed `Interner`, while comptime
-/// evaluation uses `ComptimeInterner`. The grammar logic
-/// is shared; the descriptor (see the dialect module)
-/// selects operator tables, binding powers, fragment
-/// gates, and clause hooks at comptime, so a disabled
-/// fragment costs nothing at runtime. SQLite is the
-/// base dialect: core grammar code is SQLite-shaped,
-/// and other dialects plug in through the descriptor's
-/// hooks.
 /// Speculative-parse save state: the token position,
 /// the pending diagnostic, and every parser side-flag
 /// a speculative parse can disturb. One struct serves
@@ -97,6 +92,20 @@ fn restoreStateFn(self: anytype, state: SaveState) void {
     self.prev_generated_implicit = state.prev_generated_implicit;
 }
 
+/// The parser, generic over the interner
+/// implementation and the dialect descriptor: the
+/// runtime parser uses the allocator-backed
+/// `Interner`, while comptime evaluation uses a
+/// comptime interner. The grammar logic is shared;
+/// the descriptor (see the dialect module) selects
+/// operator tables, binding powers, fragment gates,
+/// and clause hooks at comptime, so a disabled
+/// fragment costs nothing at runtime. SQLite is the
+/// base dialect: core grammar code is SQLite-shaped,
+/// and other dialects plug in through the
+/// descriptor's hooks. Most callers use the root
+/// entry points (`parse`, `parseWithDiagnostic`)
+/// rather than instantiating this type directly.
 pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) type {
     return struct {
         /// The dialect descriptor this parser runs.

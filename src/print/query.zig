@@ -54,6 +54,10 @@ pub fn printGroupItem(w: *Writer, ctx: Ctx, item: *const ast.GroupItem) Writer.E
     try machine_mod.printGroupItem(w, ctx, item);
 }
 
+/// Print a select list: the items separated by
+/// ", ", each with its alias when present. No
+/// leading SELECT keyword and no trailing
+/// punctuation are written.
 pub fn printSelectList(w: *Writer, ctx: Ctx, items: []const ast.SelectItem) Writer.Error!void {
     try machine_mod.printSelectList(w, ctx, items);
 }
