@@ -27,6 +27,7 @@ const ROUTES = new Map([
   ["performance.md", `${BASE}/guide/performance/`],
   ["testing.md", `${BASE}/guide/testing/`],
   ["stability.md", `${BASE}/guide/stability/`],
+  ["cli.md", `${BASE}/guide/cli/`],
   ["api.md", `${BASE}/reference/api/`],
 ]);
 
@@ -65,6 +66,13 @@ const GUIDES = [
     title: "Stability policy",
     description:
       "sqlforge versioning and stability: 0.x semantics, the API surface under stability, and the 1.0 criterion.",
+  },
+  {
+    file: "cli.md",
+    out: "guide/cli.md",
+    title: "Command-line interface",
+    description:
+      "The sqlforge command-line interface: subcommands, flags, exit codes, JSON output documents, and supported platforms.",
   },
   {
     file: "api.md",
