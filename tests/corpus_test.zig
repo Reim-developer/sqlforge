@@ -9,9 +9,10 @@ const accept_files = [_][]const u8{
     @embedFile("corpus/accept/basic.sql"),
 };
 
-// The PostgreSQL corpus under corpus/pg/ is parked
-// future material: PostgreSQL support is not
-// implemented yet, so no gate reads it.
+const pg_files = [_][]const u8{
+    @embedFile("corpus/pg/basic.sql"),
+    @embedFile("corpus/pg_new/basic.sql"),
+};
 
 const reject_files = [_][]const u8{
     @embedFile("corpus/reject/basic.sql"),
@@ -110,6 +111,22 @@ test "accept corpus parses" {
     for (accept_files) |source| {
         const n = try expectParses(source, .sqlite);
         try testing.expect(n > 100);
+    }
+}
+
+test "postgres corpus parses and round-trips" {
+    for (pg_files) |source| {
+        var parsed = try sqlforge.parse(testing.allocator, source, .postgres);
+        defer parsed.deinit();
+        try testing.expect(parsed.statements.len > 5);
+        const printed = try parsed.printStatementsAlloc(testing.allocator);
+        defer testing.allocator.free(printed);
+        var reparsed = try sqlforge.parse(testing.allocator, printed, .postgres);
+        defer reparsed.deinit();
+        try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
+        for (parsed.statements, reparsed.statements) |*a, *b| {
+            try testing.expect(parsed.eqlStatement(a, &reparsed, b));
+        }
     }
 }
 
