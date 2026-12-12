@@ -98,6 +98,11 @@ const Collate = Expr.Collate;
 const In = Expr.In;
 const InSource = Expr.InSource;
 const NamedArg = FunctionCall.Arg.Named;
+const FunctionArg = ast.FunctionArg;
+const CreateFunction = ast.CreateFunction;
+const FunctionOptions = ast.FunctionOptions;
+const TableColumn = ast.FunctionReturns.TableColumn;
+const SetClause = FunctionOptions.SetClause;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -291,6 +296,9 @@ fn nameRole(
     if (P == CreateTable and isField(field, "access_method")) return .{ .role = .access_method };
     if (P == PartitionColumn and isField(field, "name")) return .{ .role = .column_reference };
     if (P == PartitionSpec and isField(field, "strategy") and U == PartitionStrategy and isVariant(variant, "other")) return .{ .role = .partition_strategy };
+    if (P == FunctionArg and isField(field, "name")) return .{ .role = .parameter_definition };
+    if (P == TableColumn and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == FunctionOptions and isField(field, "language")) return .{ .role = .language_name };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -337,6 +345,9 @@ fn qnRole(
     if (P == SequenceOptions and isField(field, "owned_by") and U == SequenceOptions.OwnedBy and isVariant(variant, "column")) return .{ .plain = .column_reference };
     if (P == AttachPartition and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == DetachPartition and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == CreateFunction and isField(field, "name")) return .{ .definition = .function_definition };
+    if (P == FunctionOptions and isField(field, "support")) return .{ .plain = .function_reference };
+    if (P == SetClause and isField(field, "name")) return .{ .plain = .configuration_parameter };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

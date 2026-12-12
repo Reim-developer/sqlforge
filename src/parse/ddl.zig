@@ -785,15 +785,36 @@ fn appendVirtualTableArg(
 
 pub fn parseCreate(self: anytype) Error!Statement {
     _ = try self.expectKw(.create, "CREATE");
+    const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
+    // CREATE OR REPLACE is a PostgreSQL form.
+    var or_replace = false;
+    if (pg and self.eatKw(.or_)) {
+        _ = try self.expectKw(.replace, "REPLACE");
+        or_replace = true;
+    }
     const scoped = self.eatKw(.global) or self.eatKw(.local);
     var temp = false;
     if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
     // UNLOGGED is a PostgreSQL form.
     var unlogged = false;
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatWord("unlogged")) unlogged = true;
+    if (pg and self.eatWord("unlogged")) unlogged = true;
+    if (or_replace) {
+        if (temp or unlogged or scoped) {
+            return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+        }
+        if (self.atKw(.function)) return try self.parseCreateFunction(true, false);
+        if (self.atKw(.procedure)) return try self.parseCreateFunction(true, true);
+        return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+    }
     if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
     if (self.atKw(.view)) return try self.parseCreateView(temp);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp);
+    // CREATE FUNCTION and CREATE PROCEDURE are
+    // PostgreSQL forms.
+    if (pg and !temp and !unlogged and !scoped) {
+        if (self.atKw(.function)) return try self.parseCreateFunction(false, false);
+        if (self.atKw(.procedure)) return try self.parseCreateFunction(false, true);
+    }
     // CREATE VIRTUAL TABLE is a SQLite form.
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.atKw(.virtual)) {
         // SQLite rejects CREATE TEMP VIRTUAL TABLE; a

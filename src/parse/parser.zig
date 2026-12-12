@@ -29,6 +29,7 @@ const ddl_mod = @import("ddl.zig");
 const constraints_mod = @import("constraints.zig");
 const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
+const objects_mod = @import("objects.zig");
 
 pub const Error = error{ ParseError, OutOfMemory };
 
@@ -308,6 +309,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parsePragmaValue = stmt_mod.parsePragmaValue;
         pub const parseVacuum = stmt_mod.parseVacuum;
         pub const parseAttach = stmt_mod.parseAttach;
+        pub const parsePgTypeName = objects_mod.parsePgTypeName;
+        pub const parseFunctionDefArg = objects_mod.parseFunctionDefArg;
+        pub const parseSignatureArg = objects_mod.parseSignatureArg;
+        pub const parseReturnsTableColumn = objects_mod.parseReturnsTableColumn;
+        pub const parseCreateFunction = objects_mod.parseCreateFunction;
 
         pub fn init(
             arena: std.mem.Allocator,

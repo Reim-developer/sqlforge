@@ -255,6 +255,12 @@ pub fn deriveCore(
             .create_virtual_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_index => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
             .create_trigger => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
+            .create_function => |*cf| {
+                try ctx.noteUnchecked(stmt.span, if (cf.procedure)
+                    "CREATE PROCEDURE"
+                else
+                    "CREATE FUNCTION");
+            },
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},

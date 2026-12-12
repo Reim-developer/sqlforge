@@ -134,4 +134,5 @@ comptime {
     _ = @import("regressions/129_PostgresSchemaEnabled.zig");
     _ = @import("regressions/130_PostgresUpsertInference.zig");
     _ = @import("regressions/131_PostgresCatalogPartitionView.zig");
+    _ = @import("regressions/132_PostgresCreateFunction.zig");
 }

@@ -179,6 +179,14 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkCreateTrigger(ct);
             return &.{};
         },
+        .create_function => |*cf| {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, if (cf.procedure)
+                "CREATE PROCEDURE"
+            else
+                "CREATE FUNCTION");
+            return &.{};
+        },
         .drop => |*drop| {
             self.statement_kind = .ddl;
             try self.checkDrop(drop);

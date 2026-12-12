@@ -329,6 +329,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_view => |*cv| try printCreateView(w, ctx, cv),
         .create_virtual_table => |*vt| try printCreateVirtualTable(w, ctx, vt),
         .create_trigger => |*ct| try printCreateTrigger(w, ctx, ct),
+        .create_function => |*cf| try printCreateFunction(w, ctx, cf),
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
         .begin => |*b| try printBegin(w, ctx, b),
@@ -656,6 +657,179 @@ fn printCreateTrigger(w: *Writer, ctx: Ctx, ct: *const ast.CreateTrigger) Writer
             try printQualifiedName(w, ctx, ex.name);
             try printParenList(w, ctx, "(", ex.args, printExpr);
         },
+    }
+}
+
+/// Print a function body string dollar-quoted,
+/// choosing a tag the body does not contain.
+fn printBodyString(w: *Writer, body: []const u8) Writer.Error!void {
+    const tags = [_][]const u8{ "$$", "$body$", "$sqlforge$" };
+    for (tags) |tag| {
+        if (std.mem.indexOf(u8, body, tag) == null) {
+            try w.writeAll(tag);
+            try w.writeAll(body);
+            try w.writeAll(tag);
+            return;
+        }
+    }
+    // A body containing every tag still prints as
+    // a plain string literal.
+    try printStringLiteral(w, body);
+}
+
+pub fn printFunctionArg(w: *Writer, ctx: Ctx, arg: *const ast.FunctionArg) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(arg.mode), arg.mode, .{
+        .in = "",
+        .out = "OUT ",
+        .inout = "INOUT ",
+        .variadic = "VARIADIC ",
+    }));
+    if (arg.name) |name| {
+        try printName(w, ctx, name);
+        try w.writeByte(' ');
+    }
+    try printTypeName(w, ctx, &arg.type_name);
+    if (arg.default) |e| {
+        try w.writeAll(" DEFAULT ");
+        try writeExpr(w, ctx, e, 0);
+    }
+}
+
+fn printReturnsTableColumn(w: *Writer, ctx: Ctx, col: *const ast.FunctionReturns.TableColumn) Writer.Error!void {
+    try printName(w, ctx, col.name);
+    try w.writeByte(' ');
+    try printTypeName(w, ctx, &col.type_name);
+}
+
+fn printFunctionSetClause(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
+    try w.writeAll(" SET ");
+    try printQualifiedName(w, ctx, clause.name);
+    switch (clause.value) {
+        .values => |values| {
+            try w.writeAll(" = ");
+            try printCommaList(w, ctx, values, ", ", printSetValue);
+        },
+        .default_ => try w.writeAll(" TO DEFAULT"),
+        .from_current => try w.writeAll(" FROM CURRENT"),
+    }
+}
+
+fn printSetValue(w: *Writer, ctx: Ctx, value: *const ast.FunctionOptions.SetClause.SetValue) Writer.Error!void {
+    _ = ctx;
+    switch (value.*) {
+        .string => |s| try printStringLiteral(w, s),
+        .word => |word| {
+            // A word that does not re-parse bare
+            // (for example $user) prints quoted.
+            const bare = word.len > 0 and
+                (std.ascii.isAlphabetic(word[0]) or word[0] == '_') and
+                for (word[1..]) |c| {
+                    if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$')) break false;
+                } else true;
+            if (bare) {
+                try w.writeAll(word);
+            } else {
+                try w.writeByte('"');
+                for (word) |c| {
+                    if (c == '"') try w.writeByte('"');
+                    try w.writeByte(c);
+                }
+                try w.writeByte('"');
+            }
+        },
+        .number => |n| try w.writeAll(n),
+    }
+}
+
+fn printCreateFunction(w: *Writer, ctx: Ctx, cf: *const ast.CreateFunction) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (cf.or_replace) try w.writeAll("OR REPLACE ");
+    try w.writeAll(if (cf.procedure) "PROCEDURE " else "FUNCTION ");
+    try printQualifiedName(w, ctx, cf.name);
+    try printParenList(w, ctx, "(", cf.args, printFunctionArg);
+    if (cf.returns) |*returns| {
+        try w.writeAll(" RETURNS ");
+        switch (returns.*) {
+            .type => |*ty| try printTypeName(w, ctx, ty),
+            .setof => |*ty| {
+                try w.writeAll("SETOF ");
+                try printTypeName(w, ctx, ty);
+            },
+            .table => |columns| {
+                try printParenList(w, ctx, "TABLE (", columns, printReturnsTableColumn);
+            },
+        }
+    }
+    const opts = &cf.options;
+    try printOptKeywordName(w, ctx, " LANGUAGE ", opts.language);
+    if (opts.body) |*body| {
+        switch (body.*) {
+            .strings => |strings| {
+                try w.writeAll(" AS ");
+                for (strings.constItems(), 0..) |s, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try printBodyString(w, s);
+                }
+            },
+            .atomic => |stmts| {
+                try w.writeAll(" BEGIN ATOMIC");
+                for (stmts) |*stmt| {
+                    try w.writeByte(' ');
+                    try printStatement(w, ctx, stmt);
+                    try w.writeByte(';');
+                }
+                try w.writeAll(" END");
+            },
+            .return_ => |e| {
+                try w.writeAll(" RETURN ");
+                try writeExpr(w, ctx, e, 0);
+            },
+        }
+    }
+    if (opts.volatility) |v| {
+        try w.writeAll(enumText(@TypeOf(v), v, .{
+            .immutable = " IMMUTABLE",
+            .stable = " STABLE",
+            .volatile_ = " VOLATILE",
+        }));
+    }
+    if (opts.strictness) |s| {
+        try w.writeAll(enumText(@TypeOf(s), s, .{
+            .strict = " STRICT",
+            .called_on_null_input = " CALLED ON NULL INPUT",
+        }));
+    }
+    if (opts.security) |s| {
+        try w.writeAll(enumText(@TypeOf(s), s, .{
+            .definer = " SECURITY DEFINER",
+            .invoker = " SECURITY INVOKER",
+        }));
+    }
+    if (opts.leakproof) |leakproof| {
+        try w.writeAll(if (leakproof) " LEAKPROOF" else " NOT LEAKPROOF");
+    }
+    if (opts.parallel) |p| {
+        try w.writeAll(enumText(@TypeOf(p), p, .{
+            .safe = " PARALLEL SAFE",
+            .restricted = " PARALLEL RESTRICTED",
+            .unsafe_ = " PARALLEL UNSAFE",
+        }));
+    }
+    if (opts.window) try w.writeAll(" WINDOW");
+    if (opts.cost) |cost| try w.print(" COST {s}", .{cost});
+    if (opts.rows) |rows| try w.print(" ROWS {s}", .{rows});
+    try printOptKeywordQualifiedName(w, ctx, " SUPPORT ", opts.support);
+    if (opts.transform.len > 0) {
+        try w.writeAll(" TRANSFORM ");
+        var joiner: Joiner = .{ .sep = ", " };
+        for (opts.transform.constItems()) |*ty| {
+            try joiner.next(w);
+            try w.writeAll("FOR TYPE ");
+            try printTypeName(w, ctx, ty);
+        }
+    }
+    for (opts.set_clauses.constItems()) |*clause| {
+        try printFunctionSetClause(w, ctx, clause);
     }
 }
 

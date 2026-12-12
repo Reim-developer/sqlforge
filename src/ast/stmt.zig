@@ -705,6 +705,144 @@ pub const Pragma = struct {
     };
 };
 
+/// One argument of a function or procedure
+/// definition, or of a DROP signature.
+pub const FunctionArg = struct {
+    span: Span,
+    /// The argument mode. An absent mode and an
+    /// explicit IN are the same value.
+    mode: enum { in, out, inout, variadic } = .in,
+    /// The argument name, when written.
+    name: ?Name = null,
+    /// The argument type.
+    type_name: TypeName,
+    /// The default expression (DEFAULT or = form),
+    /// when written. DROP signatures carry none.
+    default: ?*Expr = null,
+};
+
+/// The RETURNS clause of CREATE FUNCTION.
+pub const FunctionReturns = union(enum) {
+    /// RETURNS type (including void, trigger,
+    /// event_trigger, and record).
+    type: TypeName,
+    /// RETURNS SETOF type.
+    setof: TypeName,
+    /// RETURNS TABLE (name type, ...).
+    table: SmallVector(TableColumn, 4),
+
+    /// One RETURNS TABLE column.
+    pub const TableColumn = struct {
+        span: Span,
+        name: Name,
+        type_name: TypeName,
+    };
+};
+
+/// The option clauses of CREATE FUNCTION and
+/// CREATE PROCEDURE, in any written order. Each
+/// option kind occurs at most once, except SET
+/// clauses, which repeat; PostgreSQL rejects a
+/// repeated option with a syntax-class error
+/// (42601 conflicting or redundant options).
+pub const FunctionOptions = struct {
+    /// LANGUAGE name (the string form carries the
+    /// same decoded name).
+    language: ?Name = null,
+    /// The function body, when written.
+    body: ?Body = null,
+    /// IMMUTABLE, STABLE, or VOLATILE.
+    volatility: ?enum { immutable, stable, volatile_ } = null,
+    /// STRICT, RETURNS NULL ON NULL INPUT (the
+    /// same value), or CALLED ON NULL INPUT.
+    strictness: ?enum { strict, called_on_null_input } = null,
+    /// SECURITY DEFINER or SECURITY INVOKER.
+    security: ?enum { definer, invoker } = null,
+    /// LEAKPROOF (true) or NOT LEAKPROOF (false).
+    leakproof: ?bool = null,
+    /// PARALLEL SAFE, RESTRICTED, or UNSAFE.
+    parallel: ?enum { safe, restricted, unsafe_ } = null,
+    /// COST value, as written (a signed numeric
+    /// literal; PostgreSQL checks positivity
+    /// semantically).
+    cost: ?[]const u8 = null,
+    /// ROWS value, as written.
+    rows: ?[]const u8 = null,
+    /// SUPPORT function name.
+    support: ?QualifiedName = null,
+    /// True for the WINDOW option.
+    window: bool = false,
+    /// TRANSFORM FOR TYPE types, in written order.
+    transform: SmallVector(TypeName, 2) = .{},
+    /// SET configuration clauses, in written order.
+    set_clauses: SmallVector(SetClause, 2) = .{},
+
+    /// A function body. String bodies are opaque:
+    /// the decoded text is carried verbatim and
+    /// never parsed, whatever the language. The
+    /// second string is the C-language link symbol.
+    pub const Body = union(enum) {
+        /// AS 'body' [, 'link symbol'].
+        strings: SmallVector([]const u8, 2),
+        /// BEGIN ATOMIC statement; ... END (the
+        /// SQL-standard body).
+        atomic: []Statement,
+        /// RETURN expression (the SQL-standard
+        /// body).
+        return_: *Expr,
+    };
+
+    /// One SET clause of a function definition:
+    /// SET parameter { TO | = } value [, ...],
+    /// SET parameter TO DEFAULT, or SET parameter
+    /// FROM CURRENT.
+    pub const SetClause = struct {
+        span: Span,
+        /// The configuration parameter name,
+        /// possibly dotted (a custom variable class).
+        name: QualifiedName,
+        /// The clause form.
+        value: Value,
+
+        pub const Value = union(enum) {
+            /// A value list.
+            values: SmallVector(SetValue, 2),
+            /// TO DEFAULT or = DEFAULT.
+            default_,
+            /// FROM CURRENT.
+            from_current,
+        };
+
+        /// One SET value: a string, a bare word, or
+        /// a signed numeric literal, as written.
+        pub const SetValue = union(enum) {
+            string: []const u8,
+            /// A bare or quoted word, decoded.
+            word: []const u8,
+            number: []const u8,
+        };
+    };
+};
+
+/// CREATE FUNCTION or CREATE PROCEDURE (a
+/// PostgreSQL form). A procedure carries no
+/// RETURNS clause; a function may omit it, which
+/// PostgreSQL rejects semantically, so the grammar
+/// carries the absence.
+pub const CreateFunction = struct {
+    span: Span,
+    /// True for CREATE OR REPLACE.
+    or_replace: bool = false,
+    /// True for CREATE PROCEDURE.
+    procedure: bool = false,
+    name: QualifiedName,
+    args: SmallVector(FunctionArg, 4) = .{},
+    /// The RETURNS clause, when written.
+    returns: ?FunctionReturns = null,
+    /// The option clauses.
+    options: FunctionOptions = .{},
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -731,6 +869,8 @@ pub const Statement = struct {
         create_virtual_table: CreateVirtualTable,
         /// CREATE TRIGGER.
         create_trigger: CreateTrigger,
+        /// CREATE FUNCTION or CREATE PROCEDURE.
+        create_function: CreateFunction,
         /// DROP TABLE, INDEX, VIEW, or TRIGGER.
         drop: Drop,
         /// ALTER TABLE.
