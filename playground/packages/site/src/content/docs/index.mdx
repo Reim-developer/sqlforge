@@ -16,7 +16,7 @@ hero:
 
 import { Card, CardGrid } from "@astrojs/starlight/components";
 
-sqlforge parses SQLite SQL into a typed abstract syntax tree (AST) with a source span on every node, reports syntax failures as positioned diagnostics, and prints any accepted statement in a canonical form with a parse/print/parse round-trip guarantee.
+sqlforge parses SQLite SQL, and the implemented PostgreSQL surface, into a typed abstract syntax tree (AST) with a source span on every node, reports syntax failures as positioned diagnostics, and prints any accepted statement in a canonical form with a parse/print/parse round-trip guarantee.
 
 On top of the parser, the schema layer derives a schema from DDL at compile time and checks queries against it, so unknown tables, unknown columns, arity errors, and other prepare-class failures are compile errors instead of runtime failures. Checking mirrors SQLite's prepare verdicts: statements SQLite accepts at prepare are accepted here, including the runtime typing SQLite settles at execution.
 
@@ -37,12 +37,12 @@ Parse failures return `error.ParseError`; the `WithDiagnostic` entry points also
 
 ## Dialect status
 
-| Dialect    | Status                                                                                                                                                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite. |
-| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`.                                                                                                        |
-| MySQL      | Planned.                                                                                                                                                                                                |
-| T-SQL      | Planned.                                                                                                                                                                                                |
+| Dialect    | Status                                                                                                                                                                                                                                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite.                                                                                       |
+| PostgreSQL | Partial. The `.postgres` dialect parses and prints the implemented surface, including declarative partitioning, `IDENTITY` columns, data-modifying CTEs, and `SELECT INTO`; unimplemented forms fail with positioned diagnostics. Schema derivation and checking run under `schema.postgres`. |
+| MySQL      | Planned.                                                                                                                                                                                                                                                                                      |
+| T-SQL      | Planned.                                                                                                                                                                                                                                                                                      |
 
 Dialect selection is explicit and required; there is no default. Supported syntax and limitations are specified in the [grammar reference](/sqlforge/guide/grammar/).
 

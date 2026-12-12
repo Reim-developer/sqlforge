@@ -13,5 +13,5 @@ The playground runs the sqlforge parser, compiled to WebAssembly, in the browser
 <Playground client:load wasmUrl={wasmUrl} />
 
 :::note
-The playground runs the same parser build the library ships; verdicts match the library's SQLite mode, including its documented nesting bounds.
+The playground runs the same parser build the library ships; verdicts match the selected dialect mode, including its documented nesting bounds. PostgreSQL support is partial: forms outside the implemented surface report positioned diagnostics.
 :::

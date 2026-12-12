@@ -2,10 +2,12 @@
 #
 # Insert this job under `jobs:` in .github/workflows/ci.yml
 # (workflow files change through the browser route, so the
-# job content is prepared here). It runs the PostgreSQL
-# oracle differential against a pinned PostgreSQL 16.2
-# service, matching the local oracle version the corpus
-# shard was harvested against.
+# job content is prepared here). It runs both PostgreSQL
+# oracle differentials - the parser differential
+# (tools/pg_differential.py) and the schema differential
+# (tools/pg_schema_differential.py) - against a pinned
+# PostgreSQL 16.2 service, matching the local oracle
+# version the corpus shard was harvested against.
 #
 # Exact diff: add the `differential-postgres` job below
 # after the existing `differential` job. No other lines
@@ -46,3 +48,7 @@
         env:
           SQLFORGE_PG_DSN: host=localhost port=5432 user=postgres password=sqlforge dbname=postgres
         run: python3 tools/pg_differential.py
+      - name: Schema differential vs PostgreSQL
+        env:
+          SQLFORGE_PG_DSN: host=localhost port=5432 user=postgres password=postgres dbname=postgres
+        run: python3 tools/pg_schema_differential.py

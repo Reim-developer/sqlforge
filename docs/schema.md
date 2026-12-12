@@ -80,7 +80,12 @@ diagnostics. Derivation fails with `error.DeriveFailed`
 when the DDL is invalid; the report carries the reason.
 
 Statements are applied sequentially, so later statements
-see the effects of earlier ones:
+see the effects of earlier ones. The table states the
+SQLite derivation effects; PostgreSQL derivation covers
+the modeled surface specified under "PostgreSQL" below
+(partitioning, inheritance, identity, and the remaining
+forms), and statement forms outside a dialect's grammar
+fail derivation as parse errors:
 
 | Statement | Effect on the schema |
 | --- | --- |
@@ -97,7 +102,8 @@ see the effects of earlier ones:
 skips body validation and reports the statement unchecked,
 matching SQLite.
 
-Virtual tables register as present tables (`Table.virtual`,
+Virtual tables are a SQLite form. They register as
+present tables (`Table.virtual`,
 with the module name in `Table.module`). For the modeled
 modules - FTS3, FTS4, FTS5, RTREE (and `rtree_i32`), and
 dbstat - columns are derived from the module arguments,
@@ -438,19 +444,19 @@ offending `name` where applicable, and a rendered
 | `function_arity` | A built-in function receives the wrong number of arguments. |
 | `aggregate_misuse` | An aggregate or window function appears where aggregates are not permitted, aggregates nest, or a window-only function lacks `OVER`. |
 | `ungrouped_column` | A selected column is neither grouped nor aggregated. Never emitted under SQLite. |
-| `invalid_literal` | A date or time literal is not a valid date. Never emitted under SQLite. |
+| `invalid_literal` | A literal is not valid for the class it adopts (for example `'abc'` for an integer column, or an invalid date). Never emitted under SQLite. |
 | `unknown_type` | A declared or cast type is not known to the dialect. Never emitted under SQLite. |
 | `ordinal_out_of_range` | An `ORDER BY` or `GROUP BY` ordinal names no result column. |
 | `subquery_arity` | A scalar subquery returns more than one column. |
-| `missing_alias` | A subquery in `FROM` or a table function has no alias where the dialect requires one. |
+| `missing_alias` | Reserved kind; neither shipped dialect requires a `FROM` subquery alias, so it is not emitted. |
 | `constraint_violation` | A DDL or DML statement violates a structural constraint (for example two primary keys, writing a view, dropping the only column). |
 | `unknown_collation` | A collation name is not a collation the dialect knows. |
 | `generated_column_loop` | Generated columns depend on each other in a cycle. |
 | `duplicate_object` | An index or trigger name is already taken by an index or trigger. |
 | `too_many_columns` | A table definition exceeds the column-count bound. |
 | `misplaced_clause` | A clause appears where the dialect forbids it (for example `ORDER BY` on a compound arm). |
-| `too_many_from_terms` | The `FROM` clause exceeds the dialect bound (200 terms; 64 tables per join). |
-| `too_many_compound_terms` | The compound query exceeds the dialect arm bound (500 under SQLite counting). |
+| `too_many_from_terms` | The `FROM` clause exceeds the SQLite bound (200 terms; 64 tables per join). Not emitted under PostgreSQL. |
+| `too_many_compound_terms` | The compound query exceeds the SQLite arm bound (500 under SQLite counting). Not emitted under PostgreSQL. |
 
 Triggering inputs and fixes for every kind are cataloged
 in [api.md](api.md), "Diagnostic catalog".
@@ -534,7 +540,10 @@ The checker validates, for every statement kind:
   and `DEFAULT` rules of the dialect; writing a view
   requires a covering `INSTEAD OF` trigger, or an
   auto-updatable view under PostgreSQL.
-- DDL validation as listed under derivation: duplicate
+- DDL validation as listed under derivation, with the
+  dialect's modeled surface deciding which forms apply
+  (the SQLite forms named here, and the PostgreSQL forms
+  under "PostgreSQL" above): duplicate
   columns, multiple primary keys, `AUTOINCREMENT` rules,
   `WITHOUT ROWID` requires a primary key, foreign key
   local columns and local/referenced arity (target
@@ -590,9 +599,12 @@ The following are reported in `unchecked` rather than
 validated:
 
 - Calls to functions outside the built-in set when
-  `unknown_functions = .unchecked`, named-argument calls,
-  and schema-qualified calls under unknown schemas.
-- Table functions outside the modeled registry subset:
+  `unknown_functions = .unchecked`, and schema-qualified
+  calls under unknown schemas. Named-argument calls are
+  checked under PostgreSQL where the catalog names the
+  parameters, and do not parse under SQLite.
+- Under SQLite, table functions outside the modeled
+  registry subset:
   the JSON and pragma table functions are modeled with
   their columns (including eponymous, parenthesis-free
   forms); other known pragmas bind with unknown columns,
@@ -601,8 +613,10 @@ validated:
   star expansion, INSERT targets and arity, and
   assignments are unchecked (modeled modules are checked;
   see the schema model above).
-- Trigger bodies, `UPDATE OF` column lists, and `WHEN`
-  expressions, which SQLite defers to execution.
+- Under SQLite, trigger bodies, `UPDATE OF` column
+  lists, and `WHEN` expressions, which SQLite defers to
+  execution. Under PostgreSQL, `UPDATE OF` and `WHEN`
+  validate and trigger procedure bodies are unchecked.
 - Foreign key targets whose table or columns are absent,
   and foreign key arity against the target primary key:
   SQLite resolves these lazily, at use.
@@ -615,14 +629,18 @@ validated:
   SQLite compares them structurally, and this checker
   defers the target to unchecked rather than guessing
   a verdict.
-- `PRAGMA` statements as statements (their table-function
-  forms are modeled), window frame exclusions, the
-  restriction that frame-bound expressions contain no
-  variables (frame bounds are name-checked, but column
-  references in them are accepted), the `DISTINCT ON`
-  ordering rule, array types and values, composite field
-  access, custom operators, and three-part names under
-  unknown schemas.
+- `PRAGMA` statements as statements under SQLite (their
+  table-function forms are modeled), window frame
+  exclusions, the restriction that frame-bound
+  expressions contain no variables (frame bounds are
+  name-checked, but column references in them are
+  accepted), and three-part names under unknown schemas.
+  The `DISTINCT ON` ordering rule is checked under
+  PostgreSQL, not unchecked; array types and values,
+  composite field access, and custom operators are
+  modeled at class granularity under PostgreSQL, with
+  the operator surface of `other`-class types unchecked
+  as stated below.
 - `EXTRACT` under SQLite, which has no such construct.
 - Under PostgreSQL: `pg_catalog` and
   `information_schema` relation columns; user-defined

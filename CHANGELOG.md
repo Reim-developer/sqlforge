@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- PostgreSQL dialect (partial): `.postgres` parses and
+  prints the implemented PostgreSQL surface - queries
+  (including `DISTINCT ON`, grouping sets, `FETCH FIRST`,
+  `SELECT INTO`, data-modifying CTEs, and the `TABLE`
+  command), `INSERT`/`UPDATE`/`DELETE` with `RETURNING`
+  and `ON CONFLICT`, and `CREATE TABLE`, `CREATE INDEX`,
+  `CREATE VIEW`, `CREATE TRIGGER`, `ALTER TABLE`, and
+  `DROP` forms including declarative partitioning,
+  `IDENTITY` columns, inheritance, access methods, and
+  storage parameters - with PostgreSQL lexical rules
+  (dollar-quoted and `E'...'` strings, dollar parameters,
+  nested block comments) and operator precedence. Forms
+  outside the implemented surface (for example `MERGE`,
+  `CREATE FUNCTION`, `GRANT`/`REVOKE`, and `SET`/`SHOW`)
+  fail with positioned diagnostics; the implemented and
+  not-implemented inventories are specified in
+  docs/grammar.md. This supersedes the 0.2.0 note that
+  `.postgres` is reserved.
+- PostgreSQL schema checking: `schema.postgres` derives
+  schemas from PostgreSQL DDL (partitioning, inheritance,
+  identity, temporary and unlogged tables) and checks
+  statements under PostgreSQL prepare-stage semantics -
+  name resolution with case folding, implicit-cast typing
+  at class granularity, unknown-literal rejection,
+  grouping rules, catalog function signatures, foreign
+  key validation, auto-updatable views, and unique-index
+  inference for `ON CONFLICT` - at runtime and at compile
+  time (`comptimeSchemaWith` with
+  `.dialect = schema.postgres`). Constructs outside the
+  modeled surface are reported unchecked, never silently
+  passed; the modeled and unchecked surfaces are
+  specified in docs/schema.md.
+- The playground enables PostgreSQL: the dialect selector
+  offers SQLite and PostgreSQL (partial), with
+  PostgreSQL presets and editor highlighting and
+  completion following the selected dialect.
+
 ## 0.2.0 - 2026-12-12
 
 ### Added

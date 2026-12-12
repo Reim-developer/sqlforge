@@ -1,8 +1,10 @@
 # Supported grammar
 
-sqlforge parses SQLite SQL into a typed abstract syntax tree.
-This document specifies the supported syntax, the dialect
-selection contract, and the known limitations.
+sqlforge parses SQL into a typed abstract syntax tree: the
+complete SQLite grammar and the implemented PostgreSQL
+surface specified below. This document specifies the
+supported syntax, the dialect selection contract, and the
+known limitations.
 
 ## Dialect selection
 
@@ -210,72 +212,171 @@ Expression forms:
 ## PostgreSQL status
 
 PostgreSQL support is partial. The `.postgres` dialect
-parses and prints the implemented surface: queries
-(including DISTINCT ON, grouping sets, ROLLUP and CUBE,
-FETCH FIRST, SELECT INTO, data-modifying CTEs, and the
-TABLE command), INSERT/UPDATE/DELETE with RETURNING and
-ON CONFLICT, and the CREATE TABLE, CREATE INDEX, ALTER
-TABLE, DROP, trigger, transaction, and EXPLAIN forms the
-corpus exercises. CREATE TABLE includes declarative
-partitioning (PARTITION BY RANGE, LIST, and HASH with
-column or expression keys, collations, and operator
-classes; PARTITION OF with IN, FROM/TO, hash, and
-DEFAULT bounds and WITH OPTIONS column elements),
-INHERITS, access methods (USING), storage parameters
-(WITH (...)), UNLOGGED, and structured IDENTITY
-sequence options; ALTER TABLE includes ATTACH and
-DETACH PARTITION and the identity ADD, DROP, and SET
-forms. WITH is a reserved word in PostgreSQL mode and
-cannot name a column; ORDINALITY is not reserved. PostgreSQL lexical rules apply:
-dollar-quoted and E-strings, dollar parameters, nested
-block comments, and PostgreSQL operator precedence.
-
-The surface is gated by a differential harness against a
-real PostgreSQL 16.2 server (tools/pg_differential.py):
-the hand-written corpus plus a harvested shard of the
-PostgreSQL regression suite must agree with the oracle
-verdict, with round-trip, on every statement. Statement
-forms outside the implemented surface (for example MERGE,
-CREATE FUNCTION and other CREATE forms, GRANT/REVOKE,
-and SET/SHOW) fail with positioned
-diagnostics; the harvested forms that are known gaps are
-inventoried in tools/pg_known_gaps.txt. In SQLite mode,
-constructs outside the SQLite grammar are rejected,
-including constructs PostgreSQL accepts. Schema derivation
-and checking for PostgreSQL run under `schema.postgres`;
-the modeled and unchecked surfaces are specified in
+parses and prints the implemented surface inventoried
+below and rejects statement forms outside it with
+positioned `ParseError` diagnostics; no PostgreSQL form
+returns `error.NotImplemented`. The surface is gated by a
+differential harness against a real PostgreSQL 16.2
+server (tools/pg_differential.py): the hand-written
+corpus plus a harvested shard of the PostgreSQL
+regression suite must agree with the oracle verdict, with
+round-trip, on every statement. The harvested forms that
+are known gaps are inventoried in
+tools/pg_known_gaps.txt. In SQLite mode, constructs
+outside the SQLite grammar are rejected, including
+constructs PostgreSQL accepts. Schema derivation and
+checking for PostgreSQL run under `schema.postgres`; the
+modeled and unchecked surfaces are specified in
 [schema.md](schema.md).
+
+Implemented forms:
+
+- Queries: `DISTINCT ON`, `GROUPING SETS`, `ROLLUP`, and
+  `CUBE`; `FETCH FIRST` / `FETCH NEXT`, `LIMIT ALL`, and
+  bare `OFFSET`; `SELECT ... INTO`; data-modifying CTE
+  bodies (`INSERT`, `UPDATE`, and `DELETE` with
+  `RETURNING`) and `MATERIALIZED` / `NOT MATERIALIZED`
+  CTEs; the `TABLE` command; set operations with
+  `DISTINCT` / `ALL` and parenthesized operands;
+  `LATERAL` and `WITH ORDINALITY` table expressions;
+  `ONLY` table references.
+- Expressions: the `::` cast operator and typed literals
+  (`DATE '...'`, `INTERVAL '...'`); `ILIKE` and
+  `SIMILAR TO`; quantified comparisons (`= ANY`, `<> ALL`,
+  `= SOME`); array constructors and subscripts, including
+  slices; operator runs outside the SQLite operator set
+  (`@>`, `<@`, `#>`, `#>>`, `?`, `?|`, `?&`, `~`, `~*`,
+  `!~`, `!~*`, `^@`, `^`, prefix `@`, `|/`, `||/`);
+  `EXTRACT`, `SUBSTRING`, `TRIM`, `POSITION`, and
+  `OVERLAY` special forms; named function arguments
+  (`name := value`, `name => value`); row comparisons;
+  `FILTER` and `WITHIN GROUP` aggregates; window frames
+  with `GROUPS` and frame exclusions.
+- Data manipulation: `INSERT`, `UPDATE`, and `DELETE`
+  with `RETURNING` (including `old` / `new` qualified
+  references), `ON CONFLICT` with column, expression, and
+  named-constraint targets, `UPDATE ... FROM`,
+  `DELETE ... USING`, multi-column `SET`, and `DEFAULT`
+  assignments and values.
+- Data definition: `CREATE TABLE` (including temporary
+  and unlogged tables, `ON COMMIT`, `CREATE TABLE AS` a
+  query or `TABLE` command, and generated columns),
+  declarative partitioning (`PARTITION BY RANGE`, `LIST`,
+  and `HASH` with column or expression keys, collations,
+  and operator classes; `PARTITION OF` with `IN`,
+  `FROM`/`TO`, hash, and `DEFAULT` bounds and
+  `WITH OPTIONS` column elements), `INHERITS`, access
+  methods (`USING`), storage parameters (`WITH (...)`),
+  tablespaces, and structured `IDENTITY` sequence
+  options; `CREATE INDEX` (index methods, `INCLUDE`,
+  expression and operator-class elements, `NULLS FIRST`,
+  partial-index predicates, unnamed indexes);
+  `CREATE VIEW`; `CREATE TRIGGER` with
+  `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
+  `ALTER TABLE` (add, drop, and rename column and table;
+  set and drop default, `NOT NULL`, and data type; add
+  and drop constraint; `ATTACH` and `DETACH PARTITION`,
+  including `CONCURRENTLY` and `FINALIZE`; identity
+  `ADD`, `DROP`, and `SET` forms); `DROP TABLE`,
+  `DROP INDEX`, `DROP VIEW`, and `DROP TRIGGER` with
+  `IF EXISTS`, multiple names, and `CASCADE`.
+- Transactions and utilities: `BEGIN` with isolation
+  level, read-only/read-write, and deferrable modes;
+  `COMMIT` and `ROLLBACK` with `AND [NO] CHAIN`;
+  `SAVEPOINT`, `RELEASE`, and `ROLLBACK TO`;
+  `EXPLAIN` with option lists and `EXPLAIN ANALYZE`
+  before a statement; plain `VACUUM` and `ANALYZE`.
+- Lexical forms: dollar-quoted and `E'...'` strings,
+  dollar parameters (`$1`), nested block comments,
+  bit strings, radix integers (`0b`, `0o`, `0x`) and
+  digit separators, and PostgreSQL operator precedence.
+  `WITH` is a reserved word in PostgreSQL mode and
+  cannot name a column or stand as a bare alias;
+  `ORDINALITY` is not reserved.
+
+Not implemented. The following PostgreSQL forms reject
+with positioned diagnostics in `.postgres` mode; the
+list is the known-gap inventory of
+tools/pg_known_gaps.txt, grouped by form, and is not a
+promise that unlisted PostgreSQL syntax parses:
+
+- `MERGE`.
+- `CREATE` forms other than table, index, view, and
+  trigger: `CREATE FUNCTION`, `CREATE TYPE`,
+  `CREATE SCHEMA`, `CREATE SEQUENCE`, `CREATE EXTENSION`,
+  and the remaining `CREATE` family, including
+  `CREATE OR REPLACE` and `CREATE UNIQUE INDEX
+  CONCURRENTLY`. `CREATE TABLE ... (LIKE ...)` and
+  `CREATE TABLE AS EXECUTE` are likewise unimplemented.
+- `DROP` and `ALTER` forms other than the table, index,
+  view, and trigger forms above: `DROP FUNCTION` and the
+  remaining `DROP` family, `ALTER SEQUENCE`, and
+  `ALTER TABLE` actions outside the implemented set
+  (for example `OWNER TO`, `ENABLE ROW LEVEL SECURITY`,
+  `SET STORAGE`, `VALIDATE CONSTRAINT`).
+- Privilege and session statements: `GRANT`, `REVOKE`,
+  `SET`, `SHOW`, and `RESET`.
+- Utility statements: `TRUNCATE`, `PREPARE`, `EXECUTE`,
+  `DEALLOCATE`, `COMMENT ON`, and `REINDEX`.
+- Query and expression forms: locking clauses
+  (`FOR UPDATE` and its family), `ORDER BY ... USING`
+  an operator, recursive `SEARCH` and `CYCLE` clauses,
+  `TABLESAMPLE`, `AT TIME ZONE` / `AT LOCAL`,
+  `OVERLAPS`, and SQL/JSON table functions such as
+  `JSON_TABLE`.
+- Data-manipulation forms: `OVERRIDING SYSTEM VALUE` /
+  `OVERRIDING USER VALUE`, subscript and field targets
+  in `INSERT` column lists (`INSERT INTO t (a[1])`),
+  and row-star assignment sources
+  (`UPDATE t SET a = v.*`).
 
 ## Dialect differences
 
 Verdicts are dialect-relative. The table states the
-SQLite verdict sqlforge implements for constructs where
-SQLite and PostgreSQL differ; `.postgres` accepts the
-PostgreSQL form of each construct listed.
+verdict each dialect implements for constructs where
+SQLite and PostgreSQL differ. A construct listed as
+accepted parses and round-trips in that mode; semantic
+restrictions the engine decides after parsing are the
+schema checker's verdicts (see [schema.md](schema.md)).
 
-| Construct | SQLite mode |
-| --- | --- |
-| `::` cast operator | Rejected; use `CAST`. |
-| `ILIKE`, `SIMILAR TO` | Rejected. |
-| Quantified comparisons (`= ANY (...)`) | Rejected. |
-| `DISTINCT ON`, `GROUPING SETS`, `ROLLUP`, `CUBE` | Rejected as constructs; the bare words read as column references where SQLite reads them so. |
-| `FETCH FIRST`, `LIMIT ALL`, bare `OFFSET` | Rejected. |
-| `SELECT ... INTO` | Rejected. |
-| Data-modifying CTE bodies | Rejected; CTE bodies are queries. |
-| Dollar-quoted strings, `E'...'` strings | Not recognized as strings; `$name` reads as a parameter, and `E` reads as an identifier. |
-| `->` / `->>` JSON operators | Accepted, with SQLite binding power 80. |
-| `||` precedence | Binds tighter than `+` / `-` (power 80). |
-| String literal as identifier (`'t'.a`, `x 'y'`) | Accepted under the `nm` rule. |
-| `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. |
-| Partitioning and IDENTITY DDL | Rejected; no PARTITION BY, PARTITION OF, ATTACH/DETACH PARTITION, or IDENTITY clause. |
-| `WITH` as a column name | Accepted as an identifier; reserved in PostgreSQL mode. |
-| Type checking at prepare | Typing is settled at execution; the checker mirrors prepare verdicts only (see [schema.md](schema.md)). |
+| Construct | SQLite mode | PostgreSQL mode |
+| --- | --- | --- |
+| `::` cast operator | Rejected; use `CAST`. | Accepted. |
+| `ILIKE`, `SIMILAR TO` | Rejected. | Accepted. |
+| Quantified comparisons (`= ANY (...)`) | Rejected. | Accepted. |
+| `DISTINCT ON`, `GROUPING SETS` | Rejected. | Accepted. |
+| `ROLLUP`, `CUBE` in `GROUP BY` | The bare words read as column references; no grouping-set construct. | Accepted as grouping constructs. |
+| `FETCH FIRST`, `LIMIT ALL`, bare `OFFSET` | Rejected. | Accepted. |
+| `SELECT ... INTO` | Rejected. | Accepted. |
+| Data-modifying CTE bodies | Rejected; CTE bodies are queries. | Accepted. |
+| Dollar-quoted strings, `E'...'` strings | Not recognized as strings; `$name` reads as a parameter, and `E` reads as an identifier. | Accepted as string literals. |
+| Nested block comments | Rejected; a block comment ends at the first `*/`. | Accepted. |
+| Parameters | `?`, `?NNN`, `:name`, `@name`, `$name`, and `$NNN`. | `$NNN` only; `?` and named parameters reject. |
+| Quoted identifiers | `"..."`, `` `...` ``, and `[...]` forms. | `"..."` only; backtick and bracket forms reject. |
+| String literal as identifier (`'t'.a`, `x 'y'`) | Accepted under the `nm` rule. | Rejected. |
+| `->` / `->>` JSON operators | Accepted, with SQLite binding power 80. | Accepted, with PostgreSQL binding power 45. |
+| `||` precedence | Binds tighter than `+` / `-` (power 80): `a \|\| b + c` parses as `(a \|\| b) + c`. | Binds looser than `+` / `-` (power 45): `a \|\| b + c` parses as `a \|\| (b + c)`. |
+| Custom operators (`@>`, `#>`, `~*`, and other operator runs) | Rejected; the operator set is fixed. | Accepted. |
+| `TABLE t` command | Rejected. | Accepted. |
+| `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. | Accepted. |
+| Partitioning and `IDENTITY` DDL | Rejected; no `PARTITION BY`, `PARTITION OF`, `ATTACH`/`DETACH PARTITION`, or `IDENTITY` clause. | Accepted. |
+| `CREATE VIRTUAL TABLE` | Accepted. | Rejected. |
+| `PRAGMA`, `ATTACH`, `VACUUM INTO` | Accepted. | Rejected. |
+| `BEGIN IMMEDIATE` / `BEGIN` isolation modes | `DEFERRED` / `IMMEDIATE` / `EXCLUSIVE` modes; isolation-level modes reject. | Isolation-level, access, and deferrable modes; SQLite modes reject. |
+| `WITH` as a column name | Accepted as an identifier. | Rejected; `WITH` is reserved. |
+| Type checking at prepare | Typing is settled at execution; the checker mirrors prepare verdicts only (see [schema.md](schema.md)). | Names and types are decided at prepare; the checker decides them too (see [schema.md](schema.md)). |
 
 ## Limitations
 
-- CTE bodies are queries only.
-- `SELECT ... INTO` is not supported.
-- Nesting limits mirror SQLite's documented bounds; there is
+- In SQLite mode, CTE bodies are queries only and
+  `SELECT ... INTO` is not supported; both forms are
+  implemented in PostgreSQL mode (see "PostgreSQL
+  status" above).
+- PostgreSQL support is partial: the forms listed as not
+  implemented under "PostgreSQL status" reject with
+  positioned diagnostics.
+- Nesting limits in SQLite mode mirror SQLite's
+  documented bounds; there is
   no separate query-nesting cap. Expression trees are bounded
   at height 1000, matching `SQLITE_MAX_EXPR_DEPTH`: a
   subquery, `EXISTS`, or `IN` query node carries the height
@@ -295,6 +396,11 @@ PostgreSQL form of each construct listed.
   holds at most 200 terms and a join at most 64 tables,
   reported as `too_many_from_terms`. Only the expression
   height bound is a parse-stage rejection (`too_deep`).
+  PostgreSQL mode bounds expression trees at the same
+  height, 1000, with plain tree-height accounting; the
+  SQLite compound-arm and `FROM` bounds do not apply
+  there, and the PostgreSQL column and argument bounds
+  are schema-checking limits (see [schema.md](schema.md)).
 - Call-stack use in parsing, printing, schema checking,
   and AST comparison is constant in nesting depth; the
   bounds above are the only nesting limits. A default

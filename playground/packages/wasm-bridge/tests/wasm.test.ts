@@ -82,11 +82,50 @@ describe("wasm boundary", () => {
     expect(result.roundTrip).toBe(true);
   });
 
-  it("returns the reserved-dialect diagnostic for PostgreSQL mode", () => {
-    const result = wasm.run("SELECT 1;", 1);
+  it("parses a PostgreSQL data-modifying CTE with round-trip", () => {
+    const result = wasm.run(
+      "WITH moved AS (DELETE FROM accounts WHERE balance = 0 RETURNING id) SELECT id FROM moved;",
+      1,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.roundTrip).toBe(true);
+    expect(result.printed).toContain("DELETE FROM accounts");
+    expect(result.printed).toContain("RETURNING id");
+    expect(result.statements).toHaveLength(1);
+    expect(JSON.stringify(result.statements)).toContain("delete");
+  });
+
+  it("parses PostgreSQL partitioning and identity DDL with round-trip", () => {
+    const result = wasm.run(
+      "CREATE TABLE events (id BIGINT GENERATED ALWAYS AS IDENTITY, region TEXT NOT NULL) PARTITION BY LIST (region); CREATE TABLE events_eu PARTITION OF events FOR VALUES IN ('eu');",
+      1,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.roundTrip).toBe(true);
+    expect(result.statements).toHaveLength(2);
+    expect(result.printed).toContain("PARTITION BY LIST (region)");
+    expect(result.printed).toContain("PARTITION OF events");
+  });
+
+  it("reports a positioned diagnostic for an unimplemented PostgreSQL form", () => {
+    const result = wasm.run(
+      "MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN DELETE;",
+      1,
+    );
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.diagnostic.kind).toBe("not_implemented");
+    expect(result.diagnostic.kind).toBe("expected_statement");
+  });
+
+  it("rejects the PostgreSQL form in SQLite mode", () => {
+    const result = wasm.run("SELECT a::text FROM t;", 0);
+    expect(result.ok).toBe(false);
+    const pg = wasm.run("SELECT a::text FROM t;", 1);
+    expect(pg.ok).toBe(true);
+    if (!pg.ok) return;
+    expect(pg.roundTrip).toBe(true);
   });
 });
 

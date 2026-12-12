@@ -75,7 +75,7 @@ export type RunResult = RunSuccess | RunFailure;
 
 export const DIALECTS = [
   { id: 0, name: "sqlite", label: "SQLite" },
-  { id: 1, name: "postgres", label: "PostgreSQL (reserved)" },
+  { id: 1, name: "postgres", label: "PostgreSQL (partial)" },
 ] as const;
 
 export type DialectId = (typeof DIALECTS)[number]["id"];

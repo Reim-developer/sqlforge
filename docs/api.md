@@ -115,10 +115,12 @@ Parse entry points return `sqlforge.Error`:
 pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 ```
 
-`ParseError` covers every syntax failure. `NotImplemented`
-is reserved for dialect surfaces that are not implemented
-yet. The `WithDiagnostic`
-variants also produce a `Diagnostic`:
+`ParseError` covers every syntax failure, including
+PostgreSQL forms outside the implemented surface (see
+[grammar.md](grammar.md)). `NotImplemented` remains in
+the error set for reserved dialect surfaces; no shipped
+dialect returns it. The `WithDiagnostic` variants also
+produce a `Diagnostic`:
 
 ```zig
 pub const Diagnostic = struct {
@@ -141,11 +143,12 @@ Example: [examples/error_report.zig](../examples/error_report.zig)
 renders a diagnostic with a source caret.
 
 The parser never panics and never loops on hostile input:
-expression trees beyond SQLite's height bound (1000) are a
-`too_deep` error, and every other malformed input produces a
-positioned diagnostic. Query nesting has no separate cap:
-call-stack use is constant in nesting depth (see
-docs/grammar.md, "Limitations").
+expression trees beyond the dialect height bound (1000 in
+both shipped dialects) are a `too_deep` error, and every
+other malformed input produces a positioned diagnostic.
+Query nesting has no separate cap: call-stack use is
+constant in nesting depth (see docs/grammar.md,
+"Limitations").
 
 ### Allocation failure
 
@@ -177,14 +180,16 @@ a minimal triggering input and the fix. Parse examples are
 single statements in SQLite mode; schema examples check
 against the schema
 `CREATE TABLE t (a INTEGER, b TEXT); CREATE TABLE u (a INTEGER);`
-unless stated otherwise. Each example was verified to
-produce the stated kind.
+unless stated otherwise. Kinds only a prepare-time-typing
+dialect produces state their PostgreSQL trigger against
+the same schema under `schema.postgres`. Each example was
+verified to produce the stated kind.
 
 ### Parse diagnostics
 
 | Kind | Trigger | Fix |
 | --- | --- | --- |
-| `not_implemented` | A reserved dialect surface. | Select an implemented dialect; see [grammar.md](grammar.md). |
+| `not_implemented` | Reserved kind; no shipped dialect emits it. Unimplemented PostgreSQL forms report `unexpected_token` or `expected_statement`. | Rewrite the construct in the implemented surface; see [grammar.md](grammar.md). |
 | `unexpected_token` | `SELECT 1 FORM t` | Replace the token at the span with one the grammar admits there; `expected` names it. |
 | `unexpected_eof` | `DROP` | Complete the statement; the input ended mid-construct. |
 | `unterminated_string` | `SELECT 'abc` | Close the string literal; double an embedded quote (`''`). |
@@ -218,17 +223,17 @@ produce the stated kind.
 | `duplicate_table` | `CREATE TABLE t (x INTEGER)` | The name exists; use `IF NOT EXISTS` or a new name. |
 | `duplicate_column` | `CREATE TABLE v (x INTEGER, x TEXT)` | Rename one of the columns. |
 | `arity_mismatch` | `INSERT INTO t VALUES (1)` | Supply one value per target column. |
-| `type_mismatch` | Never emitted under SQLite; typing is settled at execution. | - |
+| `type_mismatch` | PostgreSQL: `SELECT a + b FROM t`. Never emitted under SQLite; typing is settled at execution. | Make the operand types compatible, or cast explicitly. |
 | `generated_column_write` | `INSERT INTO g (b) VALUES (1)` where `b` is generated. | Write the base columns; the generated value follows. |
 | `unknown_function` | `SELECT nosuchfn(a) FROM t` | Use a built-in function, or set `Options.unknown_functions` to report unchecked for connections with user functions. |
 | `function_arity` | `SELECT abs(a, b) FROM t` | Pass the argument count the function takes. |
 | `aggregate_misuse` | `SELECT sum(sum(a)) FROM t` | Do not nest aggregates; aggregate in a subquery instead. |
-| `ungrouped_column` | Never emitted under SQLite; bare columns are accepted at prepare. | - |
-| `invalid_literal` | Never emitted under SQLite. | - |
-| `unknown_type` | Never emitted under SQLite; every type name classifies by affinity. | - |
+| `ungrouped_column` | PostgreSQL: `SELECT a, count(*) FROM t`. Never emitted under SQLite; bare columns are accepted at prepare. | Group by the column, aggregate it, or group by a primary key that determines it. |
+| `invalid_literal` | PostgreSQL: `SELECT a FROM t WHERE a = 'abc'`. Never emitted under SQLite. | Write a literal valid for the target type. |
+| `unknown_type` | PostgreSQL: `SELECT CAST(a AS nosuchtype) FROM t`. Never emitted under SQLite; every type name classifies by affinity. | Use a type in the catalog scope (see [schema.md](schema.md)). |
 | `ordinal_out_of_range` | `SELECT a FROM t ORDER BY 5` | Use an ordinal within the result-column count. |
 | `subquery_arity` | `SELECT (SELECT a, b FROM t) FROM t` | A scalar subquery returns exactly one column. |
-| `missing_alias` | Never emitted under SQLite; FROM subqueries need no alias. | - |
+| `missing_alias` | Reserved kind; neither shipped dialect emits it. `FROM` subqueries need no alias in SQLite or PostgreSQL 16.2. | - |
 | `constraint_violation` | `CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER PRIMARY KEY)` | The message names the violated structural constraint; here, keep one primary key. |
 | `unknown_collation` | `SELECT a FROM t ORDER BY a COLLATE nosuch` | Use a known collation (`BINARY`, `NOCASE`, `RTRIM`). |
 | `generated_column_loop` | `CREATE TABLE t (a GENERATED ALWAYS AS (b + 1), b GENERATED ALWAYS AS (a + 1))` | Break the cycle: generated columns may not depend on each other in a loop. |
@@ -251,9 +256,10 @@ zig build docs   # writes zig-out/docs/index.html
 ```
 
 The generated reference is also published with the
-documentation site under `api/`. Variants for constructs
-outside the SQLite grammar exist in the unions and are
-never produced by the SQLite parser; the generated
+documentation site under `api/`. The AST is a superset of
+the dialect grammars: variants for constructs outside a
+dialect's grammar exist in the unions and are never
+produced by that dialect's parser; the generated
 reference marks them as superset variants.
 
 The `function_call` payload of `Expr.Kind` (and the
@@ -309,7 +315,13 @@ references and function calls.
 ## Lexer API
 
 `sqlforge.lex.lex(allocator, source)` tokenizes without
-parsing. It returns the token slice (terminated by an `eof`
+parsing, under SQLite lexical rules.
+`lexWithOptions(allocator, source, options)` takes the
+lexical switches explicitly;
+`sqlforge.dialect.lexOptionsForMode(.postgres)` supplies
+the PostgreSQL switches (dollar quoting, `E'...'` strings,
+operator runs, nested comments, no bracket names).
+It returns the token slice (terminated by an `eof`
 token) plus, on failure, the first diagnostic; malformed input
 produces an `invalid` token carrying the diagnostic instead of
 an error, so callers can inspect partial token streams. Tokens

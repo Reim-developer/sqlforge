@@ -6,7 +6,13 @@ import {
   completionKeymap,
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { SQLite, keywordCompletionSource, sql } from "@codemirror/lang-sql";
+import {
+  PostgreSQL,
+  SQLite,
+  keywordCompletionSource,
+  sql,
+  type SQLDialect,
+} from "@codemirror/lang-sql";
 import {
   bracketMatching,
   indentOnInput,
@@ -14,6 +20,7 @@ import {
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import {
+  Compartment,
   EditorState,
   Prec,
   StateEffect,
@@ -108,6 +115,28 @@ const diagnosticField = StateField.define<DecorationSet>({
 const MONO_FONT =
   "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
+// Editor language support follows the selected dialect:
+// highlighting and keyword completion reconfigure in
+// place when the dialect selector changes.
+const sqlCompartment = new Compartment();
+
+function editorDialect(id: DialectId): SQLDialect {
+  return id === 1 ? PostgreSQL : SQLite;
+}
+
+function sqlExtensions(id: DialectId): Extension[] {
+  const dialect = editorDialect(id);
+  return [
+    // Completion comes from the SQL language support:
+    // the selected dialect's keywords, uppercased. No
+    // generic word source.
+    autocompletion({
+      override: [keywordCompletionSource(dialect, true)],
+    }),
+    sql({ dialect }),
+  ];
+}
+
 // Editor chrome follows the Starlight theme variables so
 // the editor, its autocomplete popup, and the surrounding
 // page share one palette in both color schemes.
@@ -191,11 +220,7 @@ function inputExtensions(): Extension[] {
     syntaxHighlighting(classHighlighter),
     bracketMatching(),
     closeBrackets(),
-    // Completion comes from the SQL language support:
-    // SQLite keywords, uppercased. No generic word source.
-    autocompletion({
-      override: [keywordCompletionSource(SQLite, true)],
-    }),
+    sqlCompartment.of(sqlExtensions(dialectId.value)),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),
@@ -218,7 +243,6 @@ function inputExtensions(): Extension[] {
         },
       ]),
     ),
-    sql({ dialect: SQLite }),
     makeTheme("10rem"),
     EditorView.lineWrapping,
     diagnosticField,
@@ -241,7 +265,7 @@ function printExtensions(): Extension[] {
   return [
     lineNumbers(),
     syntaxHighlighting(classHighlighter),
-    sql({ dialect: SQLite }),
+    sqlCompartment.of(sqlExtensions(dialectId.value)),
     makeTheme("4rem"),
     EditorView.lineWrapping,
     EditorState.readOnly.of(true),
@@ -328,7 +352,10 @@ watch(presetIndex, () => {
   applyPreset();
 });
 
-watch(dialectId, () => {
+watch(dialectId, (id) => {
+  const reconfigure = sqlCompartment.reconfigure(sqlExtensions(id));
+  editor?.dispatch({ effects: reconfigure });
+  printView?.dispatch({ effects: reconfigure });
   if (result.value !== null) {
     result.value = null;
     stale.value = true;
@@ -399,7 +426,11 @@ function setAllDetails(open: boolean): void {
     <div class="controls">
       <div class="control">
         <label for="playground-dialect">Dialect</label>
-        <select id="playground-dialect" v-model="dialectId">
+        <select
+          id="playground-dialect"
+          v-model="dialectId"
+          data-testid="dialect-select"
+        >
           <option
             v-for="dialect in DIALECTS"
             :key="dialect.id"
