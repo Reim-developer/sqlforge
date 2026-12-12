@@ -265,6 +265,97 @@ test("index kind badges never break mid-word", async ({ page }) => {
   await page.screenshot({ path: "test-results/site-api-index-badges.png" });
 });
 
+test("index rows stack on narrow viewports without breaking names", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("reference/api/utils/");
+  await page.locator("h2#index").scrollIntoViewIfNeeded();
+
+  const check = () =>
+    page.evaluate(() => {
+      const bad: string[] = [];
+      const table = document.querySelector("table:has(.api-kind-badge)");
+      if (table === null) return ["index table missing"];
+      // A name or header label on one line produces one
+      // text rect; a mid-word break produces several.
+      const lineCount = (el: Element) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const text = walker.nextNode();
+        if (text === null) return 0;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return range.getClientRects().length;
+      };
+      for (const th of table.querySelectorAll("th")) {
+        const rect = th.getBoundingClientRect();
+        if (rect.width === 0) continue;
+        if (lineCount(th) !== 1) {
+          bad.push(`header ${th.textContent.trim()} wraps`);
+        }
+      }
+      for (const link of table.querySelectorAll("td:first-child a")) {
+        if (lineCount(link) !== 1) {
+          bad.push(`declaration ${link.textContent.trim()} breaks`);
+        }
+      }
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) bad.push("page scrolls");
+      if (table.scrollWidth > table.clientWidth + 1) {
+        bad.push("table scrolls");
+      }
+      return bad;
+    });
+  expect(await check()).toEqual([]);
+  // Declaration and kind share the first line; the
+  // summary spans the row below them.
+  const stacked = await page.evaluate(() => {
+    const row = document.querySelector("table:has(.api-kind-badge) tbody tr");
+    if (row === null) return false;
+    const cells = [...row.querySelectorAll("td")].map((td) =>
+      td.getBoundingClientRect(),
+    );
+    const [declaration, kind, summary] = cells;
+    if (
+      declaration === undefined ||
+      kind === undefined ||
+      summary === undefined
+    ) {
+      return false;
+    }
+    const overlap =
+      Math.min(declaration.bottom, kind.bottom) -
+      Math.max(declaration.top, kind.top);
+    return (
+      overlap > 0 &&
+      summary.top >= Math.min(declaration.bottom, kind.bottom) - 1 &&
+      summary.width > declaration.width
+    );
+  });
+  expect(stacked).toBe(true);
+  await page.screenshot({
+    path: "test-results/site-api-index-narrow-390.png",
+  });
+
+  // The wide layout keeps its three columns on one row.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.reload();
+  const wide = await page.evaluate(() => {
+    const headers = [
+      ...document.querySelectorAll("table:has(.api-kind-badge) th"),
+    ].map((th) => th.getBoundingClientRect());
+    return (
+      headers.length === 3 &&
+      headers.every((rect) => rect.width > 0) &&
+      Math.max(...headers.map((rect) => rect.top)) -
+        Math.min(...headers.map((rect) => rect.top)) <=
+        1
+    );
+  });
+  expect(wide).toBe(true);
+  expect(await check()).toEqual([]);
+});
+
 test("code surfaces use JetBrains Mono, preloaded and self-hosted", async ({
   page,
 }) => {
