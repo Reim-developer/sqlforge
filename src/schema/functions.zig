@@ -82,10 +82,12 @@ pub fn checkCreateFunction(
     const schema_key = (try self.objectSchemaKey(cf.name)) orelse return null;
 
     var params: SmallVector(model.FunctionParam, 4) = .{};
+    var shell_in_signature = false;
     var saw_default = false;
     var variadic_count: usize = 0;
     for (cf.args.constItems(), 0..) |arg, arg_index| {
-        const ti = try self.typeNameInfo(arg.type_name, .cast);
+        const ti = try self.typeNameInfo(arg.type_name, .function_signature);
+        if (ti.shell) shell_in_signature = true;
         const mode: @FieldType(model.FunctionParam, "mode") = switch (arg.mode) {
             .in => .in,
             .out => .out,
@@ -188,14 +190,16 @@ pub fn checkCreateFunction(
     } else if (cf.returns) |returns| {
         switch (returns) {
             .type => |ty| {
-                const ti = try self.typeNameInfo(ty, .cast);
+                const ti = try self.typeNameInfo(ty, .function_signature);
+                if (ti.shell) shell_in_signature = true;
                 record.return_class = ti.class;
                 record.return_element_class = ti.element_class;
                 record.return_declared = ti.declared;
                 record.return_type_id = ti.type_id;
             },
             .setof => |ty| {
-                const ti = try self.typeNameInfo(ty, .cast);
+                const ti = try self.typeNameInfo(ty, .function_signature);
+                if (ti.shell) shell_in_signature = true;
                 record.return_class = ti.class;
                 record.return_element_class = ti.element_class;
                 record.return_declared = ti.declared;
@@ -263,6 +267,16 @@ pub fn checkCreateFunction(
         }
     }
     record.language_key = language_key;
+    // A shell type in the signature is admitted
+    // only for a language whose implementation is
+    // outside the database: SQL and PL/pgSQL
+    // functions cannot accept or return one.
+    if (shell_in_signature and
+        (std.mem.eql(u8, language_key, "sql") or
+            std.mem.eql(u8, language_key, "plpgsql")))
+    {
+        try self.fail(cf.span, .constraint_violation, display, "function cannot accept or return a shell type: {s}", .{display});
+    }
     if (options.volatility) |volatility| {
         record.volatility = switch (volatility) {
             .immutable => .immutable,
@@ -537,7 +551,7 @@ pub fn resolveFunctionSignature(
         var identity: SmallVector([]const u8, 4) = .{};
         for (signature_args.constItems()) |arg| {
             if (arg.mode == .out) continue;
-            const ti = try self.typeNameInfo(arg.type_name, .cast);
+            const ti = try self.typeNameInfo(arg.type_name, .function_signature);
             try identity.append(self.alloc, ti.type_id);
         }
         for (candidates.constItems()) |i| {

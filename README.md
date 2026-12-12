@@ -114,6 +114,7 @@ Each example is a self-contained program in
 | `postgres_schema.zig` | Derive a PostgreSQL schema and check queries under prepare-stage typing. |
 | `postgres_ddl_objects.zig` | Parse CREATE FUNCTION, CREATE TYPE, CREATE EXTENSION, and DROP forms. |
 | `postgres_objects_schema.zig` | Derive PostgreSQL functions, types, sequences, and schemas and check statements against them. |
+| `postgres_base_type.zig` | Complete a shell type with I/O functions and a base-type definition and check statements against it. |
 | `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
 | `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 

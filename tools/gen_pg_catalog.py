@@ -109,7 +109,8 @@ def main():
     # -- types ---------------------------------------------------
     type_rows = conn.execute(
         """
-        select t.typname, t.typtype
+        select t.typname, t.typtype, t.typlen, t.typbyval,
+               t.typalign, t.typstorage
         from pg_type t
         join pg_namespace n on n.oid = t.typnamespace
         where n.nspname = 'pg_catalog'
@@ -119,10 +120,42 @@ def main():
     ).fetchall()
     type_rows = [tuple(v.decode() if isinstance(v, bytes) else v for v in r) for r in type_rows]
     types = []
-    for typname, typtype in type_rows:
+    for typname, typtype, typlen, typbyval, typalign, typstorage in type_rows:
         cls, _ = class_of(typname)
         pseudo = "true" if typtype == "p" else "false"
-        types.append((typname, cls, pseudo))
+        types.append((typname, cls, pseudo, typlen,
+                      "true" if typbyval else "false",
+                      typalign, typstorage))
+
+    # -- type support functions ----------------------------------
+    # Catalog functions whose exact signature a base-type
+    # definition can name in its TYPMOD_IN, TYPMOD_OUT,
+    # ANALYZE, and SUBSCRIPT options. The callable table
+    # below carries classes, not exact argument types, and
+    # excludes internal signatures, so these name sets are
+    # emitted separately.
+    def support_names(argtypes, rettype):
+        rows = conn.execute(
+            """
+            select p.proname
+            from pg_proc p
+            join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'pg_catalog'
+              and p.proargtypes::text = %s
+              and p.prorettype = %s::regtype
+            order by p.proname
+            """,
+            (argtypes, rettype),
+        ).fetchall()
+        return [r[0].decode() if isinstance(r[0], bytes) else r[0]
+                for r in rows]
+
+    # Argument type oids: cstring[] is 1263, int4 is 23,
+    # internal is 2281.
+    typmod_in_functions = support_names("1263", "int4")
+    typmod_out_functions = support_names("23", "cstring")
+    analyze_functions = support_names("2281", "bool")
+    subscript_functions = support_names("2281", "internal")
 
     # -- collations ----------------------------------------------
     collations = [
@@ -352,19 +385,50 @@ def main():
     lines.append("    class: TypeClass,")
     lines.append("    /// Pseudo-types cannot be column types.")
     lines.append("    pseudo: bool,")
+    lines.append("    /// Internal length: -1 is variable, -2 is")
+    lines.append("    /// a null-terminated string.")
+    lines.append("    internal_length: i16,")
+    lines.append("    /// Passed by value.")
+    lines.append("    passed_by_value: bool,")
+    lines.append("    /// Alignment: c, s, i, or d.")
+    lines.append("    alignment: u8,")
+    lines.append("    /// Storage: p, e, x, or m.")
+    lines.append("    storage: u8,")
     lines.append("};")
     lines.append("")
     lines.append("/// Every pg_catalog type, sorted by name. Array")
     lines.append("/// types (leading underscore) are omitted; an")
     lines.append("/// array of a listed type is class array.")
     lines.append("pub const types = [_]PgType{")
-    for name, cls, pseudo in types:
+    for name, cls, pseudo, typlen, typbyval, typalign, typstorage in types:
         lines.append(
             f"    .{{ .name = {zig_str(name)}, .class = .{cls}, "
-            f".pseudo = {pseudo} }},"
+            f".pseudo = {pseudo}, .internal_length = {typlen}, "
+            f".passed_by_value = {typbyval}, "
+            f".alignment = '{typalign}', .storage = '{typstorage}' }},"
         )
     lines.append("};")
     lines.append("")
+    for const_name, doc, names in (
+        ("typmod_in_functions",
+         "Catalog TYPMOD_IN functions: cstring[] to integer.",
+         typmod_in_functions),
+        ("typmod_out_functions",
+         "Catalog TYPMOD_OUT functions: integer to cstring.",
+         typmod_out_functions),
+        ("analyze_functions",
+         "Catalog ANALYZE functions: internal to boolean.",
+         analyze_functions),
+        ("subscript_functions",
+         "Catalog SUBSCRIPT functions: internal to internal.",
+         subscript_functions),
+    ):
+        lines.append(f"/// {doc}")
+        lines.append(f"pub const {const_name} = [_][]const u8{{")
+        for name in names:
+            lines.append(f"    {zig_str(name)},")
+        lines.append("};")
+        lines.append("")
     lines.append("/// Every pg_catalog collation name in the oracle")
     lines.append("/// database, sorted.")
     lines.append("pub const collations = [_][]const u8{")

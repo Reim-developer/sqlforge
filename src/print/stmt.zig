@@ -2213,7 +2213,129 @@ fn printCreateType(w: *Writer, ctx: Ctx, ct: *const ast.CreateType) Writer.Error
             }
             try w.writeByte(')');
         },
+        .base => |opts| try printBaseTypeOptions(w, ctx, opts),
     }
+}
+
+/// Print one base-type function option.
+fn printBaseFunction(
+    w: *Writer,
+    ctx: Ctx,
+    joiner: *Joiner,
+    keyword: []const u8,
+    name: ?ast.QualifiedName,
+) Writer.Error!void {
+    if (name) |qn| {
+        try joiner.next(w);
+        try w.writeAll(keyword);
+        try w.writeAll(" = ");
+        try printQualifiedName(w, ctx, qn);
+    }
+}
+
+/// Print one base-type text option as a string
+/// literal.
+fn printBaseText(
+    w: *Writer,
+    joiner: *Joiner,
+    keyword: []const u8,
+    text: ?[]const u8,
+) Writer.Error!void {
+    if (text) |value| {
+        try joiner.next(w);
+        try w.writeAll(keyword);
+        try w.writeAll(" = ");
+        try printStringLiteral(w, value);
+    }
+}
+
+/// Print one base-type name option bare when the
+/// text is a plain identifier, as a string
+/// literal otherwise.
+fn printBaseName(
+    w: *Writer,
+    joiner: *Joiner,
+    keyword: []const u8,
+    text: ?[]const u8,
+) Writer.Error!void {
+    if (text) |value| {
+        try joiner.next(w);
+        try w.writeAll(keyword);
+        try w.writeAll(" = ");
+        const bare = value.len > 0 and
+            (std.ascii.isAlphabetic(value[0]) or value[0] == '_') and
+            for (value) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '_') break false;
+            } else true;
+        if (bare) {
+            try w.writeAll(value);
+        } else {
+            try printStringLiteral(w, value);
+        }
+    }
+}
+
+/// Print the base-type option list in canonical
+/// order.
+fn printBaseTypeOptions(
+    w: *Writer,
+    ctx: Ctx,
+    opts: *const ast.CreateType.BaseOptions,
+) Writer.Error!void {
+    try w.writeAll(" (");
+    var joiner: Joiner = .{ .sep = ", " };
+    try printBaseFunction(w, ctx, &joiner, "INPUT", opts.input);
+    try printBaseFunction(w, ctx, &joiner, "OUTPUT", opts.output);
+    try printBaseFunction(w, ctx, &joiner, "RECEIVE", opts.receive);
+    try printBaseFunction(w, ctx, &joiner, "SEND", opts.send);
+    try printBaseFunction(w, ctx, &joiner, "TYPMOD_IN", opts.typmod_in);
+    try printBaseFunction(w, ctx, &joiner, "TYPMOD_OUT", opts.typmod_out);
+    try printBaseFunction(w, ctx, &joiner, "ANALYZE", opts.analyze);
+    try printBaseFunction(w, ctx, &joiner, "SUBSCRIPT", opts.subscript);
+    if (opts.internal_length) |length| {
+        try joiner.next(w);
+        switch (length) {
+            .variable => try w.writeAll("INTERNALLENGTH = VARIABLE"),
+            .fixed => |n| try w.print("INTERNALLENGTH = {d}", .{n}),
+        }
+    }
+    if (opts.passed_by_value) |by_value| {
+        try joiner.next(w);
+        try w.writeAll(if (by_value)
+            "PASSEDBYVALUE"
+        else
+            "PASSEDBYVALUE = false");
+    }
+    try printBaseName(w, &joiner, "ALIGNMENT", opts.alignment);
+    try printBaseName(w, &joiner, "STORAGE", opts.storage);
+    if (opts.like) |*ty| {
+        try joiner.next(w);
+        try w.writeAll("LIKE = ");
+        try printTypeName(w, ctx, ty);
+    }
+    try printBaseText(w, &joiner, "CATEGORY", opts.category);
+    if (opts.preferred) |preferred| {
+        try joiner.next(w);
+        try w.writeAll(if (preferred)
+            "PREFERRED = true"
+        else
+            "PREFERRED = false");
+    }
+    try printBaseText(w, &joiner, "DEFAULT", opts.default_value);
+    if (opts.element) |*ty| {
+        try joiner.next(w);
+        try w.writeAll("ELEMENT = ");
+        try printTypeName(w, ctx, ty);
+    }
+    try printBaseText(w, &joiner, "DELIMITER", opts.delimiter);
+    if (opts.collatable) |collatable| {
+        try joiner.next(w);
+        try w.writeAll(if (collatable)
+            "COLLATABLE = true"
+        else
+            "COLLATABLE = false");
+    }
+    try w.writeByte(')');
 }
 
 fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.DomainConstraint) Writer.Error!void {

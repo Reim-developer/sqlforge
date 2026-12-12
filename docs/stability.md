@@ -82,8 +82,10 @@ entries record each widening either way.
 
 The implemented PostgreSQL surface covers the harvested
 PostgreSQL 16.2 regression statements of the files the
-corpus extractor pins, plus the PostgreSQL 17 SQL/JSON
-query and table forms and `MERGE` match qualifiers;
-forms outside that harvest reject as specified in
-docs/grammar.md, and PostgreSQL 17 forms other than
-those named there are not implemented.
+corpus extractor pins, the base-type form of
+`CREATE TYPE` with its full generic option list, plus
+the PostgreSQL 17 SQL/JSON query and table forms and
+`MERGE` match qualifiers; forms outside that surface
+reject as specified in docs/grammar.md, and PostgreSQL
+17 forms other than those named there are not
+implemented.

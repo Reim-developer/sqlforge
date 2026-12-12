@@ -1208,6 +1208,18 @@ pub fn Ctx(comptime InternerT: type) type {
             not_null: bool = false,
             /// A domain with a DEFAULT expression.
             has_default: bool = false,
+            /// The name resolves to a shell type.
+            shell: bool = false,
+            /// The name resolves to a pseudo-type.
+            pseudo: bool = false,
+            /// Physical storage properties of the
+            /// resolved type, for a base-type LIKE
+            /// option.
+            internal_length: i16 = -1,
+            passed_by_value: bool = false,
+            alignment: u8 = 'i',
+            storage: u8 = 'p',
+            collatable: bool = false,
         };
 
         pub fn typeNameClass(self: *Self, ty: ast.TypeName) CheckError!TypeClass {
@@ -1215,9 +1227,14 @@ pub fn Ctx(comptime InternerT: type) type {
         }
 
         /// Resolve a type name. `purpose` distinguishes
-        /// column types (pseudo-types rejected) from cast
-        /// targets.
-        pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast }) CheckError!TypeInfo {
+        /// column types (pseudo-types and shell types
+        /// rejected) from cast targets (shell types
+        /// rejected), function signatures (shell types
+        /// admitted; the caller applies the language
+        /// restriction), and base-type LIKE and ELEMENT
+        /// options (shell types rejected, pseudo-types
+        /// reported to the caller).
+        pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast, function_signature, base_option }) CheckError!TypeInfo {
             const text = try self.typeNameText(ty);
             if (self.dialect.type_catalog == .affinity) {
                 if (ty.array_dims.len > 0) {
@@ -1299,13 +1316,16 @@ pub fn Ctx(comptime InternerT: type) type {
                 }
             }
             if (user_type) |ut| {
-                if (ut.kind == .shell) {
+                if (ut.kind == .shell and purpose != .function_signature) {
                     try self.fail(ty.span, .unknown_type, base_text, "type is only a shell: {s}", .{base_text});
                     try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
-                    return .{ .class = .any, .declared = base_text, .known = false };
+                    return .{ .class = .any, .declared = base_text, .known = false, .shell = true };
                 }
                 if (ty.params.len > 0 and !ut.type_params) {
                     try self.fail(ty.span, .invalid_literal, base_text, "type {s} takes no type parameters", .{base_text});
+                }
+                if (ty.params.len > 1 and ut.type_params) {
+                    try self.fail(ty.span, .invalid_literal, base_text, "invalid type modifier for type {s}", .{base_text});
                 }
                 try self.recordResolution(ty.span, .type_name, .resolved, ut.name, "", 0);
                 const type_id = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ ut.schema_key, ut.key });
@@ -1323,6 +1343,9 @@ pub fn Ctx(comptime InternerT: type) type {
                         .type_id = id,
                         .not_null = ut.not_null,
                         .has_default = ut.has_default,
+                        .shell = ut.kind == .shell,
+                        .alignment = 'i',
+                        .storage = 'x',
                     };
                 }
                 return .{
@@ -1334,6 +1357,12 @@ pub fn Ctx(comptime InternerT: type) type {
                     .type_id = type_id,
                     .not_null = ut.not_null,
                     .has_default = ut.has_default,
+                    .shell = ut.kind == .shell,
+                    .internal_length = ut.internal_length,
+                    .passed_by_value = ut.passed_by_value,
+                    .alignment = ut.alignment,
+                    .storage = ut.storage,
+                    .collatable = ut.collatable,
                 };
             }
             if (row_table) |table| {
@@ -1354,6 +1383,8 @@ pub fn Ctx(comptime InternerT: type) type {
                         .type_key = table.key,
                         .type_schema_key = table.schema_key,
                         .type_id = id,
+                        .alignment = 'i',
+                        .storage = 'x',
                     };
                 }
                 return .{
@@ -1362,6 +1393,8 @@ pub fn Ctx(comptime InternerT: type) type {
                     .type_key = table.key,
                     .type_schema_key = table.schema_key,
                     .type_id = type_id,
+                    .alignment = 'd',
+                    .storage = 'x',
                 };
             }
             var class: ?TypeClass = self.dialect.class_of_declared(base_text);
@@ -1386,18 +1419,37 @@ pub fn Ctx(comptime InternerT: type) type {
                 return .{ .class = .any, .declared = base_text, .known = false };
             }
             try self.validateTypeParams(ty, base_text);
-            if (class.? == .other) {
+            if (class.? == .other and purpose != .base_option) {
                 try self.noteUnchecked(ty.span, "unmodeled type");
             }
             try self.recordResolution(ty.span, .type_name, .resolved, base_text, "", 0);
             var type_id = try self.canonicalTypeId(base_text);
+            const catalog_type = pg_catalog.lookupType(type_id);
             if (ty.array_dims.len > 0) {
                 for (ty.array_dims.constItems()) |_| {
                     type_id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{type_id});
                 }
-                return .{ .class = .array, .element_class = class.?, .declared = base_text, .type_id = type_id };
+                return .{
+                    .class = .array,
+                    .element_class = class.?,
+                    .declared = base_text,
+                    .type_id = type_id,
+                    .pseudo = pseudo,
+                    .alignment = 'i',
+                    .storage = 'x',
+                };
             }
-            return .{ .class = class.?, .declared = base_text, .type_id = type_id };
+            return .{
+                .class = class.?,
+                .declared = base_text,
+                .type_id = type_id,
+                .pseudo = pseudo,
+                .internal_length = if (catalog_type) |t| t.internal_length else -1,
+                .passed_by_value = if (catalog_type) |t| t.passed_by_value else false,
+                .alignment = if (catalog_type) |t| t.alignment else 'i',
+                .storage = if (catalog_type) |t| t.storage else 'p',
+                .collatable = class.? == .text,
+            };
         }
 
         /// PostgreSQL type-parameter bounds: lengths at

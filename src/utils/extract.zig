@@ -114,6 +114,7 @@ const SetClause = FunctionOptions.SetClause;
 const CreateType = ast.CreateType;
 const CompositeAttr = CreateType.CompositeAttr;
 const RangeOptions = CreateType.RangeOptions;
+const BaseOptions = CreateType.BaseOptions;
 const CreateDomain = ast.CreateDomain;
 const DomainConstraint = CreateDomain.DomainConstraint;
 const CreateSchema = ast.CreateSchema;
@@ -590,6 +591,7 @@ fn qnRole(
     if (P == RangeOptions and isField(field, "canonical")) return .{ .plain = .function_reference };
     if (P == RangeOptions and isField(field, "subtype_diff")) return .{ .plain = .function_reference };
     if (P == RangeOptions and isField(field, "multirange_type_name")) return .{ .plain = .type_name };
+    if (P == BaseOptions) return .{ .plain = .function_reference };
     if (P == CreateSequence and isField(field, "name")) return .{ .definition = .sequence_definition };
     if (P == CreateOperatorClass and isField(field, "name")) return .{ .definition = .operator_class_definition };
     if (P == CreateOperatorFamily and isField(field, "name")) return .{ .definition = .operator_class_definition };

@@ -1485,9 +1485,9 @@ pub const CreateFunction = struct {
 };
 
 /// CREATE TYPE (a PostgreSQL form): composite,
-/// enum, range, and shell types. The base-type
-/// form (INPUT/OUTPUT functions) is not
-/// implemented and rejects with a diagnostic.
+/// enum, range, shell, and base types. The
+/// base-type form completes a shell type created
+/// earlier under the same name.
 pub const CreateType = struct {
     span: Span,
     name: QualifiedName,
@@ -1503,6 +1503,79 @@ pub const CreateType = struct {
         enum_: SmallVector([]const u8, 4),
         /// CREATE TYPE name AS RANGE (options).
         range: RangeOptions,
+        /// CREATE TYPE name (options): a base type.
+        /// Boxed so CreateType stays the size of its
+        /// other forms.
+        base: *BaseOptions,
+    };
+
+    /// Base-type options. Each recognized option
+    /// occurs at most once; PostgreSQL rejects a
+    /// repeat with a syntax-class error (42601) and
+    /// ignores an unrecognized generic option, so
+    /// unrecognized options are not represented.
+    /// A field is null when its option was not
+    /// written. Function options carry the function
+    /// name; a parenthesized argument list written
+    /// after the name is ignored by PostgreSQL and
+    /// is not represented.
+    pub const BaseOptions = struct {
+        span: Span,
+        /// INPUT = function.
+        input: ?QualifiedName = null,
+        /// OUTPUT = function.
+        output: ?QualifiedName = null,
+        /// RECEIVE = function.
+        receive: ?QualifiedName = null,
+        /// SEND = function.
+        send: ?QualifiedName = null,
+        /// TYPMOD_IN = function.
+        typmod_in: ?QualifiedName = null,
+        /// TYPMOD_OUT = function.
+        typmod_out: ?QualifiedName = null,
+        /// ANALYZE = function.
+        analyze: ?QualifiedName = null,
+        /// SUBSCRIPT = function.
+        subscript: ?QualifiedName = null,
+        /// INTERNALLENGTH = length or VARIABLE.
+        internal_length: ?InternalLength = null,
+        /// PASSEDBYVALUE, with its Boolean value
+        /// when one was written.
+        passed_by_value: ?bool = null,
+        /// ALIGNMENT = alignment name as written,
+        /// folded when unquoted.
+        alignment: ?[]const u8 = null,
+        /// STORAGE = storage name as written,
+        /// folded when unquoted.
+        storage: ?[]const u8 = null,
+        /// LIKE = type.
+        like: ?TypeName = null,
+        /// CATEGORY = category text. PostgreSQL
+        /// uses its first byte.
+        category: ?[]const u8 = null,
+        /// PREFERRED, with its Boolean value when
+        /// one was written.
+        preferred: ?bool = null,
+        /// DEFAULT = default text: the string,
+        /// number, or name PostgreSQL stores as the
+        /// type default.
+        default_value: ?[]const u8 = null,
+        /// ELEMENT = type.
+        element: ?TypeName = null,
+        /// DELIMITER = delimiter text. PostgreSQL
+        /// uses its first byte.
+        delimiter: ?[]const u8 = null,
+        /// COLLATABLE, with its Boolean value when
+        /// one was written.
+        collatable: ?bool = null,
+
+        /// An INTERNALLENGTH value.
+        pub const InternalLength = union(enum) {
+            /// VARIABLE.
+            variable,
+            /// A fixed length as written.
+            fixed: i32,
+        };
     };
 
     /// One composite-type attribute.

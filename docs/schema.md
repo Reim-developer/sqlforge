@@ -366,8 +366,19 @@ so the checker decides them too:
   argument and return types, parameter modes, defaults,
   language by known name, and `OR REPLACE` return-shape
   stability. `CREATE TYPE` registers composite, enum,
-  range, and shell types; `CREATE DOMAIN` validates the
-  base type, constraint expressions over `VALUE`,
+  range, shell, and base types: a shell type is
+  completed by a later composite, enum, range, domain,
+  or base-type definition of the same name, and the
+  base-type form requires that shell. A base-type
+  definition validates its referenced functions by
+  exact signature (`INPUT`, `OUTPUT`, `RECEIVE`, `SEND`,
+  `TYPMOD_IN`, `TYPMOD_OUT`, `ANALYZE`, and
+  `SUBSCRIPT`), its `LIKE` and `ELEMENT` types, and
+  the physical property combination of
+  `INTERNALLENGTH`, `PASSEDBYVALUE`, `ALIGNMENT`, and
+  `STORAGE`, with `LIKE` copying the physical
+  properties of its type. `CREATE DOMAIN` validates
+  the base type, constraint expressions over `VALUE`,
   default, and nullability. `CREATE SEQUENCE` validates
   the data type, increment, cache, and bounds, and
   `OWNED BY` table and column existence; `serial` and
@@ -430,7 +441,11 @@ so the checker decides them too:
   Enum labels validate in assignments, comparisons,
   casts, and typed literals; composite field access
   (`(col).field`) validates the attribute; a shell type
-  rejects at use; domain `NOT NULL` and defaults carry
+  rejects at use and in a SQL or PL/pgSQL function
+  signature, and is admitted in the signature of a
+  function in another language, as the I/O functions of
+  a base type require; domain `NOT NULL` and defaults
+  carry
   into column derivation. `nextval`, `currval`, and
   `setval` string literals and `regclass` literals
   resolve at prepare against modeled relations and the
@@ -814,7 +829,10 @@ validated:
   dependent extension are checked); operator
   class elements;
   range subtype operator class, canonical function, and
-  subtype difference options; `DROP CAST`, `DROP
+  subtype difference options; base type category,
+  preferred, delimiter, and default semantics beyond
+  their stored text, and base-type function
+  implementations; `DROP CAST`, `DROP
   OPERATOR`, and `DROP AGGREGATE` targets; `REINDEX
   DATABASE` and `REINDEX SYSTEM` targets, and
   transaction-context verdicts (`CREATE INDEX

@@ -1305,13 +1305,23 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
             }
         },
         .create_type => |ct| {
-            if (try ctx.checkCreateType(ct)) |record| {
-                if (ctx.diags.len == diags_before) try state.types.append(alloc, record);
+            if (try ctx.checkCreateType(ct)) |outcome| {
+                if (ctx.diags.len != diags_before) return;
+                if (outcome.replaces) |index| {
+                    state.types.items()[index] = outcome.record;
+                } else {
+                    try state.types.append(alloc, outcome.record);
+                }
             }
         },
         .create_domain => |cd| {
-            if (try ctx.checkCreateDomain(cd)) |record| {
-                if (ctx.diags.len == diags_before) try state.types.append(alloc, record);
+            if (try ctx.checkCreateDomain(cd)) |outcome| {
+                if (ctx.diags.len != diags_before) return;
+                if (outcome.replaces) |index| {
+                    state.types.items()[index] = outcome.record;
+                } else {
+                    try state.types.append(alloc, outcome.record);
+                }
             }
         },
         .create_sequence => |cs| {
@@ -1331,6 +1341,7 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                         .kind = .extension,
                         .class = .other,
                         .type_params = true,
+                        .storage = 'x',
                     });
                 }
             }

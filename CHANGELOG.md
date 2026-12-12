@@ -58,8 +58,9 @@
   specified in docs/schema.md.
 - PostgreSQL DDL completeness: `CREATE FUNCTION` and
   `CREATE PROCEDURE`, `CREATE TYPE` (composite, enum,
-  range, shell), `CREATE DOMAIN`, `CREATE SCHEMA` with
-  embedded elements, `CREATE SEQUENCE`,
+  range, shell, and the base-type form with its full
+  generic option list), `CREATE DOMAIN`, `CREATE SCHEMA`
+  with embedded elements, `CREATE SEQUENCE`,
   `CREATE EXTENSION`, and `CREATE OPERATOR CLASS` and
   `OPERATOR FAMILY` parse and print, with `LIKE
   INCLUDING` options, index options and
