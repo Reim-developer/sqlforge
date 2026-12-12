@@ -31,6 +31,13 @@ The API surface is:
   accepts, the printed text is stable within a minor
   release line. A change to canonical output is a breaking
   change.
+- The JSON document schema (`sqlforge.json`): the
+  document members, node/variant shapes, and the
+  `schema_version` value. A shape change increments
+  `schema_version` and is a breaking change.
+- The CLI surface documented in
+  [cli.md](cli.md): subcommands, flags, exit codes,
+  and the stdout document contract.
 - Accept/reject verdicts: a change that flips the verdict
   for input a dialect's grammar decides is a breaking
   change, except where the change corrects a verdict to

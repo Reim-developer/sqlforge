@@ -4,6 +4,20 @@
 
 ### Added
 
+- JSON AST serialization (`sqlforge.json`): a typed
+  wire model serialized by `std.json`, with
+  `schema_version` 1, versioned success and failure
+  documents, and parser height-accounting fields
+  omitted. The playground bridge now shares this
+  model instead of maintaining its own.
+- Command-line interface: `zig build cli` builds the
+  `sqlforge` binary; `sqlforge ast --type
+  <sqlite|postgres> [file]` writes the AST JSON
+  document to stdout (diagnostic document and exit 1
+  on parse failure, exit 2 on usage errors).
+  Argument parsing is zig-clap, a lazy dependency
+  library consumers never fetch.
+
 - PostgreSQL dialect (partial): `.postgres` parses and
   prints the implemented PostgreSQL surface - queries
   (including `DISTINCT ON`, grouping sets, `FETCH FIRST`,
