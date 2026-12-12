@@ -188,7 +188,7 @@ pub const PgHooks = struct {
 };
 
 /// PostgreSQL keyword name classes, calibrated
-/// against PostgreSQL 16.2 (`pg_get_keywords()`).
+/// against PostgreSQL 19.0 (`pg_get_keywords()`).
 /// Reserved keywords are no bare identifier except
 /// as a column label; col-name keywords may name a
 /// column or table but not a function or type;
@@ -210,14 +210,15 @@ pub const pg_reserved_keywords = [_]dialect.Keyword{
 };
 
 pub const pg_col_name_keywords = [_]dialect.Keyword{
-    .between,        .bigint,   .bit,           .boolean,   .char,         .character,     .coalesce,
-    .dec,            .decimal,  .exists,        .extract,   .float,        .greatest,      .grouping,
-    .inout,          .int,      .integer,       .interval,  .json_array,   .json_arrayagg, .json_object,
-    .json_objectagg, .least,    .national,      .nchar,     .none,         .normalize,     .nullif,
-    .numeric,        .out,      .overlay,       .position,  .precision,    .real,          .row,
-    .setof,          .smallint, .substring,     .time,      .timestamp,    .treat,         .trim,
-    .values,         .varchar,  .xmlattributes, .xmlconcat, .xmlelement,   .xmlexists,     .xmlforest,
-    .xmlnamespaces,  .xmlparse, .xmlpi,         .xmlroot,   .xmlserialize, .xmltable,
+    .between,     .bigint,        .bit,            .boolean,       .char,        .character,      .coalesce,
+    .dec,         .decimal,       .exists,         .extract,       .float,       .greatest,       .grouping,
+    .inout,       .int,           .integer,        .interval,      .json,        .json_array,     .json_arrayagg,
+    .json_exists, .json_object,   .json_objectagg, .json_query,    .json_scalar, .json_serialize, .json_table,
+    .json_value,  .least,         .merge_action,   .national,      .nchar,       .none,           .normalize,
+    .nullif,      .numeric,       .out,            .overlay,       .position,    .precision,      .real,
+    .row,         .setof,         .smallint,       .substring,     .time,        .timestamp,      .treat,
+    .trim,        .values,        .varchar,        .xmlattributes, .xmlconcat,   .xmlelement,     .xmlexists,
+    .xmlforest,   .xmlnamespaces, .xmlparse,       .xmlpi,         .xmlroot,     .xmlserialize,   .xmltable,
 };
 
 pub const pg_type_func_name_keywords = [_]dialect.Keyword{
@@ -249,21 +250,21 @@ pub const pg_hard_reserved = pg_reserved_keywords ++
 /// operator.
 pub const pg_type_words = @import("sqlite.zig").sqlite_type_words ++
     [_]dialect.Keyword{
-        .to,       .bigint,    .bit,     .boolean,
-        .char,     .character, .dec,     .decimal,
-        .float,    .int,       .integer, .interval,
-        .national, .nchar,     .numeric, .precision,
-        .real,     .smallint,  .time,    .timestamp,
-        .varchar,
+        .to,        .bigint,    .bit,      .boolean,
+        .char,      .character, .dec,      .decimal,
+        .float,     .int,       .integer,  .interval,
+        .json,      .national,  .nchar,    .numeric,
+        .precision, .real,      .smallint, .time,
+        .timestamp, .varchar,
     } ++ pg_type_func_name_keywords;
 
 /// Keywords that stand alone as a PostgreSQL
 /// type name: the col-name type names and the
 /// type/function-name class.
 pub const pg_type_name_keywords = [_]dialect.Keyword{
-    .bigint,   .bit,  .boolean,   .char,     .character, .dec,     .decimal,
-    .float,    .int,  .integer,   .interval, .nchar,     .numeric, .real,
-    .smallint, .time, .timestamp, .varchar,
+    .bigint, .bit,      .boolean, .char,      .character, .dec,   .decimal,
+    .float,  .int,      .integer, .interval,  .json,      .nchar, .numeric,
+    .real,   .smallint, .time,    .timestamp, .varchar,
 } ++ pg_type_func_name_keywords;
 
 /// PostgreSQL bare-alias stop keywords: the SQLite

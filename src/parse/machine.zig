@@ -887,8 +887,26 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
             // A table function name is a func_name in
             // PostgreSQL; a table name is a column
-            // identifier. The '(' decides.
-            const name = if (@TypeOf(self.*).dialect_desc.pg_fragments and
+            // identifier. The '(' decides. The
+            // col-name special forms (JSON_SCALAR,
+            // MERGE_ACTION, ...) call in table
+            // position as they do in expressions.
+            const table_special_call = blk: {
+                if (!@TypeOf(self.*).dialect_desc.pg_fragments) break :blk false;
+                if (self.peek(1).kind != .lparen) break :blk false;
+                const call_kw = self.curKw() orelse break :blk false;
+                break :blk switch (call_kw) {
+                    .json,
+                    .json_scalar,
+                    .json_serialize,
+                    .merge_action,
+                    => true,
+                    else => false,
+                };
+            };
+            const name = if (table_special_call)
+                try self.parseQualifiedNameLoose()
+            else if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 self.looksLikeFunctionCall())
                 try self.parseFuncName()
             else
@@ -2273,9 +2291,13 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 .greatest,
                 .least,
                 .grouping,
+                .json,
                 .json_array,
                 .json_arrayagg,
                 .json_object,
+                .json_scalar,
+                .json_serialize,
+                .merge_action,
                 .normalize,
                 .nullif,
                 .row,
