@@ -150,4 +150,9 @@ comptime {
     _ = @import("regressions/145_PostgresQueryExtensions.zig");
     _ = @import("regressions/146_PostgresSqlJson.zig");
     _ = @import("regressions/147_PostgresBaseType.zig");
+    _ = @import("regressions/148_PostgresJsonKeywordNames.zig");
+    _ = @import("regressions/149_PostgresByteaCasts.zig");
+    _ = @import("regressions/150_PostgresFieldRoundTrip.zig");
+    _ = @import("regressions/151_PostgresJsonEmptyCall.zig");
+    _ = @import("regressions/152_PostgresMaintainPrivilege.zig");
 }

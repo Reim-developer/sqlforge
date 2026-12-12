@@ -38,7 +38,7 @@ Usage:
   uv run --python 3.12 --with 'psycopg[binary]' \
       python3 tools/pg_schema_differential.py [--check-bin PATH]
 
-The oracle DSN defaults to the local PostgreSQL 16.2
+The oracle DSN defaults to the local PostgreSQL 19.0
 instance (socket /tmp, port 55432) and can be overridden
 with the SQLFORGE_PG_DSN environment variable
 (PG_DSN is accepted as a fallback).

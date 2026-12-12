@@ -32,7 +32,7 @@ through Python's `sqlite3` module, PostgreSQL through a
 real server - and require accepted statements to satisfy
 the round-trip invariant.
 
-The PostgreSQL harness needs a PostgreSQL 16.2 server
+The PostgreSQL harness needs a PostgreSQL 19.0 server
 (the pinned oracle version) and the psycopg driver:
 
 ```sh

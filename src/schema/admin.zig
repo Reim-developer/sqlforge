@@ -8,7 +8,7 @@
 //! (unknown parameters, roles, relations, and
 //! prepared statements, invalid privilege types,
 //! foreign-key truncation dependencies) mirror
-//! PostgreSQL 16.2.
+//! PostgreSQL 19.0.
 
 const std = @import("std");
 const ast = @import("ast");
@@ -28,7 +28,7 @@ const ResultColumn = model.ResultColumn;
 /// custom-variable-class parameter, which
 /// PostgreSQL accepts without a definition; a
 /// plain name must be a parameter PostgreSQL
-/// 16.2 defines, and parameters fixed at server
+/// 19.0 defines, and parameters fixed at server
 /// or connection start reject changes. Returns
 /// the parameter display name.
 pub fn checkSettingName(
@@ -333,12 +333,12 @@ pub fn checkDeallocate(
     return key;
 }
 
-/// Privilege names PostgreSQL 16.2 recognizes.
+/// Privilege names PostgreSQL 19.0 recognizes.
 const privilege_names = [_][]const u8{
-    "select",   "insert",     "update",       "delete",
-    "truncate", "references", "trigger",      "usage",
-    "create",   "connect",    "temporary",    "temp",
-    "execute",  "set",        "alter system",
+    "select",   "insert",     "update",  "delete",
+    "truncate", "references", "trigger", "maintain",
+    "usage",    "create",     "connect", "temporary",
+    "temp",     "execute",    "set",     "alter system",
 };
 
 /// Privileges valid per target kind.
@@ -346,7 +346,7 @@ fn validPrivileges(target: ast.Grant.Target) []const []const u8 {
     return switch (target) {
         .table, .all_tables_in_schema => &.{
             "select",   "insert",     "update",  "delete",
-            "truncate", "references", "trigger",
+            "truncate", "references", "trigger", "maintain",
         },
         .sequence, .all_sequences_in_schema => &.{
             "usage", "select", "update",

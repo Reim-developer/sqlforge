@@ -233,7 +233,7 @@ verified to produce the stated kind.
 | `unknown_type` | PostgreSQL: `SELECT CAST(a AS nosuchtype) FROM t`. Never emitted under SQLite; every type name classifies by affinity. | Use a type in the catalog scope (see [schema.md](schema.md)). |
 | `ordinal_out_of_range` | `SELECT a FROM t ORDER BY 5` | Use an ordinal within the result-column count. |
 | `subquery_arity` | `SELECT (SELECT a, b FROM t) FROM t` | A scalar subquery returns exactly one column. |
-| `missing_alias` | Reserved kind; neither shipped dialect emits it. `FROM` subqueries need no alias in SQLite or PostgreSQL 16.2. | - |
+| `missing_alias` | Reserved kind; neither shipped dialect emits it. `FROM` subqueries need no alias in SQLite or PostgreSQL 19.0. | - |
 | `constraint_violation` | `CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER PRIMARY KEY)` | The message names the violated structural constraint; here, keep one primary key. |
 | `unknown_collation` | `SELECT a FROM t ORDER BY a COLLATE nosuch` | Use a known collation (`BINARY`, `NOCASE`, `RTRIM`). |
 | `generated_column_loop` | `CREATE TABLE t (a GENERATED ALWAYS AS (b + 1), b GENERATED ALWAYS AS (a + 1))` | Break the cycle: generated columns may not depend on each other in a loop. |

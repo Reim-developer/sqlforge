@@ -3,7 +3,7 @@
 //! extensions, and operator classes. Derivation
 //! registers them in the model; the checker
 //! resolves names against them. Every verdict
-//! here mirrors PostgreSQL 16.2 at the stage the
+//! here mirrors PostgreSQL 19.0 at the stage the
 //! statement is decided (CREATE, ALTER, and DROP
 //! validate against the catalogs when executed).
 
@@ -732,7 +732,7 @@ fn checkBaseFunction(
 /// Validate the options of a base-type definition
 /// and fill its record. False means a diagnostic
 /// was recorded. The verdicts mirror PostgreSQL
-/// 16.2: option values, the referenced functions,
+/// 19.0: option values, the referenced functions,
 /// and the physical property combination are
 /// decided here; the category, preferred,
 /// delimiter, and default semantics beyond their

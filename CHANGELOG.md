@@ -93,13 +93,40 @@
   OPTION`, trigger `REFERENCING`, data-modifying CTE
   `INSERT ... ON CONFLICT`, and `MERGE` as a `WITH`
   body (rejected by the checker, as in PostgreSQL)
-  complete the harvested PostgreSQL 16.2 regression
+  complete the harvested PostgreSQL regression
   surface; the empty select list (`SELECT FROM t`)
   parses in PostgreSQL mode.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and
   completion following the selected dialect.
+
+### Changed
+
+- The PostgreSQL oracle is PostgreSQL 19.0, replacing
+  16.2: the regression corpus re-harvests from the
+  REL_19_0 files, the generated pg_catalog tables
+  regenerate from a 19.0 server, and the parse and
+  schema differentials gate against 19.0. The
+  PostgreSQL 17 `JSON_TABLE`, `JSON_EXISTS`,
+  `JSON_VALUE`, and `JSON_QUERY` forms and the
+  `MERGE` `BY SOURCE` / `BY TARGET` qualifiers are
+  now oracle-verified. Harvested forms outside the
+  implemented surface (`MERGE ... RETURNING`, the
+  `RETURNING WITH` alias clause, the `JSON` and
+  `JSON_SERIALIZE` clause forms, and a qualified
+  `UPDATE` assignment target) are inventoried in
+  tools/pg_known_gaps.txt. Verdicts that changed with
+  the oracle: `JSON`, `JSON_EXISTS`, `JSON_QUERY`,
+  `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`,
+  `JSON_VALUE`, and `MERGE_ACTION` are col-name
+  keywords and no longer name functions or
+  parameters; integer and uuid cast to and from
+  `bytea` in schema checking; the `MAINTAIN` table
+  privilege validates; the empty `JSON()`,
+  `JSON_SCALAR()`, and `JSON_SERIALIZE()` calls
+  reject; composite field access `(t).f` prints
+  parenthesized and round-trips.
 
 ## 0.2.0 - 2026-12-12
 
