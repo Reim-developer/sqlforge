@@ -351,7 +351,13 @@ so the checker decides them too:
   naming and `DROP CONSTRAINT`, index methods and
   operator classes by known or user-created name, access
   methods, storage parameters, and tablespaces by known
-  name, trigger `UPDATE OF` and `WHEN` validation with
+  name, typed tables derived from composite attributes
+  with element validation, `CREATE TABLE AS EXECUTE`
+  derived from the prepared statement, recursive views
+  with self-reference and column arity, `WITH CHECK
+  OPTION` restricted to automatically updatable views,
+  trigger `REFERENCING` event and naming rules, trigger
+  `UPDATE OF` and `WHEN` validation with
   `OLD` and `NEW`, trigger function existence and
   `trigger` return type for catalog and user functions,
   and dependent-object rejection on `DROP` and `ALTER`.
@@ -388,7 +394,16 @@ so the checker decides them too:
   `CREATE ROLE`, `CREATE USER`, and `CREATE GROUP`
   register roles, and reserved role names reject.
   `MERGE` validates the target, source, conditions,
-  and actions. `GRANT` and `REVOKE` validate privilege
+  and actions; `MERGE` in a `WITH` body rejects, as in
+  PostgreSQL. The SQL/JSON forms validate the decidable
+  clause rules: `RETURNING` and `FORMAT JSON` type
+  rules, `ENCODING` names, duplicate
+  `PASSING` variables and `JSON_TABLE` columns, and
+  literal path form and variable scope; path semantics
+  beyond the literal form are unchecked. `INSERT`
+  indirection targets resolve their root column under
+  the duplicate-target rules; the indirection steps
+  are unchecked. `GRANT` and `REVOKE` validate privilege
   types per object kind, modeled object and column
   existence, and role existence; privileges held are
   unchecked. `SET`, `SHOW`, and `RESET` validate

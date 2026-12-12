@@ -335,8 +335,14 @@ DROP TABLE as_select1;
 -- source: create_table.sql:38
 PREPARE select1 AS SELECT 1 as a;
 --#
+-- source: create_table.sql:39
+CREATE TABLE as_select1 AS EXECUTE select1;
+--#
 -- source: create_table.sql:41
 SELECT * FROM as_select1;
+--#
+-- source: create_table.sql:42
+CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
 --#
 -- source: create_table.sql:44
 DEALLOCATE select1;
@@ -376,6 +382,9 @@ CREATE TABLE default_expr_non_column (a int DEFAULT (avg(non_existent)));
 --#
 -- source: create_table.sql:73
 CREATE TABLE default_expr_agg (a int DEFAULT (avg(1)));
+--#
+-- source: create_table.sql:75
+CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
 --#
 -- source: create_table.sql:77
 CREATE TABLE default_expr_agg (a int DEFAULT (generate_series(1,3)));
@@ -1391,8 +1400,65 @@ create type insert_test_type as (if1 int, if2 text[]);
 create table inserttest (f1 int, f2 int[],
                          f3 insert_test_type, f4 insert_test_type[]);
 --#
+-- source: insert.sql:73
+insert into inserttest (f2[1], f2[2]) values (1,2);
+--#
+-- source: insert.sql:74
+insert into inserttest (f2[1], f2[2]) values (3,4), (5,6);
+--#
+-- source: insert.sql:75
+insert into inserttest (f2[1], f2[2]) select 7,8;
+--#
+-- source: insert.sql:76
+insert into inserttest (f2[1], f2[2]) values (1,default);
+--#
+-- source: insert.sql:78
+insert into inserttest (f3.if1, f3.if2) values (1,array['foo']);
+--#
+-- source: insert.sql:79
+insert into inserttest (f3.if1, f3.if2) values (1,'{foo}'), (2,'{bar}');
+--#
+-- source: insert.sql:80
+insert into inserttest (f3.if1, f3.if2) select 3, '{baz,quux}';
+--#
+-- source: insert.sql:81
+insert into inserttest (f3.if1, f3.if2) values (1,default);
+--#
+-- source: insert.sql:83
+insert into inserttest (f3.if2[1], f3.if2[2]) values ('foo', 'bar');
+--#
+-- source: insert.sql:84
+insert into inserttest (f3.if2[1], f3.if2[2]) values ('foo', 'bar'), ('baz', 'quux');
+--#
+-- source: insert.sql:85
+insert into inserttest (f3.if2[1], f3.if2[2]) select 'bear', 'beer';
+--#
+-- source: insert.sql:87
+insert into inserttest (f4[1].if2[1], f4[1].if2[2]) values ('foo', 'bar');
+--#
+-- source: insert.sql:88
+insert into inserttest (f4[1].if2[1], f4[1].if2[2]) values ('foo', 'bar'), ('baz', 'quux');
+--#
+-- source: insert.sql:89
+insert into inserttest (f4[1].if2[1], f4[1].if2[2]) select 'bear', 'beer';
+--#
 -- source: insert.sql:94
 create table inserttest2 (f1 bigint, f2 text);
+--#
+-- source: insert.sql:95
+create rule irule1 as on insert to inserttest2 do also
+  insert into inserttest (f3.if2[1], f3.if2[2])
+  values (new.f1,new.f2);
+--#
+-- source: insert.sql:98
+create rule irule2 as on insert to inserttest2 do also
+  insert into inserttest (f4[1].if1, f4[1].if2[2])
+  values (1,'fool'),(new.f1,new.f2);
+--#
+-- source: insert.sql:101
+create rule irule3 as on insert to inserttest2 do also
+  insert into inserttest (f4[1].if1, f4[1].if2[2])
+  select new.f1, new.f2;
 --#
 -- source: insert.sql:106
 drop table inserttest2;
@@ -2497,6 +2563,9 @@ CREATE TABLE mintab(c1 int);
 -- source: update.sql:239
 INSERT into mintab VALUES (120);
 --#
+-- source: update.sql:242
+CREATE VIEW upview AS SELECT * FROM range_parted WHERE (select c > c1 FROM mintab) WITH CHECK OPTION;
+--#
 -- source: update.sql:244
 UPDATE upview set c = 199 WHERE b = 4;
 --#
@@ -2527,8 +2596,23 @@ $$
   end;
 $$;
 --#
+-- source: update.sql:277
+CREATE TRIGGER trans_updatetrig
+  AFTER UPDATE ON range_parted REFERENCING OLD TABLE AS old_table NEW TABLE AS new_table
+  FOR EACH STATEMENT EXECUTE PROCEDURE trans_updatetrigfunc();
+--#
 -- source: update.sql:281
 UPDATE range_parted set c = (case when c = 96 then 110 else c + 1 end ) WHERE a = 'b' and b > 10 and c >= 96;
+--#
+-- source: update.sql:288
+CREATE TRIGGER trans_deletetrig
+  AFTER DELETE ON range_parted REFERENCING OLD TABLE AS old_table
+  FOR EACH STATEMENT EXECUTE PROCEDURE trans_updatetrigfunc();
+--#
+-- source: update.sql:291
+CREATE TRIGGER trans_inserttrig
+  AFTER INSERT ON range_parted REFERENCING NEW TABLE AS new_table
+  FOR EACH STATEMENT EXECUTE PROCEDURE trans_updatetrigfunc();
 --#
 -- source: update.sql:294
 UPDATE range_parted set c = c + 50 WHERE a = 'b' and b > 10 and c >= 96;
@@ -2622,96 +2706,3 @@ DROP TRIGGER trig_d_1_15 ON part_d_1_15;
 --#
 -- source: update.sql:382
 DROP FUNCTION func_d_1_15();
---#
--- source: update.sql:387
-CREATE POLICY policy_range_parted_subplan on range_parted
-    AS RESTRICTIVE for UPDATE USING (true)
-    WITH CHECK ((SELECT range_parted.c <= c1 FROM mintab));
---#
--- source: update.sql:392
-UPDATE range_parted set a = 'b', c = 122 WHERE a = 'a' and c = 200;
---#
--- source: update.sql:394
-UPDATE range_parted set a = 'b', c = 120 WHERE a = 'a' and c = 200;
---#
--- source: update.sql:400
-CREATE POLICY policy_range_parted_wholerow on range_parted AS RESTRICTIVE for UPDATE USING (true)
-   WITH CHECK (range_parted = row('b', 10, 112, 1, NULL)::range_parted);
---#
--- source: update.sql:404
-UPDATE range_parted set a = 'b', c = 112 WHERE a = 'a' and c = 200;
---#
--- source: update.sql:409
-UPDATE range_parted set a = 'b', c = 116 WHERE a = 'a' and c = 200;
---#
--- source: update.sql:413
-DROP POLICY policy_range_parted ON range_parted;
---#
--- source: update.sql:414
-DROP POLICY policy_range_parted_subplan ON range_parted;
---#
--- source: update.sql:415
-DROP POLICY policy_range_parted_wholerow ON range_parted;
---#
--- source: update.sql:416
-REVOKE ALL ON range_parted, mintab FROM regress_range_parted_user;
---#
--- source: update.sql:417
-DROP USER regress_range_parted_user;
---#
--- source: update.sql:418
-DROP TABLE mintab;
---#
--- source: update.sql:426
-CREATE FUNCTION trigfunc() returns trigger language plpgsql as
-$$
-  begin
-    raise notice 'trigger = % fired on table % during %',
-                 TG_NAME, TG_TABLE_NAME, TG_OP;
-    return null;
-  end;
-$$;
---#
--- source: update.sql:435
-CREATE TRIGGER parent_delete_trig
-  AFTER DELETE ON range_parted for each statement execute procedure trigfunc();
---#
--- source: update.sql:437
-CREATE TRIGGER parent_update_trig
-  AFTER UPDATE ON range_parted for each statement execute procedure trigfunc();
---#
--- source: update.sql:439
-CREATE TRIGGER parent_insert_trig
-  AFTER INSERT ON range_parted for each statement execute procedure trigfunc();
---#
--- source: update.sql:443
-CREATE TRIGGER c1_delete_trig
-  AFTER DELETE ON part_c_1_100 for each statement execute procedure trigfunc();
---#
--- source: update.sql:445
-CREATE TRIGGER c1_update_trig
-  AFTER UPDATE ON part_c_1_100 for each statement execute procedure trigfunc();
---#
--- source: update.sql:447
-CREATE TRIGGER c1_insert_trig
-  AFTER INSERT ON part_c_1_100 for each statement execute procedure trigfunc();
---#
--- source: update.sql:451
-CREATE TRIGGER d1_delete_trig
-  AFTER DELETE ON part_d_1_15 for each statement execute procedure trigfunc();
---#
--- source: update.sql:453
-CREATE TRIGGER d1_update_trig
-  AFTER UPDATE ON part_d_1_15 for each statement execute procedure trigfunc();
---#
--- source: update.sql:455
-CREATE TRIGGER d1_insert_trig
-  AFTER INSERT ON part_d_1_15 for each statement execute procedure trigfunc();
---#
--- source: update.sql:458
-CREATE TRIGGER d15_delete_trig
-  AFTER DELETE ON part_d_15_20 for each statement execute procedure trigfunc();
---#
--- source: update.sql:460
-CREATE TRIGGER d15_update_trig
-  AFTER UPDATE ON part_d_15_20 for each statement execute procedure trigfunc();

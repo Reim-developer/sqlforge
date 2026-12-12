@@ -8357,3 +8357,552 @@ INSERT INTO foo AS bar DEFAULT VALUES RETURNING bar.*;
 --#
 -- source: returning.sql:162
 INSERT INTO foo AS bar DEFAULT VALUES RETURNING bar.f3;
+--#
+-- source: sqljson.sql:2
+SELECT JSON_OBJECT();
+--#
+-- source: sqljson.sql:3
+SELECT JSON_OBJECT(RETURNING json);
+--#
+-- source: sqljson.sql:4
+SELECT JSON_OBJECT(RETURNING json FORMAT JSON);
+--#
+-- source: sqljson.sql:5
+SELECT JSON_OBJECT(RETURNING jsonb);
+--#
+-- source: sqljson.sql:6
+SELECT JSON_OBJECT(RETURNING jsonb FORMAT JSON);
+--#
+-- source: sqljson.sql:7
+SELECT JSON_OBJECT(RETURNING text);
+--#
+-- source: sqljson.sql:8
+SELECT JSON_OBJECT(RETURNING text FORMAT JSON);
+--#
+-- source: sqljson.sql:9
+SELECT JSON_OBJECT(RETURNING text FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:10
+SELECT JSON_OBJECT(RETURNING text FORMAT JSON ENCODING INVALID_ENCODING);
+--#
+-- source: sqljson.sql:11
+SELECT JSON_OBJECT(RETURNING bytea);
+--#
+-- source: sqljson.sql:12
+SELECT JSON_OBJECT(RETURNING bytea FORMAT JSON);
+--#
+-- source: sqljson.sql:13
+SELECT JSON_OBJECT(RETURNING bytea FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:14
+SELECT JSON_OBJECT(RETURNING bytea FORMAT JSON ENCODING UTF16);
+--#
+-- source: sqljson.sql:15
+SELECT JSON_OBJECT(RETURNING bytea FORMAT JSON ENCODING UTF32);
+--#
+-- source: sqljson.sql:17
+SELECT JSON_OBJECT('foo': NULL::int FORMAT JSON);
+--#
+-- source: sqljson.sql:18
+SELECT JSON_OBJECT('foo': NULL::int FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:19
+SELECT JSON_OBJECT('foo': NULL::json FORMAT JSON);
+--#
+-- source: sqljson.sql:20
+SELECT JSON_OBJECT('foo': NULL::json FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:21
+SELECT JSON_OBJECT('foo': NULL::jsonb FORMAT JSON);
+--#
+-- source: sqljson.sql:22
+SELECT JSON_OBJECT('foo': NULL::jsonb FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:24
+SELECT JSON_OBJECT(NULL: 1);
+--#
+-- source: sqljson.sql:25
+SELECT JSON_OBJECT('a': 2 + 3);
+--#
+-- source: sqljson.sql:26
+SELECT JSON_OBJECT('a' VALUE 2 + 3);
+--#
+-- source: sqljson.sql:28
+SELECT JSON_OBJECT('a' || 2: 1);
+--#
+-- source: sqljson.sql:29
+SELECT JSON_OBJECT(('a' || 2) VALUE 1);
+--#
+-- source: sqljson.sql:32
+SELECT JSON_OBJECT('a': 2::text);
+--#
+-- source: sqljson.sql:33
+SELECT JSON_OBJECT('a' VALUE 2::text);
+--#
+-- source: sqljson.sql:35
+SELECT JSON_OBJECT(1::text: 2);
+--#
+-- source: sqljson.sql:36
+SELECT JSON_OBJECT((1::text) VALUE 2);
+--#
+-- source: sqljson.sql:39
+SELECT JSON_OBJECT(json '[1]': 123);
+--#
+-- source: sqljson.sql:40
+SELECT JSON_OBJECT(ARRAY[1,2,3]: 'aaa');
+--#
+-- source: sqljson.sql:42
+SELECT JSON_OBJECT(
+	'a': '123',
+	1.23: 123,
+	'c': json '[ 1,true,{ } ]',
+	'd': jsonb '{ "x" : 123.45 }'
+);
+--#
+-- source: sqljson.sql:49
+SELECT JSON_OBJECT(
+	'a': '123',
+	1.23: 123,
+	'c': json '[ 1,true,{ } ]',
+	'd': jsonb '{ "x" : 123.45 }'
+	RETURNING jsonb
+);
+--#
+-- source: sqljson.sql:65
+SELECT JSON_OBJECT('a': '123', 'b': JSON_OBJECT('a': 111, 'b': 'aaa'));
+--#
+-- source: sqljson.sql:66
+SELECT JSON_OBJECT('a': '123', 'b': JSON_OBJECT('a': 111, 'b': 'aaa' RETURNING jsonb));
+--#
+-- source: sqljson.sql:68
+SELECT JSON_OBJECT('a': JSON_OBJECT('b': 1 RETURNING text));
+--#
+-- source: sqljson.sql:69
+SELECT JSON_OBJECT('a': JSON_OBJECT('b': 1 RETURNING text) FORMAT JSON);
+--#
+-- source: sqljson.sql:70
+SELECT JSON_OBJECT('a': JSON_OBJECT('b': 1 RETURNING bytea));
+--#
+-- source: sqljson.sql:71
+SELECT JSON_OBJECT('a': JSON_OBJECT('b': 1 RETURNING bytea) FORMAT JSON);
+--#
+-- source: sqljson.sql:73
+SELECT JSON_OBJECT('a': '1', 'b': NULL, 'c': 2);
+--#
+-- source: sqljson.sql:74
+SELECT JSON_OBJECT('a': '1', 'b': NULL, 'c': 2 NULL ON NULL);
+--#
+-- source: sqljson.sql:75
+SELECT JSON_OBJECT('a': '1', 'b': NULL, 'c': 2 ABSENT ON NULL);
+--#
+-- source: sqljson.sql:77
+SELECT JSON_OBJECT(1: 1, '1': NULL WITH UNIQUE);
+--#
+-- source: sqljson.sql:78
+SELECT JSON_OBJECT(1: 1, '1': NULL ABSENT ON NULL WITH UNIQUE);
+--#
+-- source: sqljson.sql:79
+SELECT JSON_OBJECT(1: 1, '1': NULL NULL ON NULL WITH UNIQUE RETURNING jsonb);
+--#
+-- source: sqljson.sql:80
+SELECT JSON_OBJECT(1: 1, '1': NULL ABSENT ON NULL WITH UNIQUE RETURNING jsonb);
+--#
+-- source: sqljson.sql:82
+SELECT JSON_OBJECT(1: 1, '2': NULL, '1': 1 NULL ON NULL WITH UNIQUE);
+--#
+-- source: sqljson.sql:83
+SELECT JSON_OBJECT(1: 1, '2': NULL, '1': 1 ABSENT ON NULL WITH UNIQUE);
+--#
+-- source: sqljson.sql:84
+SELECT JSON_OBJECT(1: 1, '2': NULL, '1': 1 ABSENT ON NULL WITHOUT UNIQUE);
+--#
+-- source: sqljson.sql:85
+SELECT JSON_OBJECT(1: 1, '2': NULL, '1': 1 ABSENT ON NULL WITH UNIQUE RETURNING jsonb);
+--#
+-- source: sqljson.sql:86
+SELECT JSON_OBJECT(1: 1, '2': NULL, '1': 1 ABSENT ON NULL WITHOUT UNIQUE RETURNING jsonb);
+--#
+-- source: sqljson.sql:87
+SELECT JSON_OBJECT(1: 1, '2': NULL, '3': 1, 4: NULL, '5': 'a' ABSENT ON NULL WITH UNIQUE RETURNING jsonb);
+--#
+-- source: sqljson.sql:91
+SELECT JSON_ARRAY();
+--#
+-- source: sqljson.sql:92
+SELECT JSON_ARRAY(RETURNING json);
+--#
+-- source: sqljson.sql:93
+SELECT JSON_ARRAY(RETURNING json FORMAT JSON);
+--#
+-- source: sqljson.sql:94
+SELECT JSON_ARRAY(RETURNING jsonb);
+--#
+-- source: sqljson.sql:95
+SELECT JSON_ARRAY(RETURNING jsonb FORMAT JSON);
+--#
+-- source: sqljson.sql:96
+SELECT JSON_ARRAY(RETURNING text);
+--#
+-- source: sqljson.sql:97
+SELECT JSON_ARRAY(RETURNING text FORMAT JSON);
+--#
+-- source: sqljson.sql:98
+SELECT JSON_ARRAY(RETURNING text FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:99
+SELECT JSON_ARRAY(RETURNING text FORMAT JSON ENCODING INVALID_ENCODING);
+--#
+-- source: sqljson.sql:100
+SELECT JSON_ARRAY(RETURNING bytea);
+--#
+-- source: sqljson.sql:101
+SELECT JSON_ARRAY(RETURNING bytea FORMAT JSON);
+--#
+-- source: sqljson.sql:102
+SELECT JSON_ARRAY(RETURNING bytea FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:103
+SELECT JSON_ARRAY(RETURNING bytea FORMAT JSON ENCODING UTF16);
+--#
+-- source: sqljson.sql:104
+SELECT JSON_ARRAY(RETURNING bytea FORMAT JSON ENCODING UTF32);
+--#
+-- source: sqljson.sql:106
+SELECT JSON_ARRAY('aaa', 111, true, array[1,2,3], NULL, json '{"a": [1]}', jsonb '["a",3]');
+--#
+-- source: sqljson.sql:108
+SELECT JSON_ARRAY('a',  NULL, 'b' NULL   ON NULL);
+--#
+-- source: sqljson.sql:109
+SELECT JSON_ARRAY('a',  NULL, 'b' ABSENT ON NULL);
+--#
+-- source: sqljson.sql:110
+SELECT JSON_ARRAY(NULL, NULL, 'b' ABSENT ON NULL);
+--#
+-- source: sqljson.sql:111
+SELECT JSON_ARRAY('a',  NULL, 'b' NULL   ON NULL RETURNING jsonb);
+--#
+-- source: sqljson.sql:112
+SELECT JSON_ARRAY('a',  NULL, 'b' ABSENT ON NULL RETURNING jsonb);
+--#
+-- source: sqljson.sql:113
+SELECT JSON_ARRAY(NULL, NULL, 'b' ABSENT ON NULL RETURNING jsonb);
+--#
+-- source: sqljson.sql:115
+SELECT JSON_ARRAY(JSON_ARRAY('{ "a" : 123 }' RETURNING text));
+--#
+-- source: sqljson.sql:116
+SELECT JSON_ARRAY(JSON_ARRAY('{ "a" : 123 }' FORMAT JSON RETURNING text));
+--#
+-- source: sqljson.sql:117
+SELECT JSON_ARRAY(JSON_ARRAY('{ "a" : 123 }' FORMAT JSON RETURNING text) FORMAT JSON);
+--#
+-- source: sqljson.sql:119
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i));
+--#
+-- source: sqljson.sql:120
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (NULL::int[]), ('{1,2}'), (NULL), (NULL), ('{3,4}'), (NULL)) foo(i));
+--#
+-- source: sqljson.sql:121
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (NULL::int[]), ('{1,2}'), (NULL), (NULL), ('{3,4}'), (NULL)) foo(i) RETURNING jsonb);
+--#
+-- source: sqljson.sql:124
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (3), (1), (NULL), (2)) foo(i) ORDER BY i);
+--#
+-- source: sqljson.sql:126
+SELECT JSON_ARRAY(SELECT FROM (VALUES (1)) foo(i));
+--#
+-- source: sqljson.sql:127
+SELECT JSON_ARRAY(SELECT i, i FROM (VALUES (1)) foo(i));
+--#
+-- source: sqljson.sql:128
+SELECT JSON_ARRAY(SELECT * FROM (VALUES (1, 2)) foo(i, j));
+--#
+-- source: sqljson.sql:131
+SELECT	JSON_ARRAYAGG(i) IS NULL,
+		JSON_ARRAYAGG(i RETURNING jsonb) IS NULL
+FROM generate_series(1, 0) i;
+--#
+-- source: sqljson.sql:135
+SELECT	JSON_ARRAYAGG(i),
+		JSON_ARRAYAGG(i RETURNING jsonb)
+FROM generate_series(1, 5) i;
+--#
+-- source: sqljson.sql:139
+SELECT JSON_ARRAYAGG(i ORDER BY i DESC)
+FROM generate_series(1, 5) i;
+--#
+-- source: sqljson.sql:142
+SELECT JSON_ARRAYAGG(i::text::json)
+FROM generate_series(1, 5) i;
+--#
+-- source: sqljson.sql:145
+SELECT JSON_ARRAYAGG(JSON_ARRAY(i, i + 1 RETURNING text) FORMAT JSON)
+FROM generate_series(1, 5) i;
+--#
+-- source: sqljson.sql:148
+SELECT	JSON_ARRAYAGG(NULL),
+		JSON_ARRAYAGG(NULL RETURNING jsonb)
+FROM generate_series(1, 5);
+--#
+-- source: sqljson.sql:152
+SELECT	JSON_ARRAYAGG(NULL NULL ON NULL),
+		JSON_ARRAYAGG(NULL NULL ON NULL RETURNING jsonb)
+FROM generate_series(1, 5);
+--#
+-- source: sqljson.sql:157
+SELECT
+	JSON_ARRAYAGG(bar) as no_options,
+	JSON_ARRAYAGG(bar RETURNING jsonb) as returning_jsonb,
+	JSON_ARRAYAGG(bar ABSENT ON NULL) as absent_on_null,
+	JSON_ARRAYAGG(bar ABSENT ON NULL RETURNING jsonb) as absentonnull_returning_jsonb,
+	JSON_ARRAYAGG(bar NULL ON NULL) as null_on_null,
+	JSON_ARRAYAGG(bar NULL ON NULL RETURNING jsonb) as nullonnull_returning_jsonb,
+	JSON_ARRAYAGG(foo) as row_no_options,
+	JSON_ARRAYAGG(foo RETURNING jsonb) as row_returning_jsonb,
+	JSON_ARRAYAGG(foo ORDER BY bar) FILTER (WHERE bar > 2) as row_filtered_agg,
+	JSON_ARRAYAGG(foo ORDER BY bar RETURNING jsonb) FILTER (WHERE bar > 2) as row_filtered_agg_returning_jsonb
+FROM
+	(VALUES (NULL), (3), (1), (NULL), (NULL), (5), (2), (4), (NULL)) foo(bar);
+--#
+-- source: sqljson.sql:172
+SELECT
+	bar, JSON_ARRAYAGG(bar) FILTER (WHERE bar > 2) OVER (PARTITION BY foo.bar % 2)
+FROM
+	(VALUES (NULL), (3), (1), (NULL), (NULL), (5), (2), (4), (NULL), (5), (4)) foo(bar);
+--#
+-- source: sqljson.sql:178
+SELECT	JSON_OBJECTAGG('key': 1) IS NULL,
+		JSON_OBJECTAGG('key': 1 RETURNING jsonb) IS NULL
+WHERE FALSE;
+--#
+-- source: sqljson.sql:182
+SELECT JSON_OBJECTAGG(NULL: 1);
+--#
+-- source: sqljson.sql:184
+SELECT JSON_OBJECTAGG(NULL: 1 RETURNING jsonb);
+--#
+-- source: sqljson.sql:186
+SELECT
+	JSON_OBJECTAGG(i: i),
+
+
+	JSON_OBJECTAGG(i: i RETURNING jsonb)
+FROM
+	generate_series(1, 5) i;
+--#
+-- source: sqljson.sql:194
+SELECT
+	JSON_OBJECTAGG(k: v),
+	JSON_OBJECTAGG(k: v NULL ON NULL),
+	JSON_OBJECTAGG(k: v ABSENT ON NULL),
+	JSON_OBJECTAGG(k: v RETURNING jsonb),
+	JSON_OBJECTAGG(k: v NULL ON NULL RETURNING jsonb),
+	JSON_OBJECTAGG(k: v ABSENT ON NULL RETURNING jsonb)
+FROM
+	(VALUES (1, 1), (1, NULL), (2, NULL), (3, 3)) foo(k, v);
+--#
+-- source: sqljson.sql:204
+SELECT JSON_OBJECTAGG(k: v WITH UNIQUE KEYS)
+FROM (VALUES (1, 1), (1, NULL), (2, 2)) foo(k, v);
+--#
+-- source: sqljson.sql:207
+SELECT JSON_OBJECTAGG(k: v ABSENT ON NULL WITH UNIQUE KEYS)
+FROM (VALUES (1, 1), (1, NULL), (2, 2)) foo(k, v);
+--#
+-- source: sqljson.sql:210
+SELECT JSON_OBJECTAGG(k: v ABSENT ON NULL WITH UNIQUE KEYS)
+FROM (VALUES (1, 1), (0, NULL), (3, NULL), (2, 2), (4, NULL)) foo(k, v);
+--#
+-- source: sqljson.sql:213
+SELECT JSON_OBJECTAGG(k: v WITH UNIQUE KEYS RETURNING jsonb)
+FROM (VALUES (1, 1), (1, NULL), (2, 2)) foo(k, v);
+--#
+-- source: sqljson.sql:216
+SELECT JSON_OBJECTAGG(k: v ABSENT ON NULL WITH UNIQUE KEYS RETURNING jsonb)
+FROM (VALUES (1, 1), (1, NULL), (2, 2)) foo(k, v);
+--#
+-- source: sqljson.sql:220
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_OBJECT('foo' : '1' FORMAT JSON, 'bar' : 'baz' RETURNING json);
+--#
+-- source: sqljson.sql:223
+CREATE VIEW json_object_view AS
+SELECT JSON_OBJECT('foo' : '1' FORMAT JSON, 'bar' : 'baz' RETURNING json);
+--#
+-- source: sqljson.sql:228
+DROP VIEW json_object_view;
+--#
+-- source: sqljson.sql:231
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_ARRAY('1' FORMAT JSON, 2 RETURNING json);
+--#
+-- source: sqljson.sql:234
+CREATE VIEW json_array_view AS
+SELECT JSON_ARRAY('1' FORMAT JSON, 2 RETURNING json);
+--#
+-- source: sqljson.sql:239
+DROP VIEW json_array_view;
+--#
+-- source: sqljson.sql:242
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) FILTER (WHERE i > 3)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:246
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) OVER (PARTITION BY i % 2)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:250
+CREATE VIEW json_objectagg_view AS
+SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) FILTER (WHERE i > 3)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:256
+DROP VIEW json_objectagg_view;
+--#
+-- source: sqljson.sql:259
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE i > 3)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:263
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) OVER (PARTITION BY i % 2)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:267
+CREATE VIEW json_arrayagg_view AS
+SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE i > 3)
+FROM generate_series(1,5) i;
+--#
+-- source: sqljson.sql:273
+DROP VIEW json_arrayagg_view;
+--#
+-- source: sqljson.sql:276
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING jsonb);
+--#
+-- source: sqljson.sql:279
+CREATE VIEW json_array_subquery_view AS
+SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING jsonb);
+--#
+-- source: sqljson.sql:284
+DROP VIEW json_array_subquery_view;
+--#
+-- source: sqljson.sql:287
+SELECT NULL IS JSON;
+--#
+-- source: sqljson.sql:288
+SELECT NULL IS NOT JSON;
+--#
+-- source: sqljson.sql:289
+SELECT NULL::json IS JSON;
+--#
+-- source: sqljson.sql:290
+SELECT NULL::jsonb IS JSON;
+--#
+-- source: sqljson.sql:291
+SELECT NULL::text IS JSON;
+--#
+-- source: sqljson.sql:292
+SELECT NULL::bytea IS JSON;
+--#
+-- source: sqljson.sql:293
+SELECT NULL::int IS JSON;
+--#
+-- source: sqljson.sql:295
+SELECT '' IS JSON;
+--#
+-- source: sqljson.sql:297
+SELECT bytea '\x00' IS JSON;
+--#
+-- source: sqljson.sql:299
+CREATE TABLE test_is_json (js text);
+--#
+-- source: sqljson.sql:301
+INSERT INTO test_is_json VALUES
+ (NULL),
+ (''),
+ ('123'),
+ ('"aaa "'),
+ ('true'),
+ ('null'),
+ ('[]'),
+ ('[1, "2", {}]'),
+ ('{}'),
+ ('{ "a": 1, "b": null }'),
+ ('{ "a": 1, "a": null }'),
+ ('{ "a": 1, "b": [{ "a": 1 }, { "a": 2 }] }'),
+ ('{ "a": 1, "b": [{ "a": 1, "b": 0, "a": 2 }] }'),
+ ('aaa'),
+ ('{a:1}'),
+ ('["a",]');
+--#
+-- source: sqljson.sql:319
+SELECT
+	js,
+	js IS JSON "IS JSON",
+	js IS NOT JSON "IS NOT JSON",
+	js IS JSON VALUE "IS VALUE",
+	js IS JSON OBJECT "IS OBJECT",
+	js IS JSON ARRAY "IS ARRAY",
+	js IS JSON SCALAR "IS SCALAR",
+	js IS JSON WITHOUT UNIQUE KEYS "WITHOUT UNIQUE",
+	js IS JSON WITH UNIQUE KEYS "WITH UNIQUE"
+FROM
+	test_is_json;
+--#
+-- source: sqljson.sql:332
+SELECT
+	js,
+	js IS JSON "IS JSON",
+	js IS NOT JSON "IS NOT JSON",
+	js IS JSON VALUE "IS VALUE",
+	js IS JSON OBJECT "IS OBJECT",
+	js IS JSON ARRAY "IS ARRAY",
+	js IS JSON SCALAR "IS SCALAR",
+	js IS JSON WITHOUT UNIQUE KEYS "WITHOUT UNIQUE",
+	js IS JSON WITH UNIQUE KEYS "WITH UNIQUE"
+FROM
+	(SELECT js::json FROM test_is_json WHERE js IS JSON) foo(js);
+--#
+-- source: sqljson.sql:345
+SELECT
+	js0,
+	js IS JSON "IS JSON",
+	js IS NOT JSON "IS NOT JSON",
+	js IS JSON VALUE "IS VALUE",
+	js IS JSON OBJECT "IS OBJECT",
+	js IS JSON ARRAY "IS ARRAY",
+	js IS JSON SCALAR "IS SCALAR",
+	js IS JSON WITHOUT UNIQUE KEYS "WITHOUT UNIQUE",
+	js IS JSON WITH UNIQUE KEYS "WITH UNIQUE"
+FROM
+	(SELECT js, js::bytea FROM test_is_json WHERE js IS JSON) foo(js0, js);
+--#
+-- source: sqljson.sql:358
+SELECT
+	js,
+	js IS JSON "IS JSON",
+	js IS NOT JSON "IS NOT JSON",
+	js IS JSON VALUE "IS VALUE",
+	js IS JSON OBJECT "IS OBJECT",
+	js IS JSON ARRAY "IS ARRAY",
+	js IS JSON SCALAR "IS SCALAR",
+	js IS JSON WITHOUT UNIQUE KEYS "WITHOUT UNIQUE",
+	js IS JSON WITH UNIQUE KEYS "WITH UNIQUE"
+FROM
+	(SELECT js::jsonb FROM test_is_json WHERE js IS JSON) foo(js);
+--#
+-- source: sqljson.sql:372
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT '1' IS JSON AS "any", ('1' || i) IS JSON SCALAR AS "scalar", '[]' IS NOT JSON ARRAY AS "array", '{}' IS JSON OBJECT WITH UNIQUE AS "object" FROM generate_series(1, 3) i;
+--#
+-- source: sqljson.sql:375
+CREATE VIEW is_json_view AS
+SELECT '1' IS JSON AS "any", ('1' || i) IS JSON SCALAR AS "scalar", '[]' IS NOT JSON ARRAY AS "array", '{}' IS JSON OBJECT WITH UNIQUE AS "object" FROM generate_series(1, 3) i;
+--#
+-- source: sqljson.sql:380
+DROP VIEW is_json_view;

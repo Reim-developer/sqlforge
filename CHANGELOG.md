@@ -80,6 +80,21 @@
   domains, with enum label validation; qualified names
   resolve against created schemas. The modeled and
   unchecked surfaces are specified in docs/schema.md.
+- PostgreSQL SQL/JSON and statement forms: the
+  `JSON_OBJECT`, `JSON_ARRAY`, `JSON_OBJECTAGG`, and
+  `JSON_ARRAYAGG` special forms, the `IS JSON`
+  predicate, and the PostgreSQL 17 `JSON_EXISTS`,
+  `JSON_VALUE`, `JSON_QUERY`, and `JSON_TABLE` forms
+  parse, print, and schema-check their decidable
+  clause rules. `INSERT` subscript and field targets,
+  `CREATE TABLE AS EXECUTE`, typed tables
+  (`OF type`), `CREATE RECURSIVE VIEW`, `WITH CHECK
+  OPTION`, trigger `REFERENCING`, data-modifying CTE
+  `INSERT ... ON CONFLICT`, and `MERGE` as a `WITH`
+  body (rejected by the checker, as in PostgreSQL)
+  complete the harvested PostgreSQL 16.2 regression
+  surface; the empty select list (`SELECT FROM t`)
+  parses in PostgreSQL mode.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and
