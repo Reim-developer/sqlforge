@@ -38,11 +38,10 @@ the contract.
 pub const Dialect = enum { sqlite, postgres };
 ```
 
-`.sqlite` is the only implemented dialect. Selecting
-`.postgres` returns `error.NotImplemented` before any lexing;
-the `WithDiagnostic` variants write a diagnostic of kind
-`not_implemented` whose `expected` text states that
-PostgreSQL support is not implemented yet. `Parsed.dialect`
+`.sqlite` is complete; `.postgres` parses and prints the
+implemented PostgreSQL surface (see
+[grammar.md](grammar.md)), and unimplemented forms fail
+with positioned `ParseError` diagnostics. `Parsed.dialect`
 records the dialect a parse ran in, and the `Parsed` printing
 methods use it. The free printing functions take the dialect
 explicitly because precedence-driven parentheses are
@@ -117,7 +116,8 @@ pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 ```
 
 `ParseError` covers every syntax failure. `NotImplemented`
-covers selecting a reserved dialect (`.postgres`). The `WithDiagnostic`
+is reserved for dialect surfaces that are not implemented
+yet. The `WithDiagnostic`
 variants also produce a `Diagnostic`:
 
 ```zig
@@ -184,13 +184,13 @@ produce the stated kind.
 
 | Kind | Trigger | Fix |
 | --- | --- | --- |
-| `not_implemented` | Any input with dialect `.postgres`. | Select `.sqlite`; PostgreSQL support is not implemented yet. |
+| `not_implemented` | A reserved dialect surface. | Select an implemented dialect; see [grammar.md](grammar.md). |
 | `unexpected_token` | `SELECT 1 FORM t` | Replace the token at the span with one the grammar admits there; `expected` names it. |
 | `unexpected_eof` | `DROP` | Complete the statement; the input ended mid-construct. |
 | `unterminated_string` | `SELECT 'abc` | Close the string literal; double an embedded quote (`''`). |
 | `unterminated_quoted_ident` | `SELECT "abc` | Close the quoted identifier. |
 | `unterminated_comment` | `SELECT 1 /*` | Close the block comment, or remove the bare `/*`. |
-| `unterminated_dollar_string` | Not reachable in SQLite mode: dollar quoting is a PostgreSQL fragment, and `.postgres` returns `not_implemented` before lexing. | Close the dollar-quoted string with its opening tag. |
+| `unterminated_dollar_string` | `SELECT $$abc` in PostgreSQL mode. Not reachable in SQLite mode: dollar quoting is a PostgreSQL fragment. | Close the dollar-quoted string with its opening tag. |
 | `invalid_number` | `SELECT 1e` | Write a well-formed numeric literal; an exponent needs digits. |
 | `invalid_character` | `SELECT @` | Remove the byte; it starts no token. A bare `@` or `$` needs a parameter name after it. |
 | `invalid_escape` | Not reachable in SQLite mode: `E'...'` strings are a PostgreSQL fragment. | Write a valid escape (`\xHH`, `\uHHHH`, octal) in the E-string. |

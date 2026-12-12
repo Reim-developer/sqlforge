@@ -21,15 +21,33 @@ The corpus tests parse every committed corpus statement
 and require the parse/print/parse invariant: printing a
 parsed statement and reparsing the printed text yields an
 equal AST. The dialect tests pin the dialect contract:
-PostgreSQL-only constructs reject in SQLite mode, and
-selecting `.postgres` returns `error.NotImplemented`.
+PostgreSQL-only constructs reject in SQLite mode and
+parse in PostgreSQL mode.
 
 ## Differential checks
 
 The differential harnesses compare sqlforge's
-accept/reject verdict (SQLite mode) with real SQLite
-through Python's `sqlite3` module, and require accepted
-statements to satisfy the round-trip invariant.
+accept/reject verdict with the real engine - SQLite
+through Python's `sqlite3` module, PostgreSQL through a
+real server - and require accepted statements to satisfy
+the round-trip invariant.
+
+The PostgreSQL harness needs a PostgreSQL 16.2 server
+(the pinned oracle version) and the psycopg driver:
+
+```sh
+zig build check-tool
+uv run --python 3.12 --with 'psycopg[binary]' \
+    python3 tools/pg_differential.py
+```
+
+It covers the hand-written PostgreSQL corpus and the
+harvested regression shard under `tests/corpus/pg/`.
+`--full` measures the complete harvest, including known
+gaps (tools/pg_known_gaps.txt), and reports them as
+unclassified divergences. The connection comes from
+`SQLFORGE_PG_DSN`. The corpus regenerates with
+`tools/extract_pg_regress.py --fetch`.
 
 ```sh
 zig build check-tool
