@@ -1,4 +1,5 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { MODULES } from "./api-reference.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -102,16 +103,31 @@ function frontmatter(title, description) {
   return `---\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\n---\n\n`;
 }
 
-const API_GENERATED_SECTION = `
-## Generated declaration reference
-
-The per-declaration reference is generated from the doc comments in the library source with Zig autodoc (\`zig build docs\`) and published with this site: [generated declaration reference](${BASE}/api/generated/). The generated reference specifies every public declaration, AST node field, and diagnostic kind; this page specifies the contracts that span declarations.
-`;
+// The API overview page (docs/api.md) specifies the
+// contracts that span declarations; the per-declaration
+// reference lives on the generated module pages. This
+// section is the index into those pages, replacing the
+// former separate autodoc output: one reference, inside
+// the site, searchable with the rest of the docs.
+const API_MODULE_INDEX = [
+  "",
+  "## Declaration reference by module",
+  "",
+  "Every public declaration is specified on its module page, generated from the doc comments in the library source at build time: signature, description, fields, methods, and links to related types.",
+  "",
+  "| Module | Declarations |",
+  "| --- | --- |",
+  ...MODULES.map(
+    (module) =>
+      `| [\`${module.title}\`](${BASE}/reference/api/${module.id}/) | \`${module.entry}\` |`,
+  ),
+  "",
+].join("\n");
 
 for (const guide of GUIDES) {
   const source = readFileSync(join(docsDir, guide.file), "utf8");
   let body = rewriteLinks(stripTitle(source));
-  if (guide.file === "api.md") body += API_GENERATED_SECTION;
+  if (guide.file === "api.md") body += API_MODULE_INDEX;
   const outPath = join(outDir, guide.out);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, frontmatter(guide.title, guide.description) + body);

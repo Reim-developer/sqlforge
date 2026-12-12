@@ -20,12 +20,12 @@
   "name": "@sqlforge/site",
   "private": true,
   "scripts": {
-    "build": "npm run build:wasm && npm run build:docs && npm run build:content && npm run build:og && astro build",
+    "build": "npm run build:wasm && npm run build:api && npm run build:content && npm run build:og && astro build",
+    "build:api": "node scripts/generate-api.mjs",
     "build:content": "node scripts/sync-content.mjs",
-    "build:docs": "node scripts/copy-docs.mjs",
     "build:og": "node scripts/make-og.mjs",
     "build:wasm": "node scripts/copy-wasm.mjs",
-    "dev": "npm run build:wasm && npm run build:docs && npm run build:content && astro dev",
+    "dev": "npm run build:wasm && npm run build:api && npm run build:content && astro dev",
     "test": "vitest run",
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit && astro check"
