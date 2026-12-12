@@ -424,7 +424,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .insert => |*ins| try printInsert(w, ctx, ins),
         .update => |*upd| try printUpdate(w, ctx, upd),
         .delete => |*del| try printDelete(w, ctx, del),
-        .create_table => |*ct| try printCreateTable(w, ctx, ct),
+        .create_table => |ct| try printCreateTable(w, ctx, ct),
         .create_index => |*ci| try printCreateIndex(w, ctx, ci),
         .create_view => |*cv| try printCreateView(w, ctx, cv),
         .create_virtual_table => |*vt| try printCreateVirtualTable(w, ctx, vt),
