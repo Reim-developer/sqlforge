@@ -4,11 +4,47 @@
 const std = @import("std");
 const modules = @import("modules.zig");
 
-/// Returns the CLI end-to-end test step when the
-/// clap dependency is materialized, for the test step
-/// to depend on.
-pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Step {
+/// The test steps owned by the tools, for the test
+/// step to depend on. The CLI end-to-end step exists
+/// only when the clap dependency is materialized.
+pub const ToolTests = struct {
+    cli: ?*std.Build.Step,
+    api_extract: *std.Build.Step,
+};
+
+pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ToolTests {
     const mod = mods.sqlforge;
+
+    // The API reference extractor: reads the public
+    // declarations with the compiler's own parser and
+    // emits the page models as JSON for the
+    // documentation site. It is a build-time tool;
+    // library consumers never build it.
+    const api_extract = b.addExecutable(.{
+        .name = "api-extract",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/api-extract/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const api_extract_step = b.step(
+        "api-extract",
+        "Build the API reference extractor",
+    );
+    api_extract_step.dependOn(&b.addInstallArtifact(api_extract, .{}).step);
+    const api_extract_test = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/api-extract/extract.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const api_extract_test_step = b.step(
+        "test-api-extract",
+        "Run API reference extractor tests",
+    );
+    api_extract_test_step.dependOn(&b.addRunArtifact(api_extract_test).step);
 
     // API reference: Zig autodoc over the public module,
     // generated from doc comments in the source.
@@ -181,7 +217,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         version.expectStdOutMatch("sqlforge 0.1.0");
         cli_test_step.dependOn(&version.step);
 
-        return cli_test_step;
+        return .{ .cli = cli_test_step, .api_extract = api_extract_test_step };
     }
-    return null;
+    return .{ .cli = null, .api_extract = api_extract_test_step };
 }

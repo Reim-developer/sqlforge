@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const modules = @import("modules.zig");
+const tools = @import("tools.zig");
 const Modules = modules.Modules;
 
 fn addTestRun(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mod: *std.Build.Module, path: []const u8) *std.Build.Step.Run {
@@ -20,7 +21,7 @@ fn addTestRun(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 /// Create the `test` step and its satellite steps.
-pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cli_test_step: ?*std.Build.Step) *std.Build.Step {
+pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, tool_tests: tools.ToolTests) *std.Build.Step {
     const test_step = b.step("test", "Run all tests");
     const mod = mods.sqlforge;
 
@@ -88,7 +89,8 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
     // Playground bridge tests: the wire model and its
     // reflective builder, compiled natively (the wasm
     // entry module itself is freestanding-only).
-    if (cli_test_step) |step| test_step.dependOn(step);
+    if (tool_tests.cli) |step| test_step.dependOn(step);
+    test_step.dependOn(tool_tests.api_extract);
 
     const bridge_run = addTestRun(b, target, optimize, mod, "playground/packages/wasm-bridge/zig/model.zig");
     b.step("test-playground-bridge", "Run the playground bridge tests").dependOn(&bridge_run.step);
