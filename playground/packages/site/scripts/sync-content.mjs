@@ -1,4 +1,5 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { MODULES } from "./api-reference.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -102,16 +103,31 @@ function frontmatter(title, description) {
   return `---\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\n---\n\n`;
 }
 
-const API_GENERATED_SECTION = `
-## Generated declaration reference
-
-The per-declaration reference is generated from the doc comments in the library source with Zig autodoc (\`zig build docs\`) and published with this site: [generated declaration reference](${BASE}/api/generated/). The generated reference specifies every public declaration, AST node field, and diagnostic kind; this page specifies the contracts that span declarations.
-`;
+// The API overview page (docs/api.md) specifies the
+// contracts that span declarations; the per-declaration
+// reference lives on the generated module pages. This
+// section is the index into those pages, replacing the
+// former separate autodoc output: one reference, inside
+// the site, searchable with the rest of the docs.
+const API_MODULE_INDEX = [
+  "",
+  "## Declaration reference by module",
+  "",
+  "Every public declaration is specified on its module page, generated from the doc comments in the library source at build time: signature, description, fields, methods, and links to related types.",
+  "",
+  "| Module | Declarations |",
+  "| --- | --- |",
+  ...MODULES.map(
+    (module) =>
+      `| [\`${module.title}\`](${BASE}/reference/api/${module.id}/) | \`${module.entry}\` |`,
+  ),
+  "",
+].join("\n");
 
 for (const guide of GUIDES) {
   const source = readFileSync(join(docsDir, guide.file), "utf8");
   let body = rewriteLinks(stripTitle(source));
-  if (guide.file === "api.md") body += API_GENERATED_SECTION;
+  if (guide.file === "api.md") body += API_MODULE_INDEX;
   const outPath = join(outDir, guide.out);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, frontmatter(guide.title, guide.description) + body);
@@ -119,35 +135,211 @@ for (const guide of GUIDES) {
 }
 
 // The examples page is generated from the examples
-// directory: each example is a program, shown with its
-// subject line and full source.
+// directory. Each example is presented by the problem it
+// solves: a descriptive title and a when-to-use
+// introduction, then the program itself, embedded from
+// the example file at build time and never copied by
+// hand. The file name appears only as a source
+// reference. Where an example runs SQL, a deep link
+// opens that SQL in the playground.
+const EXAMPLE_PRESENTATION = new Map([
+  [
+    "parse_inspect.zig",
+    {
+      title: "Parse a query and inspect the typed AST",
+      when: "Use this shape when a tool needs the structure of a query - statement kind, select items, tables, expression shape - rather than its text.",
+    },
+  ],
+  [
+    "round_trip.zig",
+    {
+      title: "Print canonical SQL and verify the round-trip",
+      when: "Use canonical printing when SQL must be normalized for comparison, storage, or display, with a guarantee that the printed form parses back to an equal AST.",
+    },
+  ],
+  [
+    "error_report.zig",
+    {
+      title: "Report a syntax error at its exact position",
+      when: "Use the diagnostic entry points when a parse failure must be shown to a user with the failing span rendered against the source text.",
+    },
+  ],
+  [
+    "comment_trivia.zig",
+    {
+      title: "Preserve comments through parsing and printing",
+      when: "Use comment trivia when comments carry meaning for a formatter or a documentation tool and must survive a parse/print cycle.",
+    },
+  ],
+  [
+    "schema_check.zig",
+    {
+      title: "Check a query literal against a schema at compile time",
+      when: "Use compile-time checking when the schema DDL and the query are both known in source: unknown tables and columns become compile errors, and result-column metadata is known at comptime.",
+    },
+  ],
+  [
+    "schema_runtime.zig",
+    {
+      title: "Check queries against a schema at runtime",
+      when: "Use runtime checking when queries or DDL arrive as data: the same verdicts, with structured diagnostics, and unchecked constructs reported instead of silently passed.",
+    },
+  ],
+  [
+    "walk_ast.zig",
+    {
+      title: "Collect nodes by walking the AST",
+      when: "Use the traversal helpers to gather every node of a type - column references, function calls - without writing a recursive visitor per node kind.",
+    },
+  ],
+  [
+    "utils_names.zig",
+    {
+      title: "List every identifier with its syntactic role",
+      when: "Use identifier extraction for linters, highlighters, and rename tools that need name occurrences and spans without a schema.",
+    },
+  ],
+  [
+    "utils_unresolved.zig",
+    {
+      title: "Report the names a schema could not resolve",
+      when: "Use the unresolved-name report to explain a checker verdict: which names bound to which identity, and which did not resolve.",
+    },
+  ],
+  [
+    "postgres_partitioning.zig",
+    {
+      title: "Parse PostgreSQL partitioning and IDENTITY DDL",
+      when: "Use PostgreSQL mode for declarative partitioning and structured sequence options, with the same AST inspection and canonical printing as SQLite mode.",
+    },
+  ],
+  [
+    "postgres_schema.zig",
+    {
+      title: "Check PostgreSQL queries against a derived schema",
+      when: "Use the PostgreSQL schema layer when DDL uses identity columns, jsonb, arrays, or partitioning and queries must be checked under PostgreSQL prepare-stage typing.",
+    },
+  ],
+]);
+
+// The summary paragraph of an example is its leading
+// `//!` block up to the expected-output section.
 function exampleSummary(text) {
+  const lines = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
-    if (trimmed.startsWith("//!")) return trimmed.slice(3).trim();
-    if (trimmed.length > 0 && !trimmed.startsWith("//")) break;
+    if (trimmed.startsWith("//!")) {
+      const body = trimmed.slice(3).trim();
+      if (body.startsWith("Expected output")) break;
+      lines.push(body);
+    } else if (trimmed.length > 0) {
+      break;
+    }
   }
-  return "";
+  return lines.join(" ").replace(/\s+/g, " ").trim();
+}
+
+// SQL literals in an example, in source order, for the
+// playground deep link. Handles plain string literals,
+// Zig multiline strings, and `++` concatenation of
+// adjacent literals.
+function exampleSql(text) {
+  const withoutDocs = text
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//!"))
+    .join("\n");
+  const tokens = [];
+  const literal = /"((?:[^"\\]|\\.)*)"/g;
+  let match;
+  while ((match = literal.exec(withoutDocs)) !== null) {
+    tokens.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      value: match[1].replace(/\\n/g, "\n").replace(/\\"/g, '"'),
+    });
+  }
+  let offset = 0;
+  let block = null;
+  for (const line of withoutDocs.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("\\\\")) {
+      if (block === null) block = { start: offset, end: offset, lines: [] };
+      block.lines.push(trimmed.slice(2));
+      block.end = offset + line.length;
+    } else if (block !== null) {
+      tokens.push({
+        start: block.start,
+        end: block.end,
+        value: block.lines.join("\n"),
+      });
+      block = null;
+    }
+    offset += line.length + 1;
+  }
+  if (block !== null) {
+    tokens.push({
+      start: block.start,
+      end: block.end,
+      value: block.lines.join("\n"),
+    });
+  }
+  tokens.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const token of tokens) {
+    const previous = merged[merged.length - 1];
+    if (
+      previous !== undefined &&
+      /^\s*\+\+\s*$/.test(withoutDocs.slice(previous.end, token.start))
+    ) {
+      previous.value += token.value;
+      previous.end = token.end;
+    } else {
+      merged.push({ ...token });
+    }
+  }
+  return merged
+    .map((token) => token.value.trim())
+    .filter(
+      (value) =>
+        /^(?:--.*\n|\/\*[\s\S]*?\*\/\s*)?\s*(SELECT|CREATE|WITH|INSERT|UPDATE|DELETE|PRAGMA|ALTER|DROP|EXPLAIN)\b/.test(
+          value,
+        ) || /^select\b[^;]*\bfrom\b/.test(value),
+    )
+    .map((statement) => (statement.endsWith(";") ? statement : `${statement};`))
+    .join("\n");
 }
 
 const exampleFiles = readdirSync(examplesDir)
   .filter((name) => name.endsWith(".zig"))
-  .sort();
+  .sort((a, b) => {
+    const order = [...EXAMPLE_PRESENTATION.keys()];
+    return order.indexOf(a) - order.indexOf(b);
+  });
 
 let examplesPage =
   frontmatter(
     "Examples",
-    "Runnable sqlforge examples: parsing, printing, schema checking, traversal, and identifier extraction programs, each built and run by the test suite.",
+    "Runnable sqlforge examples by use case: parsing, printing, schema checking, traversal, and identifier extraction programs, each built and run by the test suite.",
   ) +
-  "Each example is a small self-contained program in the repository's `examples/` directory. The build step `zig build examples` compiles and runs every example.\n\n";
+  "Each example is a small self-contained program in the repository's `examples/` directory, presented by the problem it solves. The build step `zig build examples` compiles and runs every example; the code below is embedded from the example files at build time.\n\n";
 
 for (const file of exampleFiles) {
   const source = readFileSync(join(examplesDir, file), "utf8");
+  const presentation = EXAMPLE_PRESENTATION.get(file);
   const summary = exampleSummary(source);
-  examplesPage += `## ${file}\n\n`;
+  const title = presentation?.title ?? file;
+  examplesPage += `## ${title}\n\n`;
+  if (presentation !== undefined) examplesPage += `${presentation.when}\n\n`;
   if (summary.length > 0) examplesPage += `${summary}\n\n`;
+  const sql = exampleSql(source);
+  if (sql.length > 0) {
+    const dialect = file.startsWith("postgres_") ? "postgres" : "sqlite";
+    const href = `${BASE}/playground/?sql=${encodeURIComponent(sql).replace(/\(/g, "%28").replace(/\)/g, "%29")}&dialect=${dialect}`;
+    examplesPage += `[Open this SQL in the playground](${href})\n\n`;
+  }
   examplesPage +=
     '```zig title="' + file + '"\n' + source.trimEnd() + "\n```\n\n";
+  examplesPage += `<p class="example-source">Source: <a href="${REPO}/blob/master/examples/${file}"><code>examples/${file}</code></a></p>\n\n`;
 }
 
 const examplesOut = join(outDir, "reference", "examples.md");

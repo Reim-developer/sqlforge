@@ -84,13 +84,34 @@ export default defineConfig({
         {
           label: "Reference",
           items: [
-            { label: "API reference", slug: "reference/api" },
+            { label: "API overview", slug: "reference/api" },
             { label: "Diagnostics", slug: "reference/diagnostics" },
             {
               label: "Dialect differences",
               link: "/guide/grammar/#dialect-differences",
             },
             { label: "Examples", slug: "reference/examples" },
+          ],
+        },
+        {
+          // One generated page per public module, from
+          // the doc comments in the library source. The
+          // module list mirrors scripts/api-reference.mjs.
+          label: "API by module",
+          items: [
+            { label: "sqlforge", slug: "reference/api/sqlforge" },
+            { label: "sqlforge.ast", slug: "reference/api/ast" },
+            { label: "sqlforge.ast.walk", slug: "reference/api/ast-walk" },
+            { label: "sqlforge.schema", slug: "reference/api/schema" },
+            { label: "sqlforge.utils", slug: "reference/api/utils" },
+            { label: "sqlforge.diag", slug: "reference/api/diag" },
+            { label: "sqlforge.lex", slug: "reference/api/lex" },
+            { label: "sqlforge.dialect", slug: "reference/api/dialect" },
+            { label: "sqlforge.printer", slug: "reference/api/printer" },
+            { label: "sqlforge.parser", slug: "reference/api/parser" },
+            { label: "sqlforge.mem", slug: "reference/api/mem" },
+            { label: "sqlforge.span", slug: "reference/api/span" },
+            { label: "sqlforge.interner", slug: "reference/api/interner" },
           ],
         },
         { label: "Playground", slug: "playground" },

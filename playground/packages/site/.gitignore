@@ -6,6 +6,6 @@ playwright-report/
 src/content/docs/guide/
 src/content/docs/reference/api.md
 src/content/docs/reference/examples.md
+src/content/docs/reference/api/
 src/assets/sqlforge.wasm
 public/og.png
-public/api/

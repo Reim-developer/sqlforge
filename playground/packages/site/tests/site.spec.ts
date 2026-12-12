@@ -1,0 +1,127 @@
+import { expect, test } from "@playwright/test";
+
+// The reference surfaces of the site, exercised in a real
+// browser against the deployed subpath shape: generated
+// API module pages with signatures and the filter island,
+// examples presented by use case with playground deep
+// links, the theme toggle, and site search finding an
+// API entry.
+
+test.use({ colorScheme: "dark" });
+
+test("API module page renders signatures and filters declarations", async ({
+  page,
+}) => {
+  await page.goto("reference/api/sqlforge/");
+  await expect(
+    page.getByRole("heading", { name: "sqlforge", level: 1 }),
+  ).toBeVisible();
+  await expect(page.locator("h3#parse")).toBeVisible();
+  await expect(page.locator(".sl-markdown-content")).toContainText(
+    "pub fn parse(allocator: std.mem.Allocator",
+  );
+  await expect(page.locator(".sl-markdown-content")).toContainText(
+    "Parse all statements in",
+  );
+
+  const filter = page.getByTestId("api-filter");
+  await expect(filter).toBeVisible();
+  await expect(page.getByTestId("api-count")).toContainText("declarations");
+  await filter.fill("parseWithDiagnostic");
+  await expect(page.getByTestId("api-count")).toContainText("1 of");
+  await expect(page.locator("h3#parsewithdiagnostic")).toBeVisible();
+  await expect(page.locator("h3#parsed")).toBeHidden();
+
+  // Each entry heading carries a copy-signature button.
+  await expect(
+    page.locator("h3", { hasText: "parseWithDiagnostic" }).locator(".api-copy"),
+  ).toBeVisible();
+  await page.screenshot({ path: "test-results/site-api-dark.png" });
+  await filter.fill("");
+  await page.locator("h3#parse").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/site-api-entry-dark.png" });
+});
+
+test("API module page shows fields, methods, and related links", async ({
+  page,
+}) => {
+  await page.goto("reference/api/ast/");
+  await expect(page.locator("h3#expr")).toBeVisible();
+  await expect(page.locator(".sl-markdown-content")).toContainText(
+    "pub const Expr = struct",
+  );
+  await expect(page.locator("h4#spanslice")).toBeVisible();
+  const related = page.locator(
+    'a[href="/sqlforge/reference/api/ast/#statement"]',
+  );
+  await expect(related.first()).toBeVisible();
+});
+
+test("examples are presented by use case with playground deep links", async ({
+  page,
+}) => {
+  await page.goto("reference/examples/");
+  await expect(
+    page.getByRole("heading", {
+      name: "Parse a query and inspect the typed AST",
+      level: 2,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      name: "Check a query literal against a schema at compile time",
+      level: 2,
+    }),
+  ).toBeVisible();
+  // File names are source references, not headings.
+  await expect(
+    page.getByRole("heading", { name: "parse_inspect.zig", level: 2 }),
+  ).toHaveCount(0);
+  const links = page.getByRole("link", {
+    name: "Open this SQL in the playground",
+  });
+  await expect(links).toHaveCount(11);
+  await page.screenshot({
+    path: "test-results/site-examples-dark.png",
+    fullPage: false,
+  });
+
+  // The deep link loads the example SQL and dialect.
+  await links.first().click();
+  await expect(page.getByTestId("sql-editor")).toContainText(
+    "SELECT id, name, age + 1 AS next_age FROM people",
+  );
+  await expect(page.getByTestId("dialect-select")).toHaveValue("0");
+  await page.getByTestId("run-button").click();
+  await expect(page.getByTestId("ast-pane")).toBeVisible();
+});
+
+test("theme toggle switches the color scheme", async ({ page }) => {
+  await page.goto("reference/api/schema/");
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await page
+    .locator("starlight-theme-select select")
+    .first()
+    .selectOption("light");
+  await expect(root).toHaveAttribute("data-theme", "light");
+  const background = await page.evaluate(
+    () => getComputedStyle(document.body).backgroundColor,
+  );
+  expect(background).toBe("rgb(251, 252, 254)");
+  await page.screenshot({ path: "test-results/site-api-light.png" });
+  await page.goto("reference/examples/");
+  await page.screenshot({ path: "test-results/site-examples-light.png" });
+});
+
+test("site search finds an API entry", async ({ page }) => {
+  await page.goto("");
+  await page.locator("[data-open-modal]").first().click();
+  const input = page.locator("#starlight__search input").first();
+  await expect(input).toBeVisible();
+  await input.fill("comptimeSchema");
+  const result = page.locator(
+    '#starlight__search a[href*="/reference/api/schema/"]',
+  );
+  await expect(result.first()).toBeVisible({ timeout: 15_000 });
+});
