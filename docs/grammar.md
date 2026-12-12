@@ -333,7 +333,16 @@ Implemented forms:
   window, `COST` / `ROWS`, `SUPPORT`, `TRANSFORM`, and
   `SET` clauses, and opaque string, `BEGIN ATOMIC`, and
   `RETURN` bodies; `CREATE TYPE` composite, enum, range,
-  and shell forms; `CREATE DOMAIN` with constraints,
+  shell, and base-type forms, the last with the full
+  generic option list (`INPUT`, `OUTPUT`, `RECEIVE`,
+  `SEND`, `TYPMOD_IN`, `TYPMOD_OUT`, `ANALYZE`,
+  `SUBSCRIPT`, `INTERNALLENGTH`, `PASSEDBYVALUE`,
+  `ALIGNMENT`, `STORAGE`, `LIKE`, `CATEGORY`,
+  `PREFERRED`, `DEFAULT`, `ELEMENT`, `DELIMITER`, and
+  `COLLATABLE`); an unrecognized generic option is
+  ignored, as PostgreSQL ignores it, and a repeated
+  recognized option rejects; `CREATE DOMAIN` with
+  constraints,
   default, and collate; `CREATE SCHEMA` with
   `AUTHORIZATION`, `IF NOT EXISTS`, and embedded
   elements; `CREATE SEQUENCE` with all sequence options;
@@ -433,9 +442,7 @@ list is the known-gap inventory of
 tools/pg_known_gaps.txt, grouped by form, and is not a
 promise that unlisted PostgreSQL syntax parses:
 
-- `CREATE` forms other than the implemented set above:
-  the base-type form of `CREATE TYPE` (with `INPUT` /
-  `OUTPUT` functions).
+- `CREATE` forms other than the implemented set above.
 - `DROP` and `ALTER` forms other than the implemented
   set above.
 - Query and expression forms: `AT LOCAL` is not
