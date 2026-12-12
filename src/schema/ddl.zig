@@ -2701,6 +2701,9 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 if (drop.kind == .view and !table.is_view) {
                     try self.fail(qn.span, .constraint_violation, display, "cannot DROP VIEW a table (use DROP TABLE): {s}", .{display});
                 }
+                if (table.is_materialized_view) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop materialized view with this command (use DROP MATERIALIZED VIEW): {s}", .{display});
+                }
                 if (self.dialect.drop_dependent_reject and drop.behavior != .cascade) {
                     for (self.tables) |other| {
                         if (std.mem.eql(u8, other.key, table.key) and other.temp == table.temp) continue;
@@ -2792,15 +2795,18 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .extension,
         .operator_class,
         .operator_family,
+        .cast,
+        .operator,
+        .aggregate,
+        .materialized_view,
+        .rule,
+        .policy,
+        .role,
+        .user,
+        .group,
         => {
             _ = try self.checkDropObject(drop);
         },
-        // Casts, operators, and aggregates are not
-        // modeled by the schema layer; report them
-        // unchecked, never silently passed.
-        .cast => try self.noteUnchecked(drop.span, "DROP CAST"),
-        .operator => try self.noteUnchecked(drop.span, "DROP OPERATOR"),
-        .aggregate => try self.noteUnchecked(drop.span, "DROP AGGREGATE"),
     }
 }
 

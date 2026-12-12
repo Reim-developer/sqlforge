@@ -256,8 +256,16 @@ Implemented forms:
   with `RETURNING` (including `old` / `new` qualified
   references), `ON CONFLICT` with column, expression, and
   named-constraint targets, `UPDATE ... FROM`,
-  `DELETE ... USING`, multi-column `SET`, and `DEFAULT`
-  assignments and values.
+  `DELETE ... USING`, multi-column `SET`, `DEFAULT`
+  assignments and values, and `OVERRIDING SYSTEM VALUE`
+  / `OVERRIDING USER VALUE`; `MERGE` with `WHEN MATCHED`
+  and `WHEN NOT MATCHED` actions, `AND` conditions, and
+  `DO NOTHING`, `UPDATE`, `DELETE`, and `INSERT` actions
+  (the `BY SOURCE` and `BY TARGET` qualifiers are the
+  PostgreSQL 17 forms; PostgreSQL 16.2 rejects them);
+  `TRUNCATE` with `ONLY`, the inheritance star,
+  `RESTART` / `CONTINUE IDENTITY`, and `CASCADE` /
+  `RESTRICT`.
 - Data definition: `CREATE TABLE` (including temporary
   and unlogged tables, `ON COMMIT`, `CREATE TABLE AS` a
   query or `TABLE` command, generated columns, and
@@ -332,9 +340,12 @@ Implemented forms:
   `DROP FUNCTION`, `DROP PROCEDURE`, `DROP TYPE`,
   `DROP DOMAIN`, `DROP SCHEMA`, `DROP SEQUENCE`,
   `DROP EXTENSION`, `DROP CAST`, `DROP OPERATOR`,
-  `DROP AGGREGATE`, `DROP OPERATOR CLASS`, and
-  `DROP OPERATOR FAMILY` with `IF EXISTS`, multiple
-  names, and `CASCADE`; record column definition
+  `DROP AGGREGATE`, `DROP OPERATOR CLASS`,
+  `DROP OPERATOR FAMILY`, `DROP MATERIALIZED VIEW`,
+  `DROP RULE`, `DROP POLICY`, `DROP ROLE`,
+  `DROP USER`, and `DROP GROUP` with `IF EXISTS`,
+  multiple names, and `CASCADE` where PostgreSQL
+  admits it; record column definition
   lists (`FROM f() AS t(a int, b text)`) and
   parenthesized composite field access
   (`(col).field`).
@@ -343,7 +354,19 @@ Implemented forms:
   `COMMIT` and `ROLLBACK` with `AND [NO] CHAIN`;
   `SAVEPOINT`, `RELEASE`, and `ROLLBACK TO`;
   `EXPLAIN` with option lists and `EXPLAIN ANALYZE`
-  before a statement; plain `VACUUM` and `ANALYZE`.
+  before a statement; plain `VACUUM` and `ANALYZE`;
+  `GRANT` and `REVOKE` for table, sequence, function,
+  procedure, routine, schema, database, type, domain,
+  language, parameter, tablespace, foreign data
+  wrapper, foreign server, and large object privileges
+  and for role membership, with `ALL PRIVILEGES`,
+  column privileges, `WITH GRANT OPTION`,
+  `WITH ADMIN OPTION`, `GRANTED BY`, and `CASCADE` /
+  `RESTRICT`; `SET`, `SHOW`, and `RESET` with session,
+  local, and transaction scopes, `FROM CURRENT`, and
+  `TO DEFAULT`; `PREPARE`, `EXECUTE`, and
+  `DEALLOCATE`; `COMMENT ON` for the object kinds
+  PostgreSQL admits.
 - Lexical forms: dollar-quoted and `E'...'` strings,
   dollar parameters (`$1`), nested block comments,
   bit strings, radix integers (`0b`, `0o`, `0x`) and
@@ -377,32 +400,22 @@ list is the known-gap inventory of
 tools/pg_known_gaps.txt, grouped by form, and is not a
 promise that unlisted PostgreSQL syntax parses:
 
-- `MERGE`.
 - `CREATE` forms other than the implemented set above:
-  `CREATE CAST`, `CREATE OPERATOR`, `CREATE AGGREGATE`,
-  `CREATE RULE`, `CREATE POLICY`, `CREATE ROLE` and
-  `CREATE USER`, `CREATE MATERIALIZED VIEW`, the
-  base-type form of `CREATE TYPE` (with `INPUT` /
+  the base-type form of `CREATE TYPE` (with `INPUT` /
   `OUTPUT` functions). `CREATE TABLE AS EXECUTE` is
   likewise unimplemented.
 - `DROP` and `ALTER` forms other than the implemented
-  set above: `DROP RULE`, `DROP POLICY`, `DROP ROLE`
-  and `DROP USER`, and `DROP MATERIALIZED VIEW`.
-- Privilege and session statements: `GRANT`, `REVOKE`,
-  `SET`, `SHOW`, and `RESET`.
-- Utility statements: `TRUNCATE`, `PREPARE`, `EXECUTE`,
-  `DEALLOCATE`, and `COMMENT ON`.
+  set above.
 - Query and expression forms: locking clauses
   (`FOR UPDATE` and its family), `ORDER BY ... USING`
   an operator, recursive `SEARCH` and `CYCLE` clauses,
   `TABLESAMPLE`, `AT TIME ZONE` / `AT LOCAL`,
   `OVERLAPS`, and SQL/JSON table functions such as
   `JSON_TABLE`.
-- Data-manipulation forms: `OVERRIDING SYSTEM VALUE` /
-  `OVERRIDING USER VALUE`, subscript and field targets
+- Data-manipulation forms: subscript and field targets
   in `INSERT` column lists (`INSERT INTO t (a[1])`),
-  and row-star assignment sources
-  (`UPDATE t SET a = v.*`).
+  row-star assignment sources (`UPDATE t SET a = v.*`),
+  and `MERGE ... RETURNING` (a PostgreSQL 17 form).
 
 ## Dialect differences
 

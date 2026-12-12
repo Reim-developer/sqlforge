@@ -44,6 +44,7 @@ const ddl_mod = @import("ddl.zig");
 const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
+const admin_mod = @import("admin.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -959,6 +960,22 @@ pub fn Ctx(comptime InternerT: type) type {
         schemas: []const model.UserSchema = &.{},
         extensions: []const model.Extension = &.{},
         opclasses: []const model.OperatorClass = &.{},
+        roles: []const model.Role = &.{},
+        policies: []const model.Policy = &.{},
+        rules: []const model.Rule = &.{},
+        casts: []const model.Cast = &.{},
+        operators: []const model.Operator = &.{},
+        aggregates: []const model.Aggregate = &.{},
+        prepared: []const model.Prepared = &.{},
+        /// OVERRIDING SYSTEM VALUE is in force for
+        /// the INSERT or MERGE action being checked:
+        /// identity-always columns accept explicit
+        /// values.
+        overriding_system: bool = false,
+        /// The relation a CREATE RULE applies to,
+        /// while its actions are checked: OLD and
+        /// NEW bind to its columns.
+        rule_table: ?*const model.Table = null,
         /// Collation spans already validated, so a
         /// collation propagated through nested
         /// comparisons reports once.
@@ -1062,6 +1079,13 @@ pub fn Ctx(comptime InternerT: type) type {
                 .schemas = objs.schemas,
                 .extensions = objs.extensions,
                 .opclasses = objs.opclasses,
+                .roles = objs.roles,
+                .policies = objs.policies,
+                .rules = objs.rules,
+                .casts = objs.casts,
+                .operators = objs.operators,
+                .aggregates = objs.aggregates,
+                .prepared = objs.prepared,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1621,6 +1645,17 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkUpdate = dml_mod.checkUpdate;
 
         pub const checkDelete = dml_mod.checkDelete;
+        pub const checkMerge = dml_mod.checkMerge;
+        pub const checkSet = admin_mod.checkSet;
+        pub const checkShow = admin_mod.checkShow;
+        pub const checkReset = admin_mod.checkReset;
+        pub const checkTruncate = admin_mod.checkTruncate;
+        pub const checkPrepare = admin_mod.checkPrepare;
+        pub const checkExecute = admin_mod.checkExecute;
+        pub const checkDeallocate = admin_mod.checkDeallocate;
+        pub const checkSettingName = admin_mod.checkSettingName;
+        pub const checkGrant = admin_mod.checkGrant;
+        pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------
         //
@@ -1692,6 +1727,20 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const roleKnown = objects_mod.roleKnown;
         pub const checkRole = objects_mod.checkRole;
         pub const checkCreateSchema = objects_mod.checkCreateSchema;
+        pub const checkCreateRule = objects_mod.checkCreateRule;
+        pub const checkAlterRule = objects_mod.checkAlterRule;
+        pub const checkCreatePolicy = objects_mod.checkCreatePolicy;
+        pub const checkAlterPolicy = objects_mod.checkAlterPolicy;
+        pub const checkCreateRole = objects_mod.checkCreateRole;
+        pub const checkAlterRole = objects_mod.checkAlterRole;
+        pub const checkCreateMaterializedView = objects_mod.checkCreateMaterializedView;
+        pub const checkAlterMaterializedView = objects_mod.checkAlterMaterializedView;
+        pub const checkRefreshMaterializedView = objects_mod.checkRefreshMaterializedView;
+        pub const checkCreateCast = objects_mod.checkCreateCast;
+        pub const checkCreateOperator = objects_mod.checkCreateOperator;
+        pub const checkAlterOperator = objects_mod.checkAlterOperator;
+        pub const checkCreateAggregate = objects_mod.checkCreateAggregate;
+        pub const checkAlterAggregate = objects_mod.checkAlterAggregate;
         pub const validateSequenceOptions = objects_mod.validateSequenceOptions;
         pub const validateOwnedBy = objects_mod.validateOwnedBy;
         pub const checkCreateSequence = objects_mod.checkCreateSequence;

@@ -148,6 +148,123 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             self.statement_kind = .delete;
             return self.checkDelete(del);
         },
+        .merge => |m| {
+            self.statement_kind = .other;
+            return self.checkMerge(m);
+        },
+        .set_stmt => |set_stmt| {
+            self.statement_kind = .other;
+            try self.checkSet(set_stmt);
+            return &.{};
+        },
+        .show_stmt => |show_stmt| {
+            self.statement_kind = .other;
+            return self.checkShow(show_stmt);
+        },
+        .reset_stmt => |reset_stmt| {
+            self.statement_kind = .other;
+            try self.checkReset(reset_stmt);
+            return &.{};
+        },
+        .truncate => |truncate| {
+            self.statement_kind = .other;
+            try self.checkTruncate(truncate);
+            return &.{};
+        },
+        .prepare => |prepare| {
+            self.statement_kind = .other;
+            _ = try self.checkPrepare(prepare);
+            return &.{};
+        },
+        .execute_stmt => |execute_stmt| {
+            self.statement_kind = .other;
+            return self.checkExecute(execute_stmt);
+        },
+        .deallocate => |deallocate| {
+            self.statement_kind = .other;
+            _ = try self.checkDeallocate(deallocate);
+            return &.{};
+        },
+        .grant => |grant| {
+            self.statement_kind = .other;
+            try self.checkGrant(grant);
+            return &.{};
+        },
+        .comment => |comment| {
+            self.statement_kind = .other;
+            try self.checkComment(comment);
+            return &.{};
+        },
+        .create_rule => |create_rule| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateRule(create_rule);
+            return &.{};
+        },
+        .alter_rule => |alter_rule| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterRule(alter_rule);
+            return &.{};
+        },
+        .create_policy => |create_policy| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreatePolicy(create_policy);
+            return &.{};
+        },
+        .alter_policy => |alter_policy| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterPolicy(alter_policy);
+            return &.{};
+        },
+        .create_role => |create_role| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateRole(create_role);
+            return &.{};
+        },
+        .alter_role => |alter_role| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterRole(alter_role);
+            return &.{};
+        },
+        .create_materialized_view => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateMaterializedView(v);
+            return &.{};
+        },
+        .alter_materialized_view => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterMaterializedView(v);
+            return &.{};
+        },
+        .create_cast => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateCast(v);
+            return &.{};
+        },
+        .create_operator => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateOperator(v);
+            return &.{};
+        },
+        .create_aggregate => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateAggregate(v);
+            return &.{};
+        },
+        .alter_aggregate => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterAggregate(v);
+            return &.{};
+        },
+        .refresh_materialized_view => |v| {
+            self.statement_kind = .other;
+            try self.checkRefreshMaterializedView(v);
+            return &.{};
+        },
+        .alter_operator => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterOperator(v);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

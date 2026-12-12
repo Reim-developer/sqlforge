@@ -50,6 +50,11 @@ export const PRESETS: readonly Preset[] = [
     sql: "CREATE TABLE accounts (id INT PRIMARY KEY, owner TEXT NOT NULL);\nCREATE UNIQUE INDEX CONCURRENTLY accounts_owner_idx ON accounts (owner) NULLS NOT DISTINCT WITH (fillfactor = 70);\nALTER TABLE accounts ADD COLUMN balance NUMERIC NOT NULL DEFAULT 0;",
   },
   {
+    name: "PostgreSQL MERGE and privileges",
+    dialectId: 1,
+    sql: "CREATE TABLE accounts (id INT PRIMARY KEY, balance NUMERIC NOT NULL);\nCREATE TABLE staging (id INT, balance NUMERIC);\nMERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (staging.id, staging.balance);\nGRANT SELECT (id, balance) ON accounts TO PUBLIC;",
+  },
+  {
     name: "DDL and query",
     dialectId: 0,
     sql: "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nSELECT id, name FROM people WHERE id = 1;",

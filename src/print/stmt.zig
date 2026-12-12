@@ -424,6 +424,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .insert => |*ins| try printInsert(w, ctx, ins),
         .update => |*upd| try printUpdate(w, ctx, upd),
         .delete => |*del| try printDelete(w, ctx, del),
+        .merge => |m| try printMerge(w, ctx, m),
         .create_table => |ct| try printCreateTable(w, ctx, ct),
         .create_index => |*ci| try printCreateIndex(w, ctx, ci),
         .create_view => |*cv| try printCreateView(w, ctx, cv),
@@ -486,6 +487,29 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
             try w.writeAll("DETACH ");
             try writeExpr(w, ctx, e, 0);
         },
+        .set_stmt => |set_stmt| try printSet(w, ctx, set_stmt),
+        .show_stmt => |show_stmt| try printShow(w, ctx, show_stmt),
+        .reset_stmt => |reset_stmt| try printReset(w, ctx, reset_stmt),
+        .truncate => |truncate| try printTruncate(w, ctx, truncate),
+        .prepare => |prepare| try printPrepare(w, ctx, prepare),
+        .execute_stmt => |execute_stmt| try printExecute(w, ctx, execute_stmt),
+        .deallocate => |deallocate| try printDeallocate(w, ctx, deallocate),
+        .grant => |grant| try printGrant(w, ctx, grant),
+        .comment => |comment| try printComment(w, ctx, comment),
+        .create_rule => |create_rule| try printCreateRule(w, ctx, create_rule),
+        .alter_rule => |alter_rule| try printAlterRule(w, ctx, alter_rule),
+        .create_policy => |create_policy| try printCreatePolicy(w, ctx, create_policy),
+        .alter_policy => |alter_policy| try printAlterPolicy(w, ctx, alter_policy),
+        .create_role => |create_role| try printCreateRole(w, ctx, create_role),
+        .alter_role => |alter_role| try printAlterRole(w, ctx, alter_role),
+        .create_materialized_view => |v| try printCreateMaterializedView(w, ctx, v),
+        .alter_materialized_view => |v| try printAlterMaterializedView(w, ctx, v),
+        .refresh_materialized_view => |v| try printRefreshMaterializedView(w, ctx, v),
+        .create_cast => |v| try printCreateCast(w, ctx, v),
+        .create_operator => |v| try printCreateOperator(w, ctx, v),
+        .alter_operator => |v| try printAlterOperator(w, ctx, v),
+        .create_aggregate => |v| try printCreateAggregate(w, ctx, v),
+        .alter_aggregate => |v| try printAlterAggregate(w, ctx, v),
     }
 }
 
@@ -497,6 +521,7 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
     try printQualifiedName(w, ctx, ins.table);
     try printOptKeywordName(w, ctx, " AS ", ins.alias);
     try printOptParenList(w, ctx, " (", ins.columns, printName);
+    try printOverriding(w, ins.overriding_system);
     try w.writeByte(' ');
     switch (ins.source) {
         .values => |rows| try printValues(w, ctx, rows),
@@ -547,6 +572,1086 @@ pub fn printDelete(w: *Writer, ctx: Ctx, del: *const ast.Delete) Writer.Error!vo
     try printOptKeywordExpr(w, ctx, " WHERE ", del.where);
     try printReturning(w, ctx, del.returning.constItems());
     try printOrderLimit(w, ctx, del.order_by.constItems(), del.limit);
+}
+
+/// Print an OVERRIDING SYSTEM/USER VALUE clause.
+pub fn printOverriding(w: *Writer, overriding_system: ?bool) Writer.Error!void {
+    if (overriding_system) |system| {
+        try w.writeAll(if (system)
+            " OVERRIDING SYSTEM VALUE"
+        else
+            " OVERRIDING USER VALUE");
+    }
+}
+
+/// Print MERGE.
+pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!void {
+    try printOptWith(w, ctx, merge.with);
+    try w.writeAll("MERGE INTO ");
+    try printTableRef(w, ctx, &merge.target);
+    try w.writeAll(" USING ");
+    try printTableExpr(w, ctx, &merge.source);
+    try w.writeAll(" ON ");
+    try writeExpr(w, ctx, merge.on, 0);
+    for (merge.actions.constItems()) |*action| {
+        try w.writeAll(" WHEN ");
+        try w.writeAll(enumText(ast.Merge.Match, action.match, .{
+            .matched = "MATCHED",
+            .not_matched = "NOT MATCHED",
+            .not_matched_by_source = "NOT MATCHED BY SOURCE",
+            .not_matched_by_target = "NOT MATCHED BY TARGET",
+        }));
+        try printOptKeywordExpr(w, ctx, " AND ", action.condition);
+        try w.writeAll(" THEN ");
+        switch (action.action) {
+            .do_nothing => try w.writeAll("DO NOTHING"),
+            .update => |assignments| {
+                try w.writeAll("UPDATE SET ");
+                try printAssignments(w, ctx, assignments.constItems());
+            },
+            .delete => try w.writeAll("DELETE"),
+            .insert => |*insert| {
+                try w.writeAll("INSERT");
+                try printOptParenList(w, ctx, " (", insert.columns, printName);
+                try printOverriding(w, insert.overriding_system);
+                if (insert.default_values) {
+                    try w.writeAll(" DEFAULT VALUES");
+                } else {
+                    try printParenList(w, ctx, " VALUES (", insert.values, printExpr);
+                }
+            },
+        }
+    }
+}
+
+/// Print SET.
+pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!void {
+    try w.writeAll("SET ");
+    switch (stmt.kind) {
+        .session_characteristics => |modes| {
+            try w.writeAll("SESSION CHARACTERISTICS AS TRANSACTION ");
+            try printTransactionModes(w, modes);
+            return;
+        },
+        else => {},
+    }
+    switch (stmt.scope) {
+        .session => {},
+        .local => try w.writeAll("LOCAL "),
+        .transaction => try w.writeAll("TRANSACTION "),
+    }
+    switch (stmt.kind) {
+        .parameter => |*clause| try printSetClauseBody(w, ctx, clause),
+        .role => |role| {
+            try w.writeAll("ROLE ");
+            if (role) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("NONE");
+            }
+        },
+        .session_authorization => |role| {
+            try w.writeAll("SESSION AUTHORIZATION ");
+            if (role) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("DEFAULT");
+            }
+        },
+        .constraints => |constraints| {
+            try w.writeAll("CONSTRAINTS ");
+            if (constraints.all) {
+                try w.writeAll("ALL");
+            } else {
+                try printCommaList(w, ctx, constraints.names, ", ", printQualifiedName);
+            }
+            try w.writeAll(if (constraints.deferred) " DEFERRED" else " IMMEDIATE");
+        },
+        .transaction => |modes| {
+            try w.writeAll("TRANSACTION ");
+            try printTransactionModes(w, modes);
+        },
+        .session_characteristics => unreachable,
+        .transaction_snapshot => |snapshot| {
+            try w.writeAll("TRANSACTION SNAPSHOT ");
+            try printStringLiteral(w, snapshot);
+        },
+        .time_zone => |time_zone| {
+            try w.writeAll("TIME ZONE ");
+            switch (time_zone) {
+                .value => |*value| try printSetValue(w, ctx, value),
+                .interval => |e| try writeExpr(w, ctx, e, 0),
+                .local => try w.writeAll("LOCAL"),
+                .default_ => try w.writeAll("DEFAULT"),
+            }
+        },
+    }
+}
+
+/// Print transaction modes in canonical order.
+pub fn printTransactionModes(w: *Writer, modes: ast.SetStmt.TransactionModes) Writer.Error!void {
+    var joiner: Joiner = .{ .sep = ", " };
+    if (modes.isolation) |isolation| {
+        try joiner.next(w);
+        try w.writeAll(enumText(@TypeOf(isolation), isolation, .{
+            .read_uncommitted = "ISOLATION LEVEL READ UNCOMMITTED",
+            .read_committed = "ISOLATION LEVEL READ COMMITTED",
+            .repeatable_read = "ISOLATION LEVEL REPEATABLE READ",
+            .serializable = "ISOLATION LEVEL SERIALIZABLE",
+        }));
+    }
+    if (modes.access) |access| {
+        try joiner.next(w);
+        try w.writeAll(enumText(@TypeOf(access), access, .{
+            .read_only = "READ ONLY",
+            .read_write = "READ WRITE",
+        }));
+    }
+    if (modes.deferrable) |deferrable| {
+        try joiner.next(w);
+        try w.writeAll(if (deferrable) "DEFERRABLE" else "NOT DEFERRABLE");
+    }
+}
+
+/// Print SHOW.
+pub fn printShow(w: *Writer, ctx: Ctx, stmt: *const ast.ShowStmt) Writer.Error!void {
+    try w.writeAll("SHOW ");
+    switch (stmt.kind) {
+        .parameter => |name| try printQualifiedName(w, ctx, name),
+        .all => try w.writeAll("ALL"),
+        .time_zone => try w.writeAll("TIME ZONE"),
+        .transaction_isolation_level => try w.writeAll("TRANSACTION ISOLATION LEVEL"),
+        .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+    }
+}
+
+/// Print RESET.
+pub fn printReset(w: *Writer, ctx: Ctx, stmt: *const ast.ResetStmt) Writer.Error!void {
+    try w.writeAll("RESET ");
+    switch (stmt.kind) {
+        .parameter => |name| try printQualifiedName(w, ctx, name),
+        .all => try w.writeAll("ALL"),
+        .time_zone => try w.writeAll("TIME ZONE"),
+        .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+        .role => try w.writeAll("ROLE"),
+    }
+}
+
+/// Print TRUNCATE.
+pub fn printTruncate(w: *Writer, ctx: Ctx, stmt: *const ast.Truncate) Writer.Error!void {
+    try w.writeAll("TRUNCATE TABLE ");
+    try printCommaList(w, ctx, stmt.tables, ", ", printTableRef);
+    if (stmt.restart_identity) |restart| {
+        try w.writeAll(if (restart) " RESTART IDENTITY" else " CONTINUE IDENTITY");
+    }
+    try printOptBehavior(w, stmt.behavior);
+}
+
+/// Print PREPARE.
+pub fn printPrepare(w: *Writer, ctx: Ctx, stmt: *const ast.Prepare) Writer.Error!void {
+    try w.writeAll("PREPARE ");
+    try printName(w, ctx, stmt.name);
+    try printOptParenList(w, ctx, " (", stmt.param_types, printTypeName);
+    try w.writeAll(" AS ");
+    try printStatement(w, ctx, stmt.statement);
+}
+
+/// Print EXECUTE.
+pub fn printExecute(w: *Writer, ctx: Ctx, stmt: *const ast.ExecuteStmt) Writer.Error!void {
+    try w.writeAll("EXECUTE ");
+    try printName(w, ctx, stmt.name);
+    try printOptParenList(w, ctx, " (", stmt.args, printExpr);
+}
+
+/// Print DEALLOCATE.
+pub fn printDeallocate(w: *Writer, ctx: Ctx, stmt: *const ast.Deallocate) Writer.Error!void {
+    try w.writeAll("DEALLOCATE ");
+    if (stmt.prepare_word) try w.writeAll("PREPARE ");
+    if (stmt.name) |name| {
+        try printName(w, ctx, name);
+    } else {
+        try w.writeAll("ALL");
+    }
+}
+
+/// Print GRANT and REVOKE.
+pub fn printGrant(w: *Writer, ctx: Ctx, stmt: *const ast.Grant) Writer.Error!void {
+    try w.writeAll(if (stmt.revoke) "REVOKE " else "GRANT ");
+    if (stmt.option_for) {
+        try w.writeAll(switch (stmt.kind) {
+            .privileges => "GRANT OPTION FOR ",
+            .roles => "ADMIN OPTION FOR ",
+        });
+    }
+    switch (stmt.kind) {
+        .roles => |roles| try printCommaList(w, ctx, roles, ", ", printName),
+        .privileges => |privileges| {
+            if (privileges.all) |columns| {
+                try w.writeAll("ALL");
+                if (privileges.privileges_word) try w.writeAll(" PRIVILEGES");
+                try printOptParenList(w, ctx, " (", columns, printName);
+            } else {
+                try printCommaList(w, ctx, privileges.list, ", ", printPrivilege);
+            }
+            try w.writeAll(" ON ");
+            try printGrantTarget(w, ctx, privileges.target);
+        },
+    }
+    try w.writeAll(if (stmt.revoke) " FROM " else " TO ");
+    try printCommaList(w, ctx, stmt.grantees, ", ", printGrantee);
+    if (stmt.with_option) {
+        try w.writeAll(switch (stmt.kind) {
+            .privileges => " WITH GRANT OPTION",
+            .roles => " WITH ADMIN OPTION",
+        });
+    }
+    if (stmt.granted_by) |granted_by| {
+        try w.writeAll(" GRANTED BY ");
+        try printGrantee(w, ctx, &granted_by);
+    }
+    try printOptBehavior(w, stmt.behavior);
+}
+
+fn printPrivilege(w: *Writer, ctx: Ctx, privilege: *const ast.Grant.Privilege) Writer.Error!void {
+    try printName(w, ctx, privilege.name);
+    try printOptParenList(w, ctx, " (", privilege.columns, printName);
+}
+
+fn printGrantee(w: *Writer, ctx: Ctx, grantee: *const ast.Grant.Grantee) Writer.Error!void {
+    if (grantee.group) try w.writeAll("GROUP ");
+    switch (grantee.kind) {
+        .role => |name| try printName(w, ctx, name),
+        .public => try w.writeAll("PUBLIC"),
+        .current_role => try w.writeAll("CURRENT_ROLE"),
+        .current_user => try w.writeAll("CURRENT_USER"),
+        .session_user => try w.writeAll("SESSION_USER"),
+    }
+}
+
+fn printGrantTarget(w: *Writer, ctx: Ctx, target: ast.Grant.Target) Writer.Error!void {
+    switch (target) {
+        .table => |names| {
+            try w.writeAll("TABLE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .sequence => |names| {
+            try w.writeAll("SEQUENCE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .database => |names| {
+            try w.writeAll("DATABASE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .domain => |names| {
+            try w.writeAll("DOMAIN ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .foreign_data_wrapper => |names| {
+            try w.writeAll("FOREIGN DATA WRAPPER ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .foreign_server => |names| {
+            try w.writeAll("FOREIGN SERVER ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .function => |sigs| {
+            try w.writeAll("FUNCTION ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .procedure => |sigs| {
+            try w.writeAll("PROCEDURE ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .routine => |sigs| {
+            try w.writeAll("ROUTINE ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .language => |names| {
+            try w.writeAll("LANGUAGE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .large_object => |oids| {
+            try w.writeAll("LARGE OBJECT ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (oids.constItems()) |oid| {
+                try joiner.next(w);
+                try w.writeAll(oid);
+            }
+        },
+        .parameter => |names| {
+            try w.writeAll("PARAMETER ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .schema => |names| {
+            try w.writeAll("SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .tablespace => |names| {
+            try w.writeAll("TABLESPACE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .type => |names| {
+            try w.writeAll("TYPE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .all_tables_in_schema => |names| {
+            try w.writeAll("ALL TABLES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_sequences_in_schema => |names| {
+            try w.writeAll("ALL SEQUENCES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_functions_in_schema => |names| {
+            try w.writeAll("ALL FUNCTIONS IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_procedures_in_schema => |names| {
+            try w.writeAll("ALL PROCEDURES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_routines_in_schema => |names| {
+            try w.writeAll("ALL ROUTINES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+    }
+}
+
+fn printGrantFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Grant.FunctionSignature) Writer.Error!void {
+    try printQualifiedName(w, ctx, sig.name);
+    if (sig.args) |args| {
+        try printParenList(w, ctx, " (", args, printTypeName);
+    }
+}
+
+/// Print COMMENT ON.
+pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error!void {
+    try w.writeAll("COMMENT ON ");
+    switch (stmt.target) {
+        .access_method => |name| {
+            try w.writeAll("ACCESS METHOD ");
+            try printName(w, ctx, name);
+        },
+        .aggregate => |*sig| {
+            try w.writeAll("AGGREGATE ");
+            try printAggregateSignature(w, ctx, sig);
+        },
+        .cast => |cast| {
+            try w.writeAll("CAST (");
+            try printTypeName(w, ctx, &cast.source);
+            try w.writeAll(" AS ");
+            try printTypeName(w, ctx, &cast.target);
+            try w.writeByte(')');
+        },
+        .collation => |name| {
+            try w.writeAll("COLLATION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .column => |name| {
+            try w.writeAll("COLUMN ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .constraint_on_table => |named| try printNamedOnTable(w, ctx, "CONSTRAINT ", named),
+        .conversion => |name| {
+            try w.writeAll("CONVERSION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .database => |name| {
+            try w.writeAll("DATABASE ");
+            try printName(w, ctx, name);
+        },
+        .domain => |name| {
+            try w.writeAll("DOMAIN ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .event_trigger => |name| {
+            try w.writeAll("EVENT TRIGGER ");
+            try printName(w, ctx, name);
+        },
+        .extension => |name| {
+            try w.writeAll("EXTENSION ");
+            try printName(w, ctx, name);
+        },
+        .foreign_data_wrapper => |name| {
+            try w.writeAll("FOREIGN DATA WRAPPER ");
+            try printName(w, ctx, name);
+        },
+        .foreign_table => |name| {
+            try w.writeAll("FOREIGN TABLE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .function => |*sig| {
+            try w.writeAll("FUNCTION ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .index => |name| {
+            try w.writeAll("INDEX ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .language => |name| {
+            try w.writeAll("LANGUAGE ");
+            try printName(w, ctx, name);
+        },
+        .large_object => |oid| {
+            try w.writeAll("LARGE OBJECT ");
+            try w.writeAll(oid);
+        },
+        .materialized_view => |name| {
+            try w.writeAll("MATERIALIZED VIEW ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .operator => |*sig| {
+            try w.writeAll("OPERATOR ");
+            try printOperatorSignature(w, ctx, sig);
+        },
+        .operator_class => |named| {
+            try w.writeAll("OPERATOR CLASS ");
+            try printQualifiedName(w, ctx, named.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, named.method);
+        },
+        .operator_family => |named| {
+            try w.writeAll("OPERATOR FAMILY ");
+            try printQualifiedName(w, ctx, named.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, named.method);
+        },
+        .policy_on_table => |named| try printNamedOnTable(w, ctx, "POLICY ", named),
+        .procedure => |*sig| {
+            try w.writeAll("PROCEDURE ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .publication => |name| {
+            try w.writeAll("PUBLICATION ");
+            try printName(w, ctx, name);
+        },
+        .role => |name| {
+            try w.writeAll("ROLE ");
+            try printName(w, ctx, name);
+        },
+        .routine => |*sig| {
+            try w.writeAll("ROUTINE ");
+            try printFunctionSignature(w, ctx, sig);
+        },
+        .rule_on_table => |named| try printNamedOnTable(w, ctx, "RULE ", named),
+        .schema => |name| {
+            try w.writeAll("SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .sequence => |name| {
+            try w.writeAll("SEQUENCE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .server => |name| {
+            try w.writeAll("SERVER ");
+            try printName(w, ctx, name);
+        },
+        .statistics => |name| {
+            try w.writeAll("STATISTICS ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .subscription => |name| {
+            try w.writeAll("SUBSCRIPTION ");
+            try printName(w, ctx, name);
+        },
+        .table => |name| {
+            try w.writeAll("TABLE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .tablespace => |name| {
+            try w.writeAll("TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .text_search_configuration => |name| {
+            try w.writeAll("TEXT SEARCH CONFIGURATION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_dictionary => |name| {
+            try w.writeAll("TEXT SEARCH DICTIONARY ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_parser => |name| {
+            try w.writeAll("TEXT SEARCH PARSER ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .text_search_template => |name| {
+            try w.writeAll("TEXT SEARCH TEMPLATE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .transform => |transform| {
+            try w.writeAll("TRANSFORM FOR ");
+            try printTypeName(w, ctx, &transform.type_name);
+            try w.writeAll(" LANGUAGE ");
+            try printName(w, ctx, transform.language);
+        },
+        .trigger_on_table => |named| try printNamedOnTable(w, ctx, "TRIGGER ", named),
+        .type => |name| {
+            try w.writeAll("TYPE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .view => |name| {
+            try w.writeAll("VIEW ");
+            try printQualifiedName(w, ctx, name);
+        },
+    }
+    try w.writeAll(" IS ");
+    if (stmt.text) |text| {
+        try printStringLiteral(w, text);
+    } else {
+        try w.writeAll("NULL");
+    }
+}
+
+fn printNamedOnTable(w: *Writer, ctx: Ctx, keyword: []const u8, named: ast.Comment.NamedOnTable) Writer.Error!void {
+    try w.writeAll(keyword);
+    try printName(w, ctx, named.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, named.table);
+}
+
+/// Print CREATE RULE.
+pub fn printCreateRule(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRule) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (stmt.or_replace) try w.writeAll("OR REPLACE ");
+    try w.writeAll("RULE ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" AS ON ");
+    try w.writeAll(enumText(@TypeOf(stmt.event), stmt.event, .{
+        .select = "SELECT",
+        .insert = "INSERT",
+        .update = "UPDATE",
+        .delete = "DELETE",
+    }));
+    try w.writeAll(" TO ");
+    try printQualifiedName(w, ctx, stmt.table);
+    if (stmt.where) |where| {
+        try w.writeAll(" WHERE ");
+        try writeExpr(w, ctx, where, 0);
+    }
+    try w.writeAll(if (stmt.instead) " DO INSTEAD " else " DO ALSO ");
+    if (stmt.actions.len == 0) {
+        try w.writeAll("NOTHING");
+    } else if (stmt.actions.len == 1) {
+        try printRuleAction(w, ctx, &stmt.actions.constItems()[0]);
+    } else {
+        try w.writeByte('(');
+        var joiner: Joiner = .{ .sep = "; " };
+        for (stmt.actions.constItems()) |*action| {
+            try joiner.next(w);
+            try printRuleAction(w, ctx, action);
+        }
+        try w.writeByte(')');
+    }
+}
+
+fn printRuleAction(w: *Writer, ctx: Ctx, action: *const ast.CreateRule.Action) Writer.Error!void {
+    switch (action.*) {
+        .statement => |inner| try printStatement(w, ctx, inner),
+        .notify => |notify| {
+            try w.writeAll("NOTIFY ");
+            try printName(w, ctx, notify.channel);
+            if (notify.payload) |payload| {
+                try w.writeAll(", ");
+                try printStringLiteral(w, payload);
+            }
+        },
+    }
+}
+
+/// Print ALTER RULE.
+pub fn printAlterRule(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRule) Writer.Error!void {
+    try w.writeAll("ALTER RULE ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    try w.writeAll(" RENAME TO ");
+    try printName(w, ctx, stmt.rename_to);
+}
+
+/// Print CREATE POLICY.
+pub fn printCreatePolicy(w: *Writer, ctx: Ctx, stmt: *const ast.CreatePolicy) Writer.Error!void {
+    try w.writeAll("CREATE POLICY ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    if (stmt.permissive) |permissive| {
+        try w.writeAll(if (permissive) " AS PERMISSIVE" else " AS RESTRICTIVE");
+    }
+    try w.writeAll(" FOR ");
+    try w.writeAll(enumText(@TypeOf(stmt.command), stmt.command, .{
+        .all = "ALL",
+        .select = "SELECT",
+        .insert = "INSERT",
+        .update = "UPDATE",
+        .delete = "DELETE",
+    }));
+    if (stmt.roles.len > 0) {
+        try w.writeAll(" TO ");
+        try printCommaList(w, ctx, stmt.roles, ", ", printGrantee);
+    }
+    if (stmt.using) |using| {
+        try w.writeAll(" USING (");
+        try writeExpr(w, ctx, using, 0);
+        try w.writeByte(')');
+    }
+    if (stmt.with_check) |with_check| {
+        try w.writeAll(" WITH CHECK (");
+        try writeExpr(w, ctx, with_check, 0);
+        try w.writeByte(')');
+    }
+}
+
+/// Print ALTER POLICY.
+pub fn printAlterPolicy(w: *Writer, ctx: Ctx, stmt: *const ast.AlterPolicy) Writer.Error!void {
+    try w.writeAll("ALTER POLICY ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .alter => |alter| {
+            if (alter.roles.len > 0) {
+                try w.writeAll(" TO ");
+                try printCommaList(w, ctx, alter.roles, ", ", printGrantee);
+            }
+            if (alter.using) |using| {
+                try w.writeAll(" USING (");
+                try writeExpr(w, ctx, using, 0);
+                try w.writeByte(')');
+            }
+            if (alter.with_check) |with_check| {
+                try w.writeAll(" WITH CHECK (");
+                try writeExpr(w, ctx, with_check, 0);
+                try w.writeByte(')');
+            }
+        },
+    }
+}
+
+/// Print role options in canonical order.
+pub fn printRoleOptions(w: *Writer, ctx: Ctx, options: *const ast.RoleOptions) Writer.Error!void {
+    const flags = .{
+        .{ options.superuser, " SUPERUSER", " NOSUPERUSER" },
+        .{ options.createdb, " CREATEDB", " NOCREATEDB" },
+        .{ options.createrole, " CREATEROLE", " NOCREATEROLE" },
+        .{ options.inherit, " INHERIT", " NOINHERIT" },
+        .{ options.login, " LOGIN", " NOLOGIN" },
+        .{ options.replication, " REPLICATION", " NOREPLICATION" },
+        .{ options.bypassrls, " BYPASSRLS", " NOBYPASSRLS" },
+    };
+    inline for (flags) |flag| {
+        if (flag[0]) |value| {
+            try w.writeAll(if (value) flag[1] else flag[2]);
+        }
+    }
+    if (options.connection_limit) |limit| {
+        try w.print(" CONNECTION LIMIT {d}", .{limit});
+    }
+    switch (options.password) {
+        .unspecified => {},
+        .null => try w.writeAll(" PASSWORD NULL"),
+        .value => |value| {
+            try w.writeAll(" PASSWORD ");
+            try printStringLiteral(w, value);
+        },
+    }
+    if (options.valid_until) |valid_until| {
+        try w.writeAll(" VALID UNTIL ");
+        try printStringLiteral(w, valid_until);
+    }
+    if (options.in_role.len > 0) {
+        try w.writeAll(" IN ROLE ");
+        try printCommaList(w, ctx, options.in_role, ", ", printName);
+    }
+    if (options.role_members.len > 0) {
+        try w.writeAll(" ROLE ");
+        try printCommaList(w, ctx, options.role_members, ", ", printName);
+    }
+    if (options.admin.len > 0) {
+        try w.writeAll(" ADMIN ");
+        try printCommaList(w, ctx, options.admin, ", ", printName);
+    }
+    if (options.sysid) |sysid| {
+        try w.print(" SYSID {d}", .{sysid});
+    }
+}
+
+/// Print CREATE ROLE, USER, and GROUP.
+pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    try w.writeAll(enumText(@TypeOf(stmt.kind), stmt.kind, .{
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
+    }));
+    try printName(w, ctx, stmt.name);
+    if (stmt.with_word) try w.writeAll(" WITH");
+    try printRoleOptions(w, ctx, &stmt.options);
+}
+
+/// Print ALTER ROLE, USER, and GROUP.
+pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.Error!void {
+    try w.writeAll("ALTER ");
+    try w.writeAll(enumText(@TypeOf(stmt.kind), stmt.kind, .{
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
+    }));
+    if (stmt.name) |name| {
+        try printName(w, ctx, name);
+    } else {
+        try w.writeAll("ALL");
+    }
+    switch (stmt.action) {
+        .options => |options| {
+            if (options.with_word) try w.writeAll(" WITH");
+            try printRoleOptions(w, ctx, &options.options);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_parameter => |set_parameter| {
+            if (set_parameter.database) |database| {
+                try w.writeAll(" IN DATABASE ");
+                try printName(w, ctx, database);
+            }
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, &set_parameter.clause);
+        },
+        .reset_parameter => |reset_parameter| {
+            if (reset_parameter.database) |database| {
+                try w.writeAll(" IN DATABASE ");
+                try printName(w, ctx, database);
+            }
+            try w.writeAll(" RESET ");
+            if (reset_parameter.parameter) |parameter| {
+                try printQualifiedName(w, ctx, parameter);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+        .add_user => |users| {
+            try w.writeAll(" ADD USER ");
+            try printCommaList(w, ctx, users, ", ", printName);
+        },
+        .drop_user => |users| {
+            try w.writeAll(" DROP USER ");
+            try printCommaList(w, ctx, users, ", ", printName);
+        },
+    }
+}
+
+/// Print CREATE MATERIALIZED VIEW.
+pub fn printCreateMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.CreateMaterializedView) Writer.Error!void {
+    try w.writeAll("CREATE MATERIALIZED VIEW ");
+    if (stmt.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printQualifiedName(w, ctx, stmt.name);
+    try printOptParenList(w, ctx, " (", stmt.columns, printName);
+    try printOptKeywordName(w, ctx, " USING ", stmt.access_method);
+    if (stmt.storage_present) {
+        try printParenList(w, ctx, " WITH (", stmt.storage_params, printStorageParam);
+    }
+    try printOptKeywordName(w, ctx, " TABLESPACE ", stmt.tablespace);
+    try w.writeAll(" AS ");
+    try printQuery(w, ctx, stmt.query);
+    if (stmt.with_data) |with_data| {
+        try w.writeAll(if (with_data) " WITH DATA" else " WITH NO DATA");
+    }
+}
+
+/// Print ALTER MATERIALIZED VIEW.
+pub fn printAlterMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.AlterMaterializedView) Writer.Error!void {
+    try w.writeAll("ALTER MATERIALIZED VIEW ");
+    if (stmt.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, stmt.name);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .alter_column => |alter_column| {
+            try w.writeAll(" ALTER COLUMN ");
+            try printName(w, ctx, alter_column.column);
+            switch (alter_column.action) {
+                .set_statistics => |value| try w.print(" SET STATISTICS {d}", .{value}),
+                .set_options => |params| try printParenList(w, ctx, " SET (", params, printStorageParam),
+                .reset_options => |names| try printParenList(w, ctx, " RESET (", names, printQualifiedName),
+            }
+        },
+        .set_storage_params => |params| try printParenList(w, ctx, " SET (", params, printStorageParam),
+        .reset_storage_params => |names| try printParenList(w, ctx, " RESET (", names, printQualifiedName),
+        .set_tablespace => |name| {
+            try w.writeAll(" SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_access_method => |name| {
+            try w.writeAll(" SET ACCESS METHOD ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |name| {
+            try w.writeAll(" DEPENDS ON EXTENSION ");
+            try printName(w, ctx, name);
+        },
+        .no_depends_on_extension => |name| {
+            try w.writeAll(" NO DEPENDS ON EXTENSION ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+/// Print REFRESH MATERIALIZED VIEW.
+pub fn printRefreshMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.RefreshMaterializedView) Writer.Error!void {
+    try w.writeAll("REFRESH MATERIALIZED VIEW ");
+    if (stmt.concurrently) try w.writeAll("CONCURRENTLY ");
+    try printQualifiedName(w, ctx, stmt.name);
+    if (stmt.with_data) |with_data| {
+        try w.writeAll(if (with_data) " WITH DATA" else " WITH NO DATA");
+    }
+}
+
+/// Print CREATE CAST.
+pub fn printCreateCast(w: *Writer, ctx: Ctx, stmt: *const ast.CreateCast) Writer.Error!void {
+    try w.writeAll("CREATE CAST (");
+    try printTypeName(w, ctx, &stmt.source);
+    try w.writeAll(" AS ");
+    try printTypeName(w, ctx, &stmt.target);
+    try w.writeByte(')');
+    switch (stmt.method) {
+        .function => |sig| {
+            try w.writeAll(" WITH FUNCTION ");
+            try printGrantFunctionSignature(w, ctx, &sig);
+        },
+        .inout => try w.writeAll(" WITH INOUT"),
+        .without_function => try w.writeAll(" WITHOUT FUNCTION"),
+    }
+    switch (stmt.context) {
+        .explicit => {},
+        .assignment => try w.writeAll(" AS ASSIGNMENT"),
+        .implicit => try w.writeAll(" AS IMPLICIT"),
+    }
+}
+
+/// Print CREATE OPERATOR.
+pub fn printCreateOperator(w: *Writer, ctx: Ctx, stmt: *const ast.CreateOperator) Writer.Error!void {
+    try w.writeAll("CREATE OPERATOR ");
+    try printOperatorName(w, ctx, stmt.name);
+    try w.writeAll(" (");
+    var joiner: Joiner = .{ .sep = ", " };
+    if (stmt.function) |function| {
+        try joiner.next(w);
+        try w.writeAll(if (stmt.procedure_word) "PROCEDURE = " else "FUNCTION = ");
+        try printQualifiedName(w, ctx, function);
+    }
+    if (stmt.leftarg) |leftarg| {
+        try joiner.next(w);
+        try w.writeAll("LEFTARG = ");
+        try printTypeName(w, ctx, &leftarg);
+    }
+    if (stmt.rightarg) |rightarg| {
+        try joiner.next(w);
+        try w.writeAll("RIGHTARG = ");
+        try printTypeName(w, ctx, &rightarg);
+    }
+    if (stmt.commutator) |commutator| {
+        try joiner.next(w);
+        try w.writeAll("COMMUTATOR = ");
+        try printOperatorName(w, ctx, commutator);
+    }
+    if (stmt.negator) |negator| {
+        try joiner.next(w);
+        try w.writeAll("NEGATOR = ");
+        try printOperatorName(w, ctx, negator);
+    }
+    if (stmt.restrict) |restrict| {
+        try joiner.next(w);
+        try w.writeAll("RESTRICT = ");
+        try printQualifiedName(w, ctx, restrict);
+    }
+    if (stmt.join) |join| {
+        try joiner.next(w);
+        try w.writeAll("JOIN = ");
+        try printQualifiedName(w, ctx, join);
+    }
+    if (stmt.hashes) {
+        try joiner.next(w);
+        try w.writeAll("HASHES");
+    }
+    if (stmt.merges) {
+        try joiner.next(w);
+        try w.writeAll("MERGES");
+    }
+    try w.writeByte(')');
+}
+
+/// Print ALTER OPERATOR.
+pub fn printAlterOperator(w: *Writer, ctx: Ctx, stmt: *const ast.AlterOperator) Writer.Error!void {
+    try w.writeAll("ALTER OPERATOR ");
+    try printOperatorSignature(w, ctx, &stmt.signature);
+    switch (stmt.action) {
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+/// Print CREATE AGGREGATE.
+pub fn printCreateAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.CreateAggregate) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (stmt.or_replace) try w.writeAll("OR REPLACE ");
+    try w.writeAll("AGGREGATE ");
+    try printQualifiedName(w, ctx, stmt.name);
+    try w.writeAll(" (");
+    if (stmt.star) {
+        try w.writeByte('*');
+    } else {
+        try printCommaList(w, ctx, stmt.args.direct, ", ", printFunctionArg);
+        if (stmt.args.order_by_present) {
+            if (stmt.args.direct.len > 0) try w.writeAll(" ");
+            try w.writeAll("ORDER BY ");
+            try printCommaList(w, ctx, stmt.args.ordered, ", ", printFunctionArg);
+        }
+    }
+    try w.writeAll(") (");
+    const options = &stmt.options;
+    var joiner: Joiner = .{ .sep = ", " };
+    if (options.sfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("SFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.stype) |v| {
+        try joiner.next(w);
+        try w.writeAll("STYPE = ");
+        try printTypeName(w, ctx, &v);
+    }
+    if (options.sspace) |v| {
+        try joiner.next(w);
+        try w.print("SSPACE = {d}", .{v});
+    }
+    if (options.finalfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("FINALFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.finalfunc_extra) {
+        try joiner.next(w);
+        try w.writeAll("FINALFUNC_EXTRA");
+    }
+    if (options.finalfunc_modify) |v| {
+        try joiner.next(w);
+        try w.writeAll("FINALFUNC_MODIFY = ");
+        try printName(w, ctx, v);
+    }
+    if (options.combinefunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("COMBINEFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.serialfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("SERIALFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.deserialfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("DESERIALFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.initcond) |v| {
+        try joiner.next(w);
+        try w.writeAll("INITCOND = ");
+        try printStringLiteral(w, v);
+    }
+    if (options.msfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("MSFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.minvfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("MINVFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.mstype) |v| {
+        try joiner.next(w);
+        try w.writeAll("MSTYPE = ");
+        try printTypeName(w, ctx, &v);
+    }
+    if (options.msspace) |v| {
+        try joiner.next(w);
+        try w.print("MSSPACE = {d}", .{v});
+    }
+    if (options.mfinalfunc) |v| {
+        try joiner.next(w);
+        try w.writeAll("MFINALFUNC = ");
+        try printQualifiedName(w, ctx, v);
+    }
+    if (options.mfinalfunc_extra) {
+        try joiner.next(w);
+        try w.writeAll("MFINALFUNC_EXTRA");
+    }
+    if (options.mfinalfunc_modify) |v| {
+        try joiner.next(w);
+        try w.writeAll("MFINALFUNC_MODIFY = ");
+        try printName(w, ctx, v);
+    }
+    if (options.minitcond) |v| {
+        try joiner.next(w);
+        try w.writeAll("MINITCOND = ");
+        try printStringLiteral(w, v);
+    }
+    if (options.sortop) |v| {
+        try joiner.next(w);
+        try w.writeAll("SORTOP = ");
+        try printOperatorName(w, ctx, v);
+    }
+    if (options.parallel) |v| {
+        try joiner.next(w);
+        try w.writeAll("PARALLEL = ");
+        try printName(w, ctx, v);
+    }
+    if (options.hypothetical) {
+        try joiner.next(w);
+        try w.writeAll("HYPOTHETICAL");
+    }
+    try w.writeByte(')');
+}
+
+/// Print ALTER AGGREGATE.
+pub fn printAlterAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.AlterAggregate) Writer.Error!void {
+    try w.writeAll("ALTER AGGREGATE ");
+    try printAggregateSignature(w, ctx, &stmt.signature);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+    }
 }
 
 fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Error!void {
@@ -839,6 +1944,13 @@ fn printReturnsTableColumn(w: *Writer, ctx: Ctx, col: *const ast.FunctionReturns
 
 fn printFunctionSetClause(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
     try w.writeAll(" SET ");
+    try printSetClauseBody(w, ctx, clause);
+}
+
+/// Print a SET clause body: parameter name and
+/// value form. Shared by function definitions
+/// and the SET statement.
+pub fn printSetClauseBody(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
     try printQualifiedName(w, ctx, clause.name);
     switch (clause.value) {
         .values => |values| {
@@ -1254,6 +2366,12 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .aggregate = "AGGREGATE ",
         .operator_class = "OPERATOR CLASS ",
         .operator_family = "OPERATOR FAMILY ",
+        .materialized_view = "MATERIALIZED VIEW ",
+        .rule = "RULE ",
+        .policy = "POLICY ",
+        .role = "ROLE ",
+        .user = "USER ",
+        .group = "GROUP ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -1749,6 +2867,7 @@ pub fn printExplainOption(w: *Writer, ctx: Ctx, opt: *const ast.Explain.Option) 
 pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) Writer.Error!void {
     if (ref.only) try w.writeAll("ONLY ");
     try printQualifiedName(w, ctx, ref.name);
+    if (ref.star) try w.writeAll(" *");
     if (ref.alias) |alias| try printTableAlias(w, ctx, alias);
     if (ref.indexed_by) |idx| {
         try w.writeAll(" INDEXED BY ");

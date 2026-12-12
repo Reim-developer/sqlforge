@@ -561,6 +561,12 @@ pub const Drop = struct {
         aggregate,
         operator_class,
         operator_family,
+        materialized_view,
+        rule,
+        policy,
+        role,
+        user,
+        group,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -1067,6 +1073,9 @@ pub const Insert = struct {
     /// Target alias for UPSERT references, if present.
     alias: ?Name = null,
     columns: SmallVector(Name, 4) = .{},
+    /// OVERRIDING SYSTEM VALUE (true) or
+    /// OVERRIDING USER VALUE (false), PostgreSQL.
+    overriding_system: ?bool = null,
     /// VALUES rows, a query, or DEFAULT VALUES.
     source: Source,
     /// ON CONFLICT clauses.
@@ -1118,6 +1127,66 @@ pub const Assignment = struct {
         /// The view query.
         query: *Query,
         default,
+    };
+};
+
+/// MERGE (a PostgreSQL form). The WHEN clauses
+/// keep written order. The BY SOURCE and BY
+/// TARGET match kinds are the PostgreSQL 17
+/// forms; PostgreSQL 16.2 accepts only the plain
+/// MATCHED and NOT MATCHED kinds.
+pub const Merge = struct {
+    span: Span,
+    with: ?With,
+    /// Target table reference. The inheritance
+    /// star does not parse here.
+    target: TableExpr.TableRef,
+    /// Source table reference.
+    source: TableExpr,
+    /// Join condition.
+    on: *Expr,
+    actions: SmallVector(Action, 2),
+
+    /// One WHEN clause.
+    pub const Action = struct {
+        span: Span,
+        match: Match,
+        /// AND condition, if present.
+        condition: ?*Expr = null,
+        action: Kind,
+    };
+
+    /// The match kind of a WHEN clause.
+    pub const Match = enum {
+        matched,
+        not_matched,
+        not_matched_by_source,
+        not_matched_by_target,
+    };
+
+    /// The action of a WHEN clause. UPDATE and
+    /// DELETE actions belong to matched clauses
+    /// (and NOT MATCHED BY SOURCE), INSERT to
+    /// not-matched clauses; the parser rejects
+    /// the other combinations, as PostgreSQL
+    /// does with a syntax error.
+    pub const Kind = union(enum) {
+        do_nothing,
+        update: SmallVector(Assignment, 4),
+        delete,
+        insert: InsertAction,
+    };
+
+    /// INSERT [(columns)] [OVERRIDING ...]
+    /// VALUES (expressions).
+    pub const InsertAction = struct {
+        columns: SmallVector(Name, 4) = .{},
+        /// OVERRIDING SYSTEM VALUE (true) or
+        /// OVERRIDING USER VALUE (false).
+        overriding_system: ?bool = null,
+        /// True for INSERT DEFAULT VALUES.
+        default_values: bool = false,
+        values: SmallVector(*Expr, 4) = .{},
     };
 };
 
@@ -1548,6 +1617,560 @@ pub const CreateOperatorFamily = struct {
     method: Name,
 };
 
+/// SET (a PostgreSQL form): a configuration
+/// parameter, ROLE, SESSION AUTHORIZATION,
+/// CONSTRAINTS, TRANSACTION modes, SESSION
+/// CHARACTERISTICS, or TIME ZONE.
+pub const SetStmt = struct {
+    span: Span,
+    scope: enum { session, local, transaction } = .session,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// SET parameter {TO|=} values, TO
+        /// DEFAULT, or FROM CURRENT. The shared
+        /// clause form of function definitions.
+        parameter: FunctionOptions.SetClause,
+        /// SET ROLE role, or SET ROLE NONE
+        /// (null).
+        role: ?Name,
+        /// SET SESSION AUTHORIZATION role, or
+        /// DEFAULT (null).
+        session_authorization: ?Name,
+        constraints: Constraints,
+        /// SET TRANSACTION modes.
+        transaction: TransactionModes,
+        /// SET SESSION CHARACTERISTICS AS
+        /// TRANSACTION modes.
+        session_characteristics: TransactionModes,
+        /// SET TRANSACTION SNAPSHOT 'snapshot'.
+        transaction_snapshot: []const u8,
+        time_zone: TimeZone,
+    };
+
+    /// SET CONSTRAINTS {ALL | name [, ...]}
+    /// {DEFERRED | IMMEDIATE}.
+    pub const Constraints = struct {
+        all: bool = false,
+        names: SmallVector(QualifiedName, 2) = .{},
+        deferred: bool,
+    };
+
+    /// Transaction mode clauses, as in BEGIN.
+    pub const TransactionModes = struct {
+        isolation: ?enum { read_uncommitted, read_committed, repeatable_read, serializable } = null,
+        access: ?enum { read_only, read_write } = null,
+        deferrable: ?bool = null,
+    };
+
+    /// SET TIME ZONE value, LOCAL, or DEFAULT.
+    pub const TimeZone = union(enum) {
+        value: FunctionOptions.SetClause.SetValue,
+        interval: *Expr,
+        local,
+        default_,
+    };
+};
+
+/// SHOW (a PostgreSQL form).
+pub const ShowStmt = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        parameter: QualifiedName,
+        all,
+        time_zone,
+        transaction_isolation_level,
+        session_authorization,
+    };
+};
+
+/// RESET (a PostgreSQL form).
+pub const ResetStmt = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        parameter: QualifiedName,
+        all,
+        time_zone,
+        session_authorization,
+        role,
+    };
+};
+
+/// TRUNCATE (a PostgreSQL form).
+pub const Truncate = struct {
+    span: Span,
+    tables: SmallVector(TableExpr.TableRef, 2),
+    /// RESTART IDENTITY (true) or CONTINUE
+    /// IDENTITY (false), when written.
+    restart_identity: ?bool = null,
+    behavior: ?enum { cascade, restrict } = null,
+};
+
+/// PREPARE (a PostgreSQL form). The prepared
+/// statement is a query, INSERT, UPDATE,
+/// DELETE, or MERGE.
+pub const Prepare = struct {
+    span: Span,
+    name: Name,
+    param_types: SmallVector(TypeName, 2) = .{},
+    statement: *Statement,
+};
+
+/// EXECUTE (a PostgreSQL form).
+pub const ExecuteStmt = struct {
+    span: Span,
+    name: Name,
+    args: SmallVector(*Expr, 2) = .{},
+};
+
+/// DEALLOCATE (a PostgreSQL form). A null name
+/// is DEALLOCATE ALL.
+pub const Deallocate = struct {
+    span: Span,
+    name: ?Name = null,
+    /// True when the PREPARE word was written.
+    prepare_word: bool = false,
+};
+
+/// GRANT and REVOKE (PostgreSQL forms): either a
+/// privilege grant on an object or a role
+/// membership grant.
+pub const Grant = struct {
+    span: Span,
+    revoke: bool = false,
+    kind: Kind,
+    /// REVOKE GRANT OPTION FOR / ADMIN OPTION
+    /// FOR.
+    option_for: bool = false,
+    grantees: SmallVector(Grantee, 2),
+    /// WITH GRANT OPTION (privileges) or WITH
+    /// ADMIN OPTION (role membership).
+    with_option: bool = false,
+    /// GRANTED BY role.
+    granted_by: ?Grantee = null,
+    behavior: ?enum { cascade, restrict } = null,
+
+    pub const Kind = union(enum) {
+        privileges: Privileges,
+        /// Role membership: the roles granted.
+        roles: SmallVector(Name, 2),
+    };
+
+    pub const Privileges = struct {
+        /// ALL [PRIVILEGES], with optional column
+        /// list.
+        all: ?SmallVector(Name, 2) = null,
+        /// True when the PRIVILEGES word was
+        /// written after ALL.
+        privileges_word: bool = false,
+        list: SmallVector(Privilege, 2) = .{},
+        target: Target,
+    };
+
+    pub const Privilege = struct {
+        name: Name,
+        columns: SmallVector(Name, 2) = .{},
+    };
+
+    /// The object a privilege grant applies to.
+    pub const Target = union(enum) {
+        table: SmallVector(QualifiedName, 2),
+        sequence: SmallVector(QualifiedName, 2),
+        database: SmallVector(Name, 2),
+        domain: SmallVector(QualifiedName, 2),
+        foreign_data_wrapper: SmallVector(Name, 2),
+        foreign_server: SmallVector(Name, 2),
+        function: SmallVector(FunctionSignature, 2),
+        procedure: SmallVector(FunctionSignature, 2),
+        routine: SmallVector(FunctionSignature, 2),
+        language: SmallVector(Name, 2),
+        large_object: SmallVector([]const u8, 2),
+        parameter: SmallVector(QualifiedName, 2),
+        schema: SmallVector(Name, 2),
+        tablespace: SmallVector(Name, 2),
+        type: SmallVector(QualifiedName, 2),
+        all_tables_in_schema: SmallVector(Name, 2),
+        all_sequences_in_schema: SmallVector(Name, 2),
+        all_functions_in_schema: SmallVector(Name, 2),
+        all_procedures_in_schema: SmallVector(Name, 2),
+        all_routines_in_schema: SmallVector(Name, 2),
+    };
+
+    pub const FunctionSignature = struct {
+        name: QualifiedName,
+        /// Argument types; null when no argument
+        /// list was written.
+        args: ?SmallVector(TypeName, 2) = null,
+    };
+
+    /// A grantee: a role, PUBLIC, or a
+    /// current-role form.
+    pub const Grantee = struct {
+        span: Span,
+        group: bool = false,
+        kind: union(enum) {
+            role: Name,
+            public,
+            current_role,
+            current_user,
+            session_user,
+        },
+    };
+};
+
+/// COMMENT ON (a PostgreSQL form).
+pub const Comment = struct {
+    span: Span,
+    target: Target,
+    /// The comment text, or null for IS NULL.
+    text: ?[]const u8,
+
+    pub const Target = union(enum) {
+        access_method: Name,
+        aggregate: Drop.AggregateSignature,
+        cast: Drop.CastTarget,
+        collation: QualifiedName,
+        column: QualifiedName,
+        constraint_on_table: NamedOnTable,
+        conversion: QualifiedName,
+        database: Name,
+        domain: QualifiedName,
+        event_trigger: Name,
+        extension: Name,
+        foreign_data_wrapper: Name,
+        foreign_table: QualifiedName,
+        function: Drop.FunctionSignature,
+        index: QualifiedName,
+        language: Name,
+        large_object: []const u8,
+        materialized_view: QualifiedName,
+        operator: Drop.OperatorSignature,
+        operator_class: OperatorClassName,
+        operator_family: OperatorClassName,
+        policy_on_table: NamedOnTable,
+        procedure: Drop.FunctionSignature,
+        publication: Name,
+        role: Name,
+        routine: Drop.FunctionSignature,
+        rule_on_table: NamedOnTable,
+        schema: Name,
+        sequence: QualifiedName,
+        server: Name,
+        statistics: QualifiedName,
+        subscription: Name,
+        table: QualifiedName,
+        tablespace: Name,
+        text_search_configuration: QualifiedName,
+        text_search_dictionary: QualifiedName,
+        text_search_parser: QualifiedName,
+        text_search_template: QualifiedName,
+        transform: Transform,
+        trigger_on_table: NamedOnTable,
+        type: QualifiedName,
+        view: QualifiedName,
+    };
+
+    pub const OperatorClassName = struct {
+        name: QualifiedName,
+        method: Name,
+    };
+
+    pub const NamedOnTable = struct {
+        name: Name,
+        table: QualifiedName,
+    };
+
+    pub const Transform = struct {
+        type_name: TypeName,
+        language: Name,
+    };
+};
+
+/// CREATE RULE (a PostgreSQL form).
+pub const CreateRule = struct {
+    span: Span,
+    or_replace: bool = false,
+    name: Name,
+    event: enum { select, insert, update, delete },
+    table: QualifiedName,
+    where: ?*Expr = null,
+    instead: bool = false,
+    /// Rule actions; empty is DO NOTHING.
+    actions: SmallVector(Action, 2) = .{},
+
+    pub const Action = union(enum) {
+        statement: *Statement,
+        notify: Notify,
+    };
+
+    pub const Notify = struct {
+        channel: Name,
+        payload: ?[]const u8 = null,
+    };
+};
+
+/// ALTER RULE name ON table RENAME TO new_name
+/// (a PostgreSQL form).
+pub const AlterRule = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    rename_to: Name,
+};
+
+/// CREATE POLICY (a PostgreSQL form).
+pub const CreatePolicy = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    /// AS PERMISSIVE (true) or AS RESTRICTIVE
+    /// (false), when written.
+    permissive: ?bool = null,
+    command: enum { all, select, insert, update, delete } = .all,
+    /// Roles the policy applies to; empty is the
+    /// PUBLIC default.
+    roles: SmallVector(Grant.Grantee, 2) = .{},
+    using: ?*Expr = null,
+    with_check: ?*Expr = null,
+};
+
+/// ALTER POLICY (a PostgreSQL form).
+pub const AlterPolicy = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        alter: Alter,
+    };
+
+    pub const Alter = struct {
+        roles: SmallVector(Grant.Grantee, 2) = .{},
+        using: ?*Expr = null,
+        with_check: ?*Expr = null,
+    };
+};
+
+/// Role options shared by CREATE ROLE, CREATE
+/// USER, CREATE GROUP, and ALTER ROLE forms.
+pub const RoleOptions = struct {
+    superuser: ?bool = null,
+    createdb: ?bool = null,
+    createrole: ?bool = null,
+    inherit: ?bool = null,
+    login: ?bool = null,
+    replication: ?bool = null,
+    bypassrls: ?bool = null,
+    connection_limit: ?i64 = null,
+    password: Password = .unspecified,
+    valid_until: ?[]const u8 = null,
+    in_role: SmallVector(Name, 2) = .{},
+    role_members: SmallVector(Name, 2) = .{},
+    admin: SmallVector(Name, 2) = .{},
+    sysid: ?i64 = null,
+
+    pub const Password = union(enum) {
+        unspecified,
+        null,
+        value: []const u8,
+    };
+};
+
+/// CREATE ROLE, CREATE USER, and CREATE GROUP
+/// (PostgreSQL forms).
+pub const CreateRole = struct {
+    span: Span,
+    kind: enum { role, user, group } = .role,
+    name: Name,
+    with_word: bool = false,
+    options: RoleOptions = .{},
+};
+
+/// ALTER ROLE, ALTER USER, and ALTER GROUP
+/// (PostgreSQL forms).
+pub const AlterRole = struct {
+    span: Span,
+    kind: enum { role, user, group } = .role,
+    /// The role name; null is ALTER ROLE ALL.
+    name: ?Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        options: Options,
+        rename_to: Name,
+        set_parameter: SetParameter,
+        reset_parameter: ResetParameter,
+        add_user: SmallVector(Name, 2),
+        drop_user: SmallVector(Name, 2),
+    };
+
+    pub const Options = struct {
+        with_word: bool = false,
+        options: RoleOptions = .{},
+    };
+
+    pub const SetParameter = struct {
+        database: ?Name = null,
+        clause: FunctionOptions.SetClause,
+    };
+
+    pub const ResetParameter = struct {
+        database: ?Name = null,
+        /// Null is RESET ALL.
+        parameter: ?QualifiedName = null,
+    };
+};
+
+/// CREATE MATERIALIZED VIEW (a PostgreSQL form).
+pub const CreateMaterializedView = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    name: QualifiedName,
+    columns: SmallVector(Name, 4) = .{},
+    access_method: ?Name = null,
+    storage_params: SmallVector(StorageParam, 2) = .{},
+    /// True when WITH (...) was written.
+    storage_present: bool = false,
+    tablespace: ?Name = null,
+    query: *Query,
+    /// WITH DATA (true) or WITH NO DATA (false),
+    /// when written.
+    with_data: ?bool = null,
+};
+
+/// ALTER MATERIALIZED VIEW (a PostgreSQL form).
+pub const AlterMaterializedView = struct {
+    span: Span,
+    if_exists: bool = false,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        set_schema: Name,
+        owner_to: Name,
+        alter_column: AlterColumn,
+        set_storage_params: SmallVector(StorageParam, 2),
+        reset_storage_params: SmallVector(QualifiedName, 2),
+        set_tablespace: Name,
+        set_access_method: Name,
+        depends_on_extension: Name,
+        no_depends_on_extension: Name,
+    };
+
+    pub const AlterColumn = struct {
+        column: Name,
+        action: union(enum) {
+            set_statistics: i64,
+            set_options: SmallVector(StorageParam, 2),
+            reset_options: SmallVector(QualifiedName, 2),
+        },
+    };
+};
+
+/// REFRESH MATERIALIZED VIEW (a PostgreSQL
+/// form).
+pub const RefreshMaterializedView = struct {
+    span: Span,
+    concurrently: bool = false,
+    name: QualifiedName,
+    with_data: ?bool = null,
+};
+
+/// CREATE CAST (a PostgreSQL form).
+pub const CreateCast = struct {
+    span: Span,
+    source: TypeName,
+    target: TypeName,
+    method: Method,
+    context: enum { explicit, assignment, implicit } = .explicit,
+
+    pub const Method = union(enum) {
+        function: Grant.FunctionSignature,
+        inout,
+        without_function,
+    };
+};
+
+/// CREATE OPERATOR (a PostgreSQL form).
+pub const CreateOperator = struct {
+    span: Span,
+    name: OperatorName,
+    function: ?QualifiedName = null,
+    /// True when PROCEDURE spelled the function
+    /// option.
+    procedure_word: bool = false,
+    leftarg: ?TypeName = null,
+    rightarg: ?TypeName = null,
+    commutator: ?OperatorName = null,
+    negator: ?OperatorName = null,
+    restrict: ?QualifiedName = null,
+    join: ?QualifiedName = null,
+    hashes: bool = false,
+    merges: bool = false,
+};
+
+/// ALTER OPERATOR (a PostgreSQL form).
+pub const AlterOperator = struct {
+    span: Span,
+    signature: Drop.OperatorSignature,
+    action: union(enum) {
+        owner_to: Name,
+        set_schema: Name,
+    },
+};
+
+/// CREATE AGGREGATE (a PostgreSQL form).
+pub const CreateAggregate = struct {
+    span: Span,
+    or_replace: bool = false,
+    name: QualifiedName,
+    args: Drop.AggregateSignature.List = .{},
+    star: bool = false,
+    options: Options = .{},
+
+    pub const Options = struct {
+        sfunc: ?QualifiedName = null,
+        stype: ?TypeName = null,
+        sspace: ?i64 = null,
+        finalfunc: ?QualifiedName = null,
+        finalfunc_extra: bool = false,
+        finalfunc_modify: ?Name = null,
+        combinefunc: ?QualifiedName = null,
+        serialfunc: ?QualifiedName = null,
+        deserialfunc: ?QualifiedName = null,
+        initcond: ?[]const u8 = null,
+        msfunc: ?QualifiedName = null,
+        minvfunc: ?QualifiedName = null,
+        mstype: ?TypeName = null,
+        msspace: ?i64 = null,
+        mfinalfunc: ?QualifiedName = null,
+        mfinalfunc_extra: bool = false,
+        mfinalfunc_modify: ?Name = null,
+        minitcond: ?[]const u8 = null,
+        sortop: ?OperatorName = null,
+        parallel: ?Name = null,
+        hypothetical: bool = false,
+    };
+};
+
+/// ALTER AGGREGATE (a PostgreSQL form).
+pub const AlterAggregate = struct {
+    span: Span,
+    signature: Drop.AggregateSignature,
+    action: union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+    },
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -1564,6 +2187,9 @@ pub const Statement = struct {
         update: Update,
         /// DELETE.
         delete: Delete,
+        /// MERGE. Boxed like the other
+        /// PostgreSQL statement payloads.
+        merge: *Merge,
         /// CREATE TABLE. Boxed: the payload is an
         /// order of magnitude larger than the other
         /// core forms, and Statement values travel
@@ -1634,6 +2260,53 @@ pub const Statement = struct {
         attach: Attach,
         /// DETACH expression.
         detach: *Expr,
+        /// SET. Boxed like the other PostgreSQL
+        /// statement payloads.
+        set_stmt: *SetStmt,
+        /// SHOW.
+        show_stmt: *ShowStmt,
+        /// RESET.
+        reset_stmt: *ResetStmt,
+        /// TRUNCATE.
+        truncate: *Truncate,
+        /// PREPARE.
+        prepare: *Prepare,
+        /// EXECUTE.
+        execute_stmt: *ExecuteStmt,
+        /// DEALLOCATE.
+        deallocate: *Deallocate,
+        /// GRANT and REVOKE.
+        grant: *Grant,
+        /// COMMENT ON.
+        comment: *Comment,
+        /// CREATE RULE.
+        create_rule: *CreateRule,
+        /// ALTER RULE.
+        alter_rule: *AlterRule,
+        /// CREATE POLICY.
+        create_policy: *CreatePolicy,
+        /// ALTER POLICY.
+        alter_policy: *AlterPolicy,
+        /// CREATE ROLE, USER, or GROUP.
+        create_role: *CreateRole,
+        /// ALTER ROLE, USER, or GROUP.
+        alter_role: *AlterRole,
+        /// CREATE MATERIALIZED VIEW.
+        create_materialized_view: *CreateMaterializedView,
+        /// ALTER MATERIALIZED VIEW.
+        alter_materialized_view: *AlterMaterializedView,
+        /// REFRESH MATERIALIZED VIEW.
+        refresh_materialized_view: *RefreshMaterializedView,
+        /// CREATE CAST.
+        create_cast: *CreateCast,
+        /// CREATE OPERATOR.
+        create_operator: *CreateOperator,
+        /// ALTER OPERATOR.
+        alter_operator: *AlterOperator,
+        /// CREATE AGGREGATE.
+        create_aggregate: *CreateAggregate,
+        /// ALTER AGGREGATE.
+        alter_aggregate: *AlterAggregate,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

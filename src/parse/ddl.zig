@@ -842,6 +842,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
         if (temp or unlogged or scoped) {
             return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
         }
+        if (self.atWord("rule")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRule, .{ self, true });
+        if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, true });
         if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, false });
         if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, true });
         return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
@@ -864,7 +866,16 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("domain")) return try @call(.never_inline, @TypeOf(self.*).parseCreateDomain, .{self});
             if (self.atWord("schema")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSchema, .{self});
             if (self.atWord("extension")) return try @call(.never_inline, @TypeOf(self.*).parseCreateExtension, .{self});
-            if (self.atWord("operator")) return try @call(.never_inline, @TypeOf(self.*).parseCreateOperatorClassOrFamily, .{self});
+            if (self.atWord("operator") and (self.peekWordIs(1, "class") or self.peekWordIs(1, "family"))) return try @call(.never_inline, @TypeOf(self.*).parseCreateOperatorClassOrFamily, .{self});
+            if (self.atWord("operator")) return try @call(.never_inline, @TypeOf(self.*).parseCreateOperator, .{self});
+            if (self.atWord("rule")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRule, .{ self, false });
+            if (self.atWord("policy")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePolicy, .{self});
+            if (self.atWord("role")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .role });
+            if (self.atWord("user")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .user });
+            if (self.atWord("group")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .group });
+            if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{self});
+            if (self.atWord("cast")) return try @call(.never_inline, @TypeOf(self.*).parseCreateCast, .{self});
+            if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, false });
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -891,7 +902,10 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("domain") or self.atWord("schema") or
             self.atWord("sequence") or self.atWord("extension") or
             self.atWord("cast") or self.atWord("aggregate") or
-            self.atWord("operator")))
+            self.atWord("operator") or self.atWord("materialized") or
+            self.atWord("rule") or self.atWord("policy") or
+            self.atWord("role") or self.atWord("user") or
+            self.atWord("group")))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -976,6 +990,30 @@ pub fn parseAlter(self: anytype) Error!Statement {
             self.peekKw(1) == .procedure)
         {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterObject, .{self});
+        }
+        if (self.peekWordIs(1, "rule")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterRule, .{self});
+        }
+        if (self.peekWordIs(1, "policy")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterPolicy, .{self});
+        }
+        if (self.peekWordIs(1, "role")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .role });
+        }
+        if (self.peekWordIs(1, "user")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .user });
+        }
+        if (self.peekWordIs(1, "group")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .group });
+        }
+        if (self.peekWordIs(1, "materialized")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterMaterializedView, .{self});
+        }
+        if (self.peekWordIs(1, "operator")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterOperator, .{self});
+        }
+        if (self.peekWordIs(1, "aggregate")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterAggregate, .{self});
         }
     }
     return try self.parseAlterTable();

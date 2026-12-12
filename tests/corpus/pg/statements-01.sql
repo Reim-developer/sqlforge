@@ -9,6 +9,151 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:490
+update part_def set a = 'd' where a = 'c';
+--#
+-- source: update.sql:492
+update part_def set a = 'a' where a = 'd';
+--#
+-- source: update.sql:498
+UPDATE part_a_10_a_20 set a = 'ad' WHERE a = 'a';
+--#
+-- source: update.sql:500
+UPDATE range_parted set a = 'ad' WHERE a = 'a';
+--#
+-- source: update.sql:501
+UPDATE range_parted set a = 'bd' WHERE a = 'b';
+--#
+-- source: update.sql:505
+UPDATE range_parted set a = 'a' WHERE a = 'ad';
+--#
+-- source: update.sql:506
+UPDATE range_parted set a = 'b' WHERE a = 'bd';
+--#
+-- source: update.sql:510
+DROP TABLE range_parted;
+--#
+-- source: update.sql:512
+CREATE TABLE list_parted (
+	a text,
+	b int
+) PARTITION BY list (a);
+--#
+-- source: update.sql:516
+CREATE TABLE list_part1  PARTITION OF list_parted for VALUES in ('a', 'b');
+--#
+-- source: update.sql:517
+CREATE TABLE list_default PARTITION OF list_parted default;
+--#
+-- source: update.sql:518
+INSERT into list_part1 VALUES ('a', 1);
+--#
+-- source: update.sql:519
+INSERT into list_default VALUES ('d', 10);
+--#
+-- source: update.sql:522
+UPDATE list_default set a = 'a' WHERE a = 'd';
+--#
+-- source: update.sql:524
+UPDATE list_default set a = 'x' WHERE a = 'd';
+--#
+-- source: update.sql:526
+DROP TABLE list_parted;
+--#
+-- source: update.sql:531
+create table utrtest (a int, b text) partition by list (a);
+--#
+-- source: update.sql:532
+create table utr1 (a int check (a in (1)), q text, b text);
+--#
+-- source: update.sql:533
+create table utr2 (a int check (a in (2)), b text);
+--#
+-- source: update.sql:534
+alter table utr1 drop column q;
+--#
+-- source: update.sql:535
+alter table utrtest attach partition utr1 for values in (1);
+--#
+-- source: update.sql:536
+alter table utrtest attach partition utr2 for values in (2);
+--#
+-- source: update.sql:538
+insert into utrtest values (1, 'foo')
+  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
+--#
+-- source: update.sql:540
+insert into utrtest values (2, 'bar')
+  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
+--#
+-- source: update.sql:542
+insert into utrtest values (2, 'bar')
+  returning *, tableoid::regclass;
+--#
+-- source: update.sql:545
+update utrtest set b = b || b from (values (1), (2)) s(x) where a = s.x
+  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
+--#
+-- source: update.sql:548
+update utrtest set a = 3 - a from (values (1), (2)) s(x) where a = s.x
+  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
+--#
+-- source: update.sql:551
+update utrtest set a = 3 - a from (values (1), (2)) s(x) where a = s.x
+  returning *, tableoid::regclass;
+--#
+-- source: update.sql:554
+delete from utrtest
+  returning *, tableoid::regclass, xmax = pg_current_xact_id()::xid as xmax_ok;
+--#
+-- source: update.sql:557
+drop table utrtest;
+--#
+-- source: update.sql:566
+CREATE TABLE list_parted (a numeric, b int, c int8) PARTITION BY list (a);
+--#
+-- source: update.sql:567
+CREATE TABLE sub_parted PARTITION OF list_parted for VALUES in (1) PARTITION BY list (b);
+--#
+-- source: update.sql:569
+CREATE TABLE sub_part1(b int, c int8, a numeric);
+--#
+-- source: update.sql:570
+ALTER TABLE sub_parted ATTACH PARTITION sub_part1 for VALUES in (1);
+--#
+-- source: update.sql:571
+CREATE TABLE sub_part2(b int, c int8, a numeric);
+--#
+-- source: update.sql:572
+ALTER TABLE sub_parted ATTACH PARTITION sub_part2 for VALUES in (2);
+--#
+-- source: update.sql:574
+CREATE TABLE list_part1(a numeric, b int, c int8);
+--#
+-- source: update.sql:575
+ALTER TABLE list_parted ATTACH PARTITION list_part1 for VALUES in (2,3);
+--#
+-- source: update.sql:577
+INSERT into list_parted VALUES (2,5,50);
+--#
+-- source: update.sql:578
+INSERT into list_parted VALUES (3,6,60);
+--#
+-- source: update.sql:579
+INSERT into sub_parted VALUES (1,1,60);
+--#
+-- source: update.sql:580
+INSERT into sub_parted VALUES (1,2,10);
+--#
+-- source: update.sql:584
+UPDATE sub_parted set a = 2 WHERE c = 10;
+--#
+-- source: update.sql:588
+SELECT tableoid::regclass::text, * FROM list_parted WHERE a = 2 ORDER BY 1;
+--#
+-- source: update.sql:589
+UPDATE list_parted set b = c + a WHERE a = 2;
+--#
 -- source: update.sql:594
 CREATE FUNCTION func_parted_mod_b() returns trigger as $$
 BEGIN
@@ -742,6 +887,10 @@ SELECT * FROM foo;
 -- source: with.sql:999
 CREATE TEMPORARY TABLE x (n integer);
 --#
+-- source: with.sql:1000
+CREATE RULE r2 AS ON UPDATE TO x DO INSTEAD
+    WITH t AS (SELECT OLD.*) UPDATE y SET a = t.n FROM t;
+--#
 -- source: with.sql:1006
 with cte(foo) as ( values(42) ) values((select foo from cte));
 --#
@@ -913,11 +1062,18 @@ SELECT * FROM t
 UNION ALL
 SELECT * FROM t2;
 --#
+-- source: with.sql:1198
+CREATE RULE y_rule AS ON DELETE TO y DO INSTEAD
+  INSERT INTO y VALUES(42) RETURNING *;
+--#
 -- source: with.sql:1201
 WITH t AS (
 	DELETE FROM y RETURNING *
 )
 SELECT * FROM t;
+--#
+-- source: with.sql:1208
+DROP RULE y_rule ON y;
 --#
 -- source: with.sql:1211
 CREATE TEMP TABLE bug6051 AS
@@ -933,12 +1089,29 @@ INSERT INTO bug6051 SELECT * FROM t1;
 -- source: with.sql:1221
 CREATE TEMP TABLE bug6051_2 (i int);
 --#
+-- source: with.sql:1223
+CREATE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
+ INSERT INTO bug6051_2
+ VALUES(NEW.i);
+--#
 -- source: with.sql:1231
 SELECT * FROM bug6051_2;
+--#
+-- source: with.sql:1235
+CREATE OR REPLACE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
+ INSERT INTO bug6051_2
+ SELECT NEW.i;
 --#
 -- source: with.sql:1243
 CREATE TEMP TABLE bug6051_3 AS
   SELECT a FROM generate_series(11,13) AS a;
+--#
+-- source: with.sql:1246
+CREATE RULE bug6051_3_ins AS ON INSERT TO bug6051_3 DO INSTEAD
+  SELECT i FROM bug6051_2;
+--#
+-- source: with.sql:1249
+SET LOCAL debug_parallel_query = on;
 --#
 -- source: with.sql:1251
 WITH t1 AS ( DELETE FROM bug6051_3 RETURNING * )
@@ -1063,23 +1236,46 @@ CREATE TABLE m AS SELECT i AS k, (i || ' v')::text v FROM generate_series(1, 16,
 -- source: with.sql:1380
 ALTER TABLE m ADD UNIQUE (k);
 --#
--- source: with.sql:1382
-WITH RECURSIVE cte_basic AS (SELECT 1 a, 'cte_basic val' b)
-MERGE INTO m USING (select 0 k, 'merge source SubPlan' v) o ON m.k=o.k
+-- source: with.sql:1388
+WITH cte_basic AS MATERIALIZED (SELECT 1 a, 'cte_basic val' b)
+MERGE INTO m USING (select 0 k, 'merge source SubPlan' v offset 0) o ON m.k=o.k
 WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_basic WHERE cte_basic.a = m.k LIMIT 1)
 WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
 --#
 -- source: with.sql:1393
 SELECT * FROM m where k = 0;
 --#
+-- source: with.sql:1396
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH cte_basic AS MATERIALIZED (SELECT 1 a, 'cte_basic val' b)
+MERGE INTO m USING (select 0 k, 'merge source SubPlan' v offset 0) o ON m.k=o.k
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_basic WHERE cte_basic.a = m.k LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
+--#
+-- source: with.sql:1403
+WITH cte_init AS MATERIALIZED (SELECT 1 a, 'cte_init val' b)
+MERGE INTO m USING (select 1 k, 'merge source InitPlan' v offset 0) o ON m.k=o.k
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_init WHERE a = 1 LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
+--#
 -- source: with.sql:1408
 SELECT * FROM m where k = 1;
+--#
+-- source: with.sql:1411
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH cte_init AS MATERIALIZED (SELECT 1 a, 'cte_init val' b)
+MERGE INTO m USING (select 1 k, 'merge source InitPlan' v offset 0) o ON m.k=o.k
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_init WHERE a = 1 LIMIT 1)
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
 --#
 -- source: with.sql:1423
 SELECT * FROM m where k = 15;
 --#
 -- source: with.sql:1432
 DROP TABLE m;
+--#
+-- source: with.sql:1436
+TRUNCATE TABLE y;
 --#
 -- source: with.sql:1437
 INSERT INTO y SELECT generate_series(1, 3);
@@ -1234,11 +1430,23 @@ SELECT * FROM (
 	SELECT * FROM t
 ) ss;
 --#
+-- source: with.sql:1589
+CREATE RULE y_rule AS ON INSERT TO y WHERE a=0 DO INSTEAD DELETE FROM y;
+--#
 -- source: with.sql:1590
 WITH t AS (
 	INSERT INTO y VALUES(0)
 )
 VALUES(FALSE);
+--#
+-- source: with.sql:1594
+CREATE OR REPLACE RULE y_rule AS ON INSERT TO y DO INSTEAD NOTHING;
+--#
+-- source: with.sql:1599
+CREATE OR REPLACE RULE y_rule AS ON INSERT TO y DO INSTEAD NOTIFY foo;
+--#
+-- source: with.sql:1604
+CREATE OR REPLACE RULE y_rule AS ON INSERT TO y DO ALSO NOTIFY foo;
 --#
 -- source: with.sql:1609
 CREATE OR REPLACE RULE y_rule AS ON INSERT TO y
@@ -1270,6 +1478,9 @@ select * from with_test;
 --#
 -- source: with.sql:1631
 drop table with_test;
+--#
+-- source: partition_join.sql:7
+SET enable_partitionwise_join to true;
 --#
 -- source: partition_join.sql:12
 CREATE TABLE prt1 (a int, b int, c varchar) PARTITION BY RANGE(a);
@@ -1421,6 +1632,9 @@ SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, t2.b t2b, t2.c t2c, least(t1.a,t2.a,t3.a) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
 			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a;
 --#
+-- source: partition_join.sql:103
+SET max_parallel_workers_per_gather = 0;
+--#
 -- source: partition_join.sql:113
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
@@ -1443,6 +1657,15 @@ SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
 			  ON t1.a = s.b WHERE s.t1b = s.b;
 --#
+-- source: partition_join.sql:128
+RESET max_parallel_workers_per_gather;
+--#
+-- source: partition_join.sql:131
+SET enable_partitionwise_aggregate TO true;
+--#
+-- source: partition_join.sql:132
+SET enable_hashjoin TO false;
+--#
 -- source: partition_join.sql:134
 EXPLAIN (COSTS OFF)
 SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
@@ -1453,6 +1676,12 @@ SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
 SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
   WHERE a BETWEEN 490 AND 510
   GROUP BY 1, 2 ORDER BY 1, 2;
+--#
+-- source: partition_join.sql:142
+RESET enable_partitionwise_aggregate;
+--#
+-- source: partition_join.sql:143
+RESET enable_hashjoin;
 --#
 -- source: partition_join.sql:148
 CREATE TABLE prt1_e (a int, b int, c int) PARTITION BY RANGE(((a + b)/2));
@@ -1566,6 +1795,12 @@ SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (
 -- source: partition_join.sql:215
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
 --#
+-- source: partition_join.sql:218
+SET enable_hashjoin TO off;
+--#
+-- source: partition_join.sql:219
+SET enable_nestloop TO off;
+--#
 -- source: partition_join.sql:231
 EXPLAIN (COSTS OFF)
 SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
@@ -1579,6 +1814,9 @@ SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.
 --#
 -- source: partition_join.sql:239
 SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a;
+--#
+-- source: partition_join.sql:242
+RESET enable_nestloop;
 --#
 -- source: partition_join.sql:247
 CREATE TABLE prt1_m (a int, b int, c int) PARTITION BY RANGE(a, ((a + b)/2));
@@ -2732,6 +2970,9 @@ INSERT INTO fract_t (id) (SELECT generate_series(0, 1999));
 -- source: partition_join.sql:1210
 ANALYZE fract_t;
 --#
+-- source: partition_join.sql:1214
+SET enable_partitionwise_join = on;
+--#
 -- source: partition_join.sql:1216
 EXPLAIN (COSTS OFF)
 SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id ASC LIMIT 10;
@@ -2742,6 +2983,9 @@ SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id DE
 --#
 -- source: partition_join.sql:1223
 DROP TABLE fract_t;
+--#
+-- source: partition_join.sql:1226
+RESET enable_partitionwise_join;
 --#
 -- source: identity.sql:2
 SELECT attrelid, attname, attidentity FROM pg_attribute WHERE attidentity NOT IN ('', 'a', 'd');
@@ -2842,6 +3086,36 @@ INSERT INTO itest5 VALUES (2, 'b'), (DEFAULT, 'c');
 -- source: identity.sql:65
 INSERT INTO itest5 VALUES (DEFAULT, 'b'), (DEFAULT, 'c');
 --#
+-- source: identity.sql:67
+INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-1, 'aa');
+--#
+-- source: identity.sql:68
+INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-2, 'bb'), (-3, 'cc');
+--#
+-- source: identity.sql:69
+INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'dd'), (-4, 'ee');
+--#
+-- source: identity.sql:70
+INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (-5, 'ff'), (DEFAULT, 'gg');
+--#
+-- source: identity.sql:71
+INSERT INTO itest5 OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'hh'), (DEFAULT, 'ii');
+--#
+-- source: identity.sql:73
+INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-1, 'aaa');
+--#
+-- source: identity.sql:74
+INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-2, 'bbb'), (-3, 'ccc');
+--#
+-- source: identity.sql:75
+INSERT INTO itest5 OVERRIDING USER VALUE VALUES (DEFAULT, 'ddd'), (-4, 'eee');
+--#
+-- source: identity.sql:76
+INSERT INTO itest5 OVERRIDING USER VALUE VALUES (-5, 'fff'), (DEFAULT, 'ggg');
+--#
+-- source: identity.sql:77
+INSERT INTO itest5 OVERRIDING USER VALUE VALUES (DEFAULT, 'hhh'), (DEFAULT, 'iii');
+--#
 -- source: identity.sql:79
 SELECT * FROM itest5;
 --#
@@ -2857,8 +3131,20 @@ INSERT INTO itest3 VALUES (DEFAULT, 'b'), (DEFAULT, 'c');
 -- source: identity.sql:93
 INSERT INTO itest1 VALUES (10, 'xyz');
 --#
+-- source: identity.sql:98
+INSERT INTO itest1 OVERRIDING SYSTEM VALUE VALUES (20, 'xyz');
+--#
+-- source: identity.sql:100
+INSERT INTO itest1 OVERRIDING USER VALUE VALUES (30, 'xyz');
+--#
 -- source: identity.sql:107
 INSERT INTO itest2 VALUES (10, 'xyz');
+--#
+-- source: identity.sql:109
+INSERT INTO itest2 OVERRIDING SYSTEM VALUE VALUES (20, 'xyz');
+--#
+-- source: identity.sql:111
+INSERT INTO itest2 OVERRIDING USER VALUE VALUES (30, 'xyz');
 --#
 -- source: identity.sql:119
 UPDATE itest1 SET a = 101 WHERE a = 1;
@@ -2901,284 +3187,3 @@ CREATE VIEW itestv11 AS SELECT * FROM itest11;
 --#
 -- source: identity.sql:169
 INSERT INTO itestv10 DEFAULT VALUES;
---#
--- source: identity.sql:172
-INSERT INTO itestv11 DEFAULT VALUES;
---#
--- source: identity.sql:175
-SELECT * FROM itestv10;
---#
--- source: identity.sql:176
-SELECT * FROM itestv11;
---#
--- source: identity.sql:178
-INSERT INTO itestv10 VALUES (10, 'xyz');
---#
--- source: identity.sql:183
-INSERT INTO itestv11 VALUES (10, 'xyz');
---#
--- source: identity.sql:188
-DROP VIEW itestv10, itestv11;
---#
--- source: identity.sql:193
-CREATE TABLE itest13 (a int);
---#
--- source: identity.sql:195
-ALTER TABLE itest13 ADD COLUMN b int GENERATED BY DEFAULT AS IDENTITY;
---#
--- source: identity.sql:196
-INSERT INTO itest13 VALUES (1), (2), (3);
---#
--- source: identity.sql:198
-ALTER TABLE itest13 ADD COLUMN c int GENERATED BY DEFAULT AS IDENTITY;
---#
--- source: identity.sql:199
-SELECT * FROM itest13;
---#
--- source: identity.sql:205
-ALTER TABLE itest1 ALTER COLUMN a SET DEFAULT 1;
---#
--- source: identity.sql:208
-CREATE TABLE itest5 (a serial, b text);
---#
--- source: identity.sql:209
-ALTER TABLE itest5 ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:211
-ALTER TABLE itest3 ALTER COLUMN a TYPE int;
---#
--- source: identity.sql:212
-SELECT seqtypid::regtype FROM pg_sequence WHERE seqrelid = 'itest3_a_seq'::regclass;
---#
--- source: identity.sql:215
-ALTER TABLE itest3 ALTER COLUMN a TYPE text;
---#
--- source: identity.sql:218
-ALTER TABLE itest3
-  ADD COLUMN c int GENERATED BY DEFAULT AS IDENTITY,
-  ALTER COLUMN c SET GENERATED ALWAYS;
---#
--- source: identity.sql:226
-CREATE TABLE itest6 (a int GENERATED ALWAYS AS IDENTITY, b text);
---#
--- source: identity.sql:227
-INSERT INTO itest6 DEFAULT VALUES;
---#
--- source: identity.sql:229
-ALTER TABLE itest6 ALTER COLUMN a SET GENERATED BY DEFAULT SET INCREMENT BY 2 SET START WITH 100 RESTART;
---#
--- source: identity.sql:232
-SELECT * FROM itest6;
---#
--- source: identity.sql:234
-SELECT table_name, column_name, is_identity, identity_generation FROM information_schema.columns WHERE table_name = 'itest6' ORDER BY 1, 2;
---#
--- source: identity.sql:236
-ALTER TABLE itest6 ALTER COLUMN b SET INCREMENT BY 2;
---#
--- source: identity.sql:241
-ALTER SEQUENCE itest6_a_seq OWNED BY NONE;
---#
--- source: identity.sql:246
-CREATE TABLE itest7 (a int GENERATED ALWAYS AS IDENTITY);
---#
--- source: identity.sql:247
-INSERT INTO itest7 DEFAULT VALUES;
---#
--- source: identity.sql:248
-SELECT * FROM itest7;
---#
--- source: identity.sql:251
-CREATE TABLE itest7a (b text) INHERITS (itest7);
---#
--- source: identity.sql:254
-CREATE TABLE itest7b (a int);
---#
--- source: identity.sql:255
-CREATE TABLE itest7c (a int GENERATED ALWAYS AS IDENTITY) INHERITS (itest7b);
---#
--- source: identity.sql:256
-INSERT INTO itest7c DEFAULT VALUES;
---#
--- source: identity.sql:257
-SELECT * FROM itest7c;
---#
--- source: identity.sql:259
-CREATE TABLE itest7d (a int not null);
---#
--- source: identity.sql:260
-CREATE TABLE itest7e () INHERITS (itest7d);
---#
--- source: identity.sql:261
-ALTER TABLE itest7d ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:262
-ALTER TABLE itest7d ADD COLUMN b int GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:264
-SELECT table_name, column_name, is_nullable, is_identity, identity_generation FROM information_schema.columns WHERE table_name LIKE 'itest7%' ORDER BY 1, 2;
---#
--- source: identity.sql:267
-ALTER TABLE itest7 ALTER COLUMN a SET GENERATED BY DEFAULT;
---#
--- source: identity.sql:268
-ALTER TABLE itest7 ALTER COLUMN a RESTART;
---#
--- source: identity.sql:269
-ALTER TABLE itest7 ALTER COLUMN a DROP IDENTITY;
---#
--- source: identity.sql:273
-CREATE TABLE itest8 (a int GENERATED ALWAYS AS IDENTITY, b text);
---#
--- source: identity.sql:276
-INSERT INTO itest8 DEFAULT VALUES;
---#
--- source: identity.sql:277
-SELECT * FROM itest8;
---#
--- source: identity.sql:279
-DROP TABLE itest8;
---#
--- source: identity.sql:283
-CREATE TABLE itest8 (f1 int);
---#
--- source: identity.sql:285
-ALTER TABLE itest8
-  ADD COLUMN f2 int NOT NULL,
-  ALTER COLUMN f2 ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:289
-ALTER TABLE itest8
-  ADD COLUMN f3 int NOT NULL,
-  ALTER COLUMN f3 ADD GENERATED ALWAYS AS IDENTITY,
-  ALTER COLUMN f3 SET GENERATED BY DEFAULT SET INCREMENT 10;
---#
--- source: identity.sql:294
-ALTER TABLE itest8
-  ADD COLUMN f4 int;
---#
--- source: identity.sql:297
-ALTER TABLE itest8
-  ALTER COLUMN f4 SET NOT NULL,
-  ALTER COLUMN f4 ADD GENERATED ALWAYS AS IDENTITY,
-  ALTER COLUMN f4 SET DATA TYPE bigint;
---#
--- source: identity.sql:302
-ALTER TABLE itest8
-  ADD COLUMN f5 int GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:305
-ALTER TABLE itest8
-  ALTER COLUMN f5 DROP IDENTITY,
-  ALTER COLUMN f5 DROP NOT NULL,
-  ALTER COLUMN f5 SET DATA TYPE bigint;
---#
--- source: identity.sql:310
-INSERT INTO itest8 VALUES(0), (1);
---#
--- source: identity.sql:314
-ALTER TABLE itest8
-  ADD COLUMN f22 int NOT NULL,
-  ALTER COLUMN f22 ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:318
-TABLE itest8;
---#
--- source: identity.sql:329
-CREATE TYPE itest_type AS (f1 integer, f2 text, f3 bigint);
---#
--- source: identity.sql:331
-DROP TYPE itest_type CASCADE;
---#
--- source: identity.sql:336
-CREATE TABLE itest_parent (f1 date NOT NULL, f2 text, f3 bigint) PARTITION BY RANGE (f1);
---#
--- source: identity.sql:337
-CREATE TABLE itest_child PARTITION OF itest_parent (
-    f3 WITH OPTIONS GENERATED ALWAYS AS IDENTITY
-) FOR VALUES FROM ('2016-07-01') TO ('2016-08-01');
---#
--- source: identity.sql:340
-DROP TABLE itest_parent;
---#
--- source: identity.sql:345
-CREATE TABLE itest14 (id serial);
---#
--- source: identity.sql:346
-ALTER TABLE itest14 ALTER id DROP DEFAULT;
---#
--- source: identity.sql:347
-ALTER TABLE itest14 ALTER id ADD GENERATED BY DEFAULT AS IDENTITY;
---#
--- source: identity.sql:348
-INSERT INTO itest14 (id) VALUES (DEFAULT);
---#
--- source: identity.sql:352
-CREATE TABLE itest15 (id integer GENERATED ALWAYS AS IDENTITY NULL);
---#
--- source: identity.sql:353
-CREATE TABLE itest15 (id integer NULL GENERATED ALWAYS AS IDENTITY);
---#
--- source: identity.sql:354
-CREATE TABLE itest15 (id integer GENERATED ALWAYS AS IDENTITY NOT NULL);
---#
--- source: identity.sql:355
-DROP TABLE itest15;
---#
--- source: identity.sql:356
-CREATE TABLE itest15 (id integer NOT NULL GENERATED ALWAYS AS IDENTITY);
---#
--- source: identity.sql:360
-CREATE TABLE itest15 (a int GENERATED ALWAYS AS IDENTITY, b text);
---#
--- source: identity.sql:361
-CREATE TABLE itest16 (a int GENERATED BY DEFAULT AS IDENTITY, b text);
---#
--- source: identity.sql:400
-SELECT * FROM itest15;
---#
--- source: identity.sql:401
-SELECT * FROM itest16;
---#
--- source: identity.sql:403
-DROP TABLE itest16;
---#
--- source: merge.sql:7
-DROP TABLE IF EXISTS target;
---#
--- source: merge.sql:8
-DROP TABLE IF EXISTS source;
---#
--- source: merge.sql:9
-CREATE TABLE target (tid integer, balance integer)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:11
-CREATE TABLE source (sid integer, delta integer) 
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:13
-INSERT INTO target VALUES (1, 10);
---#
--- source: merge.sql:14
-INSERT INTO target VALUES (2, 20);
---#
--- source: merge.sql:15
-INSERT INTO target VALUES (3, 30);
---#
--- source: merge.sql:16
-SELECT t.ctid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
---#
--- source: merge.sql:18
-ALTER TABLE target OWNER TO regress_merge_privs;
---#
--- source: merge.sql:19
-ALTER TABLE source OWNER TO regress_merge_privs;
---#
--- source: merge.sql:21
-CREATE TABLE target2 (tid integer, balance integer)
-  WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:23
-CREATE TABLE source2 (sid integer, delta integer)
-  WITH (autovacuum_enabled=off);

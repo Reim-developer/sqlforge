@@ -204,9 +204,14 @@ pub fn canonicalTypeId(self: anytype, declared: []const u8) CheckError![]const u
 /// database has the bootstrap superuser only;
 /// other roles reject as PostgreSQL rejects an
 /// unknown role.
+/// A role PostgreSQL knows: modeled by CREATE
+/// ROLE in the schema, or one of the predefined
+/// roles every installation carries.
 pub fn roleKnown(self: anytype, key: []const u8) bool {
-    _ = self;
-    return std.mem.eql(u8, key, "postgres");
+    for (self.roles) |role| {
+        if (std.mem.eql(u8, role.key, key)) return true;
+    }
+    return pg_catalog.containsName(&pg_catalog.roles, key);
 }
 
 pub fn checkRole(self: anytype, name: ast.Name) CheckError!bool {
@@ -1653,6 +1658,775 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
             }
             return true;
         },
+        .materialized_view => {
+            for (drop.names.constItems()) |qn| {
+                const table = try self.resolveTable(qn) orelse {
+                    if (drop.if_exists) continue;
+                    continue;
+                };
+                if (!table.is_materialized_view) {
+                    const display = try self.qualifiedText(qn);
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a materialized view: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .rule, .policy => {
+            const on_table = drop.on_table orelse return true;
+            const table = try self.resolveTable(on_table) orelse return true;
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                var found = false;
+                if (drop.kind == .rule) {
+                    for (self.rules) |rule| {
+                        if (std.mem.eql(u8, rule.key, key) and
+                            std.mem.eql(u8, rule.table_key, table.key)) found = true;
+                    }
+                } else {
+                    for (self.policies) |policy| {
+                        if (std.mem.eql(u8, policy.key, key) and
+                            std.mem.eql(u8, policy.table_key, table.key)) found = true;
+                    }
+                }
+                if (!found and !drop.if_exists) {
+                    const display = self.nameText(parts[parts.len - 1]);
+                    try self.fail(qn.span, .constraint_violation, display, "{s} does not exist for relation: {s}", .{
+                        @tagName(drop.kind),
+                        display,
+                    });
+                }
+            }
+            return true;
+        },
+        .role, .user, .group => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (pg_catalog.containsName(&pg_catalog.roles, key)) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop role {s} because the database system requires it", .{display});
+                    continue;
+                }
+                if (!self.roleKnown(key) and !drop.if_exists) {
+                    try self.fail(qn.span, .constraint_violation, display, "role does not exist: {s}", .{display});
+                }
+            }
+            try self.noteUnchecked(drop.span, "role ownership");
+            return true;
+        },
+        .cast => {
+            if (drop.cast) |cast| {
+                const source_id = (try self.typeNameInfo(cast.source, .cast)).type_id;
+                const target_id = (try self.typeNameInfo(cast.target, .cast)).type_id;
+                var found = pg_catalog.lookupCast(source_id, target_id);
+                for (self.casts) |modeled| {
+                    if (std.mem.eql(u8, modeled.source_id, source_id) and
+                        std.mem.eql(u8, modeled.target_id, target_id)) found = true;
+                }
+                if (!found and !drop.if_exists) {
+                    try self.fail(drop.span, .constraint_violation, source_id, "cast does not exist", .{});
+                }
+            }
+            return true;
+        },
+        .operator => {
+            for (drop.operators.constItems()) |sig| {
+                const left_id: []const u8 = if (sig.left) |left|
+                    (try self.typeNameInfo(left, .cast)).type_id
+                else
+                    "";
+                const right_id = (try self.typeNameInfo(sig.right, .cast)).type_id;
+                var found = pg_catalog.lookupOperator(sig.op.text, left_id, right_id);
+                for (self.operators) |operator| {
+                    if (std.mem.eql(u8, operator.text, sig.op.text) and
+                        std.mem.eql(u8, operator.left_id, left_id) and
+                        std.mem.eql(u8, operator.right_id, right_id)) found = true;
+                }
+                if (!found and !drop.if_exists) {
+                    try self.fail(sig.op.span, .constraint_violation, sig.op.text, "operator does not exist: {s}", .{sig.op.text});
+                }
+            }
+            return true;
+        },
+        .aggregate => {
+            for (drop.aggregates.constItems()) |sig| {
+                const parts = sig.name.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                var found = pg_catalog.lookupFunctions(key).len > 0;
+                for (self.aggregates) |aggregate| {
+                    if (std.mem.eql(u8, aggregate.key, key)) found = true;
+                }
+                if (!found and !drop.if_exists) {
+                    const display = try self.qualifiedText(sig.name);
+                    try self.fail(sig.name.span, .unknown_function, display, "aggregate does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
         else => return false,
     }
+}
+
+// -- CREATE RULE / POLICY / ROLE ---------------------
+
+/// Validate CREATE RULE and return its record.
+pub fn checkCreateRule(
+    self: anytype,
+    stmt: *const ast.CreateRule,
+) CheckError!?model.Rule {
+    const table = try self.resolveTable(stmt.table) orelse return null;
+    const key = try self.nameKey(stmt.name);
+    const display = try self.qualifiedText(stmt.table);
+    if (stmt.event == .select) {
+        if (!table.is_view) {
+            try self.fail(stmt.span, .constraint_violation, display, "relation cannot have ON SELECT rules: {s}", .{display});
+            return null;
+        }
+        if (!stmt.instead or stmt.actions.len != 1 or
+            stmt.actions.constItems()[0] != .statement or
+            stmt.actions.constItems()[0].statement.kind != .query)
+        {
+            try self.fail(stmt.span, .constraint_violation, display, "ON SELECT rule must be DO INSTEAD with one SELECT action: {s}", .{display});
+            return null;
+        }
+    }
+    for (self.rules) |rule| {
+        if (std.mem.eql(u8, rule.key, key) and
+            std.mem.eql(u8, rule.table_key, table.key) and
+            std.mem.eql(u8, rule.table_schema_key, table.schema_key))
+        {
+            if (!stmt.or_replace) {
+                try self.fail(stmt.name.span, .duplicate_object, self.nameText(stmt.name), "rule already exists for relation: {s}", .{self.nameText(stmt.name)});
+                return null;
+            }
+        }
+    }
+    const saved_rule_table = self.rule_table;
+    self.rule_table = table;
+    defer self.rule_table = saved_rule_table;
+    if (stmt.where) |where| {
+        const scope = try self.cteScope(null);
+        const info = try self.checkExpr(where, scope, .{
+            .allow_agg = false,
+            .allow_window = false,
+        });
+        try self.checkBooleanOperand(where.span, info, "WHERE");
+    }
+    for (stmt.actions.constItems()) |action| {
+        switch (action) {
+            .notify => {},
+            .statement => |inner| {
+                switch (inner.kind) {
+                    .query => |q| _ = try self.checkQuery(q, null),
+                    .insert => |*ins| _ = try self.checkInsert(ins),
+                    .update => |*upd| _ = try self.checkUpdate(upd),
+                    .delete => |*del| _ = try self.checkDelete(del),
+                    else => {},
+                }
+            },
+        }
+    }
+    return .{
+        .name = self.nameText(stmt.name),
+        .key = key,
+        .table_key = table.key,
+        .table_schema_key = table.schema_key,
+        .event = switch (stmt.event) {
+            .select => .select,
+            .insert => .insert,
+            .update => .update,
+            .delete => .delete,
+        },
+        .instead = stmt.instead,
+    };
+}
+
+/// Validate ALTER RULE and return the renamed
+/// record index.
+pub fn checkAlterRule(
+    self: anytype,
+    stmt: *const ast.AlterRule,
+) CheckError!?usize {
+    const table = try self.resolveTable(stmt.table) orelse return null;
+    const key = try self.nameKey(stmt.name);
+    for (self.rules, 0..) |rule, i| {
+        if (std.mem.eql(u8, rule.key, key) and
+            std.mem.eql(u8, rule.table_key, table.key))
+        {
+            return i;
+        }
+    }
+    try self.fail(stmt.name.span, .constraint_violation, self.nameText(stmt.name), "rule does not exist for relation: {s}", .{self.nameText(stmt.name)});
+    return null;
+}
+
+/// Validate CREATE POLICY and return its record.
+pub fn checkCreatePolicy(
+    self: anytype,
+    stmt: *const ast.CreatePolicy,
+) CheckError!?model.Policy {
+    const table = try self.resolveTable(stmt.table) orelse return null;
+    const display = try self.qualifiedText(stmt.table);
+    if (table.is_view or table.is_materialized_view or table.is_sequence) {
+        try self.fail(stmt.table.span, .constraint_violation, display, "relation is not a table: {s}", .{display});
+        return null;
+    }
+    const key = try self.nameKey(stmt.name);
+    for (self.policies) |policy| {
+        if (std.mem.eql(u8, policy.key, key) and
+            std.mem.eql(u8, policy.table_key, table.key) and
+            std.mem.eql(u8, policy.table_schema_key, table.schema_key))
+        {
+            try self.fail(stmt.name.span, .duplicate_object, self.nameText(stmt.name), "policy already exists for table: {s}", .{self.nameText(stmt.name)});
+            return null;
+        }
+    }
+    try checkPolicyClauses(self, stmt.command, stmt.roles, stmt.using, stmt.with_check, table, stmt.span);
+    return .{
+        .name = self.nameText(stmt.name),
+        .key = key,
+        .table_key = table.key,
+        .table_schema_key = table.schema_key,
+    };
+}
+
+/// Policy clause applicability and expression
+/// validation, shared by CREATE and ALTER.
+fn checkPolicyClauses(
+    self: anytype,
+    command: @FieldType(ast.CreatePolicy, "command"),
+    roles: SmallVector(ast.Grant.Grantee, 2),
+    using: ?*ast.Expr,
+    with_check: ?*ast.Expr,
+    table: *const model.Table,
+    span: Span,
+) CheckError!void {
+    if (command == .insert and using != null) {
+        try self.fail(span, .constraint_violation, "", "only WITH CHECK expression allowed for INSERT", .{});
+    }
+    if ((command == .select or command == .delete) and with_check != null) {
+        try self.fail(span, .constraint_violation, "", "WITH CHECK expression not allowed for this command", .{});
+    }
+    for (roles.constItems()) |grantee| {
+        switch (grantee.kind) {
+            .role => |name| _ = try self.checkRole(name),
+            .public, .current_role, .current_user, .session_user => {},
+        }
+    }
+    const scope = try self.tableScope(table, table.key, table.name);
+    if (using) |expr| {
+        const info = try self.checkExpr(expr, scope, .{
+            .allow_agg = false,
+            .allow_window = false,
+        });
+        try self.checkBooleanOperand(expr.span, info, "policy expression");
+    }
+    if (with_check) |expr| {
+        const info = try self.checkExpr(expr, scope, .{
+            .allow_agg = false,
+            .allow_window = false,
+        });
+        try self.checkBooleanOperand(expr.span, info, "policy expression");
+    }
+}
+
+/// Validate ALTER POLICY and return the policy
+/// record index.
+pub fn checkAlterPolicy(
+    self: anytype,
+    stmt: *const ast.AlterPolicy,
+) CheckError!?usize {
+    const table = try self.resolveTable(stmt.table) orelse return null;
+    const key = try self.nameKey(stmt.name);
+    var index: ?usize = null;
+    for (self.policies, 0..) |policy, i| {
+        if (std.mem.eql(u8, policy.key, key) and
+            std.mem.eql(u8, policy.table_key, table.key))
+        {
+            index = i;
+        }
+    }
+    const found = index orelse {
+        try self.fail(stmt.name.span, .constraint_violation, self.nameText(stmt.name), "policy does not exist for table: {s}", .{self.nameText(stmt.name)});
+        return null;
+    };
+    switch (stmt.action) {
+        .rename_to => {},
+        .alter => |alter| {
+            try checkPolicyClauses(self, .all, alter.roles, alter.using, alter.with_check, table, stmt.span);
+        },
+    }
+    return found;
+}
+
+/// Validate role options: member, admin, and
+/// in-role names must be known roles.
+fn checkRoleOptions(self: anytype, options: *const ast.RoleOptions) CheckError!void {
+    for (options.in_role.constItems()) |name| {
+        _ = try self.checkRole(name);
+    }
+    for (options.role_members.constItems()) |name| {
+        _ = try self.checkRole(name);
+    }
+    for (options.admin.constItems()) |name| {
+        _ = try self.checkRole(name);
+    }
+}
+
+/// Validate CREATE ROLE, USER, and GROUP and
+/// return the role record.
+pub fn checkCreateRole(
+    self: anytype,
+    stmt: *const ast.CreateRole,
+) CheckError!?model.Role {
+    const key = try self.nameKey(stmt.name);
+    if (std.mem.eql(u8, key, "public") or
+        std.mem.startsWith(u8, key, "pg_"))
+    {
+        try self.fail(stmt.name.span, .constraint_violation, self.nameText(stmt.name), "role name is reserved: {s}", .{self.nameText(stmt.name)});
+        return null;
+    }
+    if (self.roleKnown(key)) {
+        try self.fail(stmt.name.span, .duplicate_object, self.nameText(stmt.name), "role already exists: {s}", .{self.nameText(stmt.name)});
+        return null;
+    }
+    try checkRoleOptions(self, &stmt.options);
+    return .{
+        .name = self.nameText(stmt.name),
+        .key = key,
+        .login = stmt.options.login orelse (stmt.kind == .user),
+        .superuser = stmt.options.superuser orelse false,
+    };
+}
+
+/// Validate ALTER ROLE, USER, and GROUP.
+/// Returns the modeled role index when the
+/// action mutates the record.
+pub fn checkAlterRole(
+    self: anytype,
+    stmt: *const ast.AlterRole,
+) CheckError!?usize {
+    var index: ?usize = null;
+    if (stmt.name) |name| {
+        const key = try self.nameKey(name);
+        if (std.mem.startsWith(u8, key, "pg_") and
+            pg_catalog.containsName(&pg_catalog.roles, key))
+        {
+            try self.fail(name.span, .constraint_violation, self.nameText(name), "role name is reserved: {s}", .{self.nameText(name)});
+            return null;
+        }
+        if (!self.roleKnown(key)) {
+            try self.fail(name.span, .constraint_violation, self.nameText(name), "role does not exist: {s}", .{self.nameText(name)});
+            return null;
+        }
+        for (self.roles, 0..) |role, i| {
+            if (std.mem.eql(u8, role.key, key)) index = i;
+        }
+        if (stmt.action == .rename_to and
+            std.mem.eql(u8, key, "postgres"))
+        {
+            try self.fail(name.span, .constraint_violation, self.nameText(name), "session user cannot be renamed", .{});
+            return null;
+        }
+    }
+    switch (stmt.action) {
+        .options => |options| try checkRoleOptions(self, &options.options),
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (std.mem.eql(u8, new_key, "public") or
+                std.mem.startsWith(u8, new_key, "pg_"))
+            {
+                try self.fail(new_name.span, .constraint_violation, self.nameText(new_name), "role name is reserved: {s}", .{self.nameText(new_name)});
+            } else if (self.roleKnown(new_key)) {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "role already exists: {s}", .{self.nameText(new_name)});
+            }
+        },
+        .set_parameter => |set_parameter| {
+            _ = try self.checkSettingName(set_parameter.clause.name, false);
+            switch (set_parameter.clause.value) {
+                .values => try self.noteUnchecked(stmt.span, "configuration parameter value"),
+                .default_, .from_current => {},
+            }
+        },
+        .reset_parameter => |reset_parameter| {
+            if (reset_parameter.parameter) |parameter| {
+                _ = try self.checkSettingName(parameter, false);
+            }
+        },
+        .add_user, .drop_user => |users| {
+            for (users.constItems()) |name| {
+                _ = try self.checkRole(name);
+            }
+        },
+    }
+    return index;
+}
+
+// -- MATERIALIZED VIEW / CAST / OPERATOR / AGGREGATE --
+
+/// Validate CREATE MATERIALIZED VIEW and return
+/// its relation record.
+pub fn checkCreateMaterializedView(
+    self: anytype,
+    stmt: *const ast.CreateMaterializedView,
+) CheckError!?model.Table {
+    if (stmt.access_method) |method| {
+        const key = try self.nameKey(method);
+        if (!pg_catalog.containsName(&pg_catalog.access_methods, key)) {
+            try self.fail(method.span, .constraint_violation, self.nameText(method), "access method does not exist: {s}", .{self.nameText(method)});
+        }
+    }
+    if (stmt.tablespace != null) {
+        try self.noteUnchecked(stmt.span, "tablespace");
+    }
+    const view: ast.CreateView = .{
+        .span = stmt.span,
+        .temp = false,
+        .if_not_exists = stmt.if_not_exists,
+        .name = stmt.name,
+        .columns = stmt.columns,
+        .query = stmt.query,
+    };
+    var table = (try self.deriveCreateView(&view)) orelse return null;
+    table.is_view = false;
+    table.is_materialized_view = true;
+    table.view_updatable = false;
+    return table;
+}
+
+/// Validate ALTER MATERIALIZED VIEW. Returns
+/// the relation index when the action mutates
+/// the record.
+pub fn checkAlterMaterializedView(
+    self: anytype,
+    stmt: *const ast.AlterMaterializedView,
+) CheckError!?usize {
+    const parts = stmt.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const table = if (parts.len == 2)
+        self.findTableInSchema(key, try self.nameKey(parts[0]))
+    else
+        self.findTable(key);
+    const found = table orelse {
+        if (!stmt.if_exists) {
+            const display = try self.qualifiedText(stmt.name);
+            try self.fail(stmt.name.span, .unknown_table, display, "relation does not exist: {s}", .{display});
+        }
+        return null;
+    };
+    if (!found.is_materialized_view) {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.name.span, .constraint_violation, display, "relation is not a materialized view: {s}", .{display});
+        return null;
+    }
+    switch (stmt.action) {
+        .rename_to => {},
+        .set_schema => |name| {
+            const schema_key = try self.nameKey(name);
+            if (!self.knownSchema(schema_key)) {
+                try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .owner_to => |name| _ = try self.checkRole(name),
+        .alter_column => |alter_column| {
+            const column_key = try self.nameKey(alter_column.column);
+            var exists = false;
+            for (found.columns) |column| {
+                if (std.mem.eql(u8, column.key, column_key)) exists = true;
+            }
+            if (!exists) {
+                try self.fail(alter_column.column.span, .unknown_column, self.nameText(alter_column.column), "column does not exist: {s}", .{self.nameText(alter_column.column)});
+            }
+        },
+        .set_access_method => |name| {
+            const method_key = try self.nameKey(name);
+            if (!pg_catalog.containsName(&pg_catalog.access_methods, method_key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .depends_on_extension, .no_depends_on_extension => |name| {
+            const extension_key = try self.nameKey(name);
+            if (self.findExtension(extension_key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "extension does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .set_storage_params, .reset_storage_params, .set_tablespace => {
+            try self.noteUnchecked(stmt.span, "storage parameters");
+        },
+    }
+    for (self.tables, 0..) |candidate, i| {
+        if (std.mem.eql(u8, candidate.key, found.key) and
+            std.mem.eql(u8, candidate.schema_key, found.schema_key))
+        {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// Validate REFRESH MATERIALIZED VIEW.
+pub fn checkRefreshMaterializedView(
+    self: anytype,
+    stmt: *const ast.RefreshMaterializedView,
+) CheckError!void {
+    const table = try self.resolveTable(stmt.name) orelse return;
+    if (!table.is_materialized_view) {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.name.span, .constraint_violation, display, "relation is not a materialized view: {s}", .{display});
+        return;
+    }
+    if (stmt.concurrently) {
+        var has_unique = false;
+        for (self.indexes) |idx| {
+            if (idx.unique and std.mem.eql(u8, idx.table_key, table.key)) {
+                has_unique = true;
+            }
+        }
+        if (!has_unique) {
+            try self.noteUnchecked(stmt.span, "concurrent refresh index");
+        }
+    }
+}
+
+/// A function name PostgreSQL knows: modeled or
+/// catalog.
+fn functionNameKnown(self: anytype, qn: ast.QualifiedName) CheckError!bool {
+    const parts = qn.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    for (self.functions) |function| {
+        if (std.mem.eql(u8, function.key, key)) return true;
+    }
+    if (parts.len == 1 or
+        std.mem.eql(u8, try self.nameKey(parts[0]), "pg_catalog"))
+    {
+        return pg_catalog.lookupFunctions(key).len > 0;
+    }
+    return false;
+}
+
+fn checkFunctionName(self: anytype, qn: ast.QualifiedName) CheckError!void {
+    if (!try functionNameKnown(self, qn)) {
+        const display = try self.qualifiedText(qn);
+        try self.fail(qn.span, .unknown_function, display, "function does not exist: {s}", .{display});
+    }
+}
+
+/// Validate CREATE CAST and return its record.
+pub fn checkCreateCast(
+    self: anytype,
+    stmt: *const ast.CreateCast,
+) CheckError!?model.Cast {
+    const source_id = (try self.typeNameInfo(stmt.source, .cast)).type_id;
+    const target_id = (try self.typeNameInfo(stmt.target, .cast)).type_id;
+    if (pg_catalog.lookupCast(source_id, target_id)) {
+        try self.fail(stmt.span, .duplicate_object, source_id, "cast already exists", .{});
+        return null;
+    }
+    for (self.casts) |modeled| {
+        if (std.mem.eql(u8, modeled.source_id, source_id) and
+            std.mem.eql(u8, modeled.target_id, target_id))
+        {
+            try self.fail(stmt.span, .duplicate_object, source_id, "cast already exists", .{});
+            return null;
+        }
+    }
+    switch (stmt.method) {
+        .function => |sig| try checkFunctionName(self, sig.name),
+        .inout => {},
+        .without_function => {
+            try self.noteUnchecked(stmt.span, "cast physical compatibility");
+        },
+    }
+    return .{ .source_id = source_id, .target_id = target_id };
+}
+
+/// Validate CREATE OPERATOR and return its
+/// record.
+pub fn checkCreateOperator(
+    self: anytype,
+    stmt: *const ast.CreateOperator,
+) CheckError!?model.Operator {
+    if (stmt.function == null) {
+        try self.fail(stmt.span, .constraint_violation, stmt.name.text, "operator function must be specified", .{});
+        return null;
+    }
+    if (stmt.rightarg == null) {
+        try self.fail(stmt.span, .constraint_violation, stmt.name.text, "right argument type must be specified", .{});
+        return null;
+    }
+    try checkFunctionName(self, stmt.function.?);
+    if (stmt.restrict) |restrict| try checkFunctionName(self, restrict);
+    if (stmt.join) |join| try checkFunctionName(self, join);
+    const left_id: []const u8 = if (stmt.leftarg) |leftarg|
+        (try self.typeNameInfo(leftarg, .cast)).type_id
+    else
+        "";
+    const right_id = (try self.typeNameInfo(stmt.rightarg.?, .cast)).type_id;
+    const schema_key: []const u8 = if (stmt.name.schema) |schema|
+        self.relationSchemaKey(try self.nameKey(schema))
+    else
+        self.default_schema_key;
+    for (self.operators) |operator| {
+        if (std.mem.eql(u8, operator.text, stmt.name.text) and
+            std.mem.eql(u8, operator.left_id, left_id) and
+            std.mem.eql(u8, operator.right_id, right_id) and
+            std.mem.eql(u8, operator.schema_key, schema_key))
+        {
+            try self.fail(stmt.name.span, .duplicate_object, stmt.name.text, "operator already exists: {s}", .{stmt.name.text});
+            return null;
+        }
+    }
+    if (std.mem.eql(u8, schema_key, "pg_catalog") and
+        pg_catalog.lookupOperator(stmt.name.text, left_id, right_id))
+    {
+        try self.fail(stmt.name.span, .duplicate_object, stmt.name.text, "operator already exists: {s}", .{stmt.name.text});
+        return null;
+    }
+    return .{
+        .schema_key = schema_key,
+        .text = stmt.name.text,
+        .left_id = left_id,
+        .right_id = right_id,
+    };
+}
+
+/// Validate ALTER OPERATOR.
+pub fn checkAlterOperator(
+    self: anytype,
+    stmt: *const ast.AlterOperator,
+) CheckError!void {
+    const sig = stmt.signature;
+    const left_id: []const u8 = if (sig.left) |left|
+        (try self.typeNameInfo(left, .cast)).type_id
+    else
+        "";
+    const right_id = (try self.typeNameInfo(sig.right, .cast)).type_id;
+    var found = pg_catalog.lookupOperator(sig.op.text, left_id, right_id);
+    for (self.operators) |operator| {
+        if (std.mem.eql(u8, operator.text, sig.op.text) and
+            std.mem.eql(u8, operator.left_id, left_id) and
+            std.mem.eql(u8, operator.right_id, right_id)) found = true;
+    }
+    if (!found) {
+        try self.fail(sig.op.span, .constraint_violation, sig.op.text, "operator does not exist: {s}", .{sig.op.text});
+    }
+    switch (stmt.action) {
+        .owner_to => |name| _ = try self.checkRole(name),
+        .set_schema => |name| {
+            const schema_key = try self.nameKey(name);
+            if (!self.knownSchema(schema_key)) {
+                try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+    }
+}
+
+/// Validate CREATE AGGREGATE and return its
+/// record.
+pub fn checkCreateAggregate(
+    self: anytype,
+    stmt: *const ast.CreateAggregate,
+) CheckError!?model.Aggregate {
+    const options = &stmt.options;
+    if (options.sfunc == null) {
+        try self.fail(stmt.span, .constraint_violation, "", "aggregate sfunc must be specified", .{});
+        return null;
+    }
+    if (options.stype == null) {
+        try self.fail(stmt.span, .constraint_violation, "", "aggregate stype must be specified", .{});
+        return null;
+    }
+    if (options.hypothetical and !stmt.args.order_by_present) {
+        try self.fail(stmt.span, .constraint_violation, "", "only ordered-set aggregates can be hypothetical", .{});
+        return null;
+    }
+    try checkFunctionName(self, options.sfunc.?);
+    const function_options = [_]?ast.QualifiedName{
+        options.finalfunc,  options.combinefunc,
+        options.serialfunc, options.deserialfunc,
+        options.msfunc,     options.minvfunc,
+        options.mfinalfunc,
+    };
+    for (function_options) |maybe| {
+        if (maybe) |qn| try checkFunctionName(self, qn);
+    }
+    _ = try self.typeNameInfo(options.stype.?, .cast);
+    if (options.mstype) |mstype| {
+        _ = try self.typeNameInfo(mstype, .cast);
+    }
+    const parts = stmt.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        self.default_schema_key;
+    var arg_ids: SmallVector([]const u8, 2) = .{};
+    for (stmt.args.direct.constItems()) |arg| {
+        const info = try self.typeNameInfo(arg.type_name, .cast);
+        try arg_ids.append(self.alloc, info.type_id);
+    }
+    var ordered_ids: SmallVector([]const u8, 2) = .{};
+    for (stmt.args.ordered.constItems()) |arg| {
+        const info = try self.typeNameInfo(arg.type_name, .cast);
+        try ordered_ids.append(self.alloc, info.type_id);
+    }
+    for (self.aggregates) |aggregate| {
+        if (std.mem.eql(u8, aggregate.key, key) and
+            std.mem.eql(u8, aggregate.schema_key, schema_key) and
+            aggregate.star == stmt.star and
+            identityEql(aggregate.arg_ids, arg_ids.constItems()) and
+            identityEql(aggregate.ordered_ids, ordered_ids.constItems()))
+        {
+            if (!stmt.or_replace) {
+                try self.fail(stmt.name.span, .duplicate_object, self.nameText(parts[parts.len - 1]), "aggregate already exists: {s}", .{self.nameText(parts[parts.len - 1])});
+                return null;
+            }
+        }
+    }
+    return .{
+        .name = self.nameText(parts[parts.len - 1]),
+        .key = key,
+        .schema_key = schema_key,
+        .arg_ids = try self.finish([]const u8, 2, &arg_ids),
+        .ordered_ids = try self.finish([]const u8, 2, &ordered_ids),
+        .star = stmt.star,
+    };
+}
+
+fn identityEql(a: []const []const u8, b: []const []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (!std.mem.eql(u8, x, y)) return false;
+    }
+    return true;
+}
+
+/// Validate ALTER AGGREGATE. Returns the modeled
+/// aggregate index when one matches.
+pub fn checkAlterAggregate(
+    self: anytype,
+    stmt: *const ast.AlterAggregate,
+) CheckError!?usize {
+    const parts = stmt.signature.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    var index: ?usize = null;
+    for (self.aggregates, 0..) |aggregate, i| {
+        if (std.mem.eql(u8, aggregate.key, key)) index = i;
+    }
+    if (index == null and pg_catalog.lookupFunctions(key).len == 0) {
+        const display = try self.qualifiedText(stmt.signature.name);
+        try self.fail(stmt.signature.name.span, .unknown_function, display, "aggregate does not exist: {s}", .{display});
+    }
+    switch (stmt.action) {
+        .rename_to => {},
+        .owner_to => |name| _ = try self.checkRole(name),
+        .set_schema => |name| {
+            const schema_key = try self.nameKey(name);
+            if (!self.knownSchema(schema_key)) {
+                try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+    }
+    return index;
 }

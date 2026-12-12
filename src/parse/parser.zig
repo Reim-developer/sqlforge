@@ -30,6 +30,7 @@ const constraints_mod = @import("constraints.zig");
 const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
 const objects_mod = @import("objects.zig");
+const admin_mod = @import("admin.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -251,6 +252,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
+        pub const parseMerge = dml_mod.parseMerge;
+        pub const parseMergeAction = dml_mod.parseMergeAction;
+        pub const parseOverriding = dml_mod.parseOverriding;
         pub const parseIndexedColumn = constraints_mod.parseIndexedColumn;
         pub const atGeneratedClause = types_mod.atGeneratedClause;
         pub const atOpclassStart = constraints_mod.atOpclassStart;
@@ -357,7 +361,36 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseFunctionSignature = objects_mod.parseFunctionSignature;
         pub const parseAggregateSignature = objects_mod.parseAggregateSignature;
         pub const parseOperatorSignature = objects_mod.parseOperatorSignature;
+        pub const parseCreateRule = objects_mod.parseCreateRule;
+        pub const parseAlterRule = objects_mod.parseAlterRule;
+        pub const parseCreatePolicy = objects_mod.parseCreatePolicy;
+        pub const parseAlterPolicy = objects_mod.parseAlterPolicy;
+        pub const parseCreateRole = objects_mod.parseCreateRole;
+        pub const parseAlterRole = objects_mod.parseAlterRole;
+        pub const parseCreateMaterializedView = objects_mod.parseCreateMaterializedView;
+        pub const parseAlterMaterializedView = objects_mod.parseAlterMaterializedView;
+        pub const parseRefreshMaterializedView = objects_mod.parseRefreshMaterializedView;
+        pub const parseCreateCast = objects_mod.parseCreateCast;
+        pub const parseCreateOperator = objects_mod.parseCreateOperator;
+        pub const parseAlterOperator = objects_mod.parseAlterOperator;
+        pub const parseCreateAggregate = objects_mod.parseCreateAggregate;
+        pub const parseAlterAggregate = objects_mod.parseAlterAggregate;
         pub const parseDropObject = objects_mod.parseDropObject;
+        pub const parseSetClauseRest = objects_mod.parseSetClauseRest;
+        pub const parseSetValue = objects_mod.parseSetValue;
+        pub const parseSet = admin_mod.parseSet;
+        pub const parseTransactionModes = admin_mod.parseTransactionModes;
+        pub const parseTimeZoneValue = admin_mod.parseTimeZoneValue;
+        pub const parseShow = admin_mod.parseShow;
+        pub const parseReset = admin_mod.parseReset;
+        pub const parseTruncate = admin_mod.parseTruncate;
+        pub const parsePrepare = admin_mod.parsePrepare;
+        pub const parseExecute = admin_mod.parseExecute;
+        pub const parseDeallocate = admin_mod.parseDeallocate;
+        pub const parseGrant = admin_mod.parseGrant;
+        pub const parseRevoke = admin_mod.parseRevoke;
+        pub const parseGrantee = admin_mod.parseGrantee;
+        pub const parseComment = admin_mod.parseComment;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -631,6 +664,25 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             for (entries) |entry| {
                 table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
             }
+            if (desc.pg_fragments) {
+                const pg_entries = .{
+                    .{ .merge, &stmtMerge },
+                    .{ .set, &stmtSet },
+                    .{ .show, &stmtShow },
+                    .{ .reset, &stmtReset },
+                    .{ .truncate, &stmtTruncate },
+                    .{ .prepare, &stmtPrepare },
+                    .{ .execute, &stmtExecute },
+                    .{ .deallocate, &stmtDeallocate },
+                    .{ .grant, &stmtGrant },
+                    .{ .revoke, &stmtRevoke },
+                    .{ .comment, &stmtComment },
+                    .{ .refresh, &stmtRefresh },
+                };
+                for (pg_entries) |entry| {
+                    table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+                }
+            }
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{
                     .{ .replace, &stmtReplace }, .{ .pragma, &stmtPragma },
@@ -675,6 +727,54 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtDelete(self: *@This(), with: ?ast.With) Error!Statement {
             return try self.parseDelete(with);
+        }
+
+        fn stmtMerge(self: *@This(), with: ?ast.With) Error!Statement {
+            return try self.parseMerge(with);
+        }
+
+        fn stmtSet(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseSet, .{self});
+        }
+
+        fn stmtShow(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseShow, .{self});
+        }
+
+        fn stmtReset(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseReset, .{self});
+        }
+
+        fn stmtTruncate(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseTruncate, .{self});
+        }
+
+        fn stmtPrepare(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parsePrepare, .{self});
+        }
+
+        fn stmtExecute(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseExecute, .{self});
+        }
+
+        fn stmtDeallocate(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDeallocate, .{self});
+        }
+
+        fn stmtGrant(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseGrant, .{self});
+        }
+
+        fn stmtRevoke(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseRevoke, .{self});
+        }
+
+        fn stmtComment(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseComment, .{self});
+        }
+
+        fn stmtRefresh(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseRefreshMaterializedView, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {
@@ -811,7 +911,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 // After WITH, only DML and query handlers are valid.
                 if (self.curKw()) |kw| {
                     switch (kw) {
-                        .insert, .replace, .update, .delete => {
+                        .insert, .replace, .update, .delete, .merge => {
                             // SQLite trigger bodies allow WITH
                             // only before SELECT.
                             if (self.in_trigger_body)

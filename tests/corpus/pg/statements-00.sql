@@ -17,12 +17,30 @@ SELECT * FROM onek
 -- source: select.sql:65
 ANALYZE onek2;
 --#
+-- source: select.sql:67
+SET enable_seqscan TO off;
+--#
+-- source: select.sql:68
+SET enable_bitmapscan TO off;
+--#
+-- source: select.sql:69
+SET enable_sort TO off;
+--#
 -- source: select.sql:74
 SELECT onek2.* FROM onek2 WHERE onek2.unique1 < 10;
 --#
 -- source: select.sql:86
 SELECT onek2.unique1, onek2.stringu1 FROM onek2
    WHERE onek2.unique1 > 980;
+--#
+-- source: select.sql:89
+RESET enable_seqscan;
+--#
+-- source: select.sql:90
+RESET enable_bitmapscan;
+--#
+-- source: select.sql:91
+RESET enable_sort;
 --#
 -- source: select.sql:114
 select foo from (select 1 offset 0) as foo;
@@ -89,6 +107,9 @@ SELECT * FROM foo ORDER BY f1 DESC NULLS LAST;
 -- source: select.sql:166
 CREATE INDEX fooi ON foo (f1);
 --#
+-- source: select.sql:167
+SET enable_sort = false;
+--#
 -- source: select.sql:174
 DROP INDEX fooi;
 --#
@@ -136,6 +157,12 @@ select unique2 from onek2 where unique2 = 11 and stringu1 < 'C';
 --#
 -- source: select.sql:218
 select unique2 from onek2 where unique2 = 11 and stringu1 < 'C';
+--#
+-- source: select.sql:220
+SET enable_indexscan TO off;
+--#
+-- source: select.sql:224
+RESET enable_indexscan;
 --#
 -- source: select.sql:226
 explain (costs off)
@@ -254,8 +281,14 @@ CREATE TABLE IF NOT EXISTS as_select1 AS SELECT * FROM pg_class WHERE relkind = 
 -- source: create_table.sql:36
 DROP TABLE as_select1;
 --#
+-- source: create_table.sql:38
+PREPARE select1 AS SELECT 1 as a;
+--#
 -- source: create_table.sql:41
 SELECT * FROM as_select1;
+--#
+-- source: create_table.sql:44
+DEALLOCATE select1;
 --#
 -- source: create_table.sql:54
 SELECT firstc, lastc FROM extra_wide_table;
@@ -1066,6 +1099,12 @@ DROP FUNCTION my_int4_sort(int4,int4);
 -- source: create_table.sql:648
 CREATE TABLE parted_col_comment (a int, b text) PARTITION BY LIST (a);
 --#
+-- source: create_table.sql:649
+COMMENT ON TABLE parted_col_comment IS 'Am partitioned table';
+--#
+-- source: create_table.sql:650
+COMMENT ON COLUMN parted_col_comment.a IS 'Partition key';
+--#
 -- source: create_table.sql:651
 SELECT obj_description('parted_col_comment'::regclass);
 --#
@@ -1550,6 +1589,9 @@ create table part_ee_ff3_1 partition of part_ee_ff3 for values from (20) to (25)
 -- source: insert.sql:242
 create table part_ee_ff3_2 partition of part_ee_ff3 for values from (25) to (30);
 --#
+-- source: insert.sql:244
+truncate list_parted;
+--#
 -- source: insert.sql:245
 insert into list_parted values ('aa'), ('cc');
 --#
@@ -1663,6 +1705,9 @@ select tableoid::regclass, * from mlparted;
 --#
 -- source: insert.sql:319
 insert into mlparted (a, b) values (1, 5);
+--#
+-- source: insert.sql:321
+truncate mlparted;
 --#
 -- source: insert.sql:322
 alter table mlparted add constraint check_b check (b = 3);
@@ -1858,11 +1903,38 @@ create table key_desc (a int, b int) partition by list ((a+0));
 -- source: insert.sql:437
 create table key_desc_1 partition of key_desc for values in (1) partition by range (b);
 --#
+-- source: insert.sql:439
+create user regress_insert_other_user;
+--#
+-- source: insert.sql:440
+grant select (a) on key_desc_1 to regress_insert_other_user;
+--#
+-- source: insert.sql:441
+grant insert on key_desc to regress_insert_other_user;
+--#
+-- source: insert.sql:443
+set role regress_insert_other_user;
+--#
 -- source: insert.sql:445
 insert into key_desc values (1, 1);
 --#
+-- source: insert.sql:447
+reset role;
+--#
+-- source: insert.sql:448
+grant select (b) on key_desc_1 to regress_insert_other_user;
+--#
 -- source: insert.sql:454
 insert into key_desc values (2, 1);
+--#
+-- source: insert.sql:456
+revoke all on key_desc from regress_insert_other_user;
+--#
+-- source: insert.sql:457
+revoke all on key_desc_1 from regress_insert_other_user;
+--#
+-- source: insert.sql:458
+drop role regress_insert_other_user;
 --#
 -- source: insert.sql:459
 drop table key_desc, key_desc_1;
@@ -1978,9 +2050,33 @@ insert into brtrigpartcon1 values (1, 'hi there');
 -- source: insert.sql:522
 create table inserttest3 (f1 text default 'foo', f2 text default 'bar', f3 int);
 --#
+-- source: insert.sql:523
+create role regress_coldesc_role;
+--#
+-- source: insert.sql:524
+grant insert on inserttest3 to regress_coldesc_role;
+--#
+-- source: insert.sql:525
+grant insert on brtrigpartcon to regress_coldesc_role;
+--#
+-- source: insert.sql:526
+revoke select on brtrigpartcon from regress_coldesc_role;
+--#
+-- source: insert.sql:527
+set role regress_coldesc_role;
+--#
 -- source: insert.sql:528
 with result as (insert into brtrigpartcon values (1, 'hi there') returning 1)
   insert into inserttest3 (f3) select * from result;
+--#
+-- source: insert.sql:533
+revoke all on inserttest3 from regress_coldesc_role;
+--#
+-- source: insert.sql:534
+revoke all on brtrigpartcon from regress_coldesc_role;
+--#
+-- source: insert.sql:535
+drop role regress_coldesc_role;
 --#
 -- source: insert.sql:536
 drop table inserttest3;
@@ -2423,8 +2519,26 @@ DROP FUNCTION func_parted_mod_b();
 -- source: update.sql:341
 ALTER TABLE range_parted ENABLE ROW LEVEL SECURITY;
 --#
+-- source: update.sql:342
+CREATE USER regress_range_parted_user;
+--#
+-- source: update.sql:343
+GRANT ALL ON range_parted, mintab TO regress_range_parted_user;
+--#
+-- source: update.sql:344
+CREATE POLICY seeall ON range_parted AS PERMISSIVE FOR SELECT USING (true);
+--#
+-- source: update.sql:345
+CREATE POLICY policy_range_parted ON range_parted for UPDATE USING (true) WITH CHECK (c % 2 = 0);
+--#
+-- source: update.sql:348
+SET SESSION AUTHORIZATION regress_range_parted_user;
+--#
 -- source: update.sql:351
 UPDATE range_parted set a = 'b', c = 151 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:353
+RESET SESSION AUTHORIZATION;
 --#
 -- source: update.sql:355
 CREATE FUNCTION func_d_1_15() RETURNS trigger AS $$
@@ -2446,17 +2560,41 @@ DROP TRIGGER trig_d_1_15 ON part_d_1_15;
 -- source: update.sql:382
 DROP FUNCTION func_d_1_15();
 --#
+-- source: update.sql:387
+CREATE POLICY policy_range_parted_subplan on range_parted
+    AS RESTRICTIVE for UPDATE USING (true)
+    WITH CHECK ((SELECT range_parted.c <= c1 FROM mintab));
+--#
 -- source: update.sql:392
 UPDATE range_parted set a = 'b', c = 122 WHERE a = 'a' and c = 200;
 --#
 -- source: update.sql:394
 UPDATE range_parted set a = 'b', c = 120 WHERE a = 'a' and c = 200;
 --#
+-- source: update.sql:400
+CREATE POLICY policy_range_parted_wholerow on range_parted AS RESTRICTIVE for UPDATE USING (true)
+   WITH CHECK (range_parted = row('b', 10, 112, 1, NULL)::range_parted);
+--#
 -- source: update.sql:404
 UPDATE range_parted set a = 'b', c = 112 WHERE a = 'a' and c = 200;
 --#
 -- source: update.sql:409
 UPDATE range_parted set a = 'b', c = 116 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:413
+DROP POLICY policy_range_parted ON range_parted;
+--#
+-- source: update.sql:414
+DROP POLICY policy_range_parted_subplan ON range_parted;
+--#
+-- source: update.sql:415
+DROP POLICY policy_range_parted_wholerow ON range_parted;
+--#
+-- source: update.sql:416
+REVOKE ALL ON range_parted, mintab FROM regress_range_parted_user;
+--#
+-- source: update.sql:417
+DROP USER regress_range_parted_user;
 --#
 -- source: update.sql:418
 DROP TABLE mintab;
@@ -2560,148 +2698,3 @@ DROP TRIGGER d15_insert_trig ON part_d_15_20;
 --#
 -- source: update.sql:488
 insert into range_parted values ('c', 9);
---#
--- source: update.sql:490
-update part_def set a = 'd' where a = 'c';
---#
--- source: update.sql:492
-update part_def set a = 'a' where a = 'd';
---#
--- source: update.sql:498
-UPDATE part_a_10_a_20 set a = 'ad' WHERE a = 'a';
---#
--- source: update.sql:500
-UPDATE range_parted set a = 'ad' WHERE a = 'a';
---#
--- source: update.sql:501
-UPDATE range_parted set a = 'bd' WHERE a = 'b';
---#
--- source: update.sql:505
-UPDATE range_parted set a = 'a' WHERE a = 'ad';
---#
--- source: update.sql:506
-UPDATE range_parted set a = 'b' WHERE a = 'bd';
---#
--- source: update.sql:510
-DROP TABLE range_parted;
---#
--- source: update.sql:512
-CREATE TABLE list_parted (
-	a text,
-	b int
-) PARTITION BY list (a);
---#
--- source: update.sql:516
-CREATE TABLE list_part1  PARTITION OF list_parted for VALUES in ('a', 'b');
---#
--- source: update.sql:517
-CREATE TABLE list_default PARTITION OF list_parted default;
---#
--- source: update.sql:518
-INSERT into list_part1 VALUES ('a', 1);
---#
--- source: update.sql:519
-INSERT into list_default VALUES ('d', 10);
---#
--- source: update.sql:522
-UPDATE list_default set a = 'a' WHERE a = 'd';
---#
--- source: update.sql:524
-UPDATE list_default set a = 'x' WHERE a = 'd';
---#
--- source: update.sql:526
-DROP TABLE list_parted;
---#
--- source: update.sql:531
-create table utrtest (a int, b text) partition by list (a);
---#
--- source: update.sql:532
-create table utr1 (a int check (a in (1)), q text, b text);
---#
--- source: update.sql:533
-create table utr2 (a int check (a in (2)), b text);
---#
--- source: update.sql:534
-alter table utr1 drop column q;
---#
--- source: update.sql:535
-alter table utrtest attach partition utr1 for values in (1);
---#
--- source: update.sql:536
-alter table utrtest attach partition utr2 for values in (2);
---#
--- source: update.sql:538
-insert into utrtest values (1, 'foo')
-  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
---#
--- source: update.sql:540
-insert into utrtest values (2, 'bar')
-  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
---#
--- source: update.sql:542
-insert into utrtest values (2, 'bar')
-  returning *, tableoid::regclass;
---#
--- source: update.sql:545
-update utrtest set b = b || b from (values (1), (2)) s(x) where a = s.x
-  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
---#
--- source: update.sql:548
-update utrtest set a = 3 - a from (values (1), (2)) s(x) where a = s.x
-  returning *, tableoid::regclass, xmin = pg_current_xact_id()::xid as xmin_ok;
---#
--- source: update.sql:551
-update utrtest set a = 3 - a from (values (1), (2)) s(x) where a = s.x
-  returning *, tableoid::regclass;
---#
--- source: update.sql:554
-delete from utrtest
-  returning *, tableoid::regclass, xmax = pg_current_xact_id()::xid as xmax_ok;
---#
--- source: update.sql:557
-drop table utrtest;
---#
--- source: update.sql:566
-CREATE TABLE list_parted (a numeric, b int, c int8) PARTITION BY list (a);
---#
--- source: update.sql:567
-CREATE TABLE sub_parted PARTITION OF list_parted for VALUES in (1) PARTITION BY list (b);
---#
--- source: update.sql:569
-CREATE TABLE sub_part1(b int, c int8, a numeric);
---#
--- source: update.sql:570
-ALTER TABLE sub_parted ATTACH PARTITION sub_part1 for VALUES in (1);
---#
--- source: update.sql:571
-CREATE TABLE sub_part2(b int, c int8, a numeric);
---#
--- source: update.sql:572
-ALTER TABLE sub_parted ATTACH PARTITION sub_part2 for VALUES in (2);
---#
--- source: update.sql:574
-CREATE TABLE list_part1(a numeric, b int, c int8);
---#
--- source: update.sql:575
-ALTER TABLE list_parted ATTACH PARTITION list_part1 for VALUES in (2,3);
---#
--- source: update.sql:577
-INSERT into list_parted VALUES (2,5,50);
---#
--- source: update.sql:578
-INSERT into list_parted VALUES (3,6,60);
---#
--- source: update.sql:579
-INSERT into sub_parted VALUES (1,1,60);
---#
--- source: update.sql:580
-INSERT into sub_parted VALUES (1,2,10);
---#
--- source: update.sql:584
-UPDATE sub_parted set a = 2 WHERE c = 10;
---#
--- source: update.sql:588
-SELECT tableoid::regclass::text, * FROM list_parted WHERE a = 2 ORDER BY 1;
---#
--- source: update.sql:589
-UPDATE list_parted set b = c + a WHERE a = 2;

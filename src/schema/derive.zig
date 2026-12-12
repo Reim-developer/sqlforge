@@ -198,6 +198,13 @@ fn deriveInto(
         .schemas = outcome.objects.schemas,
         .extensions = outcome.objects.extensions,
         .opclasses = outcome.objects.opclasses,
+        .roles = outcome.objects.roles,
+        .policies = outcome.objects.policies,
+        .rules = outcome.objects.rules,
+        .casts = outcome.objects.casts,
+        .operators = outcome.objects.operators,
+        .aggregates = outcome.objects.aggregates,
+        .prepared = outcome.objects.prepared,
         .arena = arena,
     };
 }
@@ -278,7 +285,14 @@ pub fn deriveCore(
             .create_extension,
             .create_operator_class,
             .create_operator_family,
+            .create_rule,
+            .create_policy,
+            .create_role,
+            .create_cast,
+            .create_operator,
+            .create_aggregate,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
+            .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .alter_index,
@@ -286,8 +300,25 @@ pub fn deriveCore(
             .alter_type,
             .alter_domain,
             .alter_function,
+            .alter_rule,
+            .alter_policy,
+            .alter_role,
+            .alter_materialized_view,
+            .alter_operator,
+            .alter_aggregate,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
+            .set_stmt,
+            .show_stmt,
+            .reset_stmt,
+            .truncate,
+            .prepare,
+            .execute_stmt,
+            .deallocate,
+            .grant,
+            .comment,
+            .refresh_materialized_view,
+            => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
                 try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
@@ -307,6 +338,13 @@ pub fn deriveCore(
             .schemas = try model.deepCopy(alloc, []const model.UserSchema, state.schemas.constItems()),
             .extensions = try model.deepCopy(alloc, []const model.Extension, state.extensions.constItems()),
             .opclasses = try model.deepCopy(alloc, []const model.OperatorClass, state.opclasses.constItems()),
+            .roles = try model.deepCopy(alloc, []const model.Role, state.roles.constItems()),
+            .policies = try model.deepCopy(alloc, []const model.Policy, state.policies.constItems()),
+            .rules = try model.deepCopy(alloc, []const model.Rule, state.rules.constItems()),
+            .casts = try model.deepCopy(alloc, []const model.Cast, state.casts.constItems()),
+            .operators = try model.deepCopy(alloc, []const model.Operator, state.operators.constItems()),
+            .aggregates = try model.deepCopy(alloc, []const model.Aggregate, state.aggregates.constItems()),
+            .prepared = try model.deepCopy(alloc, []const model.Prepared, state.prepared.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -325,6 +363,13 @@ const DeriveState = struct {
     schemas: mem.SmallVector(model.UserSchema, 2) = .{},
     extensions: mem.SmallVector(model.Extension, 2) = .{},
     opclasses: mem.SmallVector(model.OperatorClass, 2) = .{},
+    roles: mem.SmallVector(model.Role, 2) = .{},
+    policies: mem.SmallVector(model.Policy, 2) = .{},
+    rules: mem.SmallVector(model.Rule, 2) = .{},
+    casts: mem.SmallVector(model.Cast, 2) = .{},
+    operators: mem.SmallVector(model.Operator, 2) = .{},
+    aggregates: mem.SmallVector(model.Aggregate, 2) = .{},
+    prepared: mem.SmallVector(model.Prepared, 2) = .{},
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL
@@ -347,6 +392,11 @@ fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveSt
         },
         .create_virtual_table => |*vt| {
             if (try ctx.deriveCreateVirtualTable(vt)) |table| {
+                try state.tables.append(alloc, table);
+            }
+        },
+        .create_materialized_view => |cmv| {
+            if (try ctx.checkCreateMaterializedView(cmv)) |table| {
                 try state.tables.append(alloc, table);
             }
         },
@@ -387,6 +437,50 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
                     }
                 }
                 try state.triggers.append(alloc, trg);
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one PostgreSQL utility statement:
+/// validate it against the modeled state, and
+/// register or remove prepared statements.
+/// Other utility statements change no modeled
+/// object.
+fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .set_stmt => |set_stmt| try ctx.checkSet(set_stmt),
+        .show_stmt => |show_stmt| _ = try ctx.checkShow(show_stmt),
+        .reset_stmt => |reset_stmt| try ctx.checkReset(reset_stmt),
+        .truncate => |truncate| try ctx.checkTruncate(truncate),
+        .prepare => |prepare| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.checkPrepare(prepare)) |prepared| {
+                if (ctx.diags.len == diags_before) {
+                    try state.prepared.append(alloc, prepared);
+                }
+            }
+        },
+        .execute_stmt => |execute_stmt| _ = try ctx.checkExecute(execute_stmt),
+        .grant => |grant| try ctx.checkGrant(grant),
+        .comment => |comment| try ctx.checkComment(comment),
+        .refresh_materialized_view => |v| try ctx.checkRefreshMaterializedView(v),
+        .deallocate => |deallocate| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.checkDeallocate(deallocate)) |key| {
+                if (ctx.diags.len != diags_before) return;
+                if (key.len == 0) {
+                    state.prepared = .{};
+                } else {
+                    var kept: mem.SmallVector(model.Prepared, 2) = .{};
+                    for (state.prepared.constItems()) |prepared| {
+                        if (!std.mem.eql(u8, prepared.key, key)) {
+                            try kept.append(alloc, prepared);
+                        }
+                    }
+                    state.prepared = kept;
+                }
             }
         },
         else => unreachable,
@@ -587,7 +681,121 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
-        .cast, .operator, .aggregate => {},
+        .materialized_view => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const found = if (parts.len == 2)
+                    ctx.findTableInSchema(key, try ctx.nameKey(parts[0]))
+                else
+                    ctx.findTable(key);
+                const table = found orelse continue;
+                try removeTableCascade(alloc, state, table.key, table.schema_key, table.temp, cascade);
+                syncCtx(ctx, state);
+            }
+        },
+        .rule => {
+            const on_table = drop.on_table orelse return;
+            const on_parts = on_table.parts.constItems();
+            const table_key = try ctx.nameKey(on_parts[on_parts.len - 1]);
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Rule, 2) = .{};
+                for (state.rules.constItems()) |rule| {
+                    if (!(std.mem.eql(u8, rule.key, key) and
+                        std.mem.eql(u8, rule.table_key, table_key)))
+                    {
+                        try kept.append(alloc, rule);
+                    }
+                }
+                state.rules = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .policy => {
+            const on_table = drop.on_table orelse return;
+            const on_parts = on_table.parts.constItems();
+            const table_key = try ctx.nameKey(on_parts[on_parts.len - 1]);
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Policy, 2) = .{};
+                for (state.policies.constItems()) |policy| {
+                    if (!(std.mem.eql(u8, policy.key, key) and
+                        std.mem.eql(u8, policy.table_key, table_key)))
+                    {
+                        try kept.append(alloc, policy);
+                    }
+                }
+                state.policies = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .role, .user, .group => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Role, 2) = .{};
+                for (state.roles.constItems()) |role| {
+                    if (!std.mem.eql(u8, role.key, key)) {
+                        try kept.append(alloc, role);
+                    }
+                }
+                state.roles = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .cast => {
+            if (drop.cast) |cast| {
+                const source_id = (try ctx.typeNameInfo(cast.source, .cast)).type_id;
+                const target_id = (try ctx.typeNameInfo(cast.target, .cast)).type_id;
+                var kept: mem.SmallVector(model.Cast, 2) = .{};
+                for (state.casts.constItems()) |modeled| {
+                    if (!(std.mem.eql(u8, modeled.source_id, source_id) and
+                        std.mem.eql(u8, modeled.target_id, target_id)))
+                    {
+                        try kept.append(alloc, modeled);
+                    }
+                }
+                state.casts = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .operator => {
+            for (drop.operators.constItems()) |sig| {
+                const left_id: []const u8 = if (sig.left) |left|
+                    (try ctx.typeNameInfo(left, .cast)).type_id
+                else
+                    "";
+                const right_id = (try ctx.typeNameInfo(sig.right, .cast)).type_id;
+                var kept: mem.SmallVector(model.Operator, 2) = .{};
+                for (state.operators.constItems()) |operator| {
+                    if (!(std.mem.eql(u8, operator.text, sig.op.text) and
+                        std.mem.eql(u8, operator.left_id, left_id) and
+                        std.mem.eql(u8, operator.right_id, right_id)))
+                    {
+                        try kept.append(alloc, operator);
+                    }
+                }
+                state.operators = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .aggregate => {
+            for (drop.aggregates.constItems()) |sig| {
+                const parts = sig.name.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Aggregate, 2) = .{};
+                for (state.aggregates.constItems()) |aggregate| {
+                    if (!std.mem.eql(u8, aggregate.key, key)) {
+                        try kept.append(alloc, aggregate);
+                    }
+                }
+                state.aggregates = kept;
+                syncCtx(ctx, state);
+            }
+        },
     }
 }
 
@@ -1005,6 +1213,13 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.schemas = state.schemas.constItems();
     ctx.extensions = state.extensions.constItems();
     ctx.opclasses = state.opclasses.constItems();
+    ctx.roles = state.roles.constItems();
+    ctx.policies = state.policies.constItems();
+    ctx.rules = state.rules.constItems();
+    ctx.casts = state.casts.constItems();
+    ctx.operators = state.operators.constItems();
+    ctx.aggregates = state.aggregates.constItems();
+    ctx.prepared = state.prepared.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -1158,6 +1373,105 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_cast => |cc| {
+            if (try ctx.checkCreateCast(cc)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.casts.append(alloc, record);
+                }
+            }
+        },
+        .create_operator => |co| {
+            if (try ctx.checkCreateOperator(co)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.operators.append(alloc, record);
+                }
+            }
+        },
+        .create_aggregate => |ca| {
+            if (try ctx.checkCreateAggregate(ca)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    var kept: mem.SmallVector(model.Aggregate, 2) = .{};
+                    for (state.aggregates.constItems()) |existing| {
+                        if (!(std.mem.eql(u8, existing.key, record.key) and
+                            std.mem.eql(u8, existing.schema_key, record.schema_key)))
+                        {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.aggregates = kept;
+                    try state.aggregates.append(alloc, record);
+                    // The aggregate is callable like a
+                    // function.
+                    var params: mem.SmallVector(model.FunctionParam, 2) = .{};
+                    for (ca.args.direct.constItems()) |arg| {
+                        const info = try ctx.typeNameInfo(arg.type_name, .cast);
+                        try params.append(alloc, .{
+                            .class = info.class,
+                            .type_id = info.type_id,
+                        });
+                    }
+                    for (ca.args.ordered.constItems()) |arg| {
+                        const info = try ctx.typeNameInfo(arg.type_name, .cast);
+                        try params.append(alloc, .{
+                            .class = info.class,
+                            .type_id = info.type_id,
+                        });
+                    }
+                    const return_class: model.TypeClass = if (ca.options.stype) |stype|
+                        (try ctx.typeNameInfo(stype, .cast)).class
+                    else
+                        .any;
+                    var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+                    for (state.functions.constItems()) |existing| {
+                        if (!(existing.aggregate and
+                            std.mem.eql(u8, existing.key, record.key) and
+                            std.mem.eql(u8, existing.schema_key, record.schema_key)))
+                        {
+                            try kept_functions.append(alloc, existing);
+                        }
+                    }
+                    state.functions = kept_functions;
+                    try state.functions.append(alloc, .{
+                        .name = record.name,
+                        .key = record.key,
+                        .schema_key = record.schema_key,
+                        .params = try mem.finishSlice(alloc, model.FunctionParam, params.constItems()),
+                        .return_class = return_class,
+                        .aggregate = true,
+                    });
+                }
+            }
+        },
+        .create_rule => |cr| {
+            if (try ctx.checkCreateRule(cr)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    var kept: mem.SmallVector(model.Rule, 2) = .{};
+                    for (state.rules.constItems()) |existing| {
+                        if (!(std.mem.eql(u8, existing.key, record.key) and
+                            std.mem.eql(u8, existing.table_key, record.table_key)))
+                        {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.rules = kept;
+                    try state.rules.append(alloc, record);
+                }
+            }
+        },
+        .create_policy => |cp| {
+            if (try ctx.checkCreatePolicy(cp)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.policies.append(alloc, record);
+                }
+            }
+        },
+        .create_role => |cr| {
+            if (try ctx.checkCreateRole(cr)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.roles.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -1203,6 +1517,82 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                     const old = state.functions.items()[outcome.index];
                     state.functions.items()[outcome.index] = outcome.value;
                     followFunctionRename(alloc, state, old, outcome.value);
+                }
+            }
+        },
+        .alter_materialized_view => |amv| {
+            if (try ctx.checkAlterMaterializedView(amv)) |index| {
+                if (ctx.diags.len == diags_before) {
+                    switch (amv.action) {
+                        .rename_to => |new_name| {
+                            state.tables.items()[index].name = ctx.nameText(new_name);
+                            state.tables.items()[index].key = try ctx.nameKey(new_name);
+                        },
+                        .set_schema => |schema| {
+                            state.tables.items()[index].schema_key =
+                                ctx.relationSchemaKey(try ctx.nameKey(schema));
+                        },
+                        else => {},
+                    }
+                }
+            }
+        },
+        .alter_operator => |ao| {
+            try ctx.checkAlterOperator(ao);
+        },
+        .alter_aggregate => |aa| {
+            const index = try ctx.checkAlterAggregate(aa);
+            if (ctx.diags.len == diags_before) {
+                if (index) |i| {
+                    switch (aa.action) {
+                        .rename_to => |new_name| {
+                            state.aggregates.items()[i].name = ctx.nameText(new_name);
+                            state.aggregates.items()[i].key = try ctx.nameKey(new_name);
+                        },
+                        .set_schema => |schema| {
+                            state.aggregates.items()[i].schema_key =
+                                ctx.relationSchemaKey(try ctx.nameKey(schema));
+                        },
+                        .owner_to => {},
+                    }
+                }
+            }
+        },
+        .alter_rule => |ar| {
+            if (try ctx.checkAlterRule(ar)) |index| {
+                if (ctx.diags.len == diags_before) {
+                    state.rules.items()[index].name = ctx.nameText(ar.rename_to);
+                    state.rules.items()[index].key = try ctx.nameKey(ar.rename_to);
+                }
+            }
+        },
+        .alter_policy => |ap| {
+            if (try ctx.checkAlterPolicy(ap)) |index| {
+                if (ctx.diags.len == diags_before and ap.action == .rename_to) {
+                    state.policies.items()[index].name = ctx.nameText(ap.action.rename_to);
+                    state.policies.items()[index].key = try ctx.nameKey(ap.action.rename_to);
+                }
+            }
+        },
+        .alter_role => |ar| {
+            const index = try ctx.checkAlterRole(ar);
+            if (ctx.diags.len == diags_before) {
+                if (index) |i| {
+                    switch (ar.action) {
+                        .options => |options| {
+                            if (options.options.login) |login| {
+                                state.roles.items()[i].login = login;
+                            }
+                            if (options.options.superuser) |superuser| {
+                                state.roles.items()[i].superuser = superuser;
+                            }
+                        },
+                        .rename_to => |new_name| {
+                            state.roles.items()[i].name = ctx.nameText(new_name);
+                            state.roles.items()[i].key = try ctx.nameKey(new_name);
+                        },
+                        else => {},
+                    }
                 }
             }
         },
