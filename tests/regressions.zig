@@ -130,4 +130,5 @@ comptime {
     _ = @import("regressions/125_PostgresParseEnabled.zig");
     _ = @import("regressions/126_PostgresInsertParenSelect.zig");
     _ = @import("regressions/127_WithinGroupPrintDangle.zig");
+    _ = @import("regressions/128_PostgresPartitioningIdentity.zig");
 }
