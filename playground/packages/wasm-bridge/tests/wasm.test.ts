@@ -111,12 +111,12 @@ describe("wasm boundary", () => {
 
   it("reports a positioned diagnostic for an unimplemented PostgreSQL form", () => {
     const result = wasm.run(
-      "MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN DELETE;",
+      "CREATE PUBLICATION p FOR TABLE t;",
       1,
     );
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.diagnostic.kind).toBe("expected_statement");
+    expect(result.diagnostic.kind).toBe("unexpected_token");
   });
 
   it("rejects the PostgreSQL form in SQLite mode", () => {
