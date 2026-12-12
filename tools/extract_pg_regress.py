@@ -81,6 +81,7 @@ FILES = [
     "delete.sql",
     "with.sql",
     "partition_join.sql",
+    "identity.sql",
     "merge.sql",
     "returning.sql",
 ]
