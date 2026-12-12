@@ -137,4 +137,5 @@ comptime {
     _ = @import("regressions/132_PostgresCreateFunction.zig");
     _ = @import("regressions/133_PostgresCreateTypeDomain.zig");
     _ = @import("regressions/134_PostgresCreateSchemaSequenceExtension.zig");
+    _ = @import("regressions/135_PostgresDropObjects.zig");
 }

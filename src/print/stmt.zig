@@ -1058,6 +1058,45 @@ fn printCreateOperatorFamily(w: *Writer, ctx: Ctx, of: *const ast.CreateOperator
     try printOptKeywordName(w, ctx, " USING ", of.method);
 }
 
+fn printFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Drop.FunctionSignature) Writer.Error!void {
+    try printQualifiedName(w, ctx, sig.name);
+    if (sig.args) |args| {
+        try w.writeByte('(');
+        try printCommaList(w, ctx, args, ", ", printFunctionArg);
+        try w.writeByte(')');
+    }
+}
+
+fn printAggregateSignature(w: *Writer, ctx: Ctx, sig: *const ast.Drop.AggregateSignature) Writer.Error!void {
+    try printQualifiedName(w, ctx, sig.name);
+    try w.writeByte('(');
+    switch (sig.args) {
+        .star => try w.writeByte('*'),
+        .list => |list| {
+            try printCommaList(w, ctx, list.direct, ", ", printFunctionArg);
+            if (list.order_by_present) {
+                if (list.direct.len > 0) try w.writeByte(' ');
+                try w.writeAll("ORDER BY ");
+                try printCommaList(w, ctx, list.ordered, ", ", printFunctionArg);
+            }
+        },
+    }
+    try w.writeByte(')');
+}
+
+fn printOperatorSignature(w: *Writer, ctx: Ctx, sig: *const ast.Drop.OperatorSignature) Writer.Error!void {
+    try printOperatorName(w, ctx, sig.op);
+    try w.writeAll(" (");
+    if (sig.left) |*left| {
+        try printTypeName(w, ctx, left);
+    } else {
+        try w.writeAll("NONE");
+    }
+    try w.writeAll(", ");
+    try printTypeName(w, ctx, &sig.right);
+    try w.writeByte(')');
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -1065,10 +1104,44 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .index = "INDEX ",
         .view = "VIEW ",
         .trigger = "TRIGGER ",
+        .function = "FUNCTION ",
+        .procedure = "PROCEDURE ",
+        .type = "TYPE ",
+        .domain = "DOMAIN ",
+        .schema = "SCHEMA ",
+        .sequence = "SEQUENCE ",
+        .extension = "EXTENSION ",
+        .cast = "CAST ",
+        .operator = "OPERATOR ",
+        .aggregate = "AGGREGATE ",
+        .operator_class = "OPERATOR CLASS ",
+        .operator_family = "OPERATOR FAMILY ",
     }));
     if (d.if_exists) try w.writeAll("IF EXISTS ");
-    try printCommaList(w, ctx, d.names, ", ", printQualifiedName);
-    try printOptKeywordQualifiedName(w, ctx, " ON ", d.on_table);
+    switch (d.kind) {
+        .function, .procedure => {
+            try printCommaList(w, ctx, d.signatures, ", ", printFunctionSignature);
+        },
+        .aggregate => {
+            try printCommaList(w, ctx, d.aggregates, ", ", printAggregateSignature);
+        },
+        .operator => {
+            try printCommaList(w, ctx, d.operators, ", ", printOperatorSignature);
+        },
+        .cast => {
+            const cast = d.cast.?;
+            try w.writeByte('(');
+            try printTypeName(w, ctx, &cast.source);
+            try w.writeAll(" AS ");
+            try printTypeName(w, ctx, &cast.target);
+            try w.writeByte(')');
+        },
+        else => {
+            try printCommaList(w, ctx, d.names, ", ", printQualifiedName);
+            try printOptKeywordQualifiedName(w, ctx, " ON ", d.on_table);
+            try printOptKeywordName(w, ctx, " USING ", d.method);
+        },
+    }
     try printOptBehavior(w, d.behavior);
 }
 

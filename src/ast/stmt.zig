@@ -443,14 +443,87 @@ pub const CreateTrigger = struct {
 /// DROP TABLE / INDEX / VIEW / TRIGGER.
 pub const Drop = struct {
     span: Span,
-    kind: enum { table, index, view, trigger },
+    /// The object kind. Kinds past `trigger` are
+    /// PostgreSQL forms.
+    kind: enum {
+        table,
+        index,
+        view,
+        trigger,
+        function,
+        procedure,
+        type,
+        domain,
+        schema,
+        sequence,
+        extension,
+        cast,
+        operator,
+        aggregate,
+        operator_class,
+        operator_family,
+    },
     /// True when IF EXISTS was written.
     if_exists: bool,
-    /// Names being dropped.
-    names: SmallVector(QualifiedName, 2),
+    /// Names being dropped: the name-list kinds
+    /// (table, index, view, trigger, type, domain,
+    /// schema, sequence, extension, operator class,
+    /// operator family). Schema and extension names
+    /// are unqualified.
+    names: SmallVector(QualifiedName, 2) = .{},
     /// For DROP TRIGGER: the table the trigger belongs to.
     on_table: ?QualifiedName = null,
     behavior: ?enum { cascade, restrict } = null,
+    /// DROP FUNCTION / PROCEDURE signatures.
+    signatures: SmallVector(FunctionSignature, 1) = .{},
+    /// DROP AGGREGATE signatures.
+    aggregates: SmallVector(AggregateSignature, 1) = .{},
+    /// DROP CAST (source AS target).
+    cast: ?CastTarget = null,
+    /// DROP OPERATOR signatures.
+    operators: SmallVector(OperatorSignature, 1) = .{},
+    /// DROP OPERATOR CLASS / FAMILY USING method.
+    method: ?Name = null,
+
+    /// A function or procedure signature. The
+    /// argument list is absent when no parentheses
+    /// were written.
+    pub const FunctionSignature = struct {
+        name: QualifiedName,
+        args: ?SmallVector(FunctionArg, 2) = null,
+    };
+
+    /// An aggregate signature: `agg(*)`, or direct
+    /// arguments, an optional ORDER BY separator,
+    /// and ordered arguments.
+    pub const AggregateSignature = struct {
+        name: QualifiedName,
+        args: union(enum) {
+            star,
+            list: List,
+        },
+
+        pub const List = struct {
+            direct: SmallVector(FunctionArg, 2) = .{},
+            ordered: SmallVector(FunctionArg, 2) = .{},
+            /// True when ORDER BY was written.
+            order_by_present: bool = false,
+        };
+    };
+
+    /// A cast identity: (source AS target).
+    pub const CastTarget = struct {
+        source: TypeName,
+        target: TypeName,
+    };
+
+    /// An operator signature. The left type is
+    /// absent for a prefix operator (NONE).
+    pub const OperatorSignature = struct {
+        op: OperatorName,
+        left: ?TypeName = null,
+        right: TypeName,
+    };
 };
 
 /// ALTER TABLE.

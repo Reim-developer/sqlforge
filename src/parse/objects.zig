@@ -102,6 +102,9 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
             else => {},
         }
         if (self.peekKw(1) == .default) break :blk true;
+        // ORDER BY separates direct from ordered
+        // aggregate arguments.
+        if (self.peekKw(1) == .order) break :blk true;
         if (self.peekWordIs(1, "array")) break :blk true;
         break :blk false;
     };
@@ -900,4 +903,184 @@ pub fn parseOperatorClassElement(self: anytype) Error!ast.CreateOperatorClass.El
         return .{ .storage = try self.parsePgTypeName() };
     }
     return self.fail(.unexpected_token, "OPERATOR, FUNCTION, or STORAGE");
+}
+
+/// Parse one DROP FUNCTION / PROCEDURE signature:
+/// a name and an optional argument list. Defaults
+/// do not parse in a signature.
+pub fn parseFunctionSignature(self: anytype) Error!ast.Drop.FunctionSignature {
+    var sig: ast.Drop.FunctionSignature = .{
+        .name = try self.parseQualifiedName(),
+    };
+    if (self.eat(.lparen)) {
+        sig.args = .{};
+        if (!self.at(.rparen)) {
+            sig.args = try self.parseCommaList(
+                ast.FunctionArg,
+                2,
+                @TypeOf(self.*).parseSignatureArg,
+            );
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return sig;
+}
+
+/// Parse one DROP AGGREGATE signature: agg(*), or
+/// direct arguments, an optional ORDER BY
+/// separator, and ordered arguments.
+pub fn parseAggregateSignature(self: anytype) Error!ast.Drop.AggregateSignature {
+    const name = try self.parseQualifiedName();
+    _ = try self.expect(.lparen, "'('");
+    if (self.eat(.star)) {
+        _ = try self.expect(.rparen, "')'");
+        return .{ .name = name, .args = .star };
+    }
+    var list: ast.Drop.AggregateSignature.List = .{};
+    if (!self.atKw(.order) and !self.at(.rparen)) {
+        list.direct = try self.parseCommaList(
+            ast.FunctionArg,
+            2,
+            @TypeOf(self.*).parseSignatureArg,
+        );
+    }
+    if (self.eatKw(.order)) {
+        _ = try self.expectKw(.by, "BY");
+        list.order_by_present = true;
+        list.ordered = try self.parseCommaList(
+            ast.FunctionArg,
+            2,
+            @TypeOf(self.*).parseSignatureArg,
+        );
+    }
+    _ = try self.expect(.rparen, "')'");
+    return .{ .name = name, .args = .{ .list = list } };
+}
+
+/// Parse one DROP OPERATOR signature: an operator
+/// and its operand types, NONE for the absent left
+/// type of a prefix operator. A NONE right type is
+/// a postfix operator, which PostgreSQL rejects
+/// with a syntax-class error (42601).
+pub fn parseOperatorSignature(self: anytype) Error!ast.Drop.OperatorSignature {
+    const op = try self.parseOperatorName();
+    _ = try self.expect(.lparen, "'('");
+    var left: ?ast.TypeName = null;
+    if (!self.eatWord("none")) {
+        left = try self.parsePgTypeName();
+    }
+    _ = try self.expect(.comma, "','");
+    if (self.atWord("none")) {
+        return self.fail(.unexpected_token, "operand type");
+    }
+    const right = try self.parsePgTypeName();
+    _ = try self.expect(.rparen, "')'");
+    return .{ .op = op, .left = left, .right = right };
+}
+
+/// Parse an unqualified name as a one-part
+/// qualified name (DROP SCHEMA and DROP EXTENSION
+/// names are unqualified in PostgreSQL).
+fn parseUnqualifiedName(self: anytype) Error!QualifiedName {
+    const name = try self.parseName();
+    var parts: SmallVector(Name, 2) = .{};
+    try parts.append(self.arena, name);
+    return .{ .span = name.span, .parts = parts };
+}
+
+/// Parse a PostgreSQL DROP object form. The DROP
+/// keyword is consumed; the object-kind word is
+/// current on entry. The dispatch site gates this
+/// on the PostgreSQL fragment flag.
+pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
+    var drop: ast.Drop = .{
+        .span = start.span,
+        .kind = undefined,
+        .if_exists = false,
+    };
+    if (self.eatKw(.function)) {
+        drop.kind = .function;
+    } else if (self.eatKw(.procedure)) {
+        drop.kind = .procedure;
+    } else if (self.eatKw(.type)) {
+        drop.kind = .type;
+    } else if (self.eatWord("domain")) {
+        drop.kind = .domain;
+    } else if (self.eatWord("schema")) {
+        drop.kind = .schema;
+    } else if (self.eatWord("sequence")) {
+        drop.kind = .sequence;
+    } else if (self.eatWord("extension")) {
+        drop.kind = .extension;
+    } else if (self.eatWord("cast")) {
+        drop.kind = .cast;
+    } else if (self.eatWord("aggregate")) {
+        drop.kind = .aggregate;
+    } else if (self.eatWord("operator")) {
+        if (self.eatWord("class")) {
+            drop.kind = .operator_class;
+        } else if (self.eatWord("family")) {
+            drop.kind = .operator_family;
+        } else {
+            drop.kind = .operator;
+        }
+    } else {
+        return self.fail(.unexpected_token, "object kind");
+    }
+    if (self.eatKw(.if_)) {
+        _ = try self.expectKw(.exists, "EXISTS");
+        drop.if_exists = true;
+    }
+    switch (drop.kind) {
+        .function, .procedure => {
+            drop.signatures = try self.parseCommaList(
+                ast.Drop.FunctionSignature,
+                1,
+                @TypeOf(self.*).parseFunctionSignature,
+            );
+        },
+        .aggregate => {
+            drop.aggregates = try self.parseCommaList(
+                ast.Drop.AggregateSignature,
+                1,
+                @TypeOf(self.*).parseAggregateSignature,
+            );
+        },
+        .operator => {
+            drop.operators = try self.parseCommaList(
+                ast.Drop.OperatorSignature,
+                1,
+                @TypeOf(self.*).parseOperatorSignature,
+            );
+        },
+        .cast => {
+            _ = try self.expect(.lparen, "'('");
+            const source = try self.parsePgTypeName();
+            _ = try self.expectKw(.as, "AS");
+            const target = try self.parsePgTypeName();
+            _ = try self.expect(.rparen, "')'");
+            drop.cast = .{ .source = source, .target = target };
+        },
+        .schema, .extension => {
+            drop.names = try self.parseCommaList(
+                QualifiedName,
+                2,
+                parseUnqualifiedName,
+            );
+        },
+        .type, .domain, .sequence, .operator_class, .operator_family => {
+            drop.names = try self.parseCommaList(
+                QualifiedName,
+                2,
+                @TypeOf(self.*).parseQualifiedName,
+            );
+            if (drop.kind == .operator_class or drop.kind == .operator_family) {
+                _ = try self.expectKw(.using, "USING");
+                drop.method = try self.parseName();
+            }
+        },
+        .table, .index, .view, .trigger => unreachable,
+    }
+    self.parseOptBehavior(&drop.behavior);
+    return .{ .span = start.span, .kind = .{ .drop = drop } };
 }

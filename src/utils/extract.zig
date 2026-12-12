@@ -233,6 +233,13 @@ fn dropRole(drop: *const Drop) Role {
         .table, .view => .table_reference,
         .index => .index_reference,
         .trigger => .trigger_reference,
+        .function, .procedure, .aggregate => .function_reference,
+        .type, .domain => .type_name,
+        .schema => .schema_reference,
+        .sequence => .sequence_name,
+        .extension => .extension_name,
+        .cast, .operator => .type_name,
+        .operator_class, .operator_family => .operator_class_reference,
     };
 }
 
@@ -325,6 +332,7 @@ fn nameRole(
     if (P == CreateOperatorClass and isField(field, "method")) return .{ .role = .index_method };
     if (P == CreateOperatorFamily and isField(field, "method")) return .{ .role = .index_method };
     if (P == OperatorName and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == Drop and isField(field, "method")) return .{ .role = .index_method };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -385,6 +393,8 @@ fn qnRole(
     if (P == CreateOperatorFamily and isField(field, "name")) return .{ .definition = .operator_class_definition };
     if (P == OperatorFunction and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == OperatorElement and isField(field, "purpose") and U == OperatorPurpose and isVariant(variant, "order_by")) return .{ .plain = .operator_class_reference };
+    if (P == Drop.FunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == Drop.AggregateSignature and isField(field, "name")) return .{ .plain = .function_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

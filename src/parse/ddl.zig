@@ -849,6 +849,19 @@ pub fn parseCreate(self: anytype) Error!Statement {
 
 pub fn parseDrop(self: anytype) Error!Statement {
     const start = try self.expectKw(.drop, "DROP");
+    // The remaining DROP object kinds are
+    // PostgreSQL forms, never inlined into this
+    // dispatch for the same frame-size reason as
+    // the CREATE object parsers.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        (self.atKw(.function) or self.atKw(.procedure) or self.atKw(.type) or
+            self.atWord("domain") or self.atWord("schema") or
+            self.atWord("sequence") or self.atWord("extension") or
+            self.atWord("cast") or self.atWord("aggregate") or
+            self.atWord("operator")))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
+    }
     var kind: @FieldType(ast.Drop, "kind") = undefined;
     switch (self.curKw() orelse return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER")) {
         .table => {

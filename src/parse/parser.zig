@@ -323,6 +323,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCreateExtension = objects_mod.parseCreateExtension;
         pub const parseCreateOperatorClassOrFamily = objects_mod.parseCreateOperatorClassOrFamily;
         pub const parseOperatorClassElement = objects_mod.parseOperatorClassElement;
+        pub const parseFunctionSignature = objects_mod.parseFunctionSignature;
+        pub const parseAggregateSignature = objects_mod.parseAggregateSignature;
+        pub const parseOperatorSignature = objects_mod.parseOperatorSignature;
+        pub const parseDropObject = objects_mod.parseDropObject;
 
         pub fn init(
             arena: std.mem.Allocator,
