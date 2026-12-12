@@ -218,4 +218,3 @@ pub const postgres: dialect.Desc = .{
     .type_words = &@import("sqlite.zig").sqlite_type_words,
     .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };
-
