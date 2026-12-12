@@ -1578,7 +1578,7 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
                     try self.parseNameLoose()
                 else
                     try self.parseName();
-                if (f.base.kind == .column) {
+                if (f.base.kind == .column and !f.was_paren) {
                     var parts = f.base.kind.column.parts;
                     try parts.append(self.arena, name);
                     const owned = parts;

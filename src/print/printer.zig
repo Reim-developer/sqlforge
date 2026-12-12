@@ -330,7 +330,20 @@ pub fn printParenQuery(w: *Writer, ctx: Ctx, q: *const ast.Query) Writer.Error!v
 pub fn printTableAlias(w: *Writer, ctx: Ctx, alias: ast.TableAlias) Writer.Error!void {
     try w.writeAll(" AS ");
     try printName(w, ctx, alias.name);
-    try printOptParenList(w, ctx, " (", alias.columns, printName);
+    if (alias.columns.len > 0) {
+        try w.writeAll(" (");
+        for (alias.columns.constItems(), 0..) |col, i| {
+            if (i > 0) try w.writeAll(", ");
+            try printName(w, ctx, col);
+            if (i < alias.column_types.len) {
+                if (alias.column_types.constItems()[i]) |ty| {
+                    try w.writeByte(' ');
+                    try printTypeName(w, ctx, &ty);
+                }
+            }
+        }
+        try w.writeByte(')');
+    }
 }
 
 /// Print an ordering suffix: " ASC" or " DESC" when

@@ -150,7 +150,21 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     var alias: ast.TableAlias = .{ .span = name.span, .name = name };
     // Alias column-name lists are a PostgreSQL form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
-        alias.columns = try self.parseNameList(4);
+        // Column aliases, optionally with types
+        // for record-returning table functions:
+        // AS t(a int, b text). A type is present
+        // when a type name follows the column
+        // name before the comma or close paren.
+        while (true) {
+            const col = try self.parseName();
+            try alias.columns.append(self.arena, col);
+            var col_type: ?ast.TypeName = null;
+            if (!self.at(.comma) and !self.at(.rparen)) {
+                col_type = try self.parseTypeName(true, .pg_type);
+            }
+            try alias.column_types.append(self.arena, col_type);
+            if (!self.eat(.comma)) break;
+        }
         const close = try self.expect(.rparen, "')'");
         alias.span = name.span.join(close.span);
     }
