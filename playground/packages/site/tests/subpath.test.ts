@@ -181,7 +181,8 @@ describe("deployed subpath", () => {
     const root = await (
       await fetch(`${ORIGIN}${BASE}/reference/api/sqlforge/`)
     ).text();
-    expect(root).toContain("pub fn parse(allocator: std.mem.Allocator");
+    expect(root).toContain("pub fn parse(");
+    expect(root).toContain("allocator: std.mem.Allocator,");
     expect(root).toContain("Parse all statements in");
     expect(root).toContain('data-testid="api-tools"');
     const schema = await (
