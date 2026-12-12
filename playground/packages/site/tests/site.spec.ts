@@ -21,8 +21,9 @@ test("API module page renders signatures and filters declarations", async ({
     page.getByRole("heading", { name: "sqlforge", level: 1 }),
   ).toBeVisible();
   await expect(page.locator("h3#parse")).toBeVisible();
+  // Long signatures break one parameter per line.
   await expect(page.locator(".sl-markdown-content")).toContainText(
-    "pub fn parse(allocator: std.mem.Allocator",
+    "pub fn parse( allocator: std.mem.Allocator,",
   );
   await expect(page.locator(".sl-markdown-content")).toContainText(
     "Parse all statements in",
@@ -73,7 +74,11 @@ test("API module page shows fields, methods, and related links", async ({
   );
   await expect(page.locator("h4#spanslice")).toHaveText("slice");
   const qualifiedHeadings = await page.evaluate(() =>
-    [...document.querySelectorAll(".sl-markdown-content h2, .sl-markdown-content h3, .sl-markdown-content h4")]
+    [
+      ...document.querySelectorAll(
+        ".sl-markdown-content h2, .sl-markdown-content h3, .sl-markdown-content h4",
+      ),
+    ]
       .map((heading) => heading.textContent.trim())
       .filter((text) => text.includes(".") || text.includes("/")),
   );
@@ -238,9 +243,7 @@ test("index kind badges never break mid-word", async ({ page }) => {
         const style = getComputedStyle(el);
         if (style.whiteSpace !== "nowrap") bad.push("badge wraps");
         if (el.scrollWidth > el.clientWidth + 1) {
-          bad.push(
-            `badge ${String(el.scrollWidth)}>${String(el.clientWidth)}`,
-          );
+          bad.push(`badge ${String(el.scrollWidth)}>${String(el.clientWidth)}`);
         }
         // One line tall: a mid-word break would double it.
         const line = parseFloat(style.lineHeight);
@@ -295,4 +298,89 @@ test("code surfaces use JetBrains Mono, preloaded and self-hosted", async ({
     expect(family, selector).toContain("JetBrains Mono Variable");
   }
   await page.screenshot({ path: "test-results/site-api-jetbrains.png" });
+});
+
+test("long signatures break at parameter boundaries, aligned", async ({
+  page,
+}) => {
+  const check = async () => {
+    await page.goto("reference/api/printer/");
+    const heading = page.locator("h3#printdelimitedlist");
+    await heading.scrollIntoViewIfNeeded();
+    return page.evaluate(() => {
+      const heading = document.querySelector("h3#printdelimitedlist");
+      let node = heading?.closest(".sl-heading-wrapper")?.nextElementSibling;
+      let code: Element | null = null;
+      while (node !== null && node !== undefined && code === null) {
+        code = node.querySelector("pre code");
+        node = node.nextElementSibling;
+      }
+      if (code === null) return ["signature block missing"];
+      const bad: string[] = [];
+      const lines = [...code.querySelectorAll(".ec-line")];
+      const texts = lines.map((line) => line.textContent);
+      // Head, one line per parameter, closing line.
+      if (texts[0] !== "pub fn printDelimitedList(") {
+        bad.push(`head: ${String(texts[0])}`);
+      }
+      const params = texts.slice(1, -1);
+      if (params.length !== 6) bad.push(`params: ${String(params.length)}`);
+      for (const param of params) {
+        if (!param.startsWith("    ") || !param.endsWith(",")) {
+          bad.push(`param line: ${param}`);
+        }
+      }
+      if (texts[texts.length - 1] !== ") Writer.Error!void") {
+        bad.push(`tail: ${texts[texts.length - 1] ?? ""}`);
+      }
+      // Parameter lines share one left edge, indented
+      // from the head line.
+      const lefts = lines.map((line) => {
+        // Left edge of the first non-space character.
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode();
+        while (textNode !== null) {
+          const text = textNode.textContent ?? "";
+          const index = text.search(/\S/);
+          if (index !== -1) {
+            const range = document.createRange();
+            range.setStart(textNode, index);
+            range.setEnd(textNode, index + 1);
+            return range.getBoundingClientRect().left;
+          }
+          textNode = walker.nextNode();
+        }
+        return line.getBoundingClientRect().left;
+      });
+      const paramLefts = lefts.slice(1, -1);
+      const spread = Math.max(...paramLefts) - Math.min(...paramLefts);
+      if (spread > 1) bad.push(`param indent spread ${String(spread)}`);
+      if ((paramLefts[0] ?? 0) <= (lefts[0] ?? 0)) {
+        bad.push("params not indented from head");
+      }
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) bad.push("page scrolls");
+      return bad;
+    });
+  };
+  expect(await check()).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await check()).toEqual([]);
+});
+
+test("copy button copies the one-line signature", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("reference/api/printer/");
+  const heading = page.locator("h3#printdelimitedlist");
+  await heading.scrollIntoViewIfNeeded();
+  await heading.locator(".api-copy").click();
+  await expect(heading.locator(".api-copy")).toHaveText("Copied");
+  const copied = await page.evaluate(() =>
+    globalThis.navigator.clipboard.readText(),
+  );
+  expect(copied).toBe(
+    "pub fn printDelimitedList(w: *Writer, ctx: Ctx, open: []const u8, " +
+      "close: u8, items: anytype, comptime printFn: anytype) " +
+      "Writer.Error!void",
+  );
 });
