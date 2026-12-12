@@ -59,8 +59,8 @@ span, resolved through the checker's own resolution core
   and schema-checked queries, specified in
   [docs/api.md](docs/api.md) and [docs/schema.md](docs/schema.md).
 - Errors: `error.ParseError` with an optional positioned
-  diagnostic; `error.NotImplemented` for reserved dialect surfaces.
-  Malformed input never panics.
+  diagnostic, including for PostgreSQL forms outside the
+  implemented surface. Malformed input never panics.
 - Dependencies: none at runtime. Zig 0.17.0 is required
   (`minimum_zig_version` in `build.zig.zon`).
 
