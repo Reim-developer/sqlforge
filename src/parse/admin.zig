@@ -373,3 +373,306 @@ pub fn parseDeallocate(self: anytype) Error!Statement {
         .kind = .{ .deallocate = try self.create(ast.Deallocate, stmt) },
     };
 }
+
+/// Parse GRANT (PostgreSQL). The GRANT keyword
+/// is current on entry.
+pub fn parseGrant(self: anytype) Error!Statement {
+    const start = try self.expectKw(.grant, "GRANT");
+    return parseGrantRest(self, start.span, false);
+}
+
+/// Parse REVOKE (PostgreSQL). The REVOKE
+/// keyword is current on entry.
+pub fn parseRevoke(self: anytype) Error!Statement {
+    const start = try self.expectKw(.revoke, "REVOKE");
+    return parseGrantRest(self, start.span, true);
+}
+
+fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
+    var stmt: ast.Grant = .{
+        .span = span,
+        .revoke = revoke,
+        .kind = undefined,
+        .grantees = .{},
+    };
+    if (revoke) {
+        if (self.eatKw(.grant)) {
+            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+            if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
+            stmt.option_for = true;
+        } else if (self.eatWord("admin")) {
+            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+            if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
+            stmt.option_for = true;
+        }
+    }
+    // A privilege list followed by ON is a
+    // privilege grant; anything else is a role
+    // membership grant.
+    const saved = self.saveState();
+    if (parsePrivilegeList(self, &stmt)) |_| {
+        if (self.eatKw(.on)) {
+            stmt.kind.privileges.target = try parseGrantTarget(self);
+        } else {
+            self.restoreState(saved);
+            stmt.kind = .{
+                .roles = try self.parseCommaList(
+                    Name,
+                    2,
+                    @TypeOf(self.*).parseNonReservedName,
+                ),
+            };
+        }
+    } else |_| {
+        self.restoreState(saved);
+        stmt.kind = .{
+            .roles = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseNonReservedName,
+            ),
+        };
+    }
+    if (revoke) {
+        _ = try self.expectKw(.from, "FROM");
+    } else {
+        _ = try self.expectKw(.to, "TO");
+    }
+    stmt.grantees = try parseGranteeList(self);
+    if (!revoke and self.eatKw(.with)) {
+        if (self.eatKw(.grant)) {
+            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+            stmt.with_option = true;
+        } else if (self.eatWord("admin")) {
+            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+            stmt.with_option = true;
+        } else {
+            return self.fail(.unexpected_token, "GRANT OPTION or ADMIN OPTION");
+        }
+    }
+    if (self.eatWord("granted")) {
+        _ = try self.expectKw(.by, "BY");
+        stmt.granted_by = try parseGrantee(self);
+    }
+    if (revoke) self.parseOptBehavior(&stmt.behavior);
+    return .{
+        .span = span,
+        .kind = .{ .grant = try self.create(ast.Grant, stmt) },
+    };
+}
+
+/// Parse ALL [PRIVILEGES] [(columns)] or a
+/// privilege list into the statement kind. The
+/// target is filled by the caller.
+fn parsePrivilegeList(self: anytype, stmt: *ast.Grant) Error!void {
+    var privileges: ast.Grant.Privileges = .{ .target = undefined };
+    if (self.eatKw(.all)) {
+        privileges.privileges_word = self.eatWord("privileges");
+        var columns: SmallVector(Name, 2) = .{};
+        if (self.eat(.lparen)) {
+            columns = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseColId,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+        privileges.all = columns;
+        stmt.kind = .{ .privileges = privileges };
+        return;
+    }
+    while (true) {
+        // ALTER SYSTEM is a two-word privilege
+        // (on parameters).
+        var name: Name = undefined;
+        if (self.atKw(.alter) and self.peekWordIs(1, "system")) {
+            const tok = self.advance();
+            _ = self.advance();
+            name = .{
+                .span = tok.span,
+                .id = try self.interner.intern("alter system"),
+            };
+        } else {
+            name = try self.parseNameLoose();
+        }
+        var privilege: ast.Grant.Privilege = .{ .name = name };
+        if (self.eat(.lparen)) {
+            privilege.columns = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseColId,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+        try privileges.list.append(self.arena, privilege);
+        if (!self.eat(.comma)) break;
+    }
+    stmt.kind = .{ .privileges = privileges };
+}
+
+/// Parse the object list after ON in a
+/// privilege grant.
+fn parseGrantTarget(self: anytype) Error!ast.Grant.Target {
+    if (self.eatKw(.all)) {
+        if (self.eatWord("tables")) {
+            if (!self.eatWord("in")) return self.fail(.unexpected_token, "IN");
+            if (!self.eatWord("schema")) return self.fail(.unexpected_token, "SCHEMA");
+            return .{ .all_tables_in_schema = try parseNameList(self) };
+        }
+        if (self.eatWord("sequences")) {
+            if (!self.eatWord("in")) return self.fail(.unexpected_token, "IN");
+            if (!self.eatWord("schema")) return self.fail(.unexpected_token, "SCHEMA");
+            return .{ .all_sequences_in_schema = try parseNameList(self) };
+        }
+        if (self.eatWord("functions")) {
+            if (!self.eatWord("in")) return self.fail(.unexpected_token, "IN");
+            if (!self.eatWord("schema")) return self.fail(.unexpected_token, "SCHEMA");
+            return .{ .all_functions_in_schema = try parseNameList(self) };
+        }
+        if (self.eatWord("procedures")) {
+            if (!self.eatWord("in")) return self.fail(.unexpected_token, "IN");
+            if (!self.eatWord("schema")) return self.fail(.unexpected_token, "SCHEMA");
+            return .{ .all_procedures_in_schema = try parseNameList(self) };
+        }
+        if (self.eatWord("routines")) {
+            if (!self.eatWord("in")) return self.fail(.unexpected_token, "IN");
+            if (!self.eatWord("schema")) return self.fail(.unexpected_token, "SCHEMA");
+            return .{ .all_routines_in_schema = try parseNameList(self) };
+        }
+        return self.fail(.unexpected_token, "TABLES, SEQUENCES, FUNCTIONS, PROCEDURES, or ROUTINES");
+    }
+    if (self.eatKw(.table)) {
+        return .{ .table = try parseQualifiedNameList(self) };
+    }
+    if (self.eatWord("sequence")) {
+        return .{ .sequence = try parseQualifiedNameList(self) };
+    }
+    if (self.eatWord("database")) {
+        return .{ .database = try parseNameList(self) };
+    }
+    if (self.eatWord("domain")) {
+        return .{ .domain = try parseQualifiedNameList(self) };
+    }
+    if (self.eatWord("foreign")) {
+        if (self.eatWord("data")) {
+            if (!self.eatWord("wrapper")) return self.fail(.unexpected_token, "WRAPPER");
+            return .{ .foreign_data_wrapper = try parseNameList(self) };
+        }
+        if (!self.eatWord("server")) {
+            return self.fail(.unexpected_token, "DATA WRAPPER or SERVER");
+        }
+        return .{ .foreign_server = try parseNameList(self) };
+    }
+    if (self.eatWord("function")) {
+        return .{ .function = try parseFunctionSignatureList(self) };
+    }
+    if (self.eatWord("procedure")) {
+        return .{ .procedure = try parseFunctionSignatureList(self) };
+    }
+    if (self.eatWord("routine")) {
+        return .{ .routine = try parseFunctionSignatureList(self) };
+    }
+    if (self.eatWord("language")) {
+        return .{ .language = try parseNameList(self) };
+    }
+    if (self.eatWord("large")) {
+        if (!self.eatWord("object")) {
+            return self.fail(.unexpected_token, "OBJECT");
+        }
+        var oids: SmallVector([]const u8, 2) = .{};
+        while (true) {
+            if (!self.at(.number)) {
+                return self.fail(.unexpected_token, "large object OID");
+            }
+            try oids.append(self.arena, self.advance().text);
+            if (!self.eat(.comma)) break;
+        }
+        return .{ .large_object = oids };
+    }
+    if (self.eatWord("parameter")) {
+        return .{ .parameter = try parseQualifiedNameList(self) };
+    }
+    if (self.eatWord("schema")) {
+        return .{ .schema = try parseNameList(self) };
+    }
+    if (self.eatWord("tablespace")) {
+        return .{ .tablespace = try parseNameList(self) };
+    }
+    if (self.eatWord("type")) {
+        return .{ .type = try parseQualifiedNameList(self) };
+    }
+    return .{ .table = try parseQualifiedNameList(self) };
+}
+
+fn parseNameList(self: anytype) Error!SmallVector(Name, 2) {
+    return self.parseCommaList(Name, 2, @TypeOf(self.*).parseNonReservedName);
+}
+
+fn parseQualifiedNameList(self: anytype) Error!SmallVector(QualifiedName, 2) {
+    return self.parseCommaList(
+        QualifiedName,
+        2,
+        @TypeOf(self.*).parsePgQualifiedName,
+    );
+}
+
+fn parseFunctionSignatureList(
+    self: anytype,
+) Error!SmallVector(ast.Grant.FunctionSignature, 2) {
+    var list: SmallVector(ast.Grant.FunctionSignature, 2) = .{};
+    while (true) {
+        var sig: ast.Grant.FunctionSignature = .{
+            .name = try self.parsePgQualifiedName(),
+        };
+        if (self.eat(.lparen)) {
+            var args: SmallVector(ast.TypeName, 2) = .{};
+            if (!self.at(.rparen)) {
+                args = try self.parseCommaList(
+                    ast.TypeName,
+                    2,
+                    @TypeOf(self.*).parsePgTypeName,
+                );
+            }
+            _ = try self.expect(.rparen, "')'");
+            sig.args = args;
+        }
+        try list.append(self.arena, sig);
+        if (!self.eat(.comma)) break;
+    }
+    return list;
+}
+
+fn parseGranteeList(self: anytype) Error!SmallVector(ast.Grant.Grantee, 2) {
+    var list: SmallVector(ast.Grant.Grantee, 2) = .{};
+    while (true) {
+        try list.append(self.arena, try parseGrantee(self));
+        if (!self.eat(.comma)) break;
+    }
+    return list;
+}
+
+/// Parse one grantee: [GROUP] role, PUBLIC, or
+/// a current-role form.
+pub fn parseGrantee(self: anytype) Error!ast.Grant.Grantee {
+    const span = self.cur().span;
+    const group = self.eatWord("group");
+    if (!group) {
+        if (self.eatWord("public")) {
+            return .{ .span = span, .kind = .public };
+        }
+        if (self.eatKw(.current_role)) {
+            return .{ .span = span, .kind = .current_role };
+        }
+        if (self.eatKw(.current_user)) {
+            return .{ .span = span, .kind = .current_user };
+        }
+        if (self.eatKw(.session_user)) {
+            return .{ .span = span, .kind = .session_user };
+        }
+    }
+    return .{
+        .span = span,
+        .group = group,
+        .kind = .{ .role = try self.parseNonReservedName() },
+    };
+}

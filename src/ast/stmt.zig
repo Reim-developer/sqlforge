@@ -1728,6 +1728,92 @@ pub const Deallocate = struct {
     prepare_word: bool = false,
 };
 
+/// GRANT and REVOKE (PostgreSQL forms): either a
+/// privilege grant on an object or a role
+/// membership grant.
+pub const Grant = struct {
+    span: Span,
+    revoke: bool = false,
+    kind: Kind,
+    /// REVOKE GRANT OPTION FOR / ADMIN OPTION
+    /// FOR.
+    option_for: bool = false,
+    grantees: SmallVector(Grantee, 2),
+    /// WITH GRANT OPTION (privileges) or WITH
+    /// ADMIN OPTION (role membership).
+    with_option: bool = false,
+    /// GRANTED BY role.
+    granted_by: ?Grantee = null,
+    behavior: ?enum { cascade, restrict } = null,
+
+    pub const Kind = union(enum) {
+        privileges: Privileges,
+        /// Role membership: the roles granted.
+        roles: SmallVector(Name, 2),
+    };
+
+    pub const Privileges = struct {
+        /// ALL [PRIVILEGES], with optional column
+        /// list.
+        all: ?SmallVector(Name, 2) = null,
+        /// True when the PRIVILEGES word was
+        /// written after ALL.
+        privileges_word: bool = false,
+        list: SmallVector(Privilege, 2) = .{},
+        target: Target,
+    };
+
+    pub const Privilege = struct {
+        name: Name,
+        columns: SmallVector(Name, 2) = .{},
+    };
+
+    /// The object a privilege grant applies to.
+    pub const Target = union(enum) {
+        table: SmallVector(QualifiedName, 2),
+        sequence: SmallVector(QualifiedName, 2),
+        database: SmallVector(Name, 2),
+        domain: SmallVector(QualifiedName, 2),
+        foreign_data_wrapper: SmallVector(Name, 2),
+        foreign_server: SmallVector(Name, 2),
+        function: SmallVector(FunctionSignature, 2),
+        procedure: SmallVector(FunctionSignature, 2),
+        routine: SmallVector(FunctionSignature, 2),
+        language: SmallVector(Name, 2),
+        large_object: SmallVector([]const u8, 2),
+        parameter: SmallVector(QualifiedName, 2),
+        schema: SmallVector(Name, 2),
+        tablespace: SmallVector(Name, 2),
+        type: SmallVector(QualifiedName, 2),
+        all_tables_in_schema: SmallVector(Name, 2),
+        all_sequences_in_schema: SmallVector(Name, 2),
+        all_functions_in_schema: SmallVector(Name, 2),
+        all_procedures_in_schema: SmallVector(Name, 2),
+        all_routines_in_schema: SmallVector(Name, 2),
+    };
+
+    pub const FunctionSignature = struct {
+        name: QualifiedName,
+        /// Argument types; null when no argument
+        /// list was written.
+        args: ?SmallVector(TypeName, 2) = null,
+    };
+
+    /// A grantee: a role, PUBLIC, or a
+    /// current-role form.
+    pub const Grantee = struct {
+        span: Span,
+        group: bool = false,
+        kind: union(enum) {
+            role: Name,
+            public,
+            current_role,
+            current_user,
+            session_user,
+        },
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -1832,6 +1918,8 @@ pub const Statement = struct {
         execute_stmt: *ExecuteStmt,
         /// DEALLOCATE.
         deallocate: *Deallocate,
+        /// GRANT and REVOKE.
+        grant: *Grant,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

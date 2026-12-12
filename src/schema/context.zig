@@ -1650,6 +1650,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkExecute = admin_mod.checkExecute;
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
+        pub const checkGrant = admin_mod.checkGrant;
 
         // -- DDL validation and derivation --------------------------------
         //

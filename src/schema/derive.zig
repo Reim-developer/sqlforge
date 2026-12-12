@@ -302,6 +302,7 @@ pub fn deriveCore(
             .prepare,
             .execute_stmt,
             .deallocate,
+            .grant,
             => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
@@ -442,12 +443,13 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
             }
         },
         .execute_stmt => |execute_stmt| _ = try ctx.checkExecute(execute_stmt),
+        .grant => |grant| try ctx.checkGrant(grant),
         .deallocate => |deallocate| {
             const diags_before = ctx.diags.len;
             if (try ctx.checkDeallocate(deallocate)) |key| {
                 if (ctx.diags.len != diags_before) return;
                 if (key.len == 0) {
-                    state.prepared.clearRetainingCapacity();
+                    state.prepared = .{};
                 } else {
                     var kept: mem.SmallVector(model.Prepared, 2) = .{};
                     for (state.prepared.constItems()) |prepared| {

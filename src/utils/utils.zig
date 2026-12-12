@@ -126,6 +126,10 @@ pub const Role = enum {
     savepoint_definition,
     prepared_definition,
     prepared_reference,
+    privilege_name,
+    database_name,
+    foreign_data_wrapper_name,
+    foreign_server_name,
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,

@@ -142,6 +142,10 @@ const ResetStmt = ast.ResetStmt;
 const Prepare = ast.Prepare;
 const ExecuteStmt = ast.ExecuteStmt;
 const Deallocate = ast.Deallocate;
+const Grant = ast.Grant;
+const GrantPrivilege = Grant.Privilege;
+const GrantGrantee = Grant.Grantee;
+const GrantFunctionSignature = Grant.FunctionSignature;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -409,6 +413,22 @@ fn nameRole(
     if (P == Prepare and isField(field, "name")) return .{ .role = .prepared_definition };
     if (P == ExecuteStmt and isField(field, "name")) return .{ .role = .prepared_reference };
     if (P == Deallocate and isField(field, "name")) return .{ .role = .prepared_reference };
+    if (P == Grant and isField(field, "kind") and U == Grant.Kind and isVariant(variant, "roles")) return .{ .role = .role_reference };
+    if (P == Grant.Privileges and isField(field, "all")) return .{ .role = .column_reference };
+    if (P == GrantPrivilege and isField(field, "name")) return .{ .role = .privilege_name };
+    if (P == GrantPrivilege and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == GrantGrantee and isField(field, "kind") and isVariant(variant, "role")) return .{ .role = .role_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "database")) return .{ .role = .database_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "all_tables_in_schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "all_sequences_in_schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "all_functions_in_schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "all_procedures_in_schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "all_routines_in_schema")) return .{ .role = .schema_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "language")) return .{ .role = .language_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "foreign_data_wrapper")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "foreign_server")) return .{ .role = .foreign_server_name };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -490,6 +510,12 @@ fn qnRole(
     if (P == SetStmt.Constraints and isField(field, "names")) return .{ .plain = .constraint_reference };
     if (P == ShowStmt and isField(field, "kind") and U == ShowStmt.Kind and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
     if (P == ResetStmt and isField(field, "kind") and U == ResetStmt.Kind and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "table")) return .{ .plain = .table_reference };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "sequence")) return .{ .plain = .sequence_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "domain")) return .{ .plain = .type_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "type")) return .{ .plain = .type_name };
+    if (P == Grant.Privileges and isField(field, "target") and U == Grant.Target and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
+    if (P == GrantFunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

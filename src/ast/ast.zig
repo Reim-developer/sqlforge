@@ -106,6 +106,7 @@ pub const Truncate = stmt_mod.Truncate;
 pub const Prepare = stmt_mod.Prepare;
 pub const ExecuteStmt = stmt_mod.ExecuteStmt;
 pub const Deallocate = stmt_mod.Deallocate;
+pub const Grant = stmt_mod.Grant;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;
 pub const Rollback = stmt_mod.Rollback;

@@ -494,6 +494,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .prepare => |prepare| try printPrepare(w, ctx, prepare),
         .execute_stmt => |execute_stmt| try printExecute(w, ctx, execute_stmt),
         .deallocate => |deallocate| try printDeallocate(w, ctx, deallocate),
+        .grant => |grant| try printGrant(w, ctx, grant),
     }
 }
 
@@ -751,6 +752,156 @@ pub fn printDeallocate(w: *Writer, ctx: Ctx, stmt: *const ast.Deallocate) Writer
         try printName(w, ctx, name);
     } else {
         try w.writeAll("ALL");
+    }
+}
+
+/// Print GRANT and REVOKE.
+pub fn printGrant(w: *Writer, ctx: Ctx, stmt: *const ast.Grant) Writer.Error!void {
+    try w.writeAll(if (stmt.revoke) "REVOKE " else "GRANT ");
+    if (stmt.option_for) {
+        try w.writeAll(switch (stmt.kind) {
+            .privileges => "GRANT OPTION FOR ",
+            .roles => "ADMIN OPTION FOR ",
+        });
+    }
+    switch (stmt.kind) {
+        .roles => |roles| try printCommaList(w, ctx, roles, ", ", printName),
+        .privileges => |privileges| {
+            if (privileges.all) |columns| {
+                try w.writeAll("ALL");
+                if (privileges.privileges_word) try w.writeAll(" PRIVILEGES");
+                try printOptParenList(w, ctx, " (", columns, printName);
+            } else {
+                try printCommaList(w, ctx, privileges.list, ", ", printPrivilege);
+            }
+            try w.writeAll(" ON ");
+            try printGrantTarget(w, ctx, privileges.target);
+        },
+    }
+    try w.writeAll(if (stmt.revoke) " FROM " else " TO ");
+    try printCommaList(w, ctx, stmt.grantees, ", ", printGrantee);
+    if (stmt.with_option) {
+        try w.writeAll(switch (stmt.kind) {
+            .privileges => " WITH GRANT OPTION",
+            .roles => " WITH ADMIN OPTION",
+        });
+    }
+    if (stmt.granted_by) |granted_by| {
+        try w.writeAll(" GRANTED BY ");
+        try printGrantee(w, ctx, &granted_by);
+    }
+    try printOptBehavior(w, stmt.behavior);
+}
+
+fn printPrivilege(w: *Writer, ctx: Ctx, privilege: *const ast.Grant.Privilege) Writer.Error!void {
+    try printName(w, ctx, privilege.name);
+    try printOptParenList(w, ctx, " (", privilege.columns, printName);
+}
+
+fn printGrantee(w: *Writer, ctx: Ctx, grantee: *const ast.Grant.Grantee) Writer.Error!void {
+    if (grantee.group) try w.writeAll("GROUP ");
+    switch (grantee.kind) {
+        .role => |name| try printName(w, ctx, name),
+        .public => try w.writeAll("PUBLIC"),
+        .current_role => try w.writeAll("CURRENT_ROLE"),
+        .current_user => try w.writeAll("CURRENT_USER"),
+        .session_user => try w.writeAll("SESSION_USER"),
+    }
+}
+
+fn printGrantTarget(w: *Writer, ctx: Ctx, target: ast.Grant.Target) Writer.Error!void {
+    switch (target) {
+        .table => |names| {
+            try w.writeAll("TABLE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .sequence => |names| {
+            try w.writeAll("SEQUENCE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .database => |names| {
+            try w.writeAll("DATABASE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .domain => |names| {
+            try w.writeAll("DOMAIN ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .foreign_data_wrapper => |names| {
+            try w.writeAll("FOREIGN DATA WRAPPER ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .foreign_server => |names| {
+            try w.writeAll("FOREIGN SERVER ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .function => |sigs| {
+            try w.writeAll("FUNCTION ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .procedure => |sigs| {
+            try w.writeAll("PROCEDURE ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .routine => |sigs| {
+            try w.writeAll("ROUTINE ");
+            try printCommaList(w, ctx, sigs, ", ", printGrantFunctionSignature);
+        },
+        .language => |names| {
+            try w.writeAll("LANGUAGE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .large_object => |oids| {
+            try w.writeAll("LARGE OBJECT ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (oids.constItems()) |oid| {
+                try joiner.next(w);
+                try w.writeAll(oid);
+            }
+        },
+        .parameter => |names| {
+            try w.writeAll("PARAMETER ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .schema => |names| {
+            try w.writeAll("SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .tablespace => |names| {
+            try w.writeAll("TABLESPACE ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .type => |names| {
+            try w.writeAll("TYPE ");
+            try printCommaList(w, ctx, names, ", ", printQualifiedName);
+        },
+        .all_tables_in_schema => |names| {
+            try w.writeAll("ALL TABLES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_sequences_in_schema => |names| {
+            try w.writeAll("ALL SEQUENCES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_functions_in_schema => |names| {
+            try w.writeAll("ALL FUNCTIONS IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_procedures_in_schema => |names| {
+            try w.writeAll("ALL PROCEDURES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .all_routines_in_schema => |names| {
+            try w.writeAll("ALL ROUTINES IN SCHEMA ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+    }
+}
+
+fn printGrantFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Grant.FunctionSignature) Writer.Error!void {
+    try printQualifiedName(w, ctx, sig.name);
+    if (sig.args) |args| {
+        try printParenList(w, ctx, " (", args, printTypeName);
     }
 }
 

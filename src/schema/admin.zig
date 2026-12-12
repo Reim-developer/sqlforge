@@ -332,3 +332,353 @@ pub fn checkDeallocate(
     }
     return key;
 }
+
+/// Privilege names PostgreSQL 16.2 recognizes.
+const privilege_names = [_][]const u8{
+    "select",   "insert",     "update",       "delete",
+    "truncate", "references", "trigger",      "usage",
+    "create",   "connect",    "temporary",    "temp",
+    "execute",  "set",        "alter system",
+};
+
+/// Privileges valid per target kind.
+fn validPrivileges(target: ast.Grant.Target) []const []const u8 {
+    return switch (target) {
+        .table, .all_tables_in_schema => &.{
+            "select",   "insert",     "update",  "delete",
+            "truncate", "references", "trigger",
+        },
+        .sequence, .all_sequences_in_schema => &.{
+            "usage", "select", "update",
+        },
+        .database => &.{ "create", "connect", "temporary", "temp" },
+        .domain, .type, .language, .foreign_data_wrapper, .foreign_server => &.{"usage"},
+        .function, .procedure, .routine, .all_functions_in_schema, .all_procedures_in_schema, .all_routines_in_schema => &.{"execute"},
+        .large_object => &.{ "select", "update" },
+        .parameter => &.{ "set", "alter system" },
+        .schema => &.{ "create", "usage" },
+        .tablespace => &.{"create"},
+    };
+}
+
+fn targetKindName(target: ast.Grant.Target) []const u8 {
+    return switch (target) {
+        .table, .all_tables_in_schema => "relation",
+        .sequence, .all_sequences_in_schema => "sequence",
+        .database => "database",
+        .domain => "domain",
+        .foreign_data_wrapper => "foreign data wrapper",
+        .foreign_server => "foreign server",
+        .function, .all_functions_in_schema => "function",
+        .procedure, .all_procedures_in_schema => "procedure",
+        .routine, .all_routines_in_schema => "routine",
+        .language => "language",
+        .large_object => "large object",
+        .parameter => "parameter",
+        .schema => "schema",
+        .tablespace => "tablespace",
+        .type => "type",
+    };
+}
+
+/// Check GRANT and REVOKE. Privileges held and
+/// object ownership are installation properties
+/// reported unchecked; privilege validity,
+/// object existence for modeled kinds, and role
+/// existence are decided.
+pub fn checkGrant(self: anytype, stmt: *const ast.Grant) CheckError!void {
+    switch (stmt.kind) {
+        .roles => |roles| {
+            for (roles.constItems()) |role| {
+                _ = try self.checkRole(role);
+            }
+            for (stmt.grantees.constItems()) |grantee| {
+                try checkGrantee(self, grantee, true);
+            }
+        },
+        .privileges => |privileges| {
+            try checkPrivilegeList(self, stmt, privileges);
+            try checkGrantTarget(self, stmt, privileges);
+            for (stmt.grantees.constItems()) |grantee| {
+                try checkGrantee(self, grantee, false);
+                if (stmt.with_option and grantee.kind == .public) {
+                    try self.fail(grantee.span, .constraint_violation, "public", "grant options can only be granted to roles", .{});
+                }
+            }
+        },
+    }
+    if (stmt.granted_by) |granted_by| {
+        try checkGrantee(self, granted_by, false);
+    }
+    try self.noteUnchecked(stmt.span, "privileges held");
+}
+
+fn checkGrantee(
+    self: anytype,
+    grantee: ast.Grant.Grantee,
+    membership: bool,
+) CheckError!void {
+    switch (grantee.kind) {
+        .role => |name| _ = try self.checkRole(name),
+        .public => {
+            if (membership) {
+                try self.fail(grantee.span, .constraint_violation, "public", "role does not exist: public", .{});
+            }
+        },
+        .current_role, .current_user, .session_user => {},
+    }
+}
+
+fn checkPrivilegeList(
+    self: anytype,
+    stmt: *const ast.Grant,
+    privileges: ast.Grant.Privileges,
+) CheckError!void {
+    const valid = validPrivileges(privileges.target);
+    if (privileges.all) |columns| {
+        if (columns.len > 0 and privileges.target != .table) {
+            try self.fail(stmt.span, .constraint_violation, "", "column privileges are only valid for relations", .{});
+        }
+        return;
+    }
+    for (privileges.list.constItems()) |privilege| {
+        const key = try self.nameKey(privilege.name);
+        var recognized = false;
+        for (privilege_names) |known| {
+            if (std.mem.eql(u8, known, key)) recognized = true;
+        }
+        if (!recognized) {
+            try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "unrecognized privilege type: {s}", .{self.nameText(privilege.name)});
+            continue;
+        }
+        var allowed = false;
+        for (valid) |known| {
+            if (std.mem.eql(u8, known, key)) allowed = true;
+        }
+        if (!allowed) {
+            try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "invalid privilege type {s} for {s}", .{
+                self.nameText(privilege.name),
+                targetKindName(privileges.target),
+            });
+            continue;
+        }
+        if (privilege.columns.len > 0) {
+            if (privileges.target != .table) {
+                try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "column privileges are only valid for relations", .{});
+            } else if (!std.mem.eql(u8, key, "select") and
+                !std.mem.eql(u8, key, "insert") and
+                !std.mem.eql(u8, key, "update") and
+                !std.mem.eql(u8, key, "references"))
+            {
+                try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "invalid privilege type {s} for column", .{self.nameText(privilege.name)});
+            }
+        }
+    }
+}
+
+fn checkGrantTarget(
+    self: anytype,
+    stmt: *const ast.Grant,
+    privileges: ast.Grant.Privileges,
+) CheckError!void {
+    switch (privileges.target) {
+        .table => |names| {
+            for (names.constItems()) |qn| {
+                const table = try self.resolveTable(qn) orelse continue;
+                try checkPrivilegeColumns(self, privileges, table);
+            }
+        },
+        .sequence => |names| {
+            for (names.constItems()) |qn| {
+                const table = try self.resolveTable(qn) orelse continue;
+                if (!table.is_sequence) {
+                    const display = try self.qualifiedText(qn);
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a sequence: {s}", .{display});
+                }
+            }
+        },
+        .schema, .all_tables_in_schema, .all_sequences_in_schema, .all_functions_in_schema, .all_procedures_in_schema, .all_routines_in_schema => |names| {
+            for (names.constItems()) |name| {
+                const key = try self.nameKey(name);
+                if (!self.knownSchema(key)) {
+                    try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+                }
+            }
+        },
+        .function => |sigs| for (sigs.constItems()) |sig| {
+            try checkGrantFunction(self, sig, .function);
+        },
+        .procedure => |sigs| for (sigs.constItems()) |sig| {
+            try checkGrantFunction(self, sig, .procedure);
+        },
+        .routine => |sigs| for (sigs.constItems()) |sig| {
+            try checkGrantFunction(self, sig, .routine);
+        },
+        .domain => |names| for (names.constItems()) |qn| {
+            try checkGrantType(self, qn, true);
+        },
+        .type => |names| for (names.constItems()) |qn| {
+            try checkGrantType(self, qn, false);
+        },
+        .language => |names| for (names.constItems()) |name| {
+            const key = try self.nameKey(name);
+            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .parameter => |names| for (names.constItems()) |qn| {
+            _ = try checkSettingName(self, qn, false);
+        },
+        .database, .foreign_data_wrapper, .foreign_server, .tablespace, .large_object => {
+            // Installation objects the modeled
+            // schema does not carry.
+            try self.noteUnchecked(stmt.span, "installation object");
+        },
+    }
+}
+
+/// Column privileges name columns of the target
+/// relation.
+fn checkPrivilegeColumns(
+    self: anytype,
+    privileges: ast.Grant.Privileges,
+    table: *const model.Table,
+) CheckError!void {
+    var columns: SmallVector(Name, 2) = .{};
+    if (privileges.all) |all_columns| {
+        for (all_columns.constItems()) |name| {
+            try columns.append(self.alloc, name);
+        }
+    }
+    for (privileges.list.constItems()) |privilege| {
+        for (privilege.columns.constItems()) |name| {
+            try columns.append(self.alloc, name);
+        }
+    }
+    for (columns.constItems()) |name| {
+        const key = try self.nameKey(name);
+        var found = false;
+        for (table.columns) |column| {
+            if (std.mem.eql(u8, column.key, key)) found = true;
+        }
+        if (!found) {
+            try self.fail(name.span, .unknown_column, self.nameText(name), "column does not exist: {s}", .{self.nameText(name)});
+        }
+    }
+}
+
+const Name = ast.Name;
+
+/// A FUNCTION, PROCEDURE, or ROUTINE grant
+/// target resolves against modeled functions
+/// and the catalog.
+fn checkGrantFunction(
+    self: anytype,
+    sig: ast.Grant.FunctionSignature,
+    want: enum { function, procedure, routine },
+) CheckError!void {
+    const parts = sig.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const qualified_catalog = parts.len == 2 and
+        std.mem.eql(u8, try self.nameKey(parts[0]), "pg_catalog");
+    var modeled: usize = 0;
+    var modeled_match = false;
+    var modeled_wrong_kind = false;
+    for (self.functions) |candidate| {
+        if (!std.mem.eql(u8, candidate.key, key)) continue;
+        if (qualified_catalog) continue;
+        modeled += 1;
+        if (sig.args) |args| {
+            var identity: SmallVector([]const u8, 4) = .{};
+            for (args.constItems()) |*ty| {
+                const info = try self.typeNameInfo(ty.*, .cast);
+                try identity.append(self.alloc, info.type_id);
+            }
+            const candidate_identity = try self.identityParams(candidate.params);
+            if (identityEqlLocal(candidate_identity, identity.constItems())) {
+                if (want == .routine or
+                    (want == .procedure) == candidate.procedure)
+                {
+                    modeled_match = true;
+                } else {
+                    modeled_wrong_kind = true;
+                }
+            }
+        }
+    }
+    const catalog = if (parts.len == 1 or qualified_catalog)
+        pg_catalog.lookupFunctions(key)
+    else
+        &.{};
+    if (sig.args) |args| {
+        if (modeled_match) return;
+        if (modeled_wrong_kind) {
+            try self.fail(sig.name.span, .constraint_violation, display, "{s} is not a {s}: {s}", .{
+                display,
+                @tagName(want),
+                display,
+            });
+            return;
+        }
+        for (catalog) |candidate| {
+            if (args.len >= candidate.min_args and
+                args.len <= candidate.arg_classes.len)
+            {
+                return;
+            }
+        }
+        try self.fail(sig.name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+        return;
+    }
+    const total = modeled + catalog.len;
+    if (total == 0) {
+        try self.fail(sig.name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+    } else if (total > 1) {
+        try self.fail(sig.name.span, .constraint_violation, display, "function name is not unique: {s}", .{display});
+    }
+}
+
+fn identityEqlLocal(a: []const []const u8, b: []const []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (!std.mem.eql(u8, x, y)) return false;
+    }
+    return true;
+}
+
+/// A TYPE or DOMAIN grant target resolves
+/// against modeled types and the catalog.
+fn checkGrantType(
+    self: anytype,
+    qn: ast.QualifiedName,
+    domain: bool,
+) CheckError!void {
+    const parts = qn.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const display = try self.qualifiedText(qn);
+    const want_schema: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    if (self.findTypeIn(key, want_schema, parts.len == 1)) |ty| {
+        if (domain and ty.kind != .domain) {
+            try self.fail(qn.span, .constraint_violation, display, "type is not a domain: {s}", .{display});
+        }
+        return;
+    }
+    // Catalog types resolve by internal name;
+    // a modeled relation also carries a type.
+    if (!domain and pg_catalog.lookupType(key) != null and
+        (parts.len == 1 or std.mem.eql(u8, want_schema, "pg_catalog")))
+    {
+        return;
+    }
+    for (self.tables) |table| {
+        if (std.mem.eql(u8, table.key, key)) return;
+    }
+    try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{
+        if (domain) "domain" else "type",
+        display,
+    });
+}

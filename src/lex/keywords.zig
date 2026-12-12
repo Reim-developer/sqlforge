@@ -348,6 +348,7 @@ pub const Keyword = enum {
     reindex,
     release,
     rename,
+    revoke,
     reset,
     repeatable,
     replace,

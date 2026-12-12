@@ -185,6 +185,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.checkDeallocate(deallocate);
             return &.{};
         },
+        .grant => |grant| {
+            self.statement_kind = .other;
+            try self.checkGrant(grant);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

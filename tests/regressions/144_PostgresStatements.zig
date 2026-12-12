@@ -271,3 +271,63 @@ test "PREPARE EXECUTE DEALLOCATE parse, round-trip, and check" {
         try status(ddl, "DEALLOCATE nosuchprep"),
     );
 }
+
+test "GRANT and REVOKE parse and round-trip" {
+    try roundTrips("GRANT SELECT (a), UPDATE (b) ON TABLE t TO PUBLIC");
+    try roundTrips("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO PUBLIC");
+    try roundTrips("GRANT SELECT ON t TO PUBLIC WITH GRANT OPTION");
+    try roundTrips("REVOKE GRANT OPTION FOR SELECT ON t FROM PUBLIC CASCADE");
+    try roundTrips("GRANT pg_monitor TO postgres WITH ADMIN OPTION");
+    try roundTrips("REVOKE ADMIN OPTION FOR pg_monitor FROM postgres");
+    try roundTrips("GRANT ALTER SYSTEM ON PARAMETER work_mem TO PUBLIC");
+    try roundTrips("GRANT EXECUTE ON FUNCTION pg_catalog.abs (int) TO PUBLIC GRANTED BY CURRENT_USER");
+    try roundTrips("GRANT SELECT ON t TO GROUP postgres");
+    try roundTrips("GRANT USAGE ON SEQUENCE seq1 TO PUBLIC");
+    try roundTrips("GRANT CONNECT, TEMPORARY ON DATABASE postgres TO PUBLIC");
+    try rejectsSqlite("GRANT SELECT ON t TO PUBLIC");
+    try rejectsSqlite("REVOKE SELECT ON t FROM PUBLIC");
+}
+
+test "GRANT and REVOKE checking" {
+    const ddl = "CREATE TABLE t (a int, b int); CREATE SEQUENCE seq1";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok_with_unchecked,
+        try status(ddl, "GRANT SELECT (a) ON t TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT SELECT (nosuch) ON t TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT boguspriv ON t TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT EXECUTE ON t TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT SELECT ON t TO nosuchrole"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT SELECT ON t TO PUBLIC WITH GRANT OPTION"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT SELECT ON SEQUENCE t TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok_with_unchecked,
+        try status(ddl, "GRANT USAGE ON SEQUENCE seq1 TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT SELECT ON nosuchtable TO PUBLIC"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "GRANT pg_monitor TO PUBLIC"),
+    );
+}
