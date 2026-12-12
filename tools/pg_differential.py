@@ -4,7 +4,7 @@
 Every corpus statement gets two verdicts:
 
   PostgreSQL: a prepare-stage verdict from a real server
-  (pinned oracle: PostgreSQL 16.2; see docs/testing.md).
+  (pinned oracle: PostgreSQL 19.0; see docs/testing.md).
   The statement class decides how the verdict is obtained
   without execution side effects:
 
@@ -90,9 +90,10 @@ SYNTAX_SQLSTATES = {"42601", "42602", "22025"}
 # these statements; the rejection depends on resolved
 # column counts, so they are semantic verdicts, like
 # undefined_table. Each pattern is an observed oracle
-# message (PostgreSQL 16.2).
+# message (PostgreSQL 19.0).
 ANALYSIS_42601 = (
     "subquery has too many columns",
+    "subquery has too few columns",
     "subquery must return only one column",
     "INSERT has more expressions than target columns",
     "INSERT has more target columns than expressions",
@@ -100,7 +101,7 @@ ANALYSIS_42601 = (
     "each UNION query must have the same number of columns",
     "each INTERSECT query must have the same number of columns",
     "each EXCEPT query must have the same number of columns",
-    "number of WITH query names does not match",
+    "columns available but",
 )
 
 
