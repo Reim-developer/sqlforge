@@ -37,3 +37,14 @@ CREATE FUNCTION log_delete() RETURNS trigger
 CREATE TYPE comp_t AS (x INT, y TEXT);
 CREATE TABLE arr_t (a INT[], c comp_t, k INT PRIMARY KEY, v TEXT);
 PREPARE p1 AS SELECT 1 AS x, 'a' AS y;
+CREATE TYPE complex;
+CREATE FUNCTION complex_in(cstring) RETURNS complex LANGUAGE internal AS 'int4in' IMMUTABLE STRICT;
+CREATE FUNCTION complex_out(complex) RETURNS cstring LANGUAGE internal AS 'int4out' IMMUTABLE STRICT;
+CREATE TYPE base_t;
+CREATE FUNCTION base_in(cstring) RETURNS base_t LANGUAGE internal AS 'int4in' IMMUTABLE STRICT;
+CREATE FUNCTION base_out(base_t) RETURNS cstring LANGUAGE internal AS 'int4out' IMMUTABLE STRICT;
+CREATE FUNCTION base_recv(internal) RETURNS base_t LANGUAGE internal AS 'int4recv' IMMUTABLE STRICT;
+CREATE FUNCTION base_send(base_t) RETURNS bytea LANGUAGE internal AS 'int4send' IMMUTABLE STRICT;
+CREATE TYPE like_t;
+CREATE FUNCTION like_in(cstring) RETURNS like_t LANGUAGE internal AS 'int4in' IMMUTABLE STRICT;
+CREATE FUNCTION like_out(like_t) RETURNS cstring LANGUAGE internal AS 'int4out' IMMUTABLE STRICT;
