@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Generate src/schema/pg_catalog.zig from a PostgreSQL oracle.
+
+The schema checker models the pg_catalog function, type, and
+collation sets of PostgreSQL 16.2. This script reads them from
+a running server (pg_proc, pg_aggregate, pg_type,
+pg_collation) and emits the committed Zig table with a
+provenance header. Regenerate only against the stated
+version; the checker verdicts are differential-tested against
+that oracle.
+
+Usage:
+    uv run --python 3.12 --with 'psycopg[binary]' \
+        python3 tools/gen_pg_catalog.py
+
+Connection: host=/tmp port=55432 user=postgres dbname=postgres
+(the local oracle recipe). Override with PG_DSN.
+"""
+
+import os
+import sys
+
+import psycopg
+
+DSN = os.environ.get(
+    "PG_DSN", "host=/tmp port=55432 user=postgres dbname=postgres"
+)
+OUT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "src",
+    "schema",
+    "pg_catalog.zig",
+)
+
+# Type name (pg_type.typname) -> checker type class. Types not
+# listed map to `any`: valid PostgreSQL types whose operator
+# and cast surface the class lattice does not model.
+TYPE_CLASS = {
+    "int2": "integer",
+    "int4": "integer",
+    "int8": "integer",
+    "oid": "integer",
+    "xid": "integer",
+    "cid": "integer",
+    "float4": "real",
+    "float8": "real",
+    "numeric": "numeric",
+    "money": "money",
+    "bool": "boolean",
+    "text": "text",
+    "varchar": "text",
+    "bpchar": "text",
+    "name": "text",
+    "char": "text",
+    "bytea": "blob",
+    "date": "datetime",
+    "time": "datetime",
+    "timetz": "datetime",
+    "timestamp": "datetime",
+    "timestamptz": "datetime",
+    "interval": "interval",
+    "json": "json",
+    "jsonb": "json",
+    "uuid": "uuid",
+}
+
+# Pseudo-types whose values flow through anyelement-style
+# resolution; mapped by argument position at call sites.
+ANYELEMENT = {"any", "anyelement", "anycompatible", "anynonarray", "anycompatiblenonarray"}
+
+
+def zig_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def class_of(typname):
+    """Return (class, element_class) for a pg_type name.
+
+    Unmodeled concrete types map to `other`, never `any`:
+    a parameter of an unmodeled type must not match every
+    argument. Only true polymorphic element types are `any`.
+    """
+    if typname.startswith("_"):
+        elem = TYPE_CLASS.get(typname[1:], "other")
+        return ("array", elem)
+    if typname in ("anyarray", "anycompatiblearray"):
+        return ("array", "any")
+    if typname in ANYELEMENT:
+        return ("any", "any")
+    if typname in ("trigger", "event_trigger"):
+        return ("other", "any")
+    if typname == "void":
+        return ("any", "any")
+    return (TYPE_CLASS.get(typname, "other"), "any")
+
+
+def main():
+    conn = psycopg.connect(DSN)
+    version = conn.execute("show server_version").fetchone()[0]
+    if isinstance(version, bytes):
+        version = version.decode()
+    if not version.startswith("16."):
+        sys.exit(f"oracle is PostgreSQL {version}; catalog scope is 16.2")
+
+    # -- types ---------------------------------------------------
+    type_rows = conn.execute(
+        """
+        select t.typname, t.typtype
+        from pg_type t
+        join pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'pg_catalog'
+          and t.typname not like '\\_%'
+        order by t.typname
+        """
+    ).fetchall()
+    type_rows = [tuple(v.decode() if isinstance(v, bytes) else v for v in r) for r in type_rows]
+    types = []
+    for typname, typtype in type_rows:
+        cls, _ = class_of(typname)
+        pseudo = "true" if typtype == "p" else "false"
+        types.append((typname, cls, pseudo))
+
+    # -- collations ----------------------------------------------
+    collations = [
+        r[0]
+        for r in conn.execute(
+            """
+            select c.collname
+            from pg_collation c
+            join pg_namespace n on n.oid = c.collnamespace
+            where n.nspname = 'pg_catalog'
+            order by c.collname
+            """
+        ).fetchall()
+    ]
+    collations = [c.decode() if isinstance(c, bytes) else c for c in collations]
+
+    # -- functions -----------------------------------------------
+    # IN argument types in declaration order. proargtypes holds
+    # only IN args; proallargtypes/proargmodes cover OUT and
+    # TABLE results. Variadic last arg is an array type whose
+    # element is the repeated parameter.
+    fn_rows = conn.execute(
+        """
+        select p.proname,
+               p.prokind,
+               p.provolatile,
+               p.proisstrict,
+               p.proretset,
+               p.pronargdefaults,
+               p.provariadic <> 0,
+               rt.typname,
+               coalesce((
+                   select array_agg(at.typname order by x.ord)
+                   from unnest(p.proargtypes) with ordinality as x(oid, ord)
+                   join pg_type at on at.oid = x.oid
+               ), '{}'),
+               p.proargnames,
+               p.proargmodes,
+               (select a.aggkind from pg_aggregate a
+                 where a.aggfnoid = p.oid)
+        from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace
+        join pg_type rt on rt.oid = p.prorettype
+        where n.nspname = 'pg_catalog'
+        order by p.proname, p.oid
+        """
+    ).fetchall()
+    def dec(v):
+        if isinstance(v, bytes):
+            return v.decode()
+        if isinstance(v, list):
+            return [dec(x) for x in v]
+        return v
+    fn_rows = [tuple(dec(v) for v in r) for r in fn_rows]
+
+    fns = []
+    skipped_internal = 0
+    for (name, prokind, volatile, strict, retset, ndefaults,
+         variadic, rettype, argtypes, argnames, argmodes,
+         aggkind) in fn_rows:
+        argtypes = list(argtypes or [])
+        if "internal" in argtypes or rettype == "internal":
+            # Not callable from SQL; excluding the signature
+            # makes unknown-function rejection correct.
+            skipped_internal += 1
+            continue
+        if prokind == "a":
+            kind = "hypothetical" if aggkind == "h" else "ordered_set" if aggkind == "o" else "aggregate"
+        elif prokind == "w":
+            kind = "window"
+        else:
+            kind = "normal"
+
+        # Fixed parameters and the variadic element class.
+        fixed = argtypes
+        variadic_elem = None
+        if variadic and argtypes:
+            fixed = argtypes[:-1]
+            last = argtypes[-1]
+            if last.startswith("_"):
+                variadic_elem = class_of(last[1:])[0]
+            elif last in ("anyarray", "anycompatiblearray"):
+                variadic_elem = "any"
+            elif last in ANYELEMENT:
+                variadic_elem = "any"
+            else:
+                variadic_elem = "other"
+        arg_classes = []
+        arg_elems = []
+        for t in fixed:
+            cls, elem = class_of(t)
+            arg_classes.append(cls)
+            arg_elems.append(elem)
+
+        # Return shape.
+        if rettype in ANYELEMENT:
+            ret = "first_arg"
+            ret_class, ret_elem = "any", "any"
+        elif rettype in ("anyarray", "anycompatiblearray"):
+            ret = "array_of_first"
+            ret_class, ret_elem = "array", "any"
+        else:
+            ret = "fixed"
+            ret_class, ret_elem = class_of(rettype)
+
+        # IN argument names, for named notation. proargnames
+        # covers all args; proargmodes marks IN/OUT/INOUT/
+        # VARIADIC/TABLE. Without modes every arg is IN.
+        names = []
+        if argnames:
+            modes = list(argmodes) if argmodes else ["i"] * len(argnames)
+            for aname, mode in zip(argnames, modes):
+                if mode in ("i", "b", "v"):
+                    names.append(aname or "")
+        # Names must cover fixed + variadic positions.
+        want = len(fixed) + (1 if variadic else 0)
+        if len(names) != want:
+            names = [""] * want
+
+        min_args = len(fixed) - (ndefaults or 0)
+        if variadic:
+            min_args = len(fixed)
+        if kind == "ordered_set" and fixed:
+            # The last listed parameter is the aggregated
+            # (WITHIN GROUP ORDER BY) type, not a direct
+            # argument.
+            min_args = len(fixed) - 1 - (ndefaults or 0)
+        vol = {"i": "immutable", "s": "stable", "v": "volatile"}[volatile]
+        fns.append({
+            "name": name,
+            "kind": kind,
+            "volatility": vol,
+            "strict": bool(strict),
+            "ret_set": bool(retset),
+            "min_args": min_args,
+            "arg_classes": arg_classes,
+            "arg_elems": arg_elems,
+            "arg_names": names,
+            "variadic_elem": variadic_elem,
+            "ret": ret,
+            "ret_class": ret_class,
+            "ret_elem": ret_elem,
+        })
+
+    # -- emit -----------------------------------------------------
+    lines = []
+    lines.append("//! Generated PostgreSQL catalog tables. Do not edit.")
+    lines.append("//!")
+    lines.append("//! Provenance: generated by tools/gen_pg_catalog.py")
+    lines.append(f"//! from a PostgreSQL {version} oracle, reading")
+    lines.append("//! pg_proc, pg_aggregate, pg_type, and pg_collation")
+    lines.append("//! for the pg_catalog schema. The schema checker's")
+    lines.append("//! PostgreSQL catalog scope is exactly this set:")
+    lines.append("//! pg_catalog functions, types, and collations of")
+    lines.append("//! PostgreSQL 16.2. Signatures taking or returning")
+    lines.append("//! the internal pseudo-type are excluded because")
+    lines.append("//! they are not callable from SQL. Collations are")
+    lines.append("//! the set present in the oracle database; other")
+    lines.append("//! encodings and locales provide further names.")
+    lines.append("")
+    lines.append('const dialect = @import("dialect.zig");')
+    lines.append("")
+    lines.append("/// The checker type class of a catalog type.")
+    lines.append("pub const TypeClass = dialect.TypeClass;")
+    lines.append("")
+    lines.append("/// One pg_catalog type.")
+    lines.append("pub const PgType = struct {")
+    lines.append("    name: []const u8,")
+    lines.append("    class: TypeClass,")
+    lines.append("    /// Pseudo-types cannot be column types.")
+    lines.append("    pseudo: bool,")
+    lines.append("};")
+    lines.append("")
+    lines.append("/// Every pg_catalog type, sorted by name. Array")
+    lines.append("/// types (leading underscore) are omitted; an")
+    lines.append("/// array of a listed type is class array.")
+    lines.append("pub const types = [_]PgType{")
+    for name, cls, pseudo in types:
+        lines.append(
+            f"    .{{ .name = {zig_str(name)}, .class = .{cls}, "
+            f".pseudo = {pseudo} }},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("/// Every pg_catalog collation name in the oracle")
+    lines.append("/// database, sorted.")
+    lines.append("pub const collations = [_][]const u8{")
+    for c in collations:
+        lines.append(f"    {zig_str(c)},")
+    lines.append("};")
+    lines.append("")
+    lines.append("/// Function volatility, for determinism checks.")
+    lines.append("pub const Volatility = enum { immutable, stable, @\"volatile\" };")
+    lines.append("")
+    lines.append("/// The callable shape of a catalog function.")
+    lines.append("pub const FnKind = enum { normal, aggregate, ordered_set, hypothetical, window };")
+    lines.append("")
+    lines.append("/// How a catalog function's return class is known.")
+    lines.append("pub const RetKind = enum {")
+    lines.append("    /// `ret_class` (and `ret_element`) as listed.")
+    lines.append("    fixed,")
+    lines.append("    /// The class of the first argument")
+    lines.append("    /// (anyelement and friends).")
+    lines.append("    first_arg,")
+    lines.append("    /// An array of the first argument's class.")
+    lines.append("    array_of_first,")
+    lines.append("};")
+    lines.append("")
+    lines.append("/// One pg_catalog function signature. Overloads")
+    lines.append("/// share a name; the table is sorted by name so")
+    lines.append("/// candidates form one run.")
+    lines.append("pub const PgFn = struct {")
+    lines.append("    name: []const u8,")
+    lines.append("    kind: FnKind,")
+    lines.append("    volatility: Volatility,")
+    lines.append("    /// Strict functions return NULL on NULL input.")
+    lines.append("    strict: bool,")
+    lines.append("    /// True for set-returning functions.")
+    lines.append("    ret_set: bool,")
+    lines.append("    /// Fewest arguments, after defaults. For a")
+    lines.append("    /// variadic function this counts the fixed")
+    lines.append("    /// parameters only.")
+    lines.append("    min_args: u8,")
+    lines.append("    /// Fixed parameter classes, in order. The")
+    lines.append("    /// variadic parameter is not listed here.")
+    lines.append("    arg_classes: []const TypeClass,")
+    lines.append("    /// Element classes parallel to `arg_classes`")
+    lines.append("    /// for array parameters.")
+    lines.append("    arg_elements: []const TypeClass,")
+    lines.append("    /// IN parameter names for named notation,")
+    lines.append("    /// covering fixed parameters and then the")
+    lines.append("    /// variadic parameter when present. Empty")
+    lines.append("    /// strings are unnamed parameters.")
+    lines.append("    arg_names: []const []const u8,")
+    lines.append("    /// Element class of the variadic parameter,")
+    lines.append("    /// or null when the function is not variadic.")
+    lines.append("    variadic_element: ?TypeClass,")
+    lines.append("    ret: RetKind,")
+    lines.append("    ret_class: TypeClass,")
+    lines.append("    ret_element: TypeClass,")
+    lines.append("};")
+    lines.append("")
+    lines.append("/// Every callable pg_catalog function signature")
+    lines.append("/// of PostgreSQL 16.2, sorted by name.")
+    lines.append("pub const functions = [_]PgFn{")
+    for fn in fns:
+        arg_classes = ", ".join(f".{c}" for c in fn["arg_classes"])
+        arg_elems = ", ".join(f".{c}" for c in fn["arg_elems"])
+        arg_names = ", ".join(zig_str(n) for n in fn["arg_names"])
+        variadic = (
+            f".{fn['variadic_elem']}" if fn["variadic_elem"] else "null"
+        )
+        lines.append(
+            "    .{ "
+            f".name = {zig_str(fn['name'])}, "
+            f".kind = .{fn['kind']}, "
+            f".volatility = .{fn['volatility'] if fn['volatility'] != 'volatile' else '@\"volatile\"'}, "
+            f".strict = {'true' if fn['strict'] else 'false'}, "
+            f".ret_set = {'true' if fn['ret_set'] else 'false'}, "
+            f".min_args = {fn['min_args']}, "
+            f".arg_classes = &.{{{arg_classes}}}, "
+            f".arg_elements = &.{{{arg_elems}}}, "
+            f".arg_names = &.{{{arg_names}}}, "
+            f".variadic_element = {variadic}, "
+            f".ret = .{fn['ret']}, "
+            f".ret_class = .{fn['ret_class']}, "
+            f".ret_element = .{fn['ret_elem']} "
+            "},"
+        )
+    lines.append("};")
+    lines.append("")
+    lines.append("const std = @import(\"std\");")
+    lines.append("")
+    lines.append("/// Look up a pg_catalog type by its internal name")
+    lines.append("/// (lowercase, as written unquoted).")
+    lines.append("pub fn lookupType(name: []const u8) ?PgType {")
+    lines.append("    var lo: usize = 0;")
+    lines.append("    var hi: usize = types.len;")
+    lines.append("    while (lo < hi) {")
+    lines.append("        const mid = lo + (hi - lo) / 2;")
+    lines.append("        switch (std.mem.order(u8, name, types[mid].name)) {")
+    lines.append("            .lt => hi = mid,")
+    lines.append("            .gt => lo = mid + 1,")
+    lines.append("            .eq => return types[mid],")
+    lines.append("        }")
+    lines.append("    }")
+    lines.append("    return null;")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// The run of signatures with this name, possibly")
+    lines.append("/// empty. Binary search keeps comptime checking")
+    lines.append("/// inside its evaluation quota.")
+    lines.append("pub fn lookupFunctions(name: []const u8) []const PgFn {")
+    lines.append("    var lo: usize = 0;")
+    lines.append("    var hi: usize = functions.len;")
+    lines.append("    while (lo < hi) {")
+    lines.append("        const mid = lo + (hi - lo) / 2;")
+    lines.append("        if (std.mem.order(u8, functions[mid].name, name) == .lt) {")
+    lines.append("            lo = mid + 1;")
+    lines.append("        } else {")
+    lines.append("            hi = mid;")
+    lines.append("        }")
+    lines.append("    }")
+    lines.append("    var end = lo;")
+    lines.append("    while (end < functions.len and")
+    lines.append("        std.mem.eql(u8, functions[end].name, name)) : (end += 1)")
+    lines.append("    {}")
+    lines.append("    return functions[lo..end];")
+    lines.append("}")
+    lines.append("")
+
+    with open(OUT, "w") as f:
+        f.write("\n".join(lines))
+    print(
+        f"wrote {OUT}: {len(fns)} functions "
+        f"({skipped_internal} internal skipped), "
+        f"{len(types)} types, {len(collations)} collations"
+    )
+
+
+if __name__ == "__main__":
+    main()
