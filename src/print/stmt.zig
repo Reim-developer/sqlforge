@@ -18,6 +18,7 @@ const printName = printer_core.printName;
 const printQualifiedName = printer_core.printQualifiedName;
 const printCommaList = printer_core.printCommaList;
 const printTypeName = printer_core.printTypeName;
+const printArgTypeName = printer_core.printArgTypeName;
 const enumText = printer_core.enumText;
 const Joiner = printer_core.Joiner;
 const printParenList = printer_core.printParenList;
@@ -715,7 +716,7 @@ pub fn printFunctionArg(w: *Writer, ctx: Ctx, arg: *const ast.FunctionArg) Write
         try printName(w, ctx, name);
         try w.writeByte(' ');
     }
-    try printTypeName(w, ctx, &arg.type_name);
+    try printArgTypeName(w, ctx, &arg.type_name);
     if (arg.default) |e| {
         try w.writeAll(" DEFAULT ");
         try writeExpr(w, ctx, e, 0);

@@ -417,19 +417,24 @@ fn printTypeParam(w: *Writer, _: Ctx, p: i64) Writer.Error!void {
 }
 
 /// Print one type-name word. A keyword that stands
-/// as a type name prints bare (INT, BINARY, LEFT,
-/// SETOF in an argument type); a reserved keyword
-/// or a col-name keyword that is not a type name
-/// quotes, as it would not re-parse as a typename.
-fn printTypeNameWord(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+/// as a type name prints bare (INT, BINARY, SETOF
+/// in an argument type); a keyword that would not
+/// re-parse as a typename quotes: hard-reserved
+/// and reserved keywords (SQLite ON, PostgreSQL
+/// SELECT), col-name keywords that are not type
+/// names (BETWEEN, SETOF outside an argument
+/// type), and join keywords (LEFT).
+fn printTypeNameWord(w: *Writer, ctx: Ctx, name: ast.Name, bare_setof: bool) Writer.Error!void {
     const text = ctx.interner.str(name.id);
     if (lexer.classifyKeyword(text)) |kw| {
-        const bare = dialect_mod.typeNameKeywordForMode(ctx.mode, kw) or
-            dialect_mod.typeWordForMode(ctx.mode, kw) or
-            kw == .setof or
-            (!dialect_mod.reservedKeywordForMode(ctx.mode, kw) and
-                !dialect_mod.colNameKeywordForMode(ctx.mode, kw) and
-                !isPrinterExtra(kw));
+        const bare = !dialect_mod.joinKeywordForMode(ctx.mode, kw) and
+            (dialect_mod.typeNameKeywordForMode(ctx.mode, kw) or
+                dialect_mod.typeWordForMode(ctx.mode, kw) or
+                (kw == .setof and bare_setof) or
+                (!dialect_mod.hardReservedForMode(ctx.mode, kw) and
+                    !dialect_mod.reservedKeywordForMode(ctx.mode, kw) and
+                    !dialect_mod.colNameKeywordForMode(ctx.mode, kw) and
+                    !isPrinterExtra(kw)));
         if (bare and isBareIdentText(text)) {
             try w.writeAll(text);
             return;
@@ -444,7 +449,21 @@ fn printTypeNameWord(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
 /// dimension (with the dimension length when the
 /// source carried one).
 pub fn printTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
-    try printCommaList(w, ctx, ty.names, " ", printTypeNameWord);
+    try printTypeNameImpl(w, ctx, ty, false);
+}
+
+/// Print a function argument type name. SETOF
+/// prints bare here: the quoted form does not
+/// parse as an argument type (f("setof" int)).
+pub fn printArgTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Error!void {
+    try printTypeNameImpl(w, ctx, ty, true);
+}
+
+fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: bool) Writer.Error!void {
+    for (ty.names.constItems(), 0..) |name, i| {
+        if (i > 0) try w.writeByte(' ');
+        try printTypeNameWord(w, ctx, name, bare_setof);
+    }
     try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');

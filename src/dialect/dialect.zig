@@ -334,6 +334,17 @@ pub fn typeWordForMode(mode: Mode, kw: Keyword) bool {
     };
 }
 
+/// True when `kw` starts join syntax in `mode`
+/// (printer use): a join keyword never stands
+/// bare as a type name, so the printer quotes it
+/// even when its keyword class allows type names
+/// (PostgreSQL LEFT).
+pub fn joinKeywordForMode(mode: Mode, kw: Keyword) bool {
+    return switch (mode) {
+        inline else => |m| keywordIn(descForMode(m).join_keywords, kw),
+    };
+}
+
 /// True when `mode` prints a parenthesized compound
 /// arm carrying ORDER BY or LIMIT in its source
 /// form, without wrapping parentheses (SQLite).

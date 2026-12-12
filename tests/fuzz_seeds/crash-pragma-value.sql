@@ -1,0 +1,1 @@
+PRAGMA i=(GMA )=S
