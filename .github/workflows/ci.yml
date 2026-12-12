@@ -58,7 +58,10 @@ jobs:
         run: zig build test-cli
       - name: Version smoke
         shell: bash
-        run: "${{ runner.os == 'Windows' && './zig-out/bin/sqlforge.exe' || './zig-out/bin/sqlforge' }}" --version
+        run: |
+          exe="./zig-out/bin/sqlforge"
+          if [ "${{ runner.os }}" = "Windows" ]; then exe="$exe.exe"; fi
+          "$exe" --version
 
   cli-cross:
     name: cli cross (${{ matrix.target }})
