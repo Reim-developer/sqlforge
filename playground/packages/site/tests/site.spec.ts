@@ -108,14 +108,17 @@ test("examples are presented by use case with playground deep links", async ({
   const links = page.getByRole("link", {
     name: "Open this SQL in the playground",
   });
-  await expect(links).toHaveCount(11);
+  await expect(links).toHaveCount(14);
   await page.screenshot({
     path: "test-results/site-examples-dark.png",
     fullPage: false,
   });
 
   // The deep link loads the example SQL and dialect.
-  await links.first().click();
+  await page
+    .locator('a[href*="next_age"]')
+    .first()
+    .click();
   await expect(page.getByTestId("sql-editor")).toContainText(
     "SELECT id, name, age + 1 AS next_age FROM people",
   );
