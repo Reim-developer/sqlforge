@@ -633,26 +633,21 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
 
 // -- extensions ---------------------------------------
 
-/// Extensions available in the modeled database,
-/// as `pg_available_extensions` reports them.
-/// Availability is installation scope, like the
-/// collation set.
-pub const available_extensions = [_][]const u8{ "plpgsql", "vector" };
-
 /// Validate CREATE EXTENSION and return its
-/// record. The `vector` type registration is the
-/// caller's derivation step.
+/// record. Whether the extension is available to
+/// install, and any target-schema constraint its
+/// control file imposes, are properties of the
+/// server installation, not of the language: they
+/// are reported unchecked, never guessed from a
+/// hardcoded availability list. The decidable
+/// verdicts are checked: a duplicate creation, and
+/// a target schema that does not exist (rejected
+/// whether or not the extension is available).
+/// The `vector` type registration is the caller's
+/// derivation step.
 pub fn checkCreateExtension(self: anytype, ce: *const ast.CreateExtension) CheckError!?model.Extension {
     const display = self.nameText(ce.name);
     const key = try self.nameKey(ce.name);
-    var available = false;
-    for (available_extensions) |name| {
-        if (std.mem.eql(u8, name, key)) available = true;
-    }
-    if (!available) {
-        try self.fail(ce.name.span, .constraint_violation, display, "extension is not available: {s}", .{display});
-        return null;
-    }
     if (self.findExtension(key) != null) {
         if (ce.if_not_exists) {
             try self.noteUnchecked(ce.span, "CREATE EXTENSION IF NOT EXISTS on an installed extension");
@@ -664,12 +659,14 @@ pub fn checkCreateExtension(self: anytype, ce: *const ast.CreateExtension) Check
     var schema_key: []const u8 = "";
     if (ce.schema) |schema_name| {
         const skey = try self.nameKey(schema_name);
-        if (!self.knownSchema(skey)) {
+        if (!self.knownSchema(skey) and !self.dialect.isCatalogSchema(skey)) {
             try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
             return null;
         }
         schema_key = self.relationSchemaKey(skey);
+        try self.noteUnchecked(ce.span, "extension schema placement");
     }
+    try self.noteUnchecked(ce.span, "extension availability");
     if (ce.version != null or ce.from_version != null) {
         try self.noteUnchecked(ce.span, "extension version");
     }

@@ -3040,20 +3040,20 @@
   "sql": "SELECT i INTO s1 FROM t"
  },
  {
-  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
-  "sql": "SELECT v FROM e"
+  "ddl": "DROP EXTENSION plpgsql; CREATE EXTENSION plpgsql;",
+  "sql": "CREATE EXTENSION plpgsql"
  },
  {
   "ddl": "CREATE TABLE e(v vector(3));",
   "sql": "SELECT v FROM e"
  },
  {
-  "ddl": "",
-  "sql": "CREATE EXTENSION pgcrypto"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "CREATE EXTENSION plpgsql"
  },
  {
-  "ddl": "",
-  "sql": "CREATE EXTENSION IF NOT EXISTS pgcrypto"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "CREATE EXTENSION IF NOT EXISTS plpgsql"
  },
  {
   "ddl": "",
@@ -3064,12 +3064,12 @@
   "sql": "CREATE EXTENSION IF NOT EXISTS plpgsql"
  },
  {
-  "ddl": "CREATE EXTENSION vector;",
-  "sql": "CREATE EXTENSION vector"
+  "ddl": "",
+  "sql": "CREATE EXTENSION IF NOT EXISTS plpgsql WITH SCHEMA nosuch"
  },
  {
-  "ddl": "CREATE EXTENSION vector;",
-  "sql": "CREATE EXTENSION IF NOT EXISTS vector"
+  "ddl": "",
+  "sql": "CREATE EXTENSION plpgsql WITH SCHEMA nosuch"
  },
  {
   "ddl": "",
@@ -3080,24 +3080,24 @@
   "sql": "DROP EXTENSION IF EXISTS nosuch"
  },
  {
-  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
-  "sql": "DROP EXTENSION vector"
+  "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END';",
+  "sql": "DROP EXTENSION plpgsql CASCADE"
  },
  {
-  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3)); DROP EXTENSION vector CASCADE;",
-  "sql": "SELECT v FROM e"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "DROP EXTENSION plpgsql"
  },
  {
-  "ddl": "CREATE SCHEMA app; CREATE EXTENSION vector WITH SCHEMA app;",
-  "sql": "CREATE TABLE e(v app.vector(3))"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "CREATE EXTENSION plpgsql WITH SCHEMA pg_catalog"
  },
  {
-  "ddl": "CREATE SCHEMA app; CREATE EXTENSION vector WITH SCHEMA app;",
-  "sql": "CREATE TABLE e(v vector(3))"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "CREATE EXTENSION plpgsql WITH SCHEMA nosuch"
  },
  {
-  "ddl": "",
-  "sql": "CREATE EXTENSION vector WITH SCHEMA nosuch"
+  "ddl": "DROP EXTENSION plpgsql;",
+  "sql": "DROP EXTENSION IF EXISTS plpgsql"
  },
  {
   "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END';",

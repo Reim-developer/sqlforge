@@ -368,10 +368,11 @@ so the checker decides them too:
   identity columns register their implicit sequences,
   which drop with their table or column. `CREATE SCHEMA`
   registers the schema and derives embedded elements
-  into it. `CREATE EXTENSION` resolves against the
-  generating database's available set (`plpgsql`,
-  preinstalled, and `vector`, whose type registers in
-  the target schema); other names reject as unavailable.
+  into it. `CREATE EXTENSION` registers the named
+  extension (`plpgsql` is preinstalled; the `vector`
+  type registers in the target schema); whether the
+  server installation offers the extension is
+  unchecked, as the inventory below states.
   `CREATE OPERATOR CLASS` and `OPERATOR FAMILY`
   validate schema, access method, and input type.
   Relation, type, and function namespaces follow
@@ -737,9 +738,13 @@ validated:
   when `unknown_functions` is `.unchecked`; collations
   outside the generating database set; `search_path`
   beyond the modeled `public, pg_catalog` with `pg_temp`
-  first for relations; extension versions and the
-  availability set beyond the generating database
-  (`plpgsql` and `vector`); operator class elements;
+  first for relations; extension availability,
+  versions, and control-file target-schema
+  constraints, which are properties of the server
+  installation (duplicate creation, a nonexistent
+  target schema, and dropping an unknown or
+  dependent extension are checked); operator
+  class elements;
   range subtype operator class, canonical function, and
   subtype difference options; `DROP CAST`, `DROP
   OPERATOR`, and `DROP AGGREGATE` targets; `REINDEX

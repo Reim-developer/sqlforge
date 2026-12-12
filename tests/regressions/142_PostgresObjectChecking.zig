@@ -76,9 +76,10 @@ test "142: extension presence" {
         "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
         "SELECT v FROM e",
     ));
-    try testing.expectError(error.DeriveFailed, schema.fromDdl(
-        testing.allocator,
+    // Availability is installation scope (143):
+    // derivation registers any extension name.
+    try testing.expectEqual(.failed, try status(
         "CREATE EXTENSION pgcrypto;",
-        schema.postgres,
+        "CREATE EXTENSION pgcrypto",
     ));
 }
