@@ -119,8 +119,8 @@ pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 PostgreSQL forms outside the implemented surface (see
 [grammar.md](grammar.md)). `NotImplemented` remains in
 the error set for reserved dialect surfaces; no shipped
-dialect returns it. The `WithDiagnostic`
-variants also produce a `Diagnostic`:
+dialect returns it. The `WithDiagnostic` variants also
+produce a `Diagnostic`:
 
 ```zig
 pub const Diagnostic = struct {
@@ -320,7 +320,8 @@ parsing, under SQLite lexical rules.
 lexical switches explicitly;
 `sqlforge.dialect.lexOptionsForMode(.postgres)` supplies
 the PostgreSQL switches (dollar quoting, `E'...'` strings,
-operator runs, nested comments, no bracket names). It returns the token slice (terminated by an `eof`
+operator runs, nested comments, no bracket names).
+It returns the token slice (terminated by an `eof`
 token) plus, on failure, the first diagnostic; malformed input
 produces an `invalid` token carrying the diagnostic instead of
 an error, so callers can inspect partial token streams. Tokens
