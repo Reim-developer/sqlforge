@@ -133,3 +133,55 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
     fullPage: true,
   });
 });
+
+test("the PostgreSQL preset selects the dialect and round-trips", async ({
+  page,
+}) => {
+  const dialect = page.getByTestId("dialect-select");
+  await expect(dialect.locator("option")).toHaveText([
+    "SQLite",
+    "PostgreSQL (partial)",
+  ]);
+
+  await page
+    .getByTestId("preset-select")
+    .selectOption({ label: "PostgreSQL data-modifying CTE" });
+  await expect(dialect).toHaveValue("1");
+  const editor = page.getByTestId("sql-editor");
+  await expect(editor).toContainText("DELETE FROM accounts");
+
+  await page.getByTestId("run-button").click();
+
+  const ast = page.getByTestId("ast-pane");
+  await expect(ast).toBeVisible();
+  await expect(ast).toContainText("statement 0");
+  const print = page.getByTestId("print-pane");
+  await expect(print).toBeVisible();
+  await expect(print).toContainText("WITH moved AS (DELETE FROM accounts");
+  await expect(print).toContainText("RETURNING id");
+  await expect(page.getByTestId("roundtrip-badge")).toContainText(
+    "round-trip: ok",
+  );
+
+  await page.screenshot({
+    path: "test-results/playground-postgres.png",
+    fullPage: true,
+  });
+});
+
+test("the PostgreSQL partitioning preset round-trips", async ({ page }) => {
+  await page
+    .getByTestId("preset-select")
+    .selectOption({ label: "PostgreSQL partitioning DDL" });
+  await expect(page.getByTestId("dialect-select")).toHaveValue("1");
+
+  await page.getByTestId("run-button").click();
+
+  await expect(page.getByTestId("ast-pane")).toBeVisible();
+  const print = page.getByTestId("print-pane");
+  await expect(print).toContainText("PARTITION BY LIST (region)");
+  await expect(print).toContainText("PARTITION OF events");
+  await expect(page.getByTestId("roundtrip-badge")).toContainText(
+    "round-trip: ok",
+  );
+});

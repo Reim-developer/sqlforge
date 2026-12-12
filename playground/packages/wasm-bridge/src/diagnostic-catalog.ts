@@ -18,8 +18,9 @@ export interface DiagnosticEntry {
 export const DIAGNOSTIC_CATALOG: readonly DiagnosticEntry[] = [
   {
     kind: "not_implemented",
-    meaning: "The selected dialect is reserved but not implemented.",
-    fix: "Select the sqlite dialect.",
+    meaning:
+      "Reserved kind; no shipped dialect emits it. Unimplemented PostgreSQL forms report unexpected_token or expected_statement.",
+    fix: "Rewrite the construct in the implemented surface for the selected dialect.",
   },
   {
     kind: "unexpected_token",

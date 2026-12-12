@@ -5,7 +5,7 @@ description: "Every sqlforge parse diagnostic kind: its meaning, a minimal trigg
 
 import { DIAGNOSTIC_CATALOG } from "@sqlforge/wasm-bridge";
 
-A parse failure returns `error.ParseError` and, through the `WithDiagnostic` entry points, a positioned diagnostic: a kind, a source span, and expected/found descriptions. The catalog below lists every kind. Examples are minimal inputs that produce the kind in SQLite mode; each example is verified against the parser. Kinds marked as reserved belong to dialect fragments that SQLite mode never produces.
+A parse failure returns `error.ParseError` and, through the `WithDiagnostic` entry points, a positioned diagnostic: a kind, a source span, and expected/found descriptions. The catalog below lists every kind. Examples are minimal inputs that produce the kind in SQLite mode; each example is verified against the parser. Reserved kinds have no emitter in the shipped dialects; PostgreSQL-only lexical kinds are produced in PostgreSQL mode.
 
 <table>
   <thead>
