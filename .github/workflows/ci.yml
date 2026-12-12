@@ -1,15 +1,3 @@
-# Prepared replacement for .github/workflows/ci.yml.
-#
-# This file is the byte-exact content to land at
-# .github/workflows/ci.yml through the browser route
-# (workflow files cannot change through the assistant
-# push channels). It combines the CLI cross-platform
-# matrix (tools/ci/ci-with-cli-matrix.yml) with the
-# differential-postgres job
-# (tools/ci/ci-postgres-job.yml) so one landing
-# activates both. Verify sha256 after landing, then
-# delete the prepared copies under tools/ci/.
-
 name: CI
 
 on:
