@@ -171,6 +171,8 @@ pub fn scopeFromColumns(self: anytype, table_name: []const u8, table_key: []cons
 }
 
 fn fkTypeCompat(local: Column, target: Column) bool {
+    if (local.type_key.len > 0 and std.mem.eql(u8, local.type_key, target.type_key) and
+        std.mem.eql(u8, local.type_schema_key, target.type_schema_key)) return true;
     if (local.class == .any or target.class == .any) return true;
     if (local.class == target.class) {
         if (local.class == .array) {
@@ -224,7 +226,7 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local: []const Colu
             if (immediate) try self.fail(span, .constraint_violation, display, "referenced relation is not a table: {s}", .{display});
             return;
         }
-        if (!self.dialect.isKnownSchema(schema_key)) {
+        if (!self.knownSchema(schema_key)) {
             if (immediate) {
                 try self.fail(span, .unknown_schema, display, "schema does not exist: {s}", .{self.nameText(parts[0])});
             } else {
@@ -232,11 +234,13 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local: []const Colu
             }
             return;
         }
-        target = self.findTableIn(key, std.mem.eql(u8, schema_key, self.dialect.temp_schema));
+        target = self.findTableInSchema(key, schema_key);
     } else {
         target = self.findTable(key);
     }
-    if (target == null and self_table != null and std.mem.eql(u8, self_table.?.key, key)) {
+    if (target == null and self_table != null and std.mem.eql(u8, self_table.?.key, key) and
+        (parts.len == 1 or std.mem.eql(u8, self_table.?.schema_key, self.relationSchemaKey(try self.nameKey(parts[0])))))
+    {
         target = self_table;
     }
     if (target == null) {
@@ -309,7 +313,8 @@ pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local: []const Colu
     if (!unique_ok) {
         for (self.indexes) |idx| {
             if (!idx.unique or idx.where_text.len > 0) continue;
-            if (!std.mem.eql(u8, idx.table_key, t.key)) continue;
+            if (!std.mem.eql(u8, idx.table_key, t.key) or
+                !std.mem.eql(u8, idx.schema_key, t.schema_key)) continue;
             var plain = idx.columns.len > 0;
             for (idx.columns) |c| {
                 if (c.len == 0) plain = false;
@@ -338,6 +343,9 @@ const CreateTarget = struct {
     display: []const u8,
     key: []const u8,
     temp_ns: bool,
+    /// Normalized schema key; empty for the main
+    /// schema and for temporary relations.
+    schema_key: []const u8 = "",
 };
 
 fn resolveCreateTarget(
@@ -353,6 +361,7 @@ fn resolveCreateTarget(
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
     var qualified_temp = false;
+    var target_schema_key: []const u8 = self.default_schema_key;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (self.dialect.isCatalogSchema(schema_key)) {
@@ -360,12 +369,13 @@ fn resolveCreateTarget(
             try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
             return null;
         }
-        if (!self.dialect.isKnownSchema(schema_key)) {
+        if (!self.knownSchema(schema_key)) {
             try self.fail(name.span, .unknown_schema, display, "no such schema: {s}", .{self.nameText(parts[0])});
             try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
             return null;
         }
         qualified_temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
+        target_schema_key = self.relationSchemaKey(schema_key);
         try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(name.span, "three-part table name");
@@ -387,8 +397,12 @@ fn resolveCreateTarget(
         return null;
     }
     const temp_ns = temp or qualified_temp;
-    const index_collides = self.dialect.object_namespace == .postgres and !temp_ns and self.findIndex(key) != null;
-    if (self.findTableIn(key, temp_ns) != null or index_collides) {
+    if (temp_ns) target_schema_key = "";
+    const collides = if (self.dialect.object_namespace == .postgres)
+        self.relationNameTaken(key, if (temp_ns) self.dialect.temp_schema else target_schema_key)
+    else
+        self.findTableIn(key, temp_ns) != null;
+    if (collides) {
         if (if_not_exists) {
             try self.noteUnchecked(stmt_span, exists_note);
             return null;
@@ -396,7 +410,7 @@ fn resolveCreateTarget(
         try self.fail(name.span, .duplicate_table, display, "{s}", .{duplicate_message});
         return null;
     }
-    return .{ .display = display, .key = key, .temp_ns = temp_ns };
+    return .{ .display = display, .key = key, .temp_ns = temp_ns, .schema_key = target_schema_key };
 }
 
 pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?Table {
@@ -450,6 +464,8 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .columns = columns.constItems(),
         .without_rowid = ct.without_rowid,
         .strict = ct.strict,
+        .temp = temp_ns,
+        .schema_key = target.schema_key,
     };
     try applyPkNullability(self, ct, display, &columns, pk_defined, &provisional);
     provisional.columns = columns.constItems();
@@ -520,6 +536,7 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .checks = try self.finish([]const u8, 2, &checks),
         .fk_refs = try self.finish(model.Identity, 2, &fk_refs),
         .constraints = constraints,
+        .schema_key = target.schema_key,
         .partitioned = partitioned,
         .partition_strategy = strategy,
         .partition_key_cols = partition_key_cols,
@@ -707,6 +724,8 @@ fn derivePartitionOf(self: anytype, ct: *const ast.CreateTable, po: *const ast.P
         .temp = target.temp_ns,
         .checks = try self.finish([]const u8, 2, &checks),
         .partition_parent_key = parent.key,
+        .partition_parent_schema_key = parent.schema_key,
+        .schema_key = target.schema_key,
     };
 }
 
@@ -909,13 +928,14 @@ pub fn validateSelectInto(self: anytype, into: ast.SelectCore.IntoTarget, cols: 
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
     var temp_ns = into.temp;
+    var target_schema_key: []const u8 = self.default_schema_key;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (self.dialect.isCatalogSchema(schema_key)) {
             try self.fail(into.span, .constraint_violation, display, "permission denied for schema: {s}", .{self.nameText(parts[0])});
             return;
         }
-        if (!self.dialect.isKnownSchema(schema_key)) {
+        if (!self.knownSchema(schema_key)) {
             try self.fail(into.span, .unknown_schema, display, "schema does not exist: {s}", .{self.nameText(parts[0])});
             return;
         }
@@ -925,8 +945,13 @@ pub fn validateSelectInto(self: anytype, into: ast.SelectCore.IntoTarget, cols: 
             return;
         }
         temp_ns = into.temp or qualified_temp;
+        target_schema_key = self.relationSchemaKey(schema_key);
     }
-    if (self.findTableIn(key, temp_ns) != null or (!temp_ns and self.findIndex(key) != null)) {
+    const collides = if (self.dialect.object_namespace == .postgres)
+        self.relationNameTaken(key, if (temp_ns) self.dialect.temp_schema else target_schema_key)
+    else
+        self.findTableIn(key, temp_ns) != null or (!temp_ns and self.findIndex(key) != null);
+    if (collides) {
         try self.fail(into.span, .duplicate_table, display, "relation already exists: {s}", .{display});
     }
     _ = cols;
@@ -983,6 +1008,8 @@ fn deriveCreateTableAs(self: anytype, ct: *const ast.CreateTable, query: *const 
             .class = rc.class,
             .nullable = rc.nullable,
             .element_class = rc.element_class,
+            .type_key = rc.type_key,
+            .type_schema_key = rc.type_schema_key,
         });
     }
     return .{
@@ -992,6 +1019,7 @@ fn deriveCreateTableAs(self: anytype, ct: *const ast.CreateTable, query: *const 
         .without_rowid = ct.without_rowid,
         .strict = ct.strict,
         .temp = temp_ns,
+        .schema_key = target.schema_key,
     };
 }
 
@@ -1221,11 +1249,19 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
     var declared: []const u8 = "";
     var class: TypeClass = .any;
     var element_class: TypeClass = .any;
+    var type_key: []const u8 = "";
+    var type_schema_key: []const u8 = "";
+    var domain_not_null = false;
+    var domain_default = false;
     if (def.type_name) |ty| {
         const ti = try self.typeNameInfo(ty, .column);
         declared = ti.declared;
         class = ti.class;
         element_class = ti.element_class;
+        type_key = ti.type_key;
+        type_schema_key = ti.type_schema_key;
+        domain_not_null = ti.not_null;
+        domain_default = ti.has_default;
         if (strict_table and self.dialect.strict_table_rules) {
             const ok = std.mem.eql(u8, declared, "int") or
                 std.mem.eql(u8, declared, "integer") or
@@ -1254,7 +1290,11 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
         .declared = declared,
         .class = class,
         .element_class = element_class,
+        .type_key = type_key,
+        .type_schema_key = type_schema_key,
     };
+    if (domain_not_null) col.nullable = false;
+    if (domain_default) col.has_default = true;
     if (is_serial and self.dialect.column_type_required) {
         // Serial implies a sequence default and
         // NOT NULL.
@@ -1437,16 +1477,25 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index_in: u
 pub fn collectFkRefs(self: anytype, out: *SmallVector(model.Identity, 2), fk: ast.ForeignKey, self_table: *const Table) CheckError!void {
     const parts = fk.table.parts.constItems();
     const tkey = try self.nameKey(parts[parts.len - 1]);
-    const target = if (std.mem.eql(u8, tkey, self_table.key)) self_table else self.findTable(tkey);
+    const target = if (parts.len == 2)
+        self.findTableInSchema(tkey, try self.nameKey(parts[0]))
+    else if (std.mem.eql(u8, tkey, self_table.key))
+        self_table
+    else
+        self.findTable(tkey);
+    const schema_key = if (target) |t| t.schema_key else if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
     if (fk.columns.len > 0) {
         for (fk.columns.constItems()) |col_name| {
             const ckey = try self.nameKey(col_name);
-            try out.append(self.alloc, .{ .table = tkey, .column = ckey });
+            try out.append(self.alloc, .{ .table = tkey, .column = ckey, .schema = schema_key });
         }
     } else if (target) |t| {
         for (t.columns) |c| {
             if (c.primary_key) {
-                try out.append(self.alloc, .{ .table = tkey, .column = c.key });
+                try out.append(self.alloc, .{ .table = tkey, .column = c.key, .schema = schema_key });
             }
         }
     }
@@ -1641,10 +1690,14 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const diags_before = self.diags.len;
     const log_before = if (self.resolution_log) |log| log.len else 0;
     var refs: SmallVector(model.Identity, 8) = .{};
+    var function_refs: SmallVector([]const u8, 4) = .{};
     const saved_collector = self.ref_collector;
+    const saved_function_collector = self.function_ref_collector;
     self.ref_collector = &refs;
+    self.function_ref_collector = &function_refs;
     const outcome = try self.checkQuery(cv.query, null);
     self.ref_collector = saved_collector;
+    self.function_ref_collector = saved_function_collector;
     var view_error = false;
     var view_error_diag: ?Diagnostic = null;
     if (defer_body and self.diags.len > diags_before) {
@@ -1715,6 +1768,8 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
             .class = class,
             .nullable = nullable,
             .element_class = element_class,
+            .type_key = if (i < outcome.cols.len) outcome.cols[i].type_key else "",
+            .type_schema_key = if (i < outcome.cols.len) outcome.cols[i].type_schema_key else "",
             .updatable = if (i < updatable_flags.len) updatable_flags[i] else false,
         });
     }
@@ -1728,7 +1783,9 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .view_error = view_error,
         .view_error_diag = view_error_diag,
         .temp = temp_ns,
+        .schema_key = target.schema_key,
         .view_refs = try self.finish(model.Identity, 8, &refs),
+        .view_function_keys = try self.finish([]const u8, 4, &function_refs),
     };
 }
 
@@ -2123,7 +2180,7 @@ fn parseModuleArg(text: []const u8) ?ModuleArg {
 /// Operator-class existence in the modeled scope:
 /// the common btree classes. An unknown class for
 /// the method rejects at CREATE in PostgreSQL.
-fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc_name: []const u8, method_name: []const u8, table: *const Table, scope: *Scope) CheckError!void {
+fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc: ast.QualifiedName, oc_name: []const u8, method_name: []const u8, table: *const Table, scope: *Scope) CheckError!void {
     _ = scope;
     const known = [_][]const u8{
         "text_ops",    "text_pattern_ops",   "varchar_ops",     "varchar_pattern_ops",
@@ -2134,9 +2191,29 @@ fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc_name: []const u
         "uuid_ops",    "bytea_ops",          "jsonb_ops",       "jsonb_path_ops",
         "array_ops",   "money_ops",          "oid_ops",         "char_ops",
     };
+    const method_key = if (method_name.len > 0) method_name else "btree";
+    const oc_parts = oc.parts.constItems();
+    const oc_key = try self.nameKey(oc_parts[oc_parts.len - 1]);
     var ok = false;
-    for (known) |k| {
-        if (std.mem.eql(u8, oc_name, k)) ok = true;
+    if (oc_parts.len == 1) {
+        if (self.findOperatorClass(oc_key, "", method_key, false) != null or
+            (self.default_schema_key.len > 0 and
+                self.findOperatorClass(oc_key, self.default_schema_key, method_key, false) != null))
+        {
+            ok = true;
+        }
+        for (known) |k| {
+            if (std.mem.eql(u8, oc_name, k)) ok = true;
+        }
+    } else {
+        const schema_key = try self.nameKey(oc_parts[oc_parts.len - 2]);
+        if (std.mem.eql(u8, schema_key, "pg_catalog")) {
+            for (known) |k| {
+                if (std.mem.eql(u8, oc_name, k)) ok = true;
+            }
+        } else if (self.knownSchema(schema_key)) {
+            ok = self.findOperatorClass(oc_key, self.relationSchemaKey(schema_key), method_key, false) != null;
+        }
     }
     if (!ok) {
         try self.fail(indexed.span, .constraint_violation, oc_name, "operator class does not exist for access method {s}: {s}", .{ if (method_name.len > 0) method_name else "btree", oc_name });
@@ -2146,26 +2223,37 @@ fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc_name: []const u
 
 pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?model.Index {
     // Index names share the schema namespace with
-    // tables, views, and triggers in SQLite.
+    // tables, views, and triggers in SQLite. In
+    // PostgreSQL the index lives in its table's
+    // schema and shares that schema's relation
+    // namespace, so the table resolves first.
     var index_name: []const u8 = "";
     var index_key: []const u8 = "";
+    const pg = self.dialect.object_namespace == .postgres;
+    const pg_table: ?*const Table = if (pg) try self.resolveTable(ci.table) else null;
+    if (pg and pg_table == null) return null;
     if (ci.name) |qn| {
         const parts = qn.parts.constItems();
         index_name = self.nameText(parts[parts.len - 1]);
         index_key = try self.nameKey(parts[parts.len - 1]);
-        const collides = self.findIndex(index_key) != null or
-            self.findTable(index_key) != null or
-            (self.dialect.object_namespace == .shared and self.findTrigger(index_key) != null);
+        const collides = if (pg)
+            self.relationNameTaken(index_key, if (pg_table.?.temp) self.dialect.temp_schema else pg_table.?.schema_key)
+        else
+            self.findIndex(index_key) != null or
+                self.findTable(index_key) != null or
+                (self.dialect.object_namespace == .shared and self.findTrigger(index_key) != null);
         if (collides) {
             if (ci.if_not_exists) {
                 try self.noteUnchecked(ci.span, "CREATE INDEX IF NOT EXISTS on an existing name");
                 try self.recordResolution(qn.span, .index, .resolved, index_name, "", 0);
                 return null;
             }
-            if (self.findTable(index_key) != null) {
+            if (!pg and self.findTable(index_key) != null) {
                 try self.fail(qn.span, .duplicate_table, index_name, "there is already a table named {s}", .{index_name});
             } else if (self.findIndex(index_key) != null) {
                 try self.fail(qn.span, .duplicate_object, index_name, "index {s} already exists", .{index_name});
+            } else if (pg) {
+                try self.fail(qn.span, .duplicate_table, index_name, "relation already exists: {s}", .{index_name});
             } else {
                 try self.fail(qn.span, .duplicate_object, index_name, "there is already a trigger named {s}", .{index_name});
             }
@@ -2174,7 +2262,11 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
         }
         try self.recordResolution(qn.span, .index, .resolved, index_name, "", 0);
     }
-    const table = try self.resolveTable(ci.table) orelse return null;
+    const table = pg_table orelse try self.resolveTable(ci.table) orelse return null;
+    if (table.is_sequence or table.read_only) {
+        try self.fail(ci.span, .constraint_violation, table.name, "cannot create index on relation: {s}", .{table.name});
+        return null;
+    }
     if (table.is_view) {
         try self.fail(ci.span, .constraint_violation, table.name, "cannot create index on view: {s}", .{table.name});
         return null;
@@ -2214,7 +2306,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
             const oc_name = try std.ascii.allocLowerString(self.alloc, self.nameText(oc_parts[oc_parts.len - 1]));
             try opclasses.append(self.alloc, oc_name);
             if (self.dialect.object_namespace == .postgres) {
-                try validateOpclass(self, indexed, oc_name, method_name, table, scope);
+                try validateOpclass(self, indexed, oc, oc_name, method_name, table, scope);
             }
         } else {
             try opclasses.append(self.alloc, "");
@@ -2286,12 +2378,20 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
             try suffix.append(self.alloc, '_');
             for (c) |ch| try suffix.append(self.alloc, ch);
         }
-        index_name = try std.fmt.allocPrint(self.alloc, "{s}{s}_idx", .{ table.key, try self.finish(u8, 32, &suffix) });
+        const base_name = try std.fmt.allocPrint(self.alloc, "{s}{s}_idx", .{ table.key, try self.finish(u8, 32, &suffix) });
+        index_name = base_name;
         index_key = try self.rawKey(index_name);
+        var counter: usize = 1;
+        while (self.relationNameTaken(index_key, if (table.temp) self.dialect.temp_schema else table.schema_key)) {
+            index_name = try std.fmt.allocPrint(self.alloc, "{s}{d}", .{ base_name, counter });
+            index_key = try self.rawKey(index_name);
+            counter += 1;
+        }
     }
     return .{
         .name = index_name,
         .key = index_key,
+        .schema_key = table.schema_key,
         .table_key = table.key,
         .unique = ci.unique,
         .columns = try self.finish([]const u8, 4, &index_columns),
@@ -2427,7 +2527,9 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         const parts = ct.name.parts.constItems();
         const tkey = try self.nameKey(parts[parts.len - 1]);
         for (self.triggers) |existing| {
-            if (std.mem.eql(u8, existing.key, tkey) and std.mem.eql(u8, existing.table_key, table.key)) {
+            if (std.mem.eql(u8, existing.key, tkey) and std.mem.eql(u8, existing.table_key, table.key) and
+                std.mem.eql(u8, existing.table_schema_key, table.schema_key))
+            {
                 if (!ct.if_not_exists) {
                     try self.fail(ct.name.span, .duplicate_object, self.nameText(parts[parts.len - 1]), "trigger {s} already exists", .{self.nameText(parts[parts.len - 1])});
                 }
@@ -2493,13 +2595,44 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
                 const eparts = exec.name.parts.constItems();
                 const ename = self.nameText(eparts[eparts.len - 1]);
                 const lower = try std.ascii.allocLowerString(self.alloc, ename);
-                var qualifier_ok = true;
+                var qualifier_catalog = true;
+                var qualifier_schema: ?[]const u8 = null;
                 if (eparts.len > 1) {
                     const schema_key = try self.nameKey(eparts[eparts.len - 2]);
-                    if (!std.mem.eql(u8, schema_key, "pg_catalog")) qualifier_ok = false;
+                    if (!std.mem.eql(u8, schema_key, "pg_catalog")) {
+                        qualifier_catalog = false;
+                        qualifier_schema = schema_key;
+                    }
                 }
-                if (!qualifier_ok) {
-                    try self.noteUnchecked(ct.span, "trigger procedure");
+                // User trigger functions: no identity
+                // arguments, declared return trigger.
+                var user_found = false;
+                var user_trigger = false;
+                const ekey = try self.nameKey(eparts[eparts.len - 1]);
+                for (self.functions) |f| {
+                    if (!std.mem.eql(u8, f.key, ekey)) continue;
+                    if (qualifier_schema) |qs| {
+                        if (!std.mem.eql(u8, f.schema_key, self.relationSchemaKey(qs))) continue;
+                    } else if (eparts.len > 1) {
+                        continue;
+                    } else if (f.schema_key.len != 0 and !std.mem.eql(u8, f.schema_key, self.default_schema_key)) {
+                        continue;
+                    }
+                    const id_params = try self.identityParams(f.params);
+                    if (id_params.len != 0) continue;
+                    user_found = true;
+                    if (std.mem.eql(u8, f.return_declared, "trigger")) user_trigger = true;
+                }
+                if (user_found) {
+                    if (!user_trigger) {
+                        try self.fail(exec.name.span, .type_mismatch, ename, "function {s} must return type trigger", .{ename});
+                    }
+                } else if (!qualifier_catalog) {
+                    if (qualifier_schema != null and !self.knownSchema(qualifier_schema.?)) {
+                        try self.fail(exec.name.span, .unknown_schema, ename, "schema does not exist: {s}", .{ename});
+                    } else {
+                        try self.fail(exec.name.span, .unknown_function, ename, "function does not exist: {s}", .{ename});
+                    }
                 } else {
                     // Catalog scope: the procedure must
                     // exist and return trigger (modeled
@@ -2542,10 +2675,16 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
-                const found = if (parts.len == 2)
-                    self.findTableIn(key, std.mem.eql(u8, try self.nameKey(parts[0]), self.dialect.temp_schema))
-                else
-                    self.findTable(key);
+                const found = if (parts.len == 2) blk: {
+                    const schema_key = try self.nameKey(parts[0]);
+                    if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+                        if (!drop.if_exists) {
+                            try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+                        }
+                        break :blk null;
+                    }
+                    break :blk self.findTableInSchema(key, schema_key);
+                } else self.findTable(key);
                 const table = found orelse {
                     if (!drop.if_exists) {
                         try self.fail(qn.span, .unknown_table, display, "no such table: {s}", .{display});
@@ -2567,12 +2706,15 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                         if (std.mem.eql(u8, other.key, table.key) and other.temp == table.temp) continue;
                         var depends = false;
                         for (other.view_refs) |ref| {
-                            if (std.mem.eql(u8, ref.table, table.key)) depends = true;
+                            if (std.mem.eql(u8, ref.table, table.key) and
+                                std.mem.eql(u8, ref.schema, table.schema_key)) depends = true;
                         }
                         for (other.fk_refs) |ref| {
-                            if (std.mem.eql(u8, ref.table, table.key)) depends = true;
+                            if (std.mem.eql(u8, ref.table, table.key) and
+                                std.mem.eql(u8, ref.schema, table.schema_key)) depends = true;
                         }
-                        if (std.mem.eql(u8, other.partition_parent_key, table.key)) depends = true;
+                        if (std.mem.eql(u8, other.partition_parent_key, table.key) and
+                            std.mem.eql(u8, other.partition_parent_schema_key, table.schema_key)) depends = true;
                         if (depends) {
                             try self.fail(qn.span, .constraint_violation, display, "cannot drop {s} because other objects depend on it", .{display});
                             break;
@@ -2580,16 +2722,28 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                     }
                 }
             }
-            if (drop.behavior == .cascade) {
-                try self.noteUnchecked(drop.span, "CASCADE dependent objects");
-            }
+            // Modeled dependents are removed by
+            // derivation; unmodeled dependent kinds
+            // remain an unchecked boundary only when
+            // a view body or foreign key was not
+            // collected, which derivation records.
         },
         .index => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
                 const display = try self.qualifiedText(qn);
-                if (self.findIndex(key)) |idx| {
+                const found_index = if (parts.len == 2) blk: {
+                    const schema_key = try self.nameKey(parts[0]);
+                    if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+                        if (!drop.if_exists) {
+                            try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+                        }
+                        break :blk null;
+                    }
+                    break :blk self.findIndexInSchema(key, schema_key);
+                } else self.findIndex(key);
+                if (found_index) |idx| {
                     try self.recordResolution(qn.span, .index, .resolved, idx.name, "", 0);
                 } else if (!drop.if_exists) {
                     try self.fail(qn.span, .unknown_index, display, "no such index: {s}", .{display});
@@ -2612,6 +2766,11 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                     const on_key = try self.nameKey(on_parts[on_parts.len - 1]);
                     if (!std.mem.eql(u8, found_trigger.?.table_key, on_key)) {
                         found_trigger = null;
+                    } else if (on_parts.len == 2) {
+                        const on_schema = try self.nameKey(on_parts[0]);
+                        if (!std.mem.eql(u8, found_trigger.?.table_schema_key, self.relationSchemaKey(on_schema))) {
+                            found_trigger = null;
+                        }
                     }
                 }
                 if (found_trigger) |trg| {
@@ -2624,21 +2783,24 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 }
             }
         },
-        // The remaining object kinds are not modeled
-        // by the schema layer; report them unchecked,
-        // never silently passed.
-        .function => try self.noteUnchecked(drop.span, "DROP FUNCTION"),
-        .procedure => try self.noteUnchecked(drop.span, "DROP PROCEDURE"),
-        .type => try self.noteUnchecked(drop.span, "DROP TYPE"),
-        .domain => try self.noteUnchecked(drop.span, "DROP DOMAIN"),
-        .schema => try self.noteUnchecked(drop.span, "DROP SCHEMA"),
-        .sequence => try self.noteUnchecked(drop.span, "DROP SEQUENCE"),
-        .extension => try self.noteUnchecked(drop.span, "DROP EXTENSION"),
+        .function,
+        .procedure,
+        .type,
+        .domain,
+        .schema,
+        .sequence,
+        .extension,
+        .operator_class,
+        .operator_family,
+        => {
+            _ = try self.checkDropObject(drop);
+        },
+        // Casts, operators, and aggregates are not
+        // modeled by the schema layer; report them
+        // unchecked, never silently passed.
         .cast => try self.noteUnchecked(drop.span, "DROP CAST"),
         .operator => try self.noteUnchecked(drop.span, "DROP OPERATOR"),
         .aggregate => try self.noteUnchecked(drop.span, "DROP AGGREGATE"),
-        .operator_class => try self.noteUnchecked(drop.span, "DROP OPERATOR CLASS"),
-        .operator_family => try self.noteUnchecked(drop.span, "DROP OPERATOR FAMILY"),
     }
 }
 

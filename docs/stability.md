@@ -65,3 +65,13 @@ milestone: it is cut when the SQLite surface has run a
 full release cycle without a verdict-correcting fix, and
 the API surface above is frozen from that point. After
 1.0.0, breaking changes require a major release.
+
+## Open question: PostgreSQL surface widening
+
+Whether widening the implemented PostgreSQL surface -
+accepting a form that previously rejected as outside the
+implemented surface, as the PostgreSQL DDL object forms
+did - counts as a breaking change under the verdict rule
+above, or as an additive change, is an open question. No
+policy is stated here until it is decided; changelog
+entries record each widening either way.

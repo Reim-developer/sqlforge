@@ -37,6 +37,15 @@ const CheckError = context_mod.CheckError;
 
 pub fn applyAliasCols(self: anytype, cols: []const ColInfo, alias: ast.TableAlias) CheckError![]const ColInfo {
     if (alias.columns.len == 0) return cols;
+    for (alias.column_types) |col_type| {
+        if (col_type != null) {
+            // A column definition list is only
+            // allowed for functions returning
+            // record, which bind elsewhere.
+            try self.fail(alias.span, .constraint_violation, self.nameText(alias.name), "a column definition list is only allowed for functions returning record", .{});
+            break;
+        }
+    }
     if (alias.columns.len > cols.len) {
         try self.fail(alias.span, .arity_mismatch, self.nameText(alias.name), "alias column list has {d} names for {d} columns", .{ alias.columns.len, cols.len });
     }
@@ -406,43 +415,191 @@ fn bindPgTableFunction(
 ) CheckError!void {
     const parts = call.name.parts.constItems();
     const name_text = self.nameText(parts[parts.len - 1]);
+    const name_key = try self.nameKey(parts[parts.len - 1]);
     const fn_name = try std.ascii.allocLowerString(self.alloc, name_text);
     var qualifier_failed = false;
+    var qualifier_catalog = false;
+    var qualifier_schema_key: ?[]const u8 = null;
     if (parts.len > 1) {
         const schema_key = try self.nameKey(parts[parts.len - 2]);
         if (std.mem.eql(u8, schema_key, "pg_catalog")) {
-            // Resolves in the catalog.
-        } else if (self.dialect.isKnownSchema(schema_key) or self.dialect.isCatalogSchema(schema_key)) {
+            qualifier_catalog = true;
+            qualifier_schema_key = schema_key;
+        } else if (self.knownSchema(schema_key)) {
+            qualifier_schema_key = self.relationSchemaKey(schema_key);
+        } else if (self.dialect.isCatalogSchema(schema_key)) {
             qualifier_failed = true;
         } else {
             qualifier_failed = true;
             try self.fail(call.name.span, .unknown_schema, schema_key, "schema does not exist: {s}", .{schema_key});
         }
     }
-    const match = if (qualifier_failed) null else self.matchPgFunction(fn_name, arg_infos, arg_names, null);
-    if (match == null) {
-        switch (self.options.unknown_functions) {
-            .unchecked => {
-                try self.noteUnchecked(table_expr.span, "unknown function");
-                try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+    const catalog_match = if (qualifier_failed or
+        (qualifier_schema_key != null and !qualifier_catalog))
+        null
+    else
+        self.matchPgFunction(fn_name, arg_infos, arg_names, null);
+    const user_match = if (qualifier_failed or qualifier_catalog)
+        .none
+    else
+        self.matchUserFunction(name_key, qualifier_schema_key, arg_infos, arg_names);
+    switch (user_match) {
+        .ambiguous => {
+            try self.fail(call.name.span, .constraint_violation, name_text, "function is not unique: {s}", .{name_text});
+            try self.recordResolution(call.name.span, .function, .ambiguous, "", "", 0);
+            var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+            binding.unknown_columns = true;
+            try scope.bindings.append(self.alloc, binding);
+            return;
+        },
+        .procedure => |procedure| {
+            if (catalog_match == null) {
+                try self.fail(call.name.span, .constraint_violation, name_text, "{s} is a procedure; use CALL", .{procedure.name});
+                try self.recordResolution(call.name.span, .function, .resolved, procedure.name, "", 0);
                 var binding = self.makeBinding(fn_name, name_text, &.{}, null);
                 binding.unknown_columns = true;
-                if (alias) |a| {
-                    binding.key = try self.nameKey(a.name);
-                    binding.display = self.nameText(a.name);
+                try scope.bindings.append(self.alloc, binding);
+                return;
+            }
+        },
+        .matched => |matched| {
+            if (catalog_match == null or matched.score >= catalog_match.?.score) {
+                const function = matched.function;
+                try self.recordResolution(call.name.span, .function, .resolved, function.name, "", 0);
+                if (self.function_ref_collector) |collector| {
+                    const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ function.schema_key, function.key });
+                    var known = false;
+                    for (collector.constItems()) |used| {
+                        if (std.mem.eql(u8, used, identity)) known = true;
+                    }
+                    if (!known) try collector.append(self.alloc, identity);
                 }
-                try scope.bindings.append(self.alloc, binding);
+                var cols: SmallVector(ColInfo, 8) = .{};
+                if (function.returns_table.len > 0) {
+                    for (function.returns_table) |column| {
+                        try cols.append(self.alloc, .{
+                            .name = column.name,
+                            .key = column.key,
+                            .class = column.class,
+                            .nullable = true,
+                            .declared = column.declared,
+                            .element_class = column.element_class,
+                            .type_key = column.type_key,
+                            .type_schema_key = column.type_schema_key,
+                        });
+                    }
+                } else if (std.mem.eql(u8, function.return_declared, "record")) {
+                    if (alias == null or alias.?.columns.len == 0) {
+                        try self.fail(table_expr.span, .constraint_violation, name_text, "function returning record called in FROM must have a column definition list: {s}", .{name_text});
+                        var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+                        binding.unknown_columns = true;
+                        if (alias) |a| {
+                            binding.key = try self.nameKey(a.name);
+                            binding.display = self.nameText(a.name);
+                        }
+                        try scope.bindings.append(self.alloc, binding);
+                        return;
+                    }
+                    for (alias.?.columns.constItems(), 0..) |col, i| {
+                        var info: ColInfo = .{
+                            .name = self.nameText(col),
+                            .key = try self.nameKey(col),
+                            .class = .any,
+                            .nullable = true,
+                        };
+                        if (i < alias.?.column_types.len) {
+                            if (alias.?.column_types[i]) |ty| {
+                                const ti = try self.typeNameInfo(ty, .column);
+                                info.class = ti.class;
+                                info.declared = ti.declared;
+                                info.element_class = ti.element_class;
+                                info.type_key = ti.type_key;
+                                info.type_schema_key = ti.type_schema_key;
+                            }
+                        }
+                        try cols.append(self.alloc, info);
+                    }
+                    // The alias column list already
+                    // named the columns; bind without
+                    // renaming them again.
+                    if (with_ordinality) {
+                        try cols.append(self.alloc, .{
+                            .name = "ordinality",
+                            .key = try self.rawKey("ordinality"),
+                            .class = .integer,
+                            .nullable = false,
+                        });
+                    }
+                    const finished = try self.finish(ColInfo, 8, &cols);
+                    var binding = self.makeBinding(try self.nameKey(alias.?.name), self.nameText(alias.?.name), finished, null);
+                    binding.name_span = alias.?.name.span;
+                    try scope.bindings.append(self.alloc, binding);
+                    return;
+                } else {
+                    var type_key: []const u8 = "";
+                    var type_schema_key: []const u8 = "";
+                    if (std.mem.indexOfScalar(u8, function.return_type_id, '.')) |dot| {
+                        var rest = function.return_type_id[dot + 1 ..];
+                        while (std.mem.endsWith(u8, rest, "[]")) rest = rest[0 .. rest.len - 2];
+                        type_schema_key = function.return_type_id[0..dot];
+                        type_key = rest;
+                    }
+                    try cols.append(self.alloc, .{
+                        .name = function.name,
+                        .key = function.key,
+                        .class = function.return_class,
+                        .nullable = true,
+                        .declared = function.return_declared,
+                        .element_class = function.return_element_class,
+                        .type_key = type_key,
+                        .type_schema_key = type_schema_key,
+                    });
+                    if (alias) |a| {
+                        if (a.columns.len == 0) {
+                            cols.items()[0].name = self.nameText(a.name);
+                            cols.items()[0].key = try self.nameKey(a.name);
+                        }
+                    }
+                }
+                if (with_ordinality) {
+                    try cols.append(self.alloc, .{
+                        .name = "ordinality",
+                        .key = try self.rawKey("ordinality"),
+                        .class = .integer,
+                        .nullable = false,
+                    });
+                }
+                const finished = try self.finish(ColInfo, 8, &cols);
+                try scope.bindings.append(self.alloc, try self.bindingFromCols(finished, alias, function.key, function.name, null));
                 return;
-            },
-            .@"error" => {
-                try self.fail(call.name.span, .unknown_function, name_text, "function does not exist: {s}", .{name_text});
-                try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
-                var binding = self.makeBinding(fn_name, name_text, &.{}, null);
-                binding.unknown_columns = true;
-                try scope.bindings.append(self.alloc, binding);
-                return;
-            },
+            }
+        },
+        .none => {},
+    }
+    const match = catalog_match;
+    if (match == null) {
+        const described = !qualifier_catalog and
+            self.userFunctionNameVisible(name_key, qualifier_schema_key);
+        if (!described and qualifier_schema_key == null and
+            self.options.unknown_functions == .unchecked)
+        {
+            try self.noteUnchecked(table_expr.span, "unknown function");
+            try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+            var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+            binding.unknown_columns = true;
+            if (alias) |a| {
+                binding.key = try self.nameKey(a.name);
+                binding.display = self.nameText(a.name);
+            }
+            try scope.bindings.append(self.alloc, binding);
+            return;
         }
+        try self.fail(call.name.span, .unknown_function, name_text, "function does not exist: {s}", .{name_text});
+        try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
+        var binding = self.makeBinding(fn_name, name_text, &.{}, null);
+        binding.unknown_columns = true;
+        try scope.bindings.append(self.alloc, binding);
+        return;
     }
     const m = match.?;
     try self.recordResolution(call.name.span, .function, .resolved, name_text, "", 0);
@@ -462,13 +619,24 @@ fn bindPgTableFunction(
             binding.display = self.nameText(a.name);
             if (a.columns.len > 0) {
                 var cols: SmallVector(ColInfo, 8) = .{};
-                for (a.columns.constItems()) |col| {
-                    try cols.append(self.alloc, .{
+                for (a.columns.constItems(), 0..) |col, i| {
+                    var info: ColInfo = .{
                         .name = self.nameText(col),
                         .key = try self.nameKey(col),
                         .class = .any,
                         .nullable = true,
-                    });
+                    };
+                    if (i < a.column_types.len) {
+                        if (a.column_types[i]) |ty| {
+                            const ti = try self.typeNameInfo(ty, .column);
+                            info.class = ti.class;
+                            info.declared = ti.declared;
+                            info.element_class = ti.element_class;
+                            info.type_key = ti.type_key;
+                            info.type_schema_key = ti.type_schema_key;
+                        }
+                    }
+                    try cols.append(self.alloc, info);
                 }
                 binding.cols = try self.finish(ColInfo, 8, &cols);
                 binding.unknown_columns = false;

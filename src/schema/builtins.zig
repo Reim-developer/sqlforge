@@ -359,6 +359,9 @@ pub const PgFnMatch = struct {
     class: TypeClass,
     element_class: TypeClass = .any,
     nullable: bool = true,
+    /// Overload score, comparable with the user
+    /// function matcher's score.
+    score: i32 = 0,
 };
 
 /// Which kinds of pg_catalog signature share a name.
@@ -575,7 +578,7 @@ pub fn matchPgFunction(
         } else {
             nullable = false;
         }
-        best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable };
+        best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable, .score = score };
         best_score = score;
     }
     return best;

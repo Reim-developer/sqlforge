@@ -188,10 +188,16 @@ fn deriveInto(
     };
     if (failed) return error.DeriveFailed;
     return .{
-        .tables = outcome.tables,
+        .tables = outcome.objects.tables,
         .dialect = dialect,
-        .indexes = outcome.indexes,
-        .triggers = outcome.triggers,
+        .indexes = outcome.objects.indexes,
+        .triggers = outcome.objects.triggers,
+        .functions = outcome.objects.functions,
+        .sequences = outcome.objects.sequences,
+        .types = outcome.objects.types,
+        .schemas = outcome.objects.schemas,
+        .extensions = outcome.objects.extensions,
+        .opclasses = outcome.objects.opclasses,
         .arena = arena,
     };
 }
@@ -201,9 +207,7 @@ fn deriveInto(
 /// are deep-copied into `alloc` memory, so the result does
 /// not borrow from the parse.
 pub const DeriveOutcome = struct {
-    tables: []const Table,
-    indexes: []const model.Index = &.{},
-    triggers: []const model.Trigger = &.{},
+    objects: model.Objects,
     diagnostics: []const Diagnostic,
     unchecked: []const Unchecked,
 };
@@ -221,7 +225,7 @@ fn remapIdentity(alloc: std.mem.Allocator, refs: []const model.Identity, from: m
 fn remapIdentityTable(alloc: std.mem.Allocator, refs: []const model.Identity, from: []const u8, to: []const u8) DeriveError![]const model.Identity {
     var out: mem.SmallVector(model.Identity, 4) = .{};
     for (refs) |ref| {
-        try out.append(alloc, if (std.mem.eql(u8, ref.table, from)) .{ .table = to, .column = ref.column } else ref);
+        try out.append(alloc, if (std.mem.eql(u8, ref.table, from)) .{ .table = to, .column = ref.column, .schema = ref.schema } else ref);
     }
     return mem.finishSlice(alloc, model.Identity, out.constItems());
 }
@@ -251,33 +255,39 @@ pub fn deriveCore(
     statements: []const ast.Statement,
     dialect: Dialect,
 ) DeriveError!DeriveOutcome {
-    var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, &.{}, interner, source, .{});
+    var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, .{}, interner, source, .{});
     var state: DeriveState = .{};
+    if (dialect.object_namespace == .postgres) {
+        // The modeled database preinstalls plpgsql,
+        // as PostgreSQL does.
+        try state.extensions.append(alloc, .{ .name = "plpgsql", .key = "plpgsql" });
+    }
     for (statements) |*stmt| {
-        ctx.tables = state.tables.constItems();
-        ctx.indexes = state.indexes.constItems();
-        ctx.triggers = state.triggers.constItems();
+        syncCtx(&ctx, &state);
         switch (stmt.kind) {
             .create_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_virtual_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_index => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
             .create_trigger => try deriveCreateIndexTrigger(alloc, &ctx, &state, stmt),
-            .create_function => |cf| {
-                try ctx.noteUnchecked(stmt.span, if (cf.procedure)
-                    "CREATE PROCEDURE"
-                else
-                    "CREATE FUNCTION");
-            },
-            .create_type => try ctx.noteUnchecked(stmt.span, "CREATE TYPE"),
-            .create_domain => try ctx.noteUnchecked(stmt.span, "CREATE DOMAIN"),
-            .create_schema => try ctx.noteUnchecked(stmt.span, "CREATE SCHEMA"),
-            .create_sequence => try ctx.noteUnchecked(stmt.span, "CREATE SEQUENCE"),
-            .create_extension => try ctx.noteUnchecked(stmt.span, "CREATE EXTENSION"),
-            .create_operator_class => try ctx.noteUnchecked(stmt.span, "CREATE OPERATOR CLASS"),
-            .create_operator_family => try ctx.noteUnchecked(stmt.span, "CREATE OPERATOR FAMILY"),
+            .create_function,
+            .create_type,
+            .create_domain,
+            .create_schema,
+            .create_sequence,
+            .create_extension,
+            .create_operator_class,
+            .create_operator_family,
+            => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
+            .alter_index,
+            .alter_sequence,
+            .alter_type,
+            .alter_domain,
+            .alter_function,
+            => try deriveAlterObject(alloc, &ctx, &state, stmt),
+            .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
                 try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
@@ -287,9 +297,17 @@ pub fn deriveCore(
     // Deep-copy strings so the schema does not borrow from
     // the parse's interner.
     return .{
-        .tables = try model.deepCopy(alloc, []const Table, state.tables.constItems()),
-        .indexes = try model.deepCopy(alloc, []const model.Index, state.indexes.constItems()),
-        .triggers = try model.deepCopy(alloc, []const model.Trigger, state.triggers.constItems()),
+        .objects = .{
+            .tables = try model.deepCopy(alloc, []const Table, state.tables.constItems()),
+            .indexes = try model.deepCopy(alloc, []const model.Index, state.indexes.constItems()),
+            .triggers = try model.deepCopy(alloc, []const model.Trigger, state.triggers.constItems()),
+            .functions = try model.deepCopy(alloc, []const model.UserFunction, state.functions.constItems()),
+            .sequences = try model.deepCopy(alloc, []const model.Sequence, state.sequences.constItems()),
+            .types = try model.deepCopy(alloc, []const model.UserType, state.types.constItems()),
+            .schemas = try model.deepCopy(alloc, []const model.UserSchema, state.schemas.constItems()),
+            .extensions = try model.deepCopy(alloc, []const model.Extension, state.extensions.constItems()),
+            .opclasses = try model.deepCopy(alloc, []const model.OperatorClass, state.opclasses.constItems()),
+        },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
     };
@@ -301,6 +319,12 @@ const DeriveState = struct {
     tables: mem.SmallVector(Table, 4) = .{},
     indexes: mem.SmallVector(model.Index, 2) = .{},
     triggers: mem.SmallVector(model.Trigger, 2) = .{},
+    functions: mem.SmallVector(model.UserFunction, 2) = .{},
+    sequences: mem.SmallVector(model.Sequence, 2) = .{},
+    types: mem.SmallVector(model.UserType, 2) = .{},
+    schemas: mem.SmallVector(model.UserSchema, 2) = .{},
+    extensions: mem.SmallVector(model.Extension, 2) = .{},
+    opclasses: mem.SmallVector(model.OperatorClass, 2) = .{},
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL
@@ -308,8 +332,12 @@ const DeriveState = struct {
 fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
     switch (stmt.kind) {
         .create_table => |ct| {
+            const diags_before = ctx.diags.len;
             if (try ctx.deriveCreateTable(ct)) |table| {
                 try state.tables.append(alloc, table);
+                if (ctx.diags.len == diags_before) {
+                    try registerImplicitSequences(alloc, ctx, state, table);
+                }
             }
         },
         .create_view => |*cv| {
@@ -348,6 +376,7 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
                     .name = ctx.nameText(name_parts[name_parts.len - 1]),
                     .key = try ctx.nameKey(name_parts[name_parts.len - 1]),
                     .table_key = try ctx.nameKey(table_parts[table_parts.len - 1]),
+                    .table_schema_key = if (ctx.findTable(try ctx.nameKey(table_parts[table_parts.len - 1]))) |table| table.schema_key else "",
                     .instead_of = ct.timing == .instead_of,
                 };
                 for (ct.events.constItems()) |event| {
@@ -365,82 +394,415 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
 }
 
 /// Derive one DROP statement: remove the named
-/// objects and their dependents from the state.
+/// objects and their modeled dependents from the
+/// state, only when validation added no
+/// diagnostic.
 fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
-    switch (stmt.kind) {
-        .drop => |*drop| {
-            const diags_before = ctx.diags.len;
-            try ctx.checkDrop(drop);
-            if (ctx.diags.len == diags_before) {
-                switch (drop.kind) {
-                    .index => {
-                        for (drop.names.constItems()) |qn| {
-                            const parts = qn.parts.constItems();
-                            const key = try ctx.nameKey(parts[parts.len - 1]);
-                            var kept: mem.SmallVector(model.Index, 2) = .{};
-                            for (state.indexes.constItems()) |idx| {
-                                if (!std.mem.eql(u8, idx.key, key)) try kept.append(alloc, idx);
-                            }
-                            state.indexes = kept;
-                        }
-                    },
-                    .trigger => {
-                        for (drop.names.constItems()) |qn| {
-                            const parts = qn.parts.constItems();
-                            const key = try ctx.nameKey(parts[parts.len - 1]);
-                            var kept: mem.SmallVector(model.Trigger, 2) = .{};
-                            for (state.triggers.constItems()) |trg| {
-                                if (!std.mem.eql(u8, trg.key, key)) try kept.append(alloc, trg);
-                            }
-                            state.triggers = kept;
-                        }
-                    },
-                    else => {},
+    const drop = switch (stmt.kind) {
+        .drop => |*d| d,
+        else => unreachable,
+    };
+    const diags_before = ctx.diags.len;
+    try ctx.checkDrop(drop);
+    if (ctx.diags.len != diags_before) return;
+    const cascade = drop.behavior == .cascade;
+    switch (drop.kind) {
+        .index => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const target = if (parts.len == 2)
+                    ctx.findIndexInSchema(key, try ctx.nameKey(parts[0]))
+                else
+                    ctx.findIndex(key);
+                const idx = target orelse continue;
+                var kept: mem.SmallVector(model.Index, 2) = .{};
+                for (state.indexes.constItems()) |candidate| {
+                    if (!(std.mem.eql(u8, candidate.key, idx.key) and
+                        std.mem.eql(u8, candidate.schema_key, idx.schema_key)))
+                    {
+                        try kept.append(alloc, candidate);
+                    }
                 }
-            }
-            if (drop.kind == .table or drop.kind == .view) {
-                for (drop.names.constItems()) |qn| {
-                    const parts = qn.parts.constItems();
-                    const key = try ctx.nameKey(parts[parts.len - 1]);
-                    const drop_temp = parts.len == 2 and std.mem.eql(u8, try ctx.nameKey(parts[0]), ctx.dialect.temp_schema);
-                    var kept: mem.SmallVector(Table, 4) = .{};
-                    for (state.tables.constItems()) |t| {
-                        const matches = std.mem.eql(u8, t.key, key) and (parts.len != 2 or t.temp == drop_temp);
-                        const kind_matches = (drop.kind == .table and !t.is_view) or
-                            (drop.kind == .view and t.is_view);
-                        if (!(matches and kind_matches)) {
-                            try kept.append(alloc, t);
-                        }
-                    }
-                    state.tables = kept;
-                    if (drop.behavior == .cascade) {
-                        // Dependent views and partitions
-                        // drop with the relation.
-                        var kept2: mem.SmallVector(Table, 4) = .{};
-                        for (state.tables.constItems()) |t| {
-                            var depends = std.mem.eql(u8, t.partition_parent_key, key);
-                            for (t.view_refs) |ref| {
-                                if (std.mem.eql(u8, ref.table, key)) depends = true;
-                            }
-                            if (!depends) try kept2.append(alloc, t);
-                        }
-                        state.tables = kept2;
-                    }
-                    var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
-                    for (state.indexes.constItems()) |idx| {
-                        if (!std.mem.eql(u8, idx.table_key, key)) try kept_indexes.append(alloc, idx);
-                    }
-                    state.indexes = kept_indexes;
-                    var kept_triggers: mem.SmallVector(model.Trigger, 2) = .{};
-                    for (state.triggers.constItems()) |trg| {
-                        if (!std.mem.eql(u8, trg.table_key, key)) try kept_triggers.append(alloc, trg);
-                    }
-                    state.triggers = kept_triggers;
-                }
+                state.indexes = kept;
+                syncCtx(ctx, state);
             }
         },
-        else => unreachable,
+        .trigger => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Trigger, 2) = .{};
+                for (state.triggers.constItems()) |trg| {
+                    var matches = std.mem.eql(u8, trg.key, key);
+                    if (matches and drop.on_table != null) {
+                        const on_parts = drop.on_table.?.parts.constItems();
+                        const on_key = try ctx.nameKey(on_parts[on_parts.len - 1]);
+                        matches = std.mem.eql(u8, trg.table_key, on_key);
+                        if (matches and on_parts.len == 2) {
+                            const on_schema = try ctx.nameKey(on_parts[0]);
+                            matches = std.mem.eql(u8, trg.table_schema_key, ctx.relationSchemaKey(on_schema));
+                        }
+                    }
+                    if (!matches) try kept.append(alloc, trg);
+                }
+                state.triggers = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .table, .view => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const found = if (parts.len == 2)
+                    ctx.findTableInSchema(key, try ctx.nameKey(parts[0]))
+                else
+                    ctx.findTable(key);
+                const table = found orelse continue;
+                try removeTableCascade(alloc, state, table.key, table.schema_key, table.temp, cascade);
+                syncCtx(ctx, state);
+            }
+        },
+        .function, .procedure => {
+            for (drop.signatures.constItems()) |signature| {
+                const index = (try ctx.resolveFunctionSignature(
+                    signature,
+                    drop.kind == .procedure,
+                    true,
+                    drop.span,
+                )) orelse continue;
+                const function = state.functions.constItems()[index];
+                if (cascade) {
+                    const identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ function.schema_key, function.key });
+                    var kept_tables: mem.SmallVector(Table, 4) = .{};
+                    for (state.tables.constItems()) |table| {
+                        var depends = false;
+                        for (table.view_function_keys) |used| {
+                            if (std.mem.eql(u8, used, identity)) depends = true;
+                        }
+                        if (!depends) try kept_tables.append(alloc, table);
+                    }
+                    state.tables = kept_tables;
+                }
+                var kept: mem.SmallVector(model.UserFunction, 2) = .{};
+                for (state.functions.constItems(), 0..) |candidate, i| {
+                    if (i != index) try kept.append(alloc, candidate);
+                }
+                state.functions = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .type, .domain => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key = (try ctx.objectSchemaKey(qn)) orelse continue;
+                const ty = ctx.findTypeIn(key, schema_key, parts.len == 1) orelse continue;
+                try removeTypeCascade(alloc, state, ty.schema_key, ty.key, cascade);
+                syncCtx(ctx, state);
+            }
+        },
+        .sequence => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key = (try ctx.objectSchemaKey(qn)) orelse continue;
+                const seq = ctx.findSequenceIn(key, schema_key, parts.len == 1) orelse continue;
+                var kept: mem.SmallVector(model.Sequence, 2) = .{};
+                for (state.sequences.constItems()) |candidate| {
+                    if (!(std.mem.eql(u8, candidate.key, seq.key) and
+                        candidate.temp == seq.temp and
+                        std.mem.eql(u8, candidate.schema_key, seq.schema_key)))
+                    {
+                        try kept.append(alloc, candidate);
+                    }
+                }
+                state.sequences = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .schema => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const is_main = std.mem.eql(u8, key, ctx.dialect.main_schema);
+                const schema_key = if (is_main) "" else key;
+                if (cascade) try removeSchemaContents(alloc, state, schema_key);
+                if (!is_main) {
+                    var kept: mem.SmallVector(model.UserSchema, 2) = .{};
+                    for (state.schemas.constItems()) |schema| {
+                        if (!std.mem.eql(u8, schema.key, key)) try kept.append(alloc, schema);
+                    }
+                    state.schemas = kept;
+                }
+                syncCtx(ctx, state);
+            }
+        },
+        .extension => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const extension = ctx.findExtension(key) orelse continue;
+                if (std.mem.eql(u8, key, "vector")) {
+                    try removeTypeCascade(alloc, state, extension.schema_key, "vector", cascade);
+                }
+                if (cascade and std.mem.eql(u8, key, "plpgsql")) {
+                    var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+                    for (state.functions.constItems()) |function| {
+                        if (!std.mem.eql(u8, function.language_key, "plpgsql")) {
+                            try kept_functions.append(alloc, function);
+                        }
+                    }
+                    state.functions = kept_functions;
+                }
+                var kept: mem.SmallVector(model.Extension, 2) = .{};
+                for (state.extensions.constItems()) |candidate| {
+                    if (!std.mem.eql(u8, candidate.key, key)) try kept.append(alloc, candidate);
+                }
+                state.extensions = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .operator_class, .operator_family => {
+            const family = drop.kind == .operator_family;
+            const method_key = if (drop.method) |method| try ctx.nameKey(method) else "";
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key = (try ctx.objectSchemaKey(qn)) orelse continue;
+                var kept: mem.SmallVector(model.OperatorClass, 2) = .{};
+                for (state.opclasses.constItems()) |oc| {
+                    var matches = std.mem.eql(u8, oc.key, key) and oc.family == family and
+                        (method_key.len == 0 or std.mem.eql(u8, oc.method_key, method_key));
+                    if (matches) {
+                        matches = if (parts.len == 1)
+                            oc.schema_key.len == 0 or
+                                (ctx.default_schema_key.len > 0 and std.mem.eql(u8, oc.schema_key, ctx.default_schema_key))
+                        else
+                            std.mem.eql(u8, oc.schema_key, schema_key);
+                    }
+                    if (!matches) try kept.append(alloc, oc);
+                }
+                state.opclasses = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .cast, .operator, .aggregate => {},
     }
+}
+
+/// Remove one table or view, its indexes,
+/// triggers, and owned sequences. With CASCADE,
+/// dependent views and partitions follow,
+/// transitively.
+fn removeTableCascade(
+    alloc: std.mem.Allocator,
+    state: *DeriveState,
+    key: []const u8,
+    schema_key: []const u8,
+    temp: bool,
+    cascade: bool,
+) DeriveError!void {
+    var removed: mem.SmallVector(model.Identity, 4) = .{};
+    try removed.append(alloc, .{ .table = key, .column = "", .schema = schema_key });
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var kept: mem.SmallVector(Table, 4) = .{};
+        for (state.tables.constItems()) |table| {
+            var drop_it = false;
+            for (removed.constItems()) |identity| {
+                if (std.mem.eql(u8, table.key, identity.table) and
+                    std.mem.eql(u8, table.schema_key, identity.schema) and
+                    table.temp == temp) drop_it = true;
+                if (cascade) {
+                    if (std.mem.eql(u8, table.partition_parent_key, identity.table) and
+                        std.mem.eql(u8, table.partition_parent_schema_key, identity.schema)) drop_it = true;
+                    for (table.view_refs) |ref| {
+                        if (std.mem.eql(u8, ref.table, identity.table) and
+                            std.mem.eql(u8, ref.schema, identity.schema)) drop_it = true;
+                    }
+                }
+            }
+            if (drop_it) {
+                var known = false;
+                for (removed.constItems()) |identity| {
+                    if (std.mem.eql(u8, identity.table, table.key) and
+                        std.mem.eql(u8, identity.schema, table.schema_key)) known = true;
+                }
+                if (!known) {
+                    try removed.append(alloc, .{ .table = table.key, .column = "", .schema = table.schema_key });
+                    changed = true;
+                }
+            } else {
+                try kept.append(alloc, table);
+            }
+        }
+        state.tables = kept;
+        if (!cascade) break;
+    }
+    var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
+    for (state.indexes.constItems()) |idx| {
+        var drop_it = false;
+        for (removed.constItems()) |identity| {
+            if (std.mem.eql(u8, idx.table_key, identity.table) and
+                std.mem.eql(u8, idx.schema_key, identity.schema)) drop_it = true;
+        }
+        if (!drop_it) try kept_indexes.append(alloc, idx);
+    }
+    state.indexes = kept_indexes;
+    var kept_triggers: mem.SmallVector(model.Trigger, 2) = .{};
+    for (state.triggers.constItems()) |trg| {
+        var drop_it = false;
+        for (removed.constItems()) |identity| {
+            if (std.mem.eql(u8, trg.table_key, identity.table) and
+                std.mem.eql(u8, trg.table_schema_key, identity.schema)) drop_it = true;
+        }
+        if (!drop_it) try kept_triggers.append(alloc, trg);
+    }
+    state.triggers = kept_triggers;
+    var kept_sequences: mem.SmallVector(model.Sequence, 2) = .{};
+    for (state.sequences.constItems()) |seq| {
+        var drop_it = false;
+        for (removed.constItems()) |identity| {
+            if (std.mem.eql(u8, seq.owned_by_table_key, identity.table) and
+                std.mem.eql(u8, seq.owned_by_table_schema_key, identity.schema)) drop_it = true;
+        }
+        if (!drop_it) try kept_sequences.append(alloc, seq);
+    }
+    state.sequences = kept_sequences;
+}
+
+/// Remove one type or domain. With CASCADE,
+/// dependent columns, domains, composite
+/// attributes, and function signatures follow.
+fn removeTypeCascade(
+    alloc: std.mem.Allocator,
+    state: *DeriveState,
+    schema_key: []const u8,
+    key: []const u8,
+    cascade: bool,
+) DeriveError!void {
+    var removed: mem.SmallVector(model.Identity, 4) = .{};
+    try removed.append(alloc, .{ .table = key, .column = "", .schema = schema_key });
+    if (cascade) {
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (state.types.constItems()) |ty| {
+                var known = false;
+                for (removed.constItems()) |identity| {
+                    if (std.mem.eql(u8, identity.table, ty.key) and
+                        std.mem.eql(u8, identity.schema, ty.schema_key)) known = true;
+                }
+                if (known) continue;
+                var depends = false;
+                for (removed.constItems()) |identity| {
+                    const prefix = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ identity.schema, identity.table });
+                    if (std.mem.eql(u8, ty.base_type_id, prefix) or
+                        std.mem.startsWith(u8, ty.base_type_id, prefix)) depends = true;
+                }
+                if (depends) {
+                    try removed.append(alloc, .{ .table = ty.key, .column = "", .schema = ty.schema_key });
+                    changed = true;
+                }
+            }
+        }
+        for (state.tables.items()) |*table| {
+            var kept_columns: mem.SmallVector(Column, 8) = .{};
+            for (table.columns) |column| {
+                var drop_it = false;
+                for (removed.constItems()) |identity| {
+                    if (std.mem.eql(u8, column.type_key, identity.table) and
+                        std.mem.eql(u8, column.type_schema_key, identity.schema)) drop_it = true;
+                }
+                if (!drop_it) try kept_columns.append(alloc, column);
+            }
+            table.columns = try mem.finishSlice(alloc, Column, kept_columns.constItems());
+        }
+        var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+        for (state.functions.constItems()) |function| {
+            var drop_it = false;
+            for (removed.constItems()) |identity| {
+                const prefix = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ identity.schema, identity.table });
+                if (std.mem.startsWith(u8, function.return_type_id, prefix)) drop_it = true;
+                for (function.params) |param| {
+                    if (std.mem.startsWith(u8, param.type_id, prefix)) drop_it = true;
+                }
+            }
+            if (!drop_it) try kept_functions.append(alloc, function);
+        }
+        state.functions = kept_functions;
+    }
+    var kept_types: mem.SmallVector(model.UserType, 2) = .{};
+    for (state.types.constItems()) |ty| {
+        var drop_it = false;
+        for (removed.constItems()) |identity| {
+            if (std.mem.eql(u8, ty.key, identity.table) and
+                std.mem.eql(u8, ty.schema_key, identity.schema)) drop_it = true;
+        }
+        if (!drop_it) {
+            var kept = ty;
+            if (cascade and ty.attrs.len > 0) {
+                var kept_attrs: mem.SmallVector(Column, 4) = .{};
+                for (ty.attrs) |attr| {
+                    var drop_attr = false;
+                    for (removed.constItems()) |identity| {
+                        if (std.mem.eql(u8, attr.type_key, identity.table) and
+                            std.mem.eql(u8, attr.type_schema_key, identity.schema)) drop_attr = true;
+                    }
+                    if (!drop_attr) try kept_attrs.append(alloc, attr);
+                }
+                kept.attrs = try mem.finishSlice(alloc, Column, kept_attrs.constItems());
+            }
+            try kept_types.append(alloc, kept);
+        }
+    }
+    state.types = kept_types;
+}
+
+/// Remove every modeled object in one schema,
+/// plus views elsewhere that depend on them.
+fn removeSchemaContents(alloc: std.mem.Allocator, state: *DeriveState, schema_key: []const u8) DeriveError!void {
+    var removed_tables: mem.SmallVector(model.Identity, 4) = .{};
+    for (state.tables.constItems()) |table| {
+        if (!table.temp and std.mem.eql(u8, table.schema_key, schema_key)) {
+            try removed_tables.append(alloc, .{ .table = table.key, .column = "", .schema = schema_key });
+        }
+    }
+    for (removed_tables.constItems()) |identity| {
+        try removeTableCascade(alloc, state, identity.table, identity.schema, false, true);
+    }
+    var kept_sequences: mem.SmallVector(model.Sequence, 2) = .{};
+    for (state.sequences.constItems()) |seq| {
+        if (seq.temp or !std.mem.eql(u8, seq.schema_key, schema_key)) try kept_sequences.append(alloc, seq);
+    }
+    state.sequences = kept_sequences;
+    var kept_types: mem.SmallVector(model.UserType, 2) = .{};
+    for (state.types.constItems()) |ty| {
+        if (!std.mem.eql(u8, ty.schema_key, schema_key)) try kept_types.append(alloc, ty);
+    }
+    state.types = kept_types;
+    var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+    for (state.functions.constItems()) |function| {
+        if (!std.mem.eql(u8, function.schema_key, schema_key)) try kept_functions.append(alloc, function);
+    }
+    state.functions = kept_functions;
+    var kept_opclasses: mem.SmallVector(model.OperatorClass, 2) = .{};
+    for (state.opclasses.constItems()) |oc| {
+        if (!std.mem.eql(u8, oc.schema_key, schema_key)) try kept_opclasses.append(alloc, oc);
+    }
+    state.opclasses = kept_opclasses;
+    var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
+    for (state.indexes.constItems()) |idx| {
+        if (!std.mem.eql(u8, idx.schema_key, schema_key)) try kept_indexes.append(alloc, idx);
+    }
+    state.indexes = kept_indexes;
+    var kept_extensions: mem.SmallVector(model.Extension, 2) = .{};
+    for (state.extensions.constItems()) |extension| {
+        if (!std.mem.eql(u8, extension.schema_key, schema_key)) try kept_extensions.append(alloc, extension);
+    }
+    state.extensions = kept_extensions;
 }
 
 /// Derive one ALTER TABLE statement: apply it and
@@ -450,6 +812,12 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .alter_table => |*alter| {
             const parts = alter.name.parts.constItems();
             const key = try ctx.nameKey(parts[parts.len - 1]);
+            const old_table = if (parts.len == 2)
+                ctx.findTableInSchema(key, try ctx.nameKey(parts[0]))
+            else
+                ctx.findTable(key);
+            const old_schema_key = if (old_table) |t| t.schema_key else "";
+            const old_temp = if (old_table) |t| t.temp else false;
             const diags_before = ctx.diags.len;
             if (try ctx.applyAlter(alter)) |mutated| {
                 if (ctx.diags.len == diags_before) {
@@ -459,14 +827,20 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                                 const cparts = attach.name.parts.constItems();
                                 const ckey = try ctx.nameKey(cparts[cparts.len - 1]);
                                 for (state.tables.items()) |*t| {
-                                    if (std.mem.eql(u8, t.key, ckey)) t.partition_parent_key = mutated.key;
+                                    if (std.mem.eql(u8, t.key, ckey)) {
+                                        t.partition_parent_key = mutated.key;
+                                        t.partition_parent_schema_key = mutated.schema_key;
+                                    }
                                 }
                             },
                             .detach_partition => |detach| {
                                 const cparts = detach.name.parts.constItems();
                                 const ckey = try ctx.nameKey(cparts[cparts.len - 1]);
                                 for (state.tables.items()) |*t| {
-                                    if (std.mem.eql(u8, t.key, ckey)) t.partition_parent_key = "";
+                                    if (std.mem.eql(u8, t.key, ckey)) {
+                                        t.partition_parent_key = "";
+                                        t.partition_parent_schema_key = "";
+                                    }
                                 }
                             },
                             else => {},
@@ -474,7 +848,8 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                     }
                 }
                 for (state.tables.items()) |*t| {
-                    if (!std.mem.eql(u8, t.key, key)) continue;
+                    if (!std.mem.eql(u8, t.key, key) or t.temp != old_temp or
+                        !std.mem.eql(u8, t.schema_key, old_schema_key)) continue;
                     // Remap renamed columns and the
                     // table key in modeled indexes and
                     // state.triggers.
@@ -484,8 +859,11 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                         const old_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ key.len, key });
                         const new_prefix = try std.fmt.allocPrint(alloc, "C{d}:{s}", .{ mutated.key.len, mutated.key });
                         for (state.indexes.items()) |*idx| {
-                            if (std.mem.eql(u8, idx.table_key, key)) {
+                            if (std.mem.eql(u8, idx.table_key, key) and
+                                std.mem.eql(u8, idx.schema_key, old_schema_key))
+                            {
                                 idx.table_key = mutated.key;
+                                idx.schema_key = mutated.schema_key;
                                 idx.where_key = try replaceAll(alloc, idx.where_key, old_prefix, new_prefix);
                                 var keys: mem.SmallVector([]const u8, 4) = .{};
                                 for (idx.expr_keys) |ek| {
@@ -495,8 +873,76 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                             }
                         }
                         for (state.triggers.items()) |*trg| {
-                            if (std.mem.eql(u8, trg.table_key, key)) trg.table_key = mutated.key;
+                            if (std.mem.eql(u8, trg.table_key, key) and
+                                std.mem.eql(u8, trg.table_schema_key, old_schema_key))
+                            {
+                                trg.table_key = mutated.key;
+                                trg.table_schema_key = mutated.schema_key;
+                            }
                         }
+                    }
+                    if (!std.mem.eql(u8, mutated.schema_key, old_schema_key)) {
+                        for (state.indexes.items()) |*idx| {
+                            if (std.mem.eql(u8, idx.table_key, mutated.key) and
+                                std.mem.eql(u8, idx.schema_key, old_schema_key))
+                            {
+                                idx.schema_key = mutated.schema_key;
+                            }
+                        }
+                        for (state.triggers.items()) |*trg| {
+                            if (std.mem.eql(u8, trg.table_key, mutated.key) and
+                                std.mem.eql(u8, trg.table_schema_key, old_schema_key))
+                            {
+                                trg.table_schema_key = mutated.schema_key;
+                            }
+                        }
+                        for (state.sequences.items()) |*seq| {
+                            if (std.mem.eql(u8, seq.owned_by_table_key, mutated.key) and
+                                std.mem.eql(u8, seq.owned_by_table_schema_key, old_schema_key))
+                            {
+                                seq.schema_key = mutated.schema_key;
+                                seq.owned_by_table_schema_key = mutated.schema_key;
+                            }
+                        }
+                    }
+                    // Owned sequences follow table and
+                    // column renames; dropped columns
+                    // remove their owned sequences.
+                    for (state.sequences.items()) |*seq| {
+                        if (std.mem.eql(u8, seq.owned_by_table_key, key) and
+                            std.mem.eql(u8, seq.owned_by_table_schema_key, old_schema_key))
+                        {
+                            seq.owned_by_table_key = mutated.key;
+                            seq.owned_by_table_schema_key = mutated.schema_key;
+                            if (old_cols.len == mutated.columns.len) {
+                                for (old_cols, mutated.columns) |old_c, new_c| {
+                                    if (std.mem.eql(u8, seq.owned_by_column_key, old_c.key)) {
+                                        seq.owned_by_column_key = new_c.key;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (ctx.diags.len == diags_before) {
+                        var kept_seqs: mem.SmallVector(model.Sequence, 2) = .{};
+                        for (state.sequences.constItems()) |seq| {
+                            var drop_seq = false;
+                            if (std.mem.eql(u8, seq.owned_by_table_key, mutated.key) and
+                                std.mem.eql(u8, seq.owned_by_table_schema_key, mutated.schema_key) and
+                                seq.owned_by_column_key.len > 0)
+                            {
+                                var present = false;
+                                for (mutated.columns) |c| {
+                                    if (std.mem.eql(u8, c.key, seq.owned_by_column_key)) present = true;
+                                }
+                                if (!present) drop_seq = true;
+                            }
+                            if (!drop_seq) try kept_seqs.append(alloc, seq);
+                        }
+                        state.sequences = kept_seqs;
+                        // Added serial/identity columns
+                        // register implicit sequences.
+                        try registerImplicitSequences(alloc, ctx, state, mutated);
                     }
                     if (old_cols.len == mutated.columns.len) {
                         for (old_cols, mutated.columns) |old_c, new_c| {
@@ -523,8 +969,8 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                             }
                             // Dependent view/FK identities
                             // follow the rename.
-                            const old_identity: model.Identity = .{ .table = key, .column = old_c.key };
-                            const new_identity: model.Identity = .{ .table = mutated.key, .column = new_c.key };
+                            const old_identity: model.Identity = .{ .table = key, .column = old_c.key, .schema = old_schema_key };
+                            const new_identity: model.Identity = .{ .table = mutated.key, .column = new_c.key, .schema = mutated.schema_key };
                             for (state.tables.items()) |*other| {
                                 other.view_refs = try remapIdentity(alloc, other.view_refs, old_identity, new_identity);
                                 other.fk_refs = try remapIdentity(alloc, other.fk_refs, old_identity, new_identity);
@@ -547,8 +993,314 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
     }
 }
 
+/// Point the checker context at the current
+/// derivation state.
+fn syncCtx(ctx: anytype, state: *DeriveState) void {
+    ctx.tables = state.tables.constItems();
+    ctx.indexes = state.indexes.constItems();
+    ctx.triggers = state.triggers.constItems();
+    ctx.functions = state.functions.constItems();
+    ctx.sequences = state.sequences.constItems();
+    ctx.types = state.types.constItems();
+    ctx.schemas = state.schemas.constItems();
+    ctx.extensions = state.extensions.constItems();
+    ctx.opclasses = state.opclasses.constItems();
+}
+
+fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
+    for (state.tables.constItems()) |table| {
+        if (!std.mem.eql(u8, table.key, key)) continue;
+        if (temp) {
+            if (table.temp) return true;
+        } else if (!table.temp and std.mem.eql(u8, table.schema_key, schema_key)) return true;
+    }
+    for (state.indexes.constItems()) |idx| {
+        if (std.mem.eql(u8, idx.key, key) and std.mem.eql(u8, idx.schema_key, schema_key)) return true;
+    }
+    for (state.sequences.constItems()) |seq| {
+        if (!std.mem.eql(u8, seq.key, key)) continue;
+        if (temp) {
+            if (seq.temp) return true;
+        } else if (!seq.temp and std.mem.eql(u8, seq.schema_key, schema_key)) return true;
+    }
+    for (state.types.constItems()) |ty| {
+        if (std.mem.eql(u8, ty.key, key) and std.mem.eql(u8, ty.schema_key, schema_key)) return true;
+    }
+    return false;
+}
+
+/// Register the sequences serial and identity
+/// columns create implicitly, owned by their
+/// column. PostgreSQL names each one
+/// `{table}_{column}_seq`, truncating to the
+/// identifier limit and suffixing on collision.
+fn registerImplicitSequences(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, table: Table) DeriveError!void {
+    if (ctx.dialect.object_namespace != .postgres) return;
+    for (table.columns) |column| {
+        const serial = std.mem.eql(u8, column.declared, "serial") or
+            std.mem.eql(u8, column.declared, "smallserial") or
+            std.mem.eql(u8, column.declared, "bigserial") or
+            std.mem.eql(u8, column.declared, "serial2") or
+            std.mem.eql(u8, column.declared, "serial4") or
+            std.mem.eql(u8, column.declared, "serial8");
+        const identity = column.generated_kind == .identity_always or
+            column.generated_kind == .identity_by_default;
+        if (!serial and !identity) continue;
+        var already = false;
+        for (state.sequences.constItems()) |seq| {
+            if (std.mem.eql(u8, seq.owned_by_table_key, table.key) and
+                std.mem.eql(u8, seq.owned_by_table_schema_key, table.schema_key) and
+                std.mem.eql(u8, seq.owned_by_column_key, column.key)) already = true;
+        }
+        if (already) continue;
+        const base = try std.fmt.allocPrint(alloc, "{s}_{s}_seq", .{ table.key, column.key });
+        var name = base[0..@min(base.len, 63)];
+        var suffix: usize = 1;
+        while (stateRelationTaken(state, name, table.schema_key, table.temp)) {
+            const tail = try std.fmt.allocPrint(alloc, "{d}", .{suffix});
+            const keep = @min(base.len, 63 - tail.len);
+            name = try std.fmt.allocPrint(alloc, "{s}{s}", .{ base[0..keep], tail });
+            suffix += 1;
+        }
+        try state.sequences.append(alloc, .{
+            .name = name,
+            .key = name,
+            .schema_key = table.schema_key,
+            .temp = table.temp,
+            .owned_by_table_key = table.key,
+            .owned_by_table_schema_key = table.schema_key,
+            .owned_by_column_key = column.key,
+        });
+    }
+}
+
+/// Derive one CREATE of a PostgreSQL object kind
+/// beyond relations.
+fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    const diags_before = ctx.diags.len;
+    switch (stmt.kind) {
+        .create_function => |cf| {
+            if (try ctx.checkCreateFunction(cf)) |outcome| {
+                if (ctx.diags.len != diags_before) return;
+                if (outcome.replaces) |index| {
+                    state.functions.items()[index] = outcome.record;
+                } else {
+                    try state.functions.append(alloc, outcome.record);
+                }
+            }
+        },
+        .create_type => |ct| {
+            if (try ctx.checkCreateType(ct)) |record| {
+                if (ctx.diags.len == diags_before) try state.types.append(alloc, record);
+            }
+        },
+        .create_domain => |cd| {
+            if (try ctx.checkCreateDomain(cd)) |record| {
+                if (ctx.diags.len == diags_before) try state.types.append(alloc, record);
+            }
+        },
+        .create_sequence => |cs| {
+            if (try ctx.checkCreateSequence(cs)) |record| {
+                if (ctx.diags.len == diags_before) try state.sequences.append(alloc, record);
+            }
+        },
+        .create_extension => |ce| {
+            if (try ctx.checkCreateExtension(ce)) |record| {
+                if (ctx.diags.len != diags_before) return;
+                try state.extensions.append(alloc, record);
+                if (std.mem.eql(u8, record.key, "vector")) {
+                    try state.types.append(alloc, .{
+                        .name = "vector",
+                        .key = "vector",
+                        .schema_key = record.schema_key,
+                        .kind = .extension,
+                        .class = .other,
+                        .type_params = true,
+                    });
+                }
+            }
+        },
+        .create_operator_class => |coc| {
+            if (try ctx.checkCreateOperatorClass(coc)) |record| {
+                if (ctx.diags.len == diags_before) try state.opclasses.append(alloc, record);
+            }
+        },
+        .create_operator_family => |cof| {
+            if (try ctx.checkCreateOperatorFamily(cof)) |record| {
+                if (ctx.diags.len == diags_before) try state.opclasses.append(alloc, record);
+            }
+        },
+        .create_schema => |cs| {
+            const record = try ctx.checkCreateSchema(cs);
+            if (ctx.diags.len != diags_before) return;
+            var schema_key: []const u8 = "";
+            if (record) |schema| {
+                try state.schemas.append(alloc, schema);
+                schema_key = schema.key;
+            } else {
+                // IF NOT EXISTS on an existing schema:
+                // embedded elements still derive into
+                // that schema.
+                const name = cs.name orelse cs.authorization orelse return;
+                const key = try ctx.nameKey(name);
+                schema_key = ctx.relationSchemaKey(key);
+            }
+            const saved_default = ctx.default_schema_key;
+            ctx.default_schema_key = schema_key;
+            defer ctx.default_schema_key = saved_default;
+            for (cs.elements) |*element| {
+                syncCtx(ctx, state);
+                switch (element.kind) {
+                    .create_table, .create_view, .create_virtual_table => try deriveCreateRelation(alloc, ctx, state, element),
+                    .create_index, .create_trigger => try deriveCreateIndexTrigger(alloc, ctx, state, element),
+                    .create_sequence => try deriveCreateObject(alloc, ctx, state, element),
+                    else => try ctx.noteUnchecked(element.span, "CREATE SCHEMA element"),
+                }
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one ALTER of a PostgreSQL object kind
+/// beyond tables: replace the mutated record,
+/// and follow renames and schema moves into
+/// dependent modeled objects.
+fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    const diags_before = ctx.diags.len;
+    switch (stmt.kind) {
+        .alter_index => |ai| {
+            if (try ctx.alterIndex(ai)) |outcome| {
+                if (ctx.diags.len == diags_before) state.indexes.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_sequence => |as| {
+            if (try ctx.alterSequence(as)) |outcome| {
+                if (ctx.diags.len == diags_before) state.sequences.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_type => |at| {
+            if (try ctx.alterType(at)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old = state.types.items()[outcome.index];
+                    state.types.items()[outcome.index] = outcome.value;
+                    followTypeRename(state, old, outcome.value);
+                }
+            }
+        },
+        .alter_domain => |ad| {
+            if (try ctx.alterDomain(ad)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old = state.types.items()[outcome.index];
+                    state.types.items()[outcome.index] = outcome.value;
+                    followTypeRename(state, old, outcome.value);
+                }
+            }
+        },
+        .alter_function => |af| {
+            if (try ctx.alterFunction(af)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old = state.functions.items()[outcome.index];
+                    state.functions.items()[outcome.index] = outcome.value;
+                    followFunctionRename(alloc, state, old, outcome.value);
+                }
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// A renamed or moved type keeps its dependent
+/// columns, domains, and signatures pointing at
+/// it, as PostgreSQL tracks identity, not names.
+fn followTypeRename(state: *DeriveState, old: model.UserType, new: model.UserType) void {
+    if (std.mem.eql(u8, old.key, new.key) and std.mem.eql(u8, old.schema_key, new.schema_key)) return;
+    for (state.tables.items()) |*table| {
+        for (@constCast(table.columns)) |*column| {
+            if (std.mem.eql(u8, column.type_key, old.key) and
+                std.mem.eql(u8, column.type_schema_key, old.schema_key))
+            {
+                column.type_key = new.key;
+                column.type_schema_key = new.schema_key;
+            }
+        }
+    }
+    for (state.types.items()) |*ty| {
+        for (@constCast(ty.attrs)) |*attr| {
+            if (std.mem.eql(u8, attr.type_key, old.key) and
+                std.mem.eql(u8, attr.type_schema_key, old.schema_key))
+            {
+                attr.type_key = new.key;
+                attr.type_schema_key = new.schema_key;
+            }
+        }
+    }
+}
+
+fn followFunctionRename(alloc: std.mem.Allocator, state: *DeriveState, old: model.UserFunction, new: model.UserFunction) void {
+    if (std.mem.eql(u8, old.key, new.key) and std.mem.eql(u8, old.schema_key, new.schema_key)) return;
+    const old_id = std.fmt.allocPrint(alloc, "{s}.{s}", .{ old.schema_key, old.key }) catch return;
+    const new_id = std.fmt.allocPrint(alloc, "{s}.{s}", .{ new.schema_key, new.key }) catch return;
+    for (state.tables.items()) |*table| {
+        for (@constCast(table.view_function_keys)) |*used| {
+            if (std.mem.eql(u8, used.*, old_id)) used.* = new_id;
+        }
+    }
+}
+
 const ParsedAll = parse_with.ParsedOwned;
 
 fn parseAll(alloc: std.mem.Allocator, source: []const u8, mode: parse_dialect.Mode, out_diag: *errors.Diagnostic) !ParsedAll {
     return parse_with.parseOwned(alloc, source, mode, out_diag);
+}
+
+/// The SELECT INTO target of a query body, if
+/// any: the first select core carries it.
+fn selectIntoTarget(body: *const ast.QueryBody) ?ast.SelectCore.IntoTarget {
+    return switch (body.kind) {
+        .select => |core| core.into,
+        .set_op => |set_op| selectIntoTarget(set_op.left),
+        .paren => |query| selectIntoTarget(query.body),
+        .values => null,
+    };
+}
+
+/// Derive a SELECT INTO statement: validate the
+/// query and target, then register the created
+/// table. Other query statements are not DDL and
+/// are reported unchecked.
+fn deriveSelectInto(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    const query = stmt.kind.query;
+    const into = selectIntoTarget(query.body) orelse {
+        try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
+        return;
+    };
+    const diags_before = ctx.diags.len;
+    const outcome = try ctx.checkQuery(query, null);
+    if (ctx.diags.len != diags_before) return;
+    const parts = into.name.parts.constItems();
+    const key = try ctx.nameKey(parts[parts.len - 1]);
+    var schema_key: []const u8 = ctx.default_schema_key;
+    if (parts.len == 2) {
+        schema_key = ctx.relationSchemaKey(try ctx.nameKey(parts[0]));
+    }
+    var columns: mem.SmallVector(model.Column, 8) = .{};
+    for (outcome.cols) |rc| {
+        try columns.append(alloc, .{
+            .name = rc.name,
+            .key = try ctx.rawKey(rc.name),
+            .class = rc.class,
+            .nullable = rc.nullable,
+            .element_class = rc.element_class,
+            .type_key = rc.type_key,
+            .type_schema_key = rc.type_schema_key,
+        });
+    }
+    try state.tables.append(alloc, .{
+        .name = ctx.nameText(parts[parts.len - 1]),
+        .key = key,
+        .columns = try mem.finishSlice(alloc, model.Column, columns.constItems()),
+        .temp = into.temp,
+        .schema_key = schema_key,
+    });
 }

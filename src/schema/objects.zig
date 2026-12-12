@@ -1,0 +1,1658 @@
+//! PostgreSQL object kinds beyond relations:
+//! schemas, sequences, user types, domains,
+//! extensions, and operator classes. Derivation
+//! registers them in the model; the checker
+//! resolves names against them. Every verdict
+//! here mirrors PostgreSQL 16.2 at the stage the
+//! statement is decided (CREATE, ALTER, and DROP
+//! validate against the catalogs when executed).
+
+const std = @import("std");
+const ast = @import("ast");
+const span_mod = @import("span");
+const mem = @import("mem");
+const model = @import("model.zig");
+const context_mod = @import("context.zig");
+const pg_catalog = @import("pg_catalog.zig");
+
+const Span = span_mod.Span;
+const SmallVector = mem.SmallVector;
+const TypeClass = model.TypeClass;
+const CheckError = context_mod.CheckError;
+const ExprInfo = context_mod.ExprInfo;
+
+/// The result of an ALTER that mutates one
+/// modeled object: which record, and its new
+/// shape. Derivation replaces the record; the
+/// checker discards it.
+pub fn AlterOutcome(comptime T: type) type {
+    return struct { index: usize, value: T };
+}
+
+/// True when an object's schema matches a search:
+/// `want` is the normalized schema key (empty
+/// for the main schema, `pg_temp` for temporary
+/// objects). An unqualified search also matches
+/// temporary objects and the default schema.
+fn schemaMatches(self: anytype, object_schema: []const u8, want: []const u8, unqualified: bool) bool {
+    if (unqualified) {
+        if (std.mem.eql(u8, object_schema, self.dialect.temp_schema)) return true;
+        if (self.default_schema_key.len > 0 and
+            std.mem.eql(u8, object_schema, self.default_schema_key)) return true;
+        return object_schema.len == 0;
+    }
+    return std.mem.eql(u8, object_schema, want);
+}
+
+/// Priority of a schema match in an unqualified
+/// search: temporary first, then the default
+/// schema, then the main schema. Lower wins.
+fn schemaPriority(self: anytype, object_schema: []const u8) usize {
+    if (std.mem.eql(u8, object_schema, self.dialect.temp_schema)) return 0;
+    if (self.default_schema_key.len > 0 and
+        std.mem.eql(u8, object_schema, self.default_schema_key)) return 1;
+    return 2;
+}
+
+pub fn findSequenceIn(self: anytype, key: []const u8, want: []const u8, unqualified: bool) ?*const model.Sequence {
+    var best: ?*const model.Sequence = null;
+    var best_priority: usize = 99;
+    for (self.sequences) |*seq| {
+        if (!std.mem.eql(u8, seq.key, key)) continue;
+        const schema_key = if (seq.temp) self.dialect.temp_schema else seq.schema_key;
+        if (!schemaMatches(self, schema_key, want, unqualified)) continue;
+        const priority = if (unqualified) schemaPriority(self, schema_key) else 0;
+        if (priority < best_priority) {
+            best = seq;
+            best_priority = priority;
+        }
+    }
+    return best;
+}
+
+pub fn findTypeIn(self: anytype, key: []const u8, want: []const u8, unqualified: bool) ?*const model.UserType {
+    var best: ?*const model.UserType = null;
+    var best_priority: usize = 99;
+    for (self.types) |*ty| {
+        if (!std.mem.eql(u8, ty.key, key)) continue;
+        if (!schemaMatches(self, ty.schema_key, want, unqualified)) continue;
+        const priority = if (unqualified) schemaPriority(self, ty.schema_key) else 0;
+        if (priority < best_priority) {
+            best = ty;
+            best_priority = priority;
+        }
+    }
+    return best;
+}
+
+pub fn findSchema(self: anytype, key: []const u8) ?*const model.UserSchema {
+    for (self.schemas) |*s| {
+        if (std.mem.eql(u8, s.key, key)) return s;
+    }
+    return null;
+}
+
+pub fn findExtension(self: anytype, key: []const u8) ?*const model.Extension {
+    for (self.extensions) |*e| {
+        if (std.mem.eql(u8, e.key, key)) return e;
+    }
+    return null;
+}
+
+/// Resolve the schema a qualified object name
+/// targets, recording diagnostics. The result is
+/// the normalized schema key: empty for the main
+/// schema, the temp schema key for temporary
+/// objects, or a user schema key. An unqualified
+/// name targets the default schema. Null means a
+/// diagnostic was recorded.
+pub fn objectSchemaKey(self: anytype, qn: ast.QualifiedName) CheckError!?[]const u8 {
+    const parts = qn.parts.constItems();
+    if (parts.len == 1) return self.default_schema_key;
+    if (parts.len > 2) {
+        try self.noteUnchecked(qn.span, "three-part object name");
+        return self.default_schema_key;
+    }
+    const schema_key = try self.nameKey(parts[0]);
+    if (self.dialect.isCatalogSchema(schema_key)) {
+        try self.fail(qn.span, .constraint_violation, self.nameText(parts[0]), "permission denied for schema: {s}", .{self.nameText(parts[0])});
+        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
+        return null;
+    }
+    if (!self.knownSchema(schema_key)) {
+        try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+        try self.recordResolution(parts[0].span, .schema, .unresolved, "", "", 0);
+        return null;
+    }
+    try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
+    return self.relationSchemaKey(schema_key);
+}
+
+/// True when a relation name is taken in one
+/// schema: tables, views, indexes, and sequences
+/// share the relation namespace, and a type of
+/// the same name also conflicts, because every
+/// relation carries an associated type.
+pub fn relationNameTaken(self: anytype, key: []const u8, schema_key: []const u8) bool {
+    const temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
+    for (self.tables) |*t| {
+        if (!std.mem.eql(u8, t.key, key)) continue;
+        if (temp) {
+            if (t.temp) return true;
+        } else if (!t.temp and std.mem.eql(u8, t.schema_key, schema_key)) return true;
+    }
+    for (self.indexes) |*idx| {
+        if (std.mem.eql(u8, idx.key, key) and
+            std.mem.eql(u8, idx.schema_key, schema_key)) return true;
+    }
+    if (self.findSequenceIn(key, schema_key, false) != null) return true;
+    if (self.findTypeIn(key, schema_key, false) != null) return true;
+    return false;
+}
+
+/// True when a type name is taken in one schema:
+/// user types, and the row types of tables,
+/// views, and sequences.
+pub fn typeNameTaken(self: anytype, key: []const u8, schema_key: []const u8) bool {
+    if (self.findTypeIn(key, schema_key, false) != null) return true;
+    const temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
+    for (self.tables) |*t| {
+        if (!std.mem.eql(u8, t.key, key)) continue;
+        if (temp) {
+            if (t.temp) return true;
+        } else if (!t.temp and std.mem.eql(u8, t.schema_key, schema_key)) return true;
+    }
+    if (self.findSequenceIn(key, schema_key, false) != null) return true;
+    return false;
+}
+
+/// Canonical type identity of a declared type
+/// text for signature matching.
+pub fn canonicalTypeId(self: anytype, declared: []const u8) CheckError![]const u8 {
+    const aliases = [_]struct { from: []const u8, to: []const u8 }{
+        .{ .from = "int", .to = "int4" },
+        .{ .from = "integer", .to = "int4" },
+        .{ .from = "serial", .to = "int4" },
+        .{ .from = "serial4", .to = "int4" },
+        .{ .from = "bigint", .to = "int8" },
+        .{ .from = "bigserial", .to = "int8" },
+        .{ .from = "serial8", .to = "int8" },
+        .{ .from = "smallint", .to = "int2" },
+        .{ .from = "smallserial", .to = "int2" },
+        .{ .from = "serial2", .to = "int2" },
+        .{ .from = "boolean", .to = "bool" },
+        .{ .from = "character varying", .to = "varchar" },
+        .{ .from = "character", .to = "bpchar" },
+        .{ .from = "char", .to = "bpchar" },
+        .{ .from = "double precision", .to = "float8" },
+        .{ .from = "real", .to = "float4" },
+        .{ .from = "decimal", .to = "numeric" },
+        .{ .from = "time with time zone", .to = "timetz" },
+        .{ .from = "time without time zone", .to = "time" },
+        .{ .from = "timestamp with time zone", .to = "timestamptz" },
+        .{ .from = "timestamp without time zone", .to = "timestamp" },
+        .{ .from = "bit varying", .to = "varbit" },
+    };
+    for (aliases) |alias| {
+        if (std.mem.eql(u8, declared, alias.from)) return alias.to;
+    }
+    _ = self;
+    return declared;
+}
+
+/// True when a role name is modeled. The modeled
+/// database has the bootstrap superuser only;
+/// other roles reject as PostgreSQL rejects an
+/// unknown role.
+pub fn roleKnown(self: anytype, key: []const u8) bool {
+    _ = self;
+    return std.mem.eql(u8, key, "postgres");
+}
+
+pub fn checkRole(self: anytype, name: ast.Name) CheckError!bool {
+    const key = try self.nameKey(name);
+    if (self.roleKnown(key)) return true;
+    try self.fail(name.span, .constraint_violation, self.nameText(name), "role does not exist: {s}", .{self.nameText(name)});
+    return false;
+}
+
+// -- CREATE SCHEMA ------------------------------------
+
+/// Validate CREATE SCHEMA and return the schema
+/// record, or null when it already exists under
+/// IF NOT EXISTS or a diagnostic was recorded.
+/// Embedded elements are derived by the caller.
+pub fn checkCreateSchema(self: anytype, cs: *const ast.CreateSchema) CheckError!?model.UserSchema {
+    const name = cs.name orelse blk: {
+        // AUTHORIZATION-only form: the schema
+        // takes the role name.
+        const auth = cs.authorization orelse {
+            try self.noteUnchecked(cs.span, "CREATE SCHEMA");
+            return null;
+        };
+        break :blk auth;
+    };
+    if (cs.authorization) |auth| {
+        if (!try self.checkRole(auth)) return null;
+    }
+    const key = try self.nameKey(name);
+    const display = self.nameText(name);
+    if (std.mem.startsWith(u8, key, "pg_")) {
+        try self.fail(name.span, .constraint_violation, display, "unacceptable schema name: {s}", .{display});
+        return null;
+    }
+    if (self.knownSchema(key) or self.dialect.isCatalogSchema(key)) {
+        if (cs.if_not_exists) {
+            try self.noteUnchecked(cs.span, "CREATE SCHEMA IF NOT EXISTS on an existing schema");
+            try self.recordResolution(name.span, .schema, .resolved, display, "", 0);
+            return null;
+        }
+        try self.fail(name.span, .duplicate_object, display, "schema already exists: {s}", .{display});
+        try self.recordResolution(name.span, .schema, .unresolved, "", "", 0);
+        return null;
+    }
+    try self.recordResolution(name.span, .schema, .resolved, display, "", 0);
+    return .{ .name = display, .key = key };
+}
+
+// -- sequences ----------------------------------------
+
+const SeqBounds = struct { min: i128, max: i128 };
+
+fn sequenceTypeBounds(declared: []const u8) ?SeqBounds {
+    if (std.mem.eql(u8, declared, "smallint") or std.mem.eql(u8, declared, "int2"))
+        return .{ .min = -32768, .max = 32767 };
+    if (std.mem.eql(u8, declared, "integer") or std.mem.eql(u8, declared, "int") or
+        std.mem.eql(u8, declared, "int4"))
+        return .{ .min = -2147483648, .max = 2147483647 };
+    if (std.mem.eql(u8, declared, "bigint") or std.mem.eql(u8, declared, "int8"))
+        return .{ .min = -9223372036854775808, .max = 9223372036854775807 };
+    return null;
+}
+
+/// Validate sequence options against the data
+/// type bounds, as PostgreSQL does at CREATE and
+/// ALTER. Returns false after a diagnostic.
+pub fn validateSequenceOptions(
+    self: anytype,
+    span: Span,
+    declared: []const u8,
+    options: ast.SequenceOptions,
+) CheckError!bool {
+    const bounds = sequenceTypeBounds(declared) orelse {
+        try self.fail(span, .constraint_violation, declared, "sequence type must be smallint, integer, or bigint", .{});
+        return false;
+    };
+    const increment: i128 = options.increment orelse 1;
+    if (increment == 0) {
+        try self.fail(span, .constraint_violation, "", "INCREMENT must not be zero", .{});
+        return false;
+    }
+    if (options.cache) |cache| {
+        if (cache < 1) {
+            try self.fail(span, .constraint_violation, "", "CACHE must be greater than zero", .{});
+            return false;
+        }
+    }
+    const ascending = increment > 0;
+    var min_value: i128 = if (ascending) 1 else bounds.min;
+    var max_value: i128 = if (ascending) bounds.max else -1;
+    if (options.min_value) |mv| {
+        if (mv) |v| min_value = v;
+    }
+    if (options.max_value) |mv| {
+        if (mv) |v| max_value = v;
+    }
+    if (min_value < bounds.min or min_value > bounds.max) {
+        try self.fail(span, .constraint_violation, "", "MINVALUE is out of range for sequence data type {s}", .{declared});
+        return false;
+    }
+    if (max_value < bounds.min or max_value > bounds.max) {
+        try self.fail(span, .constraint_violation, "", "MAXVALUE is out of range for sequence data type {s}", .{declared});
+        return false;
+    }
+    if (min_value >= max_value) {
+        try self.fail(span, .constraint_violation, "", "MINVALUE must be less than MAXVALUE", .{});
+        return false;
+    }
+    const start: i128 = options.start orelse if (ascending) min_value else max_value;
+    if (start < min_value) {
+        try self.fail(span, .constraint_violation, "", "START value cannot be less than MINVALUE", .{});
+        return false;
+    }
+    if (start > max_value) {
+        try self.fail(span, .constraint_violation, "", "START value cannot be greater than MAXVALUE", .{});
+        return false;
+    }
+    if (options.restart) |restart| {
+        if (restart) |v| {
+            if (v < bounds.min or v > bounds.max) {
+                try self.fail(span, .constraint_violation, "", "RESTART value is out of range for sequence data type {s}", .{declared});
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// The OWNED BY target fields of a sequence.
+pub const OwnedBy = struct {
+    table_key: []const u8 = "",
+    table_schema_key: []const u8 = "",
+    column_key: []const u8 = "",
+};
+
+/// Validate an OWNED BY clause: the table and
+/// column must exist. Returns null after a
+/// diagnostic; an absent or NONE clause returns
+/// empty fields.
+pub fn validateOwnedBy(self: anytype, owned_by: ?ast.SequenceOptions.OwnedBy) CheckError!?OwnedBy {
+    const clause = owned_by orelse return OwnedBy{};
+    switch (clause) {
+        .none => return OwnedBy{},
+        .column => |qn| {
+            const parts = qn.parts.constItems();
+            if (parts.len < 2 or parts.len > 3) {
+                try self.noteUnchecked(qn.span, "sequence OWNED BY");
+                return OwnedBy{};
+            }
+            const column_key = try self.nameKey(parts[parts.len - 1]);
+            const table_key = try self.nameKey(parts[parts.len - 2]);
+            var table: ?*const model.Table = null;
+            var table_schema_key: []const u8 = self.default_schema_key;
+            if (parts.len == 3) {
+                const schema_key = try self.nameKey(parts[0]);
+                if (!self.knownSchema(schema_key)) {
+                    try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+                    return null;
+                }
+                table_schema_key = self.relationSchemaKey(schema_key);
+                table = self.findTableInSchema(table_key, schema_key);
+            } else {
+                table = self.findTable(table_key);
+                if (table) |t| table_schema_key = t.schema_key;
+            }
+            const found = table orelse {
+                try self.fail(qn.span, .unknown_table, self.nameText(parts[parts.len - 2]), "relation does not exist: {s}", .{self.nameText(parts[parts.len - 2])});
+                return null;
+            };
+            if (found.column(column_key) == null) {
+                try self.fail(qn.span, .unknown_column, self.nameText(parts[parts.len - 1]), "column of relation does not exist: {s}", .{self.nameText(parts[parts.len - 1])});
+                return null;
+            }
+            return .{
+                .table_key = table_key,
+                .table_schema_key = table_schema_key,
+                .column_key = column_key,
+            };
+        },
+    }
+}
+
+/// Validate CREATE SEQUENCE and return its
+/// record, or null under IF NOT EXISTS on an
+/// existing relation or after a diagnostic.
+pub fn checkCreateSequence(self: anytype, cs: *const ast.CreateSequence) CheckError!?model.Sequence {
+    const parts = cs.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    var schema_key = (try self.objectSchemaKey(cs.name)) orelse return null;
+    if (cs.temp) {
+        if (parts.len == 2 and !std.mem.eql(u8, schema_key, self.dialect.temp_schema)) {
+            try self.fail(cs.name.span, .constraint_violation, display, "cannot create temporary relation in non-temporary schema", .{});
+            return null;
+        }
+        schema_key = self.dialect.temp_schema;
+    }
+    if (self.relationNameTaken(key, schema_key)) {
+        if (cs.if_not_exists) {
+            try self.noteUnchecked(cs.span, "CREATE SEQUENCE IF NOT EXISTS on an existing relation");
+            return null;
+        }
+        try self.fail(cs.name.span, .duplicate_table, display, "relation already exists: {s}", .{display});
+        return null;
+    }
+    var declared: []const u8 = "bigint";
+    if (cs.data_type) |ty| {
+        declared = try self.typeNameText(ty);
+        if (sequenceTypeBounds(declared) == null) {
+            // An unknown type name is its own
+            // verdict; a known non-integer type is
+            // the sequence-type verdict.
+            if (self.dialect.class_of_declared(declared) == null and
+                pg_catalog.lookupType(declared) == null and
+                self.findTypeIn(declared, "", true) == null)
+            {
+                try self.fail(ty.span, .unknown_type, declared, "type does not exist: {s}", .{declared});
+            } else {
+                try self.fail(ty.span, .constraint_violation, declared, "sequence type must be smallint, integer, or bigint", .{});
+            }
+            return null;
+        }
+    }
+    if (!try self.validateSequenceOptions(cs.span, declared, cs.options)) return null;
+    const owned = (try self.validateOwnedBy(cs.options.owned_by)) orelse return null;
+    if (cs.options.sequence_name != null) {
+        try self.noteUnchecked(cs.span, "sequence SEQUENCE NAME option");
+    }
+    try self.recordResolution(cs.name.span, .table, .resolved, display, "", 0);
+    return .{
+        .name = display,
+        .key = key,
+        .schema_key = if (cs.temp) "" else schema_key,
+        .temp = cs.temp or std.mem.eql(u8, schema_key, self.dialect.temp_schema),
+        .owned_by_table_key = owned.table_key,
+        .owned_by_table_schema_key = owned.table_schema_key,
+        .owned_by_column_key = owned.column_key,
+    };
+}
+
+// -- types and domains --------------------------------
+
+/// Validate CREATE TYPE and return its record.
+pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?model.UserType {
+    const parts = ct.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(ct.name)) orelse return null;
+    if (self.typeNameTaken(key, schema_key) or
+        self.findIndexInSchema(key, schema_key) != null)
+    {
+        try self.fail(ct.name.span, .duplicate_object, display, "type already exists: {s}", .{display});
+        return null;
+    }
+    var record: model.UserType = .{
+        .name = display,
+        .key = key,
+        .schema_key = schema_key,
+        .kind = .shell,
+    };
+    switch (ct.kind) {
+        .shell => {},
+        .composite => |attrs| {
+            record.kind = .composite;
+            var columns: SmallVector(model.Column, 4) = .{};
+            for (attrs.constItems()) |attr| {
+                const attr_key = try self.nameKey(attr.name);
+                for (columns.constItems()) |existing| {
+                    if (std.mem.eql(u8, existing.key, attr_key)) {
+                        try self.fail(attr.span, .duplicate_column, self.nameText(attr.name), "column specified more than once: {s}", .{self.nameText(attr.name)});
+                    }
+                }
+                const ti = try self.typeNameInfo(attr.type_name, .column);
+                if (attr.collate) |collate| {
+                    try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                }
+                try columns.append(self.alloc, .{
+                    .name = self.nameText(attr.name),
+                    .key = attr_key,
+                    .declared = ti.declared,
+                    .class = ti.class,
+                    .element_class = ti.element_class,
+                    .type_key = ti.type_key,
+                    .type_schema_key = ti.type_schema_key,
+                });
+            }
+            record.attrs = try self.finish(model.Column, 4, &columns);
+        },
+        .enum_ => |labels| {
+            record.kind = .enum_;
+            var built: SmallVector([]const u8, 4) = .{};
+            for (labels.constItems()) |label| {
+                for (built.constItems()) |existing| {
+                    if (std.mem.eql(u8, existing, label)) {
+                        try self.fail(ct.span, .duplicate_object, label, "duplicate enum label: {s}", .{label});
+                    }
+                }
+                try built.append(self.alloc, label);
+            }
+            record.labels = try self.finish([]const u8, 4, &built);
+        },
+        .range => |options| {
+            record.kind = .range;
+            const subtype = options.subtype orelse {
+                try self.fail(ct.span, .constraint_violation, display, "range type requires a subtype", .{});
+                return null;
+            };
+            const ti = try self.typeNameInfo(subtype, .column);
+            record.base_declared = ti.declared;
+            record.base_type_id = ti.type_id;
+            if (options.collation) |collate| {
+                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+            }
+            if (options.subtype_opclass != null or options.canonical != null or
+                options.subtype_diff != null or options.multirange_type_name != null)
+            {
+                try self.noteUnchecked(ct.span, "range type options");
+            }
+        },
+    }
+    try self.recordResolution(ct.name.span, .type_name, .resolved, display, "", 0);
+    return record;
+}
+
+/// Check one domain constraint expression with
+/// VALUE bound to the base type.
+fn checkDomainConstraintExpr(
+    self: anytype,
+    expr: *const ast.Expr,
+    base: anytype,
+) CheckError!void {
+    const scope = try self.newScope(null);
+    var cols: SmallVector(context_mod.ColInfo, 1) = .{};
+    try cols.append(self.alloc, .{
+        .name = "VALUE",
+        .key = "value",
+        .class = base.class,
+        .nullable = true,
+        .declared = base.declared,
+        .element_class = base.element_class,
+        .type_key = base.type_key,
+        .type_schema_key = base.type_schema_key,
+    });
+    const finished = try self.finish(context_mod.ColInfo, 1, &cols);
+    try scope.bindings.append(self.alloc, self.makeBinding("", "", finished, null));
+    const info = try self.checkExpr(expr, scope, .{
+        .allow_agg = false,
+        .allow_window = false,
+        .allow_set_returning = false,
+    });
+    try self.checkBooleanOperand(expr.span, info, "CHECK");
+}
+
+/// Validate CREATE DOMAIN and return its record.
+pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!?model.UserType {
+    const parts = cd.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(cd.name)) orelse return null;
+    if (self.typeNameTaken(key, schema_key) or
+        self.findIndexInSchema(key, schema_key) != null)
+    {
+        try self.fail(cd.name.span, .duplicate_object, display, "type already exists: {s}", .{display});
+        return null;
+    }
+    const base = try self.typeNameInfo(cd.base, .column);
+    var record: model.UserType = .{
+        .name = display,
+        .key = key,
+        .schema_key = schema_key,
+        .kind = .domain,
+        .class = base.class,
+        .element_class = base.element_class,
+        .base_declared = base.declared,
+        .base_type_id = base.type_id,
+        .not_null = base.not_null,
+        .has_default = base.has_default,
+    };
+    var constraint_keys: SmallVector([]const u8, 2) = .{};
+    for (cd.constraints.constItems()) |constraint| {
+        if (constraint.name) |cname| {
+            const ckey = try self.nameKey(cname);
+            for (constraint_keys.constItems()) |existing| {
+                if (std.mem.eql(u8, existing, ckey)) {
+                    try self.fail(constraint.span, .duplicate_object, self.nameText(cname), "constraint already exists: {s}", .{self.nameText(cname)});
+                }
+            }
+            try constraint_keys.append(self.alloc, ckey);
+        }
+        switch (constraint.kind) {
+            .not_null => record.not_null = true,
+            .null_ => record.not_null = false,
+            .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+            .default => |expr| {
+                record.has_default = true;
+                const scope = try self.newScope(null);
+                const info = try self.checkExpr(expr, scope, .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .allow_set_returning = false,
+                });
+                const target: context_mod.ColInfo = .{
+                    .name = display,
+                    .key = key,
+                    .class = base.class,
+                    .nullable = true,
+                    .declared = base.declared,
+                    .element_class = base.element_class,
+                    .type_key = base.type_key,
+                    .type_schema_key = base.type_schema_key,
+                };
+                try self.checkAssignable(constraint.span, &target, info, false);
+            },
+            .collate => |collate| {
+                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+            },
+            .deferrable => try self.noteUnchecked(constraint.span, "domain constraint deferrable"),
+        }
+    }
+    record.constraint_keys = try self.finish([]const u8, 2, &constraint_keys);
+    try self.recordResolution(cd.name.span, .type_name, .resolved, display, "", 0);
+    return record;
+}
+
+// -- extensions ---------------------------------------
+
+/// Validate CREATE EXTENSION and return its
+/// record. Whether the extension is available to
+/// install, and any target-schema constraint its
+/// control file imposes, are properties of the
+/// server installation, not of the language: they
+/// are reported unchecked, never guessed from a
+/// hardcoded availability list. The decidable
+/// verdicts are checked: a duplicate creation, and
+/// a target schema that does not exist (rejected
+/// whether or not the extension is available).
+/// The `vector` type registration is the caller's
+/// derivation step.
+pub fn checkCreateExtension(self: anytype, ce: *const ast.CreateExtension) CheckError!?model.Extension {
+    const display = self.nameText(ce.name);
+    const key = try self.nameKey(ce.name);
+    if (self.findExtension(key) != null) {
+        if (ce.if_not_exists) {
+            try self.noteUnchecked(ce.span, "CREATE EXTENSION IF NOT EXISTS on an installed extension");
+            return null;
+        }
+        try self.fail(ce.name.span, .duplicate_object, display, "extension already exists: {s}", .{display});
+        return null;
+    }
+    var schema_key: []const u8 = "";
+    if (ce.schema) |schema_name| {
+        const skey = try self.nameKey(schema_name);
+        if (!self.knownSchema(skey) and !self.dialect.isCatalogSchema(skey)) {
+            try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
+            return null;
+        }
+        schema_key = self.relationSchemaKey(skey);
+        try self.noteUnchecked(ce.span, "extension schema placement");
+    }
+    try self.noteUnchecked(ce.span, "extension availability");
+    if (ce.version != null or ce.from_version != null) {
+        try self.noteUnchecked(ce.span, "extension version");
+    }
+    return .{ .name = display, .key = key, .schema_key = schema_key };
+}
+
+// -- operator classes ---------------------------------
+
+const access_methods = [_][]const u8{ "btree", "hash", "gin", "gist", "spgist", "brin" };
+
+pub fn accessMethodKnown(self: anytype, key: []const u8) bool {
+    _ = self;
+    for (access_methods) |method| {
+        if (std.mem.eql(u8, method, key)) return true;
+    }
+    return false;
+}
+
+pub fn findOperatorClass(self: anytype, key: []const u8, schema_key: []const u8, method_key: []const u8, family: bool) ?*const model.OperatorClass {
+    for (self.opclasses) |*oc| {
+        if (std.mem.eql(u8, oc.key, key) and
+            std.mem.eql(u8, oc.schema_key, schema_key) and
+            std.mem.eql(u8, oc.method_key, method_key) and
+            oc.family == family) return oc;
+    }
+    return null;
+}
+
+pub fn checkCreateOperatorClass(self: anytype, coc: *const ast.CreateOperatorClass) CheckError!?model.OperatorClass {
+    const parts = coc.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(coc.name)) orelse return null;
+    const method_key = try self.nameKey(coc.method);
+    if (!self.accessMethodKnown(method_key)) {
+        try self.fail(coc.method.span, .constraint_violation, self.nameText(coc.method), "access method does not exist: {s}", .{self.nameText(coc.method)});
+        return null;
+    }
+    _ = try self.typeNameInfo(coc.type_name, .column);
+    if (self.findOperatorClass(key, schema_key, method_key, false) != null) {
+        try self.fail(coc.name.span, .duplicate_object, display, "operator class already exists for access method {s}: {s}", .{ method_key, display });
+        return null;
+    }
+    // Element operators and support functions are
+    // catalog-scope surface; their existence is
+    // reported unchecked rather than guessed.
+    if (coc.elements.len > 0) {
+        try self.noteUnchecked(coc.span, "operator class elements");
+    }
+    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key };
+}
+
+pub fn checkCreateOperatorFamily(self: anytype, cof: *const ast.CreateOperatorFamily) CheckError!?model.OperatorClass {
+    const parts = cof.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(cof.name)) orelse return null;
+    const method_key = try self.nameKey(cof.method);
+    if (!self.accessMethodKnown(method_key)) {
+        try self.fail(cof.method.span, .constraint_violation, self.nameText(cof.method), "access method does not exist: {s}", .{self.nameText(cof.method)});
+        return null;
+    }
+    if (self.findOperatorClass(key, schema_key, method_key, true) != null) {
+        try self.fail(cof.name.span, .duplicate_object, display, "operator family already exists for access method {s}: {s}", .{ method_key, display });
+        return null;
+    }
+    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key, .family = true };
+}
+
+// -- regclass literals --------------------------------
+
+/// Validate a regclass string literal naming a
+/// relation, as PostgreSQL constant-folds it at
+/// prepare time. With `want_sequence`, the
+/// relation must be a sequence (the nextval
+/// family). The literal may be schema-qualified
+/// and quoted per part.
+pub fn checkRegclassLiteral(
+    self: anytype,
+    span: Span,
+    text: []const u8,
+    want_sequence: bool,
+) CheckError!void {
+    // Split on dots outside double quotes.
+    var parts: SmallVector([]const u8, 2) = .{};
+    var quoted: SmallVector(bool, 2) = .{};
+    var i: usize = 0;
+    while (i < text.len) {
+        while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+        if (i >= text.len) break;
+        if (text[i] == '"') {
+            i += 1;
+            const start = i;
+            while (i < text.len and text[i] != '"') i += 1;
+            try parts.append(self.alloc, text[start..i]);
+            try quoted.append(self.alloc, true);
+            if (i < text.len) i += 1;
+        } else {
+            const start = i;
+            while (i < text.len and text[i] != '.') i += 1;
+            const raw = std.mem.trim(u8, text[start..i], " \t");
+            try parts.append(self.alloc, try std.ascii.allocLowerString(self.alloc, raw));
+            try quoted.append(self.alloc, false);
+        }
+        while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+        if (i < text.len and text[i] == '.') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if (parts.len == 0 or parts.len > 2) {
+        try self.fail(span, .unknown_table, text, "relation does not exist: {s}", .{text});
+        return;
+    }
+    const name_key = parts.constItems()[parts.len - 1];
+    var schema_key: []const u8 = "";
+    var unqualified = true;
+    if (parts.len == 2) {
+        unqualified = false;
+        const qualifier = parts.constItems()[0];
+        if (self.dialect.isCatalogSchema(qualifier)) {
+            // Whether the relation is a sequence is
+            // settled at execution, not prepare.
+            _ = want_sequence;
+            if (pg_catalog.lookupRelation(qualifier, name_key)) return;
+            try self.fail(span, .unknown_table, text, "relation does not exist: {s}", .{text});
+            return;
+        }
+        if (!self.knownSchema(qualifier)) {
+            try self.fail(span, .unknown_table, text, "relation does not exist: {s}", .{text});
+            return;
+        }
+        schema_key = self.relationSchemaKey(qualifier);
+    }
+    if (unqualified and pg_catalog.lookupRelation("pg_catalog", name_key)) {
+        return;
+    }
+    if (self.findSequenceIn(name_key, schema_key, unqualified) != null) return;
+    const table = if (unqualified)
+        self.findTable(name_key)
+    else
+        self.findTableInSchema(name_key, schema_key);
+    if (table != null) {
+        // Existence folds at prepare; sequence-ness
+        // is an execution verdict.
+        _ = want_sequence;
+        return;
+    }
+    const idx = if (unqualified)
+        self.findIndex(name_key)
+    else
+        self.findIndexInSchema(name_key, schema_key);
+    if (idx != null) return;
+    if (self.findTypeIn(name_key, schema_key, unqualified)) |ty| {
+        if (ty.kind == .composite) return;
+    }
+    try self.fail(span, .unknown_table, text, "relation does not exist: {s}", .{text});
+}
+
+/// True when a string literal is a valid value
+/// of the user type: enum labels decide, a
+/// domain defers to its base, and other kinds
+/// accept at class granularity.
+pub fn userTypeLiteralValid(self: anytype, ty: *const model.UserType, text: []const u8) bool {
+    switch (ty.kind) {
+        .enum_ => {
+            for (ty.labels) |label| {
+                if (std.mem.eql(u8, label, text)) return true;
+            }
+            return false;
+        },
+        .domain => {
+            if (ty.base_type_id.len > 0) {
+                // A domain over a user type defers to
+                // that type; the identity is
+                // `schema.key` or a catalog name.
+                if (std.mem.indexOfScalar(u8, ty.base_type_id, '.')) |dot| {
+                    const schema_key = ty.base_type_id[0..dot];
+                    const key = ty.base_type_id[dot + 1 ..];
+                    if (self.findTypeIn(key, schema_key, false)) |base_ty| {
+                        return self.userTypeLiteralValid(base_ty, text);
+                    }
+                }
+            }
+            return context_mod.literalValidForClass(ty.class, text, ty.element_class);
+        },
+        else => return true,
+    }
+}
+
+/// The composite attributes of a user type or a
+/// table row type, for field access.
+pub fn compositeAttrs(self: anytype, type_key: []const u8, type_schema_key: []const u8) ?[]const model.Column {
+    if (self.findTypeIn(type_key, type_schema_key, false)) |ty| {
+        if (ty.kind == .composite) return ty.attrs;
+        if (ty.kind == .domain) {
+            if (std.mem.indexOfScalar(u8, ty.base_type_id, '.')) |dot| {
+                return self.compositeAttrs(ty.base_type_id[dot + 1 ..], ty.base_type_id[0..dot]);
+            }
+        }
+        return null;
+    }
+    if (self.findTableInSchema(type_key, type_schema_key)) |table| {
+        return table.columns;
+    }
+    return null;
+}
+
+// -- ALTER SEQUENCE / TYPE / DOMAIN / INDEX -----------
+
+fn findSequenceIndex(self: anytype, qn: ast.QualifiedName) CheckError!?usize {
+    const parts = qn.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(qn)) orelse return null;
+    const seq = self.findSequenceIn(key, schema_key, parts.len == 1) orelse return null;
+    for (self.sequences, 0..) |*candidate, i| {
+        if (candidate == seq) return i;
+    }
+    return null;
+}
+
+fn findTypeIndex(self: anytype, qn: ast.QualifiedName) CheckError!?usize {
+    const parts = qn.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = (try self.objectSchemaKey(qn)) orelse return null;
+    const ty = self.findTypeIn(key, schema_key, parts.len == 1) orelse return null;
+    for (self.types, 0..) |*candidate, i| {
+        if (candidate == ty) return i;
+    }
+    return null;
+}
+
+/// Validate ALTER SEQUENCE and return the mutated
+/// record. Null when IF EXISTS covers a missing
+/// sequence or a diagnostic was recorded.
+pub fn alterSequence(self: anytype, stmt: *const ast.AlterSequence) CheckError!?AlterOutcome(model.Sequence) {
+    const index = (try findSequenceIndex(self, stmt.name)) orelse {
+        if (!stmt.if_exists) {
+            const display = try self.qualifiedText(stmt.name);
+            try self.fail(stmt.name.span, .unknown_table, display, "relation does not exist: {s}", .{display});
+        }
+        return null;
+    };
+    var seq = self.sequences[index];
+    switch (stmt.action) {
+        .options => |options| {
+            var declared: []const u8 = "bigint";
+            if (options.data_type) |ty| {
+                declared = try self.typeNameText(ty);
+                if (sequenceTypeBounds(declared) == null) {
+                    if (self.dialect.class_of_declared(declared) == null and
+                        pg_catalog.lookupType(declared) == null)
+                    {
+                        try self.fail(ty.span, .unknown_type, declared, "type does not exist: {s}", .{declared});
+                    } else {
+                        try self.fail(ty.span, .constraint_violation, declared, "sequence type must be smallint, integer, or bigint", .{});
+                    }
+                    return null;
+                }
+            }
+            if (!try self.validateSequenceOptions(stmt.span, declared, options.options)) return null;
+            if (options.options.owned_by != null) {
+                const owned = (try self.validateOwnedBy(options.options.owned_by)) orelse return null;
+                seq.owned_by_table_key = owned.table_key;
+                seq.owned_by_table_schema_key = owned.table_schema_key;
+                seq.owned_by_column_key = owned.column_key;
+            }
+        },
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            const schema_key = if (seq.temp) self.dialect.temp_schema else seq.schema_key;
+            if (!std.mem.eql(u8, new_key, seq.key) and
+                self.relationNameTaken(new_key, schema_key))
+            {
+                try self.fail(new_name.span, .duplicate_table, self.nameText(new_name), "relation already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            seq.name = self.nameText(new_name);
+            seq.key = new_key;
+        },
+        .owner_to => |role| {
+            if (!try self.checkRole(role)) return null;
+        },
+        .set_schema => |schema_name| {
+            const skey = try self.nameKey(schema_name);
+            if (!self.knownSchema(skey)) {
+                try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
+                return null;
+            }
+            const target = self.relationSchemaKey(skey);
+            if (seq.temp and !std.mem.eql(u8, skey, self.dialect.temp_schema)) {
+                try self.fail(schema_name.span, .constraint_violation, seq.name, "cannot move temporary relation to non-temporary schema", .{});
+                return null;
+            }
+            if (!std.mem.eql(u8, target, seq.schema_key) and
+                self.relationNameTaken(seq.key, target))
+            {
+                try self.fail(schema_name.span, .duplicate_table, seq.name, "relation already exists in schema: {s}", .{seq.name});
+                return null;
+            }
+            seq.schema_key = target;
+            seq.temp = std.mem.eql(u8, skey, self.dialect.temp_schema);
+        },
+        .set_logged => try self.noteUnchecked(stmt.span, "ALTER SEQUENCE SET LOGGED"),
+    }
+    return .{ .index = index, .value = seq };
+}
+
+/// Validate ALTER TYPE and return the mutated
+/// record.
+pub fn alterType(self: anytype, stmt: *const ast.AlterType) CheckError!?AlterOutcome(model.UserType) {
+    const index = (try findTypeIndex(self, stmt.name)) orelse {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.name.span, .unknown_type, display, "type does not exist: {s}", .{display});
+        return null;
+    };
+    var ty = self.types[index];
+    switch (stmt.action) {
+        .add_value => |add| {
+            if (ty.kind != .enum_) {
+                try self.fail(stmt.span, .constraint_violation, ty.name, "type is not an enum: {s}", .{ty.name});
+                return null;
+            }
+            for (ty.labels) |label| {
+                if (std.mem.eql(u8, label, add.value)) {
+                    if (add.if_not_exists) {
+                        return .{ .index = index, .value = ty };
+                    }
+                    try self.fail(stmt.span, .duplicate_object, add.value, "enum label already exists: {s}", .{add.value});
+                    return null;
+                }
+            }
+            if (add.position) |position| {
+                var found = false;
+                for (ty.labels) |label| {
+                    if (std.mem.eql(u8, label, position.value)) found = true;
+                }
+                if (!found) {
+                    try self.fail(stmt.span, .constraint_violation, position.value, "enum label does not exist: {s}", .{position.value});
+                    return null;
+                }
+            }
+            var labels: SmallVector([]const u8, 4) = .{};
+            for (ty.labels) |label| try labels.append(self.alloc, label);
+            try labels.append(self.alloc, add.value);
+            ty.labels = try self.finish([]const u8, 4, &labels);
+        },
+        .rename_value => |rename| {
+            if (ty.kind != .enum_) {
+                try self.fail(stmt.span, .constraint_violation, ty.name, "type is not an enum: {s}", .{ty.name});
+                return null;
+            }
+            var labels: SmallVector([]const u8, 4) = .{};
+            var found = false;
+            for (ty.labels) |label| {
+                if (std.mem.eql(u8, label, rename.from)) {
+                    found = true;
+                    try labels.append(self.alloc, rename.to);
+                } else if (std.mem.eql(u8, label, rename.to)) {
+                    try self.fail(stmt.span, .duplicate_object, rename.to, "enum label already exists: {s}", .{rename.to});
+                    return null;
+                } else {
+                    try labels.append(self.alloc, label);
+                }
+            }
+            if (!found) {
+                try self.fail(stmt.span, .constraint_violation, rename.from, "enum label does not exist: {s}", .{rename.from});
+                return null;
+            }
+            ty.labels = try self.finish([]const u8, 4, &labels);
+        },
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, ty.key) and
+                (self.typeNameTaken(new_key, ty.schema_key) or
+                    self.findIndexInSchema(new_key, ty.schema_key) != null))
+            {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "type already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            ty.name = self.nameText(new_name);
+            ty.key = new_key;
+        },
+        .set_schema => |schema_name| {
+            const skey = try self.nameKey(schema_name);
+            if (!self.knownSchema(skey)) {
+                try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
+                return null;
+            }
+            const target = self.relationSchemaKey(skey);
+            if (!std.mem.eql(u8, target, ty.schema_key) and
+                self.typeNameTaken(ty.key, target))
+            {
+                try self.fail(schema_name.span, .duplicate_object, ty.name, "type already exists in schema: {s}", .{ty.name});
+                return null;
+            }
+            ty.schema_key = target;
+        },
+        .owner_to => |role| {
+            if (!try self.checkRole(role)) return null;
+        },
+        .rename_attribute => |rename| {
+            if (ty.kind != .composite) {
+                try self.fail(stmt.span, .constraint_violation, ty.name, "type is not composite: {s}", .{ty.name});
+                return null;
+            }
+            const from_key = try self.nameKey(rename.from);
+            const to_key = try self.nameKey(rename.to);
+            var attrs: SmallVector(model.Column, 4) = .{};
+            var found = false;
+            for (ty.attrs) |attr| {
+                var next = attr;
+                if (std.mem.eql(u8, attr.key, from_key)) {
+                    found = true;
+                    next.name = self.nameText(rename.to);
+                    next.key = to_key;
+                } else if (std.mem.eql(u8, attr.key, to_key)) {
+                    try self.fail(rename.to.span, .duplicate_column, self.nameText(rename.to), "column already exists: {s}", .{self.nameText(rename.to)});
+                    return null;
+                }
+                try attrs.append(self.alloc, next);
+            }
+            if (!found) {
+                try self.fail(rename.from.span, .unknown_column, self.nameText(rename.from), "column does not exist: {s}", .{self.nameText(rename.from)});
+                return null;
+            }
+            ty.attrs = try self.finish(model.Column, 4, &attrs);
+        },
+        .attribute_actions => |actions| {
+            if (ty.kind != .composite) {
+                try self.fail(stmt.span, .constraint_violation, ty.name, "type is not composite: {s}", .{ty.name});
+                return null;
+            }
+            var attrs: SmallVector(model.Column, 4) = .{};
+            for (ty.attrs) |attr| try attrs.append(self.alloc, attr);
+            for (actions.constItems()) |action| {
+                switch (action) {
+                    .add => |add| {
+                        const attr_key = try self.nameKey(add.name);
+                        var exists = false;
+                        for (attrs.constItems()) |attr| {
+                            if (std.mem.eql(u8, attr.key, attr_key)) exists = true;
+                        }
+                        if (exists) {
+                            if (!add.if_not_exists) {
+                                try self.fail(add.name.span, .duplicate_column, self.nameText(add.name), "column already exists: {s}", .{self.nameText(add.name)});
+                                return null;
+                            }
+                            continue;
+                        }
+                        const ti = try self.typeNameInfo(add.type_name, .column);
+                        if (add.collate) |collate| {
+                            try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                        }
+                        try attrs.append(self.alloc, .{
+                            .name = self.nameText(add.name),
+                            .key = attr_key,
+                            .declared = ti.declared,
+                            .class = ti.class,
+                            .element_class = ti.element_class,
+                            .type_key = ti.type_key,
+                            .type_schema_key = ti.type_schema_key,
+                        });
+                    },
+                    .alter => |alter| {
+                        const attr_key = try self.nameKey(alter.name);
+                        const ti = try self.typeNameInfo(alter.type_name, .column);
+                        var found = false;
+                        for (attrs.items()) |*attr| {
+                            if (!std.mem.eql(u8, attr.key, attr_key)) continue;
+                            found = true;
+                            attr.declared = ti.declared;
+                            attr.class = ti.class;
+                            attr.element_class = ti.element_class;
+                            attr.type_key = ti.type_key;
+                            attr.type_schema_key = ti.type_schema_key;
+                        }
+                        if (!found) {
+                            try self.fail(alter.name.span, .unknown_column, self.nameText(alter.name), "column does not exist: {s}", .{self.nameText(alter.name)});
+                            return null;
+                        }
+                    },
+                    .drop => |drop| {
+                        const attr_key = try self.nameKey(drop.name);
+                        var kept: SmallVector(model.Column, 4) = .{};
+                        var found = false;
+                        for (attrs.constItems()) |attr| {
+                            if (std.mem.eql(u8, attr.key, attr_key)) {
+                                found = true;
+                            } else {
+                                try kept.append(self.alloc, attr);
+                            }
+                        }
+                        if (!found and !drop.if_exists) {
+                            try self.fail(drop.name.span, .unknown_column, self.nameText(drop.name), "column does not exist: {s}", .{self.nameText(drop.name)});
+                            return null;
+                        }
+                        attrs = kept;
+                    },
+                }
+            }
+            ty.attrs = try self.finish(model.Column, 4, &attrs);
+        },
+    }
+    return .{ .index = index, .value = ty };
+}
+
+/// Validate ALTER DOMAIN and return the mutated
+/// record.
+pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?AlterOutcome(model.UserType) {
+    const index = (try findTypeIndex(self, stmt.name)) orelse {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.name.span, .unknown_type, display, "type does not exist: {s}", .{display});
+        return null;
+    };
+    var ty = self.types[index];
+    if (ty.kind != .domain) {
+        try self.fail(stmt.name.span, .constraint_violation, ty.name, "type is not a domain: {s}", .{ty.name});
+        return null;
+    }
+    const base = .{
+        .class = ty.class,
+        .element_class = ty.element_class,
+        .declared = ty.base_declared,
+        .type_id = ty.base_type_id,
+        .type_key = "",
+        .type_schema_key = "",
+    };
+    switch (stmt.action) {
+        .set_default => |expr| {
+            const scope = try self.newScope(null);
+            const info = try self.checkExpr(expr, scope, .{
+                .allow_agg = false,
+                .allow_window = false,
+                .allow_set_returning = false,
+            });
+            const target: context_mod.ColInfo = .{
+                .name = ty.name,
+                .key = ty.key,
+                .class = ty.class,
+                .nullable = true,
+                .declared = ty.base_declared,
+                .element_class = ty.element_class,
+            };
+            try self.checkAssignable(stmt.span, &target, info, false);
+            ty.has_default = true;
+        },
+        .drop_default => ty.has_default = false,
+        .set_not_null => ty.not_null = true,
+        .drop_not_null => ty.not_null = false,
+        .add_constraint => |add| {
+            if (add.constraint.name) |cname| {
+                const ckey = try self.nameKey(cname);
+                for (ty.constraint_keys) |existing| {
+                    if (std.mem.eql(u8, existing, ckey)) {
+                        try self.fail(cname.span, .duplicate_object, self.nameText(cname), "constraint already exists: {s}", .{self.nameText(cname)});
+                        return null;
+                    }
+                }
+                var keys: SmallVector([]const u8, 2) = .{};
+                for (ty.constraint_keys) |existing| try keys.append(self.alloc, existing);
+                try keys.append(self.alloc, ckey);
+                ty.constraint_keys = try self.finish([]const u8, 2, &keys);
+            }
+            switch (add.constraint.kind) {
+                .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+                .not_null => ty.not_null = true,
+                .null_ => ty.not_null = false,
+                .default => ty.has_default = true,
+                .collate => |collate| try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate)),
+                .deferrable => try self.noteUnchecked(stmt.span, "domain constraint deferrable"),
+            }
+            if (add.not_valid) {
+                try self.noteUnchecked(stmt.span, "domain constraint NOT VALID");
+            }
+        },
+        .drop_constraint => |drop| {
+            const ckey = try self.nameKey(drop.name);
+            var keys: SmallVector([]const u8, 2) = .{};
+            var found = false;
+            for (ty.constraint_keys) |existing| {
+                if (std.mem.eql(u8, existing, ckey)) {
+                    found = true;
+                } else {
+                    try keys.append(self.alloc, existing);
+                }
+            }
+            if (!found) {
+                if (drop.if_exists) {
+                    return .{ .index = index, .value = ty };
+                }
+                try self.fail(drop.name.span, .constraint_violation, self.nameText(drop.name), "constraint of domain does not exist: {s}", .{self.nameText(drop.name)});
+                return null;
+            }
+            ty.constraint_keys = try self.finish([]const u8, 2, &keys);
+        },
+        .validate_constraint => |cname| {
+            const ckey = try self.nameKey(cname);
+            var found = false;
+            for (ty.constraint_keys) |existing| {
+                if (std.mem.eql(u8, existing, ckey)) found = true;
+            }
+            if (!found) {
+                try self.fail(cname.span, .constraint_violation, self.nameText(cname), "constraint of domain does not exist: {s}", .{self.nameText(cname)});
+                return null;
+            }
+        },
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, ty.key) and
+                self.typeNameTaken(new_key, ty.schema_key))
+            {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "type already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            ty.name = self.nameText(new_name);
+            ty.key = new_key;
+        },
+        .rename_constraint => |rename| {
+            const from_key = try self.nameKey(rename.from);
+            const to_key = try self.nameKey(rename.to);
+            var keys: SmallVector([]const u8, 2) = .{};
+            var found = false;
+            for (ty.constraint_keys) |existing| {
+                if (std.mem.eql(u8, existing, from_key)) {
+                    found = true;
+                    try keys.append(self.alloc, to_key);
+                } else if (std.mem.eql(u8, existing, to_key)) {
+                    try self.fail(rename.to.span, .duplicate_object, self.nameText(rename.to), "constraint already exists: {s}", .{self.nameText(rename.to)});
+                    return null;
+                } else {
+                    try keys.append(self.alloc, existing);
+                }
+            }
+            if (!found) {
+                try self.fail(rename.from.span, .constraint_violation, self.nameText(rename.from), "constraint of domain does not exist: {s}", .{self.nameText(rename.from)});
+                return null;
+            }
+            ty.constraint_keys = try self.finish([]const u8, 2, &keys);
+        },
+        .owner_to => |role| {
+            if (!try self.checkRole(role)) return null;
+        },
+        .set_schema => |schema_name| {
+            const skey = try self.nameKey(schema_name);
+            if (!self.knownSchema(skey)) {
+                try self.fail(schema_name.span, .unknown_schema, self.nameText(schema_name), "schema does not exist: {s}", .{self.nameText(schema_name)});
+                return null;
+            }
+            const target = self.relationSchemaKey(skey);
+            if (!std.mem.eql(u8, target, ty.schema_key) and
+                self.typeNameTaken(ty.key, target))
+            {
+                try self.fail(schema_name.span, .duplicate_object, ty.name, "type already exists in schema: {s}", .{ty.name});
+                return null;
+            }
+            ty.schema_key = target;
+        },
+    }
+    return .{ .index = index, .value = ty };
+}
+
+/// Validate ALTER INDEX and return the mutated
+/// record.
+pub fn alterIndex(self: anytype, stmt: *const ast.AlterIndex) CheckError!?AlterOutcome(model.Index) {
+    if (stmt.all_in_tablespace != null) {
+        try self.noteUnchecked(stmt.span, "ALTER INDEX ALL IN TABLESPACE");
+        return null;
+    }
+    const qn = stmt.name orelse {
+        try self.noteUnchecked(stmt.span, "ALTER INDEX");
+        return null;
+    };
+    const parts = qn.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    var found: ?usize = null;
+    if (parts.len == 2) {
+        const schema_key = try self.nameKey(parts[0]);
+        if (!self.knownSchema(schema_key) and !self.dialect.isCatalogSchema(schema_key)) {
+            if (!stmt.if_exists) {
+                try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+            }
+            return null;
+        }
+        if (self.findIndexInSchema(key, schema_key)) |idx| {
+            for (self.indexes, 0..) |*candidate, i| {
+                if (candidate == idx) found = i;
+            }
+        }
+    } else if (self.findIndex(key)) |idx| {
+        for (self.indexes, 0..) |*candidate, i| {
+            if (candidate == idx) found = i;
+        }
+    }
+    const index = found orelse {
+        if (!stmt.if_exists) {
+            const display = try self.qualifiedText(qn);
+            try self.fail(qn.span, .unknown_index, display, "relation does not exist: {s}", .{display});
+        }
+        return null;
+    };
+    var idx = self.indexes[index];
+    switch (stmt.action) {
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, idx.key) and
+                self.relationNameTaken(new_key, idx.schema_key))
+            {
+                try self.fail(new_name.span, .duplicate_table, self.nameText(new_name), "relation already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            idx.name = self.nameText(new_name);
+            idx.key = new_key;
+        },
+        .owner_to => |role| {
+            if (!try self.checkRole(role)) return null;
+        },
+        .depends_on_extension => |dep| {
+            const ekey = try self.nameKey(dep.name);
+            if (self.findExtension(ekey) == null) {
+                try self.fail(dep.name.span, .constraint_violation, self.nameText(dep.name), "extension does not exist: {s}", .{self.nameText(dep.name)});
+                return null;
+            }
+        },
+        .alter_column => |alter| {
+            switch (alter.column) {
+                .name => |col_name| {
+                    const ckey = try self.nameKey(col_name);
+                    var exists = false;
+                    for (idx.columns) |column_key| {
+                        if (std.mem.eql(u8, column_key, ckey)) exists = true;
+                    }
+                    if (!exists) {
+                        // The column may be an index
+                        // expression position; the
+                        // owning table decides.
+                        if (self.findTableInSchema(idx.table_key, idx.schema_key)) |table| {
+                            if (table.column(ckey) != null) exists = true;
+                        }
+                    }
+                    if (!exists) {
+                        try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "column does not exist: {s}", .{self.nameText(col_name)});
+                        return null;
+                    }
+                },
+                .number => {},
+            }
+            try self.noteUnchecked(stmt.span, "ALTER INDEX column options");
+        },
+        .set_tablespace => try self.noteUnchecked(stmt.span, "ALTER INDEX SET TABLESPACE"),
+        .set_storage_params, .reset_storage_params => try self.noteUnchecked(stmt.span, "ALTER INDEX storage parameters"),
+        .attach_partition => |partition| {
+            _ = try self.resolveTable(partition);
+        },
+    }
+    return .{ .index = index, .value = idx };
+}
+
+// -- DROP validation for modeled object kinds ---------
+
+fn typeIdMatches(type_id: []const u8, schema_key: []const u8, key: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, type_id, '.') orelse return false;
+    if (!std.mem.eql(u8, type_id[0..dot], schema_key)) return false;
+    var rest = type_id[dot + 1 ..];
+    while (std.mem.endsWith(u8, rest, "[]")) rest = rest[0 .. rest.len - 2];
+    return std.mem.eql(u8, rest, key);
+}
+
+/// True when a modeled column, domain, composite
+/// attribute, or function signature uses this type.
+pub fn typeHasDependents(self: anytype, schema_key: []const u8, key: []const u8) bool {
+    for (self.tables) |table| {
+        for (table.columns) |column| {
+            if (std.mem.eql(u8, column.type_key, key) and
+                std.mem.eql(u8, column.type_schema_key, schema_key)) return true;
+        }
+    }
+    for (self.types) |ty| {
+        if (std.mem.eql(u8, ty.key, key) and std.mem.eql(u8, ty.schema_key, schema_key)) continue;
+        if (typeIdMatches(ty.base_type_id, schema_key, key)) return true;
+        for (ty.attrs) |attr| {
+            if (std.mem.eql(u8, attr.type_key, key) and
+                std.mem.eql(u8, attr.type_schema_key, schema_key)) return true;
+        }
+    }
+    for (self.functions) |function| {
+        if (typeIdMatches(function.return_type_id, schema_key, key)) return true;
+        for (function.params) |param| {
+            if (typeIdMatches(param.type_id, schema_key, key)) return true;
+        }
+        for (function.returns_table) |column| {
+            if (std.mem.eql(u8, column.type_key, key) and
+                std.mem.eql(u8, column.type_schema_key, schema_key)) return true;
+        }
+    }
+    return false;
+}
+
+fn schemaHasObjects(self: anytype, schema_key: []const u8) bool {
+    for (self.tables) |table| {
+        if (!table.temp and std.mem.eql(u8, table.schema_key, schema_key)) return true;
+    }
+    for (self.indexes) |idx| {
+        if (std.mem.eql(u8, idx.schema_key, schema_key)) return true;
+    }
+    for (self.sequences) |seq| {
+        if (!seq.temp and std.mem.eql(u8, seq.schema_key, schema_key)) return true;
+    }
+    for (self.types) |ty| {
+        if (std.mem.eql(u8, ty.schema_key, schema_key)) return true;
+    }
+    for (self.functions) |function| {
+        if (std.mem.eql(u8, function.schema_key, schema_key)) return true;
+    }
+    for (self.opclasses) |oc| {
+        if (std.mem.eql(u8, oc.schema_key, schema_key)) return true;
+    }
+    return false;
+}
+
+/// Validate DROP for the modeled PostgreSQL object
+/// kinds. Returns true when this module handled the
+/// kind; cast, operator, and aggregate drops remain
+/// unchecked in the caller.
+pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
+    const cascade = drop.behavior == .cascade;
+    switch (drop.kind) {
+        .function, .procedure => {
+            for (drop.signatures.constItems()) |signature| {
+                const index = (try self.resolveFunctionSignature(
+                    signature,
+                    drop.kind == .procedure,
+                    drop.if_exists,
+                    drop.span,
+                )) orelse continue;
+                const function = self.functions[index];
+                if (!cascade) {
+                    const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ function.schema_key, function.key });
+                    for (self.tables) |table| {
+                        for (table.view_function_keys) |used| {
+                            if (std.mem.eql(u8, used, identity)) {
+                                try self.fail(drop.span, .constraint_violation, function.name, "cannot drop function {s} because other objects depend on it", .{function.name});
+                            }
+                        }
+                    }
+                }
+                try self.recordResolution(signature.name.span, .function, .resolved, function.name, "", 0);
+            }
+            return true;
+        },
+        .type, .domain => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key = (try self.objectSchemaKey(qn)) orelse continue;
+                const ty = self.findTypeIn(key, schema_key, parts.len == 1) orelse {
+                    if (!drop.if_exists) {
+                        const display = try self.qualifiedText(qn);
+                        try self.fail(qn.span, .unknown_type, display, "type does not exist: {s}", .{display});
+                        try self.recordResolution(qn.span, .type_name, .unresolved, "", "", 0);
+                    } else {
+                        try self.recordResolution(qn.span, .type_name, .unchecked, "", "", 0);
+                    }
+                    continue;
+                };
+                if (drop.kind == .domain and ty.kind != .domain) {
+                    try self.fail(qn.span, .constraint_violation, ty.name, "type is not a domain: {s}", .{ty.name});
+                    continue;
+                }
+                if (!cascade and self.typeHasDependents(ty.schema_key, ty.key)) {
+                    try self.fail(qn.span, .constraint_violation, ty.name, "cannot drop type {s} because other objects depend on it", .{ty.name});
+                }
+                try self.recordResolution(qn.span, .type_name, .resolved, ty.name, "", 0);
+            }
+            return true;
+        },
+        .sequence => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key = (try self.objectSchemaKey(qn)) orelse continue;
+                const seq = self.findSequenceIn(key, schema_key, parts.len == 1) orelse {
+                    if (!drop.if_exists) {
+                        const display = try self.qualifiedText(qn);
+                        try self.fail(qn.span, .unknown_table, display, "sequence does not exist: {s}", .{display});
+                        try self.recordResolution(qn.span, .table, .unresolved, "", "", 0);
+                    } else {
+                        try self.recordResolution(qn.span, .table, .unchecked, "", "", 0);
+                    }
+                    continue;
+                };
+                try self.recordResolution(qn.span, .table, .resolved, seq.name, "", 0);
+            }
+            return true;
+        },
+        .schema => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.dialect.isCatalogSchema(key)) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop schema {s} because the database system requires it", .{display});
+                    continue;
+                }
+                const is_main = std.mem.eql(u8, key, self.dialect.main_schema);
+                if (!is_main and self.findSchema(key) == null) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .unknown_schema, display, "schema does not exist: {s}", .{display});
+                        try self.recordResolution(qn.span, .schema, .unresolved, "", "", 0);
+                    } else {
+                        try self.recordResolution(qn.span, .schema, .unchecked, "", "", 0);
+                    }
+                    continue;
+                }
+                const schema_key = if (is_main) "" else key;
+                if (!cascade and schemaHasObjects(self, schema_key)) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop schema {s} because other objects depend on it", .{display});
+                }
+                try self.recordResolution(qn.span, .schema, .resolved, display, "", 0);
+            }
+            return true;
+        },
+        .extension => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                const extension = self.findExtension(key) orelse {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "extension does not exist: {s}", .{display});
+                    }
+                    continue;
+                };
+                if (!cascade) {
+                    var dependent = false;
+                    if (std.mem.eql(u8, key, "vector")) {
+                        dependent = self.typeHasDependents(extension.schema_key, "vector");
+                    } else if (std.mem.eql(u8, key, "plpgsql")) {
+                        for (self.functions) |function| {
+                            if (std.mem.eql(u8, function.language_key, "plpgsql")) dependent = true;
+                        }
+                    }
+                    if (dependent) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop extension {s} because other objects depend on it", .{display});
+                    }
+                }
+            }
+            return true;
+        },
+        .operator_class, .operator_family => {
+            const family = drop.kind == .operator_family;
+            const method_key = if (drop.method) |method| try self.nameKey(method) else "";
+            if (drop.method != null and !self.accessMethodKnown(method_key)) {
+                try self.fail(drop.span, .constraint_violation, method_key, "access method does not exist: {s}", .{method_key});
+                return true;
+            }
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key = (try self.objectSchemaKey(qn)) orelse continue;
+                var found: ?*const model.OperatorClass = null;
+                if (parts.len == 1) {
+                    for (self.opclasses) |*oc| {
+                        if (!std.mem.eql(u8, oc.key, key) or oc.family != family) continue;
+                        if (method_key.len > 0 and !std.mem.eql(u8, oc.method_key, method_key)) continue;
+                        if (oc.schema_key.len == 0 or
+                            (self.default_schema_key.len > 0 and std.mem.eql(u8, oc.schema_key, self.default_schema_key)))
+                        {
+                            found = oc;
+                        }
+                    }
+                } else {
+                    found = self.findOperatorClass(key, schema_key, method_key, family);
+                }
+                if (found == null and !drop.if_exists) {
+                    const display = try self.qualifiedText(qn);
+                    try self.fail(qn.span, .constraint_violation, display, "operator {s} does not exist for access method {s}: {s}", .{
+                        if (family) "family" else "class",
+                        method_key,
+                        display,
+                    });
+                }
+            }
+            return true;
+        },
+        else => return false,
+    }
+}

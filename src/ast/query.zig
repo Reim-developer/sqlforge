@@ -9,6 +9,7 @@ const SmallVector = mem.SmallVector;
 const ast = @import("ast.zig");
 const Span = ast.Span;
 const Name = ast.Name;
+const TypeName = ast.TypeName;
 const QualifiedName = ast.QualifiedName;
 
 const Expr = ast.Expr;
@@ -203,6 +204,11 @@ pub const TableAlias = struct {
     name: Name,
     /// Explicit column list; empty when unwritten.
     columns: SmallVector(Name, 4) = .{},
+    /// Column definition types parallel to
+    /// `columns`, for record-returning table
+    /// functions (`AS t(a int, b text)`); null
+    /// entries are plain column aliases.
+    column_types: []const ?TypeName = &.{},
 };
 
 /// One FROM-clause table expression.

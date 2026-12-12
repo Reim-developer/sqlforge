@@ -189,15 +189,21 @@ fn deriveComptime(comptime ddl: []const u8, comptime dialect: Dialect) Schema {
     if (outcome.diagnostics.len > 0) {
         @compileError(formatDiagnostics(ddl, outcome.diagnostics));
     }
-    return materializeSchema(outcome.tables, outcome.indexes, outcome.triggers, dialect);
+    return materializeSchema(outcome.objects, dialect);
 }
 
-fn materializeSchema(comptime tables: []const model.Table, comptime indexes: []const model.Index, comptime triggers: []const model.Trigger, comptime dialect: Dialect) Schema {
+fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect) Schema {
     return .{
-        .tables = model.constCopy([]const model.Table, tables),
+        .tables = model.constCopy([]const model.Table, objects.tables),
         .dialect = dialect,
-        .indexes = model.constCopy([]const model.Index, indexes),
-        .triggers = model.constCopy([]const model.Trigger, triggers),
+        .indexes = model.constCopy([]const model.Index, objects.indexes),
+        .triggers = model.constCopy([]const model.Trigger, objects.triggers),
+        .functions = model.constCopy([]const model.UserFunction, objects.functions),
+        .sequences = model.constCopy([]const model.Sequence, objects.sequences),
+        .types = model.constCopy([]const model.UserType, objects.types),
+        .schemas = model.constCopy([]const model.UserSchema, objects.schemas),
+        .extensions = model.constCopy([]const model.Extension, objects.extensions),
+        .opclasses = model.constCopy([]const model.OperatorClass, objects.opclasses),
         .arena = null,
     };
 }
@@ -240,9 +246,7 @@ fn checkComptime(comptime sql: []const u8, comptime schema_val: Schema, comptime
         interner_mod.ComptimeInterner,
         alloc,
         schema_val.dialect,
-        schema_val.tables,
-        schema_val.indexes,
-        schema_val.triggers,
+        schema_val.objects(),
         &interner_state,
         sql,
         &statements[0],

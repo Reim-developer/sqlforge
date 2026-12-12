@@ -35,14 +35,25 @@ const aliasInfo = context_mod.aliasInfo;
 // -- tables ----------------------------------------------------
 
 pub fn findTable(self: anytype, key: []const u8) ?*const Table {
-    // Temp relations shadow main relations.
+    // Temp relations shadow main relations. An
+    // unqualified name searches the temp namespace,
+    // then the default schema (inside CREATE
+    // SCHEMA elements), then the main schema;
+    // user schemas are never searched implicitly.
     var main_match: ?*const Table = null;
+    var default_match: ?*const Table = null;
     for (self.tables) |*t| {
         if (!std.mem.eql(u8, t.key, key)) continue;
         if (t.temp) return t;
-        main_match = t;
+        if (self.default_schema_key.len > 0 and
+            std.mem.eql(u8, t.schema_key, self.default_schema_key))
+        {
+            default_match = t;
+        } else if (t.schema_key.len == 0) {
+            main_match = t;
+        }
     }
-    return main_match;
+    return default_match orelse main_match;
 }
 
 /// Find a table by match key within one schema
@@ -50,19 +61,101 @@ pub fn findTable(self: anytype, key: []const u8) ?*const Table {
 /// otherwise the main namespace.
 pub fn findTableIn(self: anytype, key: []const u8, temp: bool) ?*const Table {
     for (self.tables) |*t| {
-        if (t.temp == temp and std.mem.eql(u8, t.key, key)) return t;
+        if (!std.mem.eql(u8, t.key, key)) continue;
+        if (temp) {
+            if (t.temp) return t;
+        } else if (!t.temp and t.schema_key.len == 0) {
+            return t;
+        }
     }
     return null;
 }
 
+/// Find a table by match key in one schema:
+/// `pg_temp` (or the dialect temp schema) selects
+/// temporary relations, the main schema name and
+/// the empty key select the main schema, and any
+/// other key selects that user schema.
+pub fn findTableInSchema(self: anytype, key: []const u8, schema_key: []const u8) ?*const Table {
+    if (std.mem.eql(u8, schema_key, self.dialect.temp_schema)) {
+        return self.findTableIn(key, true);
+    }
+    const want = if (std.mem.eql(u8, schema_key, self.dialect.main_schema)) "" else schema_key;
+    for (self.tables) |*t| {
+        if (!t.temp and std.mem.eql(u8, t.key, key) and
+            std.mem.eql(u8, t.schema_key, want)) return t;
+    }
+    return null;
+}
+
+/// The schema key a relation reference searches:
+/// the empty key for the main schema.
+pub fn relationSchemaKey(self: anytype, schema_key: []const u8) []const u8 {
+    if (std.mem.eql(u8, schema_key, self.dialect.main_schema)) return "";
+    return schema_key;
+}
+
 /// Find a modeled index by match key.
 pub fn findIndex(self: anytype, key: []const u8) ?*const model.Index {
-    return context_mod.findByKey(model.Index, self.indexes, key);
+    // Unqualified index names search the main
+    // schema (and the default schema inside
+    // CREATE SCHEMA elements).
+    var main_match: ?*const model.Index = null;
+    for (self.indexes) |*idx| {
+        if (!std.mem.eql(u8, idx.key, key)) continue;
+        if (self.default_schema_key.len > 0 and
+            std.mem.eql(u8, idx.schema_key, self.default_schema_key)) return idx;
+        if (idx.schema_key.len == 0) main_match = idx;
+    }
+    return main_match;
+}
+
+/// Find a modeled index by match key in one
+/// schema.
+pub fn findIndexInSchema(self: anytype, key: []const u8, schema_key: []const u8) ?*const model.Index {
+    const want = self.relationSchemaKey(schema_key);
+    for (self.indexes) |*idx| {
+        if (std.mem.eql(u8, idx.key, key) and
+            std.mem.eql(u8, idx.schema_key, want)) return idx;
+    }
+    return null;
 }
 
 /// Find a modeled trigger by match key.
 pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
     return context_mod.findByKey(model.Trigger, self.triggers, key);
+}
+
+/// A sequence as a readable relation with
+/// PostgreSQL's sequence columns.
+pub fn sequenceTable(self: anytype, seq: *const model.Sequence) CheckError!*const Table {
+    const cols = [_]model.Column{
+        .{ .name = "last_value", .key = "last_value", .declared = "bigint", .class = .integer, .nullable = false },
+        .{ .name = "log_cnt", .key = "log_cnt", .declared = "bigint", .class = .integer, .nullable = false },
+        .{ .name = "is_called", .key = "is_called", .declared = "boolean", .class = .boolean, .nullable = false },
+    };
+    var built: SmallVector(model.Column, 4) = .{};
+    for (cols) |c| try built.append(self.alloc, c);
+    return self.create(Table, .{
+        .name = seq.name,
+        .key = seq.key,
+        .columns = try self.finish(model.Column, 4, &built),
+        .temp = seq.temp,
+        .schema_key = seq.schema_key,
+        .is_sequence = true,
+    });
+}
+
+/// A composite type as a readable relation with
+/// its attributes as columns.
+pub fn compositeTable(self: anytype, ty: *const model.UserType) CheckError!*const Table {
+    return self.create(Table, .{
+        .name = ty.name,
+        .key = ty.key,
+        .columns = ty.attrs,
+        .schema_key = ty.schema_key,
+        .read_only = true,
+    });
 }
 
 /// Resolve a table reference to a schema table,
@@ -71,7 +164,7 @@ pub fn findTrigger(self: anytype, key: []const u8) ?*const model.Trigger {
 pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     const parts = qn.parts.constItems();
     const display = try self.qualifiedText(qn);
-    var qualifier_temp: ?bool = null;
+    var qualifier: ?[]const u8 = null;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
         if (self.dialect.catalog_schemas_unchecked and self.dialect.isCatalogSchema(schema_key)) {
@@ -86,16 +179,45 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
                 .unknown_columns = true,
             });
         }
-        if (!self.dialect.isKnownSchema(schema_key)) {
+        if (!self.knownSchema(schema_key)) {
             try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
-        qualifier_temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
+        qualifier = schema_key;
+        try self.recordResolution(parts[0].span, .schema, .resolved, self.nameText(parts[0]), "", 0);
     } else if (parts.len >= 3) {
         try self.noteUnchecked(qn.span, "three-part table name");
     }
     const key = try self.nameKey(parts[parts.len - 1]);
-    const found = if (qualifier_temp) |temp| self.findTableIn(key, temp) else self.findTable(key);
+    const found = if (qualifier) |schema_key|
+        self.findTableInSchema(key, schema_key)
+    else
+        self.findTable(key);
+    if (found == null and self.dialect.object_namespace == .postgres) {
+        // Sequences and composite types are
+        // readable relations; indexes are not.
+        const schema_key = if (qualifier) |q| self.relationSchemaKey(q) else self.default_schema_key;
+        if (self.findSequenceIn(key, schema_key, qualifier == null)) |seq| {
+            try self.recordResolution(qn.span, .table, .resolved, seq.name, "", 0);
+            return try self.sequenceTable(seq);
+        }
+        if (self.findTypeIn(key, schema_key, qualifier == null)) |ty| {
+            if (ty.kind == .composite) {
+                // PostgreSQL rejects opening a
+                // composite type as a relation.
+                try self.failRes(qn.span, qn.span, .constraint_violation, display, .table, .unresolved, "", "", "cannot open relation: {s}", .{display});
+                return null;
+            }
+        }
+        const idx = if (qualifier) |q|
+            self.findIndexInSchema(key, q)
+        else
+            self.findIndex(key);
+        if (idx != null) {
+            try self.failRes(qn.span, qn.span, .constraint_violation, display, .table, .unresolved, "", "", "cannot open relation: {s}", .{display});
+            return null;
+        }
+    }
     const table = found orelse {
         try self.failRes(qn.span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
         return null;
@@ -142,6 +264,8 @@ pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError!
             .class = rc.class,
             .nullable = rc.nullable,
             .element_class = rc.element_class,
+            .type_key = rc.type_key,
+            .type_schema_key = rc.type_schema_key,
         });
     }
     return self.finish(ColInfo, 8, &col_infos);
@@ -162,6 +286,8 @@ pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo 
             .element_class = c.element_class,
             .primary_key = c.primary_key,
             .has_default = c.has_default,
+            .type_key = c.type_key,
+            .type_schema_key = c.type_schema_key,
             .aux = c.hidden,
             .insert_excluded = c.hidden and isInsertExcludedModule(table.module),
         });
@@ -212,7 +338,7 @@ pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
             if (b.id != r.binding_id) continue;
             const table = b.table orelse return;
             if (r.col_index >= b.cols.len) return;
-            try collector.append(self.alloc, .{ .table = table.key, .column = b.cols[r.col_index].key });
+            try collector.append(self.alloc, .{ .table = table.key, .column = b.cols[r.col_index].key, .schema = table.schema_key });
             return;
         }
     }
@@ -334,6 +460,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                     .col_ref = r,
                     .element_class = r.element_class,
                     .declared = r.declared,
+                    .type_key = r.type_key,
+                    .type_schema_key = r.type_schema_key,
                 };
                 try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
                 return info;
@@ -378,7 +506,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     var schema_temp: ?bool = null;
     if (parts.len >= 3) {
         const schema_key = try self.nameKey(parts[parts.len - 3]);
-        if (!self.dialect.isKnownSchema(schema_key)) {
+        if (!self.knownSchema(schema_key)) {
             try self.noteUnchecked(qn.span, "three-part name with unmodeled schema qualifier");
         } else {
             schema_temp = std.mem.eql(u8, schema_key, self.dialect.temp_schema);
@@ -433,6 +561,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
@@ -447,6 +577,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
@@ -461,6 +593,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
