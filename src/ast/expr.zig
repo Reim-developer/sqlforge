@@ -436,6 +436,9 @@ pub const JsonExpr = struct {
     kind: Kind,
 
     pub const Kind = union(enum) {
+        constructor: Constructor,
+        serialize: Serialize,
+        scalar: Scalar,
         object: Object,
         array: Array,
         object_agg: ObjectAgg,
@@ -488,6 +491,29 @@ pub const JsonExpr = struct {
         format: ?Format = null,
     };
 
+    /// JSON(expr [FORMAT JSON [ENCODING name]]
+    /// [{WITH|WITHOUT} UNIQUE [KEYS]]): the
+    /// PostgreSQL 19 constructor form.
+    pub const Constructor = struct {
+        expr: *Expr,
+        format: ?Format = null,
+        unique: ?Unique = null,
+    };
+
+    /// JSON_SERIALIZE(expr [FORMAT JSON
+    /// [ENCODING name]] [RETURNING type [FORMAT
+    /// JSON [ENCODING name]]]).
+    pub const Serialize = struct {
+        expr: *Expr,
+        format: ?Format = null,
+        returning: ?Returning = null,
+    };
+
+    /// JSON_SCALAR(expr): no clause tail.
+    pub const Scalar = struct {
+        expr: *Expr,
+    };
+
     pub const Object = struct {
         pairs: []Pair = &.{},
         null_treatment: ?NullTreatment = null,
@@ -500,6 +526,10 @@ pub const JsonExpr = struct {
     pub const Array = struct {
         elements: []Element = &.{},
         query: ?*Query = null,
+        /// The FORMAT JSON clause after a query
+        /// element: JSON_ARRAY(SELECT ... FORMAT
+        /// JSON).
+        query_format: ?Format = null,
         null_treatment: ?NullTreatment = null,
         returning: ?Returning = null,
     };

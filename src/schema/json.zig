@@ -68,6 +68,7 @@ fn windowChildAt(over: ?ast.Window, index: usize) *Expr {
 /// query frame instead and never reaches here.
 pub fn childCount(j: *const JsonExpr) usize {
     return switch (j.kind) {
+        .constructor, .serialize, .scalar => 1,
         .object => |o| o.pairs.len * 2,
         .array => |a| a.elements.len,
         .object_agg => |o| 2 +
@@ -86,6 +87,9 @@ pub fn childCount(j: *const JsonExpr) usize {
 /// checking sequence.
 pub fn childAt(j: *const JsonExpr, index: usize) *Expr {
     switch (j.kind) {
+        .constructor => |c| return c.expr,
+        .serialize => |s| return s.expr,
+        .scalar => |s| return s.expr,
         .object => |o| {
             const pair = o.pairs[index / 2];
             return if (index % 2 == 0) pair.key else pair.value;
@@ -142,6 +146,9 @@ fn isAgg(j: *const JsonExpr) bool {
 
 fn formName(j: *const JsonExpr) []const u8 {
     return switch (j.kind) {
+        .constructor => "JSON",
+        .serialize => "JSON_SERIALIZE",
+        .scalar => "JSON_SCALAR",
         .object => "JSON_OBJECT",
         .array => "JSON_ARRAY",
         .object_agg => "JSON_OBJECTAGG",
@@ -368,6 +375,67 @@ pub fn tail(
     info: *ExprInfo,
 ) CheckError!void {
     switch (j.kind) {
+        .constructor => |c| {
+            const input = infoAt(infos, 0);
+            try checkFormat(self, c.expr.span, c.format, input);
+            if (c.unique) |unique| {
+                if (unique.with and !input.is_param and
+                    !isNullLiteralInfo(input) and
+                    input.class != .text and input.class != .blob and
+                    input.class != .any and input.class != .other)
+                {
+                    try self.fail(expr.span, .type_mismatch, "", "cannot use non-string types with WITH UNIQUE KEYS clause", .{});
+                }
+            }
+            // Only string, bytea, and json inputs
+            // cast to json in PostgreSQL; other
+            // classes reject, and unmodeled types
+            // stay unchecked.
+            if (!input.is_param and !isNullLiteralInfo(input) and
+                input.class != .text and input.class != .blob and
+                input.class != .json and input.class != .any and
+                input.class != .other)
+            {
+                try self.fail(expr.span, .type_mismatch, "", "cannot cast type {s} to json", .{context_mod.className(input.class)});
+            }
+            info.reclassify(.json);
+            info.declared = "json";
+            info.nullable = input.nullable;
+        },
+        .serialize => |s| {
+            const input = infoAt(infos, 0);
+            if (s.format != null) {
+                try checkFormat(self, s.expr.span, s.format, input);
+            } else if (formatInputBad(input)) {
+                try self.fail(expr.span, .type_mismatch, "", "cannot use non-string types with implicit FORMAT JSON clause", .{});
+            }
+            if (s.returning) |r| {
+                const ti = try self.typeNameInfo(r.type_name, .cast);
+                if (ti.class != .text and ti.class != .blob and ti.class != .any) {
+                    try self.fail(expr.span, .type_mismatch, ti.declared, "cannot use type {s} in RETURNING clause of JSON_SERIALIZE()", .{ti.declared});
+                }
+                if (r.format) |f| {
+                    if (f.encoding != null and ti.class != .blob and ti.class != .any) {
+                        try self.fail(expr.span, .type_mismatch, "", "cannot set JSON encoding for non-bytea output types", .{});
+                    }
+                    try checkFormat(self, expr.span, r.format, null);
+                }
+                info.reclassify(ti.class);
+                info.declared = ti.declared;
+                info.type_key = ti.type_key;
+                info.type_schema_key = ti.type_schema_key;
+                info.element_class = ti.element_class;
+            } else {
+                info.reclassify(.text);
+                info.declared = "text";
+            }
+            info.nullable = input.nullable;
+        },
+        .scalar => {
+            info.reclassify(.json);
+            info.declared = "json";
+            info.nullable = infoAt(infos, 0).nullable;
+        },
         .object => |o| {
             // A null object key rejects at execution
             // in PostgreSQL, not at prepare.
@@ -378,6 +446,9 @@ pub fn tail(
             info.nullable = false;
         },
         .array => |a| {
+            if (a.query != null) {
+                try checkFormat(self, expr.span, a.query_format, infoAt(infos, 0));
+            }
             for (a.elements, 0..) |el, i| {
                 try checkFormat(self, el.expr.span, el.format, infoAt(infos, i));
             }

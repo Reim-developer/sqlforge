@@ -780,6 +780,13 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
         const t = self.advance();
         return try self.internName(t.span, try self.decodeString(t));
     }
+    // A FORMAT JSON pair is a JSON clause, never
+    // a bare alias: PostgreSQL reserves the pair
+    // in alias position (SELECT 1 FORMAT JSON is
+    // a syntax error, and the pair closes a
+    // JSON_ARRAY query element).
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.atWord("format") and self.peekWordIs(1, "json")) return null;
     if (!self.atLooseNameStart()) return null;
     const kw = self.curKw();
     if (kw) |k| {

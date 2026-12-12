@@ -159,6 +159,9 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
         .at_time_zone => return "timezone",
         .overlaps => return "overlaps",
         .json => |j| return switch (j.kind) {
+            .constructor => "json",
+            .serialize => "json_serialize",
+            .scalar => "json_scalar",
             .object => "json_object",
             .array => "json_array",
             .object_agg => "json_objectagg",

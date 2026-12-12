@@ -106,6 +106,14 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         if (t.kind == .word) {
             const was_after_dot = after_dot;
             after_dot = false;
+            // WITH and WITHOUT continue a type name
+            // only in WITH/WITHOUT TIME ZONE; a
+            // following WITH UNIQUE KEYS clause is
+            // not part of the type.
+            if (names.len > 0 and !was_after_dot and
+                (self.atWord("with") or self.atWord("without")) and
+                !(self.peekWordIs(1, "time") and self.peekWordIs(2, "zone")))
+                break;
             if (mode == .pg_type and names.len > 0 and !was_after_dot and
                 !isPgTypeContinuation(t.text)) break;
             // Typed-literal speculation and the cast
@@ -134,8 +142,15 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                 const pg_name_word = isTypeWord(self, kw) or
                     (!desc.isReservedKeyword(kw) and
                         !desc.isColNameKeyword(kw));
+                // ZONE completes WITH/WITHOUT TIME
+                // ZONE after a cast or typed literal;
+                // it is not a type word on its own.
+                const zone_after_time = kw == .zone and names.len >= 2 and
+                    std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 1].id), "time") and
+                    (std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 2].id), "with") or
+                        std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 2].id), "without"));
                 const continues = switch (mode) {
-                    .typed_literal => isTypeWord(self, kw),
+                    .typed_literal => isTypeWord(self, kw) or zone_after_time,
                     .type_name => if (desc.pg_fragments)
                         pg_name_word
                     else
@@ -152,7 +167,7 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                     // plus WITH, WITHOUT, and interval TO.
                     // Other keywords end the name, so
                     // "x::INT WINDOW ..." keeps its clause.
-                    .cast_operator => isTypeWord(self, kw) or kw == .to,
+                    .cast_operator => isTypeWord(self, kw) or kw == .to or zone_after_time,
                     // PostgreSQL type positions accept
                     // a typename word as the first word;
                     // continuation words are gated

@@ -1798,7 +1798,9 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                 try self.fail(f.expr.span, .subquery_arity, "", "JSON_ARRAY subquery returns {d} columns, expected 1", .{outcome.cols.len});
             }
             var info: ExprInfo = .{ .class = .any, .nullable = true, .has_subquery = true };
-            try json_mod.tail(self, f.expr, j, &.{}, &info);
+            const col = outcome.cols[0];
+            const infos = [_]ExprInfo{.{ .class = col.class, .nullable = col.nullable, .element_class = col.element_class, .type_key = col.type_key, .type_schema_key = col.type_schema_key }};
+            try json_mod.tail(self, f.expr, j, &infos, &info);
             info.has_subquery = true;
             finishExpr(self, info);
         },
