@@ -996,7 +996,8 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         if (self.atKw(.set) and (self.peekKw(1) == .generated or self.peekWordIs(1, "increment") or
             self.peekWordIs(1, "minvalue") or self.peekWordIs(1, "maxvalue") or
             self.peekWordIs(1, "start") or self.peekWordIs(1, "cache") or
-            self.peekWordIs(1, "cycle") or self.peekKw(1) == .no))
+            self.peekWordIs(1, "cycle") or self.peekWordIs(1, "sequence") or
+            self.peekKw(1) == .no))
         {
             // The identity SET clause: SET GENERATED,
             // SET sequence options, and RESTART in one
@@ -1005,7 +1006,13 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             var set_id: ast.AlterTable.SetIdentity = .{
                 .options = .{ .span = self.cur().span },
             };
-            while (self.eatKw(.set)) {
+            while (true) {
+                if (self.atWord("restart")) {
+                    if (!try self.parseSequenceOption(&set_id.options))
+                        return self.fail(.unexpected_token, "RESTART");
+                    continue;
+                }
+                if (!self.eatKw(.set)) break;
                 if (self.eatKw(.generated)) {
                     if (set_id.generated_always != null)
                         return self.fail(.unexpected_token, "SET GENERATED");
@@ -1021,10 +1028,6 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                     return self.fail(.unexpected_token, "sequence option");
                 }
             }
-            if (self.atWord("restart")) {
-                if (!try self.parseSequenceOption(&set_id.options))
-                    return self.fail(.unexpected_token, "RESTART");
-            }
             return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
         }
         if (self.atWord("restart")) {
@@ -1032,6 +1035,21 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                 .options = .{ .span = self.cur().span },
             };
             _ = try self.parseSequenceOption(&set_id.options);
+            // SET clauses may follow RESTART.
+            while (self.eatKw(.set)) {
+                if (self.eatKw(.generated)) {
+                    if (self.eatKw(.always)) {
+                        set_id.generated_always = true;
+                    } else if (self.eatKw(.by)) {
+                        _ = try self.expectKw(.default, "DEFAULT");
+                        set_id.generated_always = false;
+                    } else {
+                        return self.fail(.unexpected_token, "ALWAYS or BY DEFAULT");
+                    }
+                } else if (!try self.parseSequenceOption(&set_id.options)) {
+                    return self.fail(.unexpected_token, "sequence option");
+                }
+            }
             return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
         }
         if (self.eatKw(.set)) {
