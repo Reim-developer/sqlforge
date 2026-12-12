@@ -151,4 +151,5 @@ comptime {
     _ = @import("regressions/146_PostgresSqlJson.zig");
     _ = @import("regressions/147_PostgresBaseType.zig");
     _ = @import("regressions/148_PostgresJsonKeywordNames.zig");
+    _ = @import("regressions/149_PostgresByteaCasts.zig");
 }

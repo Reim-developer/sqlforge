@@ -313,9 +313,11 @@ pub fn argCompat(self: anytype, param: TypeClass, param_element: TypeClass, arg:
 /// Explicit CAST compatibility under strict typing.
 /// The matrix is deliberately narrow: it rejects the
 /// cross-family casts PostgreSQL does not provide
-/// (numeric/boolean to datetime or interval, non-text
-/// to bytea, real/numeric to boolean) and keeps the
-/// rest permissive.
+/// (numeric/boolean to datetime or interval,
+/// real/numeric/boolean to bytea, real/numeric to
+/// boolean) and keeps the rest permissive. Integer
+/// and uuid cast to and from bytea, as PostgreSQL
+/// 19.0 provides.
 pub fn castCompat(self: anytype, src: ExprInfo, target: TypeClass, target_element: TypeClass) bool {
     return castCompatDeclared(self, src, target, target_element, "");
 }
@@ -380,12 +382,15 @@ fn classCastCompat(src: TypeClass, target: TypeClass) bool {
     if (src == .money) return target.isNumericFamily() or target == .json;
     return switch (src) {
         .boolean => target == .integer or target == .json,
-        .integer => target == .boolean or target == .json or target == .money,
+        .integer => target == .boolean or target == .json or
+            target == .money or target == .blob,
         .real, .numeric => target == .json or target == .money,
         .datetime, .interval => target == .json,
         .json => target.isNumericFamily() or target == .boolean or
             target == .datetime or target == .interval or target == .json,
-        .uuid, .array, .blob, .other, .money => false,
+        .uuid => target == .blob,
+        .blob => target == .integer or target == .uuid,
+        .array, .other, .money => false,
         .text, .any => true,
     };
 }
