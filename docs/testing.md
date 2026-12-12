@@ -90,8 +90,8 @@ python3 tools/sqlsmith_differential.py --sqlsmith PATH --seed 20261211 --count 1
 python3 tools/sqlancer_harvest.py --seed 20261211 --seconds 600
 ```
 
-SQLsmith (https://github.com/anse1/sqlsmith) and SQLancer
-(https://github.com/sqlancer/sqlancer) are external
+[SQLsmith](https://github.com/anse1/sqlsmith) and
+[SQLancer](https://github.com/sqlancer/sqlancer) are external
 generators, run and never vendored; build or fetch them
 outside the repository following their own documentation.
 
