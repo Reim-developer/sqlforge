@@ -79,3 +79,11 @@ did - counts as a breaking change under the verdict rule
 above, or as an additive change, is an open question. No
 policy is stated here until it is decided; changelog
 entries record each widening either way.
+
+The implemented PostgreSQL surface covers the harvested
+PostgreSQL 16.2 regression statements of the files the
+corpus extractor pins, plus the PostgreSQL 17 SQL/JSON
+query and table forms and `MERGE` match qualifiers;
+forms outside that harvest reject as specified in
+docs/grammar.md, and PostgreSQL 17 forms other than
+those named there are not implemented.

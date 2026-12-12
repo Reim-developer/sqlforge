@@ -24,6 +24,7 @@ const mem = @import("mem");
 const model = @import("model.zig");
 const context_mod = @import("context.zig");
 const expr_mod = @import("expr.zig");
+const json_mod = @import("json.zig");
 
 const SmallVector = mem.SmallVector;
 const CheckError = context_mod.CheckError;
@@ -681,6 +682,14 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                     popFrame(self);
                     return;
                 },
+                .merge => {
+                    // PostgreSQL parses MERGE in WITH
+                    // and rejects it semantically.
+                    try self.fail(f.cte.span, .constraint_violation, self.nameText(f.cte.name), "MERGE is not supported in a WITH query", .{});
+                    try self.registerCteCols(f.scope, f.cte, f.key, &.{});
+                    popFrame(self);
+                    return;
+                },
             }
             const cte_query = f.cte.body.query;
             if (f.recursive) {
@@ -1253,6 +1262,10 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     try self.bindTableFunction(f.te, &fn_.call, fn_.alias, fn_.with_ordinality, f.scope);
                     popFrame(self);
                 },
+                .json_table => {
+                    try json_mod.bindJsonTable(self, f.te, f.scope);
+                    popFrame(self);
+                },
                 .join => {
                     // Join chains build left-deep
                     // trees of unbounded length; walk
@@ -1403,6 +1416,7 @@ fn spineChild(expr: *const Expr) ?*const Expr {
         .field => |f| f.base,
         .quantified => |q| q.left,
         .at_time_zone => |a| a.expr,
+        .is_json => |n| n.expr,
         else => null,
     };
 }
@@ -1433,6 +1447,7 @@ pub const ExprFrame = struct {
         subq_done,
         exists_done,
         array_q_done,
+        json_array_q_done,
         passthrough_done,
     } = .start,
     expr: *const Expr,
@@ -1468,7 +1483,7 @@ fn pushChild(self: anytype, f: *ExprFrame, child: *const Expr, stage: @TypeOf(f.
 fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
         .start => try stepExprStart(self, f),
-        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done => try stepExprDone(self, f),
+        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done, .json_array_q_done => try stepExprDone(self, f),
         .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done, .spine_at_done => try stepExprSpine(self, f),
     }
 }
@@ -1629,7 +1644,19 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     }
                     finishExpr(self, info);
                 },
-                .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified, .at_time_zone => unreachable,
+                .json => |j| {
+                    if (j.kind == .array and j.kind.array.query != null) {
+                        f.stage = .json_array_q_done;
+                        try pushFrame(self, .{ .query = .{ .query = j.kind.array.query.?, .outer = f.scope } });
+                    } else {
+                        f.ectx = try json_mod.childCtx(self, f.expr, j, f.ectx);
+                        f.info = .{ .class = .any, .nullable = true };
+                        f.seq_i = 0;
+                        f.seq_first = false;
+                        f.stage = .seq_next;
+                    }
+                },
+                .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .cast, .collate, .subscript, .field, .quantified, .at_time_zone, .is_json => unreachable,
             }
         },
         else => unreachable,
@@ -1762,6 +1789,20 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                 .element_class = if (outcome.cols.len > 0) outcome.cols[0].class else .any,
             });
         },
+        .json_array_q_done => {
+            const outcome = self.takeOutcome();
+            const j = f.expr.kind.json;
+            if (j.kind.array.query.?.with != null) {
+                try self.fail(f.expr.span, .constraint_violation, "", "WITH is not allowed in a JSON_ARRAY subquery", .{});
+            }
+            if (outcome.cols.len != 1) {
+                try self.fail(f.expr.span, .subquery_arity, "", "JSON_ARRAY subquery returns {d} columns, expected 1", .{outcome.cols.len});
+            }
+            var info: ExprInfo = .{ .class = .any, .nullable = true, .has_subquery = true };
+            try json_mod.tail(self, f.expr, j, &.{}, &info);
+            info.has_subquery = true;
+            finishExpr(self, info);
+        },
         else => unreachable,
     }
 }
@@ -1816,6 +1857,11 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 },
                 .is_truth => {
                     try self.checkBooleanOperand(frame.span, f.a, "IS TRUE/FALSE");
+                    f.a.reclassify(.boolean);
+                    f.a.nullable = false;
+                    f.stage = .spine_next;
+                },
+                .is_json => {
                     f.a.reclassify(.boolean);
                     f.a.nullable = false;
                     f.stage = .spine_next;
@@ -1924,7 +1970,7 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 // stepper; the explicit list keeps the
                 // switch exhaustive over Expr.Kind.
                 .at_time_zone => |a| try pushChild(self, f, a.zone, .spine_at_done),
-                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star => unreachable,
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .json => unreachable,
             }
         },
         .spine_at_done => {
@@ -2177,6 +2223,7 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
             f.info.element_class = joined;
             f.info.nullable = false;
         },
+        .json => |j| try json_mod.tail(self, f.expr, j, infos, &f.info),
         else => {},
     }
 }
@@ -2244,10 +2291,11 @@ fn seqTotal(expr: *const Expr) usize {
         .row => |elems| elems.len,
         .overlaps => 4,
         .array => |a| a.elements.len,
+        .json => |j| json_mod.childCount(j),
         // Only sequential-child forms reach here;
         // the explicit list keeps the switch
         // exhaustive over Expr.Kind.
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .is_json => unreachable,
     };
 }
 
@@ -2285,7 +2333,8 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
         .row => |elems| elems.constItems()[index],
         .overlaps => overlapsEndpoint(expr, index),
         .array => |a| a.elements.constItems()[index],
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star => unreachable,
+        .json => |j| json_mod.childAt(j, index),
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .is_json => unreachable,
     };
 }
 

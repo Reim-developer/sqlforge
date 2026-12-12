@@ -84,6 +84,7 @@ FILES = [
     "identity.sql",
     "merge.sql",
     "returning.sql",
+    "sqljson.sql",
 ]
 CACHE = ROOT / ".cache" / "pg-regress"
 OUT_DIR = ROOT / "tests" / "corpus" / "pg"

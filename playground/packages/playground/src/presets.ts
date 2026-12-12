@@ -60,6 +60,11 @@ export const PRESETS: readonly Preset[] = [
     sql: "WITH RECURSIVE walk(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM walk WHERE n < 5) SEARCH DEPTH FIRST BY n SET seq CYCLE n SET cyc USING path SELECT n, seq, cyc, path FROM walk ORDER BY n USING >;",
   },
   {
+    name: "PostgreSQL SQL/JSON",
+    dialectId: 1,
+    sql: "SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts;\nSELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt;",
+  },
+  {
     name: "DDL and query",
     dialectId: 0,
     sql: "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nSELECT id, name FROM people WHERE id = 1;",

@@ -9,6 +9,99 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:387
+CREATE POLICY policy_range_parted_subplan on range_parted
+    AS RESTRICTIVE for UPDATE USING (true)
+    WITH CHECK ((SELECT range_parted.c <= c1 FROM mintab));
+--#
+-- source: update.sql:392
+UPDATE range_parted set a = 'b', c = 122 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:394
+UPDATE range_parted set a = 'b', c = 120 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:400
+CREATE POLICY policy_range_parted_wholerow on range_parted AS RESTRICTIVE for UPDATE USING (true)
+   WITH CHECK (range_parted = row('b', 10, 112, 1, NULL)::range_parted);
+--#
+-- source: update.sql:404
+UPDATE range_parted set a = 'b', c = 112 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:409
+UPDATE range_parted set a = 'b', c = 116 WHERE a = 'a' and c = 200;
+--#
+-- source: update.sql:413
+DROP POLICY policy_range_parted ON range_parted;
+--#
+-- source: update.sql:414
+DROP POLICY policy_range_parted_subplan ON range_parted;
+--#
+-- source: update.sql:415
+DROP POLICY policy_range_parted_wholerow ON range_parted;
+--#
+-- source: update.sql:416
+REVOKE ALL ON range_parted, mintab FROM regress_range_parted_user;
+--#
+-- source: update.sql:417
+DROP USER regress_range_parted_user;
+--#
+-- source: update.sql:418
+DROP TABLE mintab;
+--#
+-- source: update.sql:426
+CREATE FUNCTION trigfunc() returns trigger language plpgsql as
+$$
+  begin
+    raise notice 'trigger = % fired on table % during %',
+                 TG_NAME, TG_TABLE_NAME, TG_OP;
+    return null;
+  end;
+$$;
+--#
+-- source: update.sql:435
+CREATE TRIGGER parent_delete_trig
+  AFTER DELETE ON range_parted for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:437
+CREATE TRIGGER parent_update_trig
+  AFTER UPDATE ON range_parted for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:439
+CREATE TRIGGER parent_insert_trig
+  AFTER INSERT ON range_parted for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:443
+CREATE TRIGGER c1_delete_trig
+  AFTER DELETE ON part_c_1_100 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:445
+CREATE TRIGGER c1_update_trig
+  AFTER UPDATE ON part_c_1_100 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:447
+CREATE TRIGGER c1_insert_trig
+  AFTER INSERT ON part_c_1_100 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:451
+CREATE TRIGGER d1_delete_trig
+  AFTER DELETE ON part_d_1_15 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:453
+CREATE TRIGGER d1_update_trig
+  AFTER UPDATE ON part_d_1_15 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:455
+CREATE TRIGGER d1_insert_trig
+  AFTER INSERT ON part_d_1_15 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:458
+CREATE TRIGGER d15_delete_trig
+  AFTER DELETE ON part_d_15_20 for each statement execute procedure trigfunc();
+--#
+-- source: update.sql:460
+CREATE TRIGGER d15_update_trig
+  AFTER UPDATE ON part_d_15_20 for each statement execute procedure trigfunc();
+--#
 -- source: update.sql:462
 CREATE TRIGGER d15_insert_trig
   AFTER INSERT ON part_d_15_20 for each statement execute procedure trigfunc();
@@ -363,8 +456,20 @@ UNION
 )
 SELECT sum(n) FROM t;
 --#
+-- source: with.sql:43
+CREATE RECURSIVE VIEW nums (n) AS
+    VALUES (1)
+UNION ALL
+    SELECT n+1 FROM nums WHERE n < 5;
+--#
 -- source: with.sql:48
 SELECT * FROM nums;
+--#
+-- source: with.sql:50
+CREATE OR REPLACE RECURSIVE VIEW nums (n) AS
+    VALUES (1)
+UNION ALL
+    SELECT n+1 FROM nums WHERE n < 6;
 --#
 -- source: with.sql:58
 WITH RECURSIVE t(n) AS (
@@ -1645,6 +1750,15 @@ CREATE TABLE withz AS SELECT i AS k, (i || ' v')::text v FROM generate_series(1,
 --#
 -- source: with.sql:1322
 ALTER TABLE withz ADD UNIQUE (k);
+--#
+-- source: with.sql:1324
+WITH t AS (
+    INSERT INTO withz SELECT i, 'insert'
+    FROM generate_series(0, 16) i
+    ON CONFLICT (k) DO UPDATE SET v = withz.v || ', now update'
+    RETURNING *
+)
+SELECT * FROM t JOIN y ON t.k = y.a ORDER BY a, k;
 --#
 -- source: with.sql:1333
 WITH aa AS (
@@ -3413,89 +3527,3 @@ INSERT INTO beta_neg SELECT -1.0, i, to_char(i % 10, 'FM0000') FROM generate_ser
 --#
 -- source: partition_join.sql:1185
 INSERT INTO beta_neg SELECT -1.0, i, to_char(i % 10, 'FM0000') FROM generate_series(350, 499) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
---#
--- source: partition_join.sql:1186
-INSERT INTO beta_pos SELECT  1.0, i, to_char(i % 10, 'FM0000') FROM generate_series(100, 149) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
---#
--- source: partition_join.sql:1187
-INSERT INTO beta_pos SELECT  1.0, i, to_char(i % 10, 'FM0000') FROM generate_series(200, 299) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
---#
--- source: partition_join.sql:1188
-INSERT INTO beta_pos SELECT  1.0, i, to_char(i % 10, 'FM0000') FROM generate_series(350, 499) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
---#
--- source: partition_join.sql:1189
-ANALYZE beta;
---#
--- source: partition_join.sql:1191
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b) WHERE t1.b >= 125 AND t1.b < 225 ORDER BY t1.a, t1.b;
---#
--- source: partition_join.sql:1193
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b) WHERE t1.b >= 125 AND t1.b < 225 ORDER BY t1.a, t1.b;
---#
--- source: partition_join.sql:1195
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b, t2.b;
---#
--- source: partition_join.sql:1197
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b, t2.b;
---#
--- source: partition_join.sql:1199
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b;
---#
--- source: partition_join.sql:1201
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b;
---#
--- source: partition_join.sql:1204
-CREATE TABLE fract_t (id BIGINT, PRIMARY KEY (id)) PARTITION BY RANGE (id);
---#
--- source: partition_join.sql:1205
-CREATE TABLE fract_t0 PARTITION OF fract_t FOR VALUES FROM ('0') TO ('1000');
---#
--- source: partition_join.sql:1206
-CREATE TABLE fract_t1 PARTITION OF fract_t FOR VALUES FROM ('1000') TO ('2000');
---#
--- source: partition_join.sql:1209
-INSERT INTO fract_t (id) (SELECT generate_series(0, 1999));
---#
--- source: partition_join.sql:1210
-ANALYZE fract_t;
---#
--- source: partition_join.sql:1214
-SET enable_partitionwise_join = on;
---#
--- source: partition_join.sql:1216
-EXPLAIN (COSTS OFF)
-SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id ASC LIMIT 10;
---#
--- source: partition_join.sql:1219
-EXPLAIN (COSTS OFF)
-SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id DESC LIMIT 10;
---#
--- source: partition_join.sql:1223
-DROP TABLE fract_t;
---#
--- source: partition_join.sql:1226
-RESET enable_partitionwise_join;
---#
--- source: identity.sql:2
-SELECT attrelid, attname, attidentity FROM pg_attribute WHERE attidentity NOT IN ('', 'a', 'd');
---#
--- source: identity.sql:5
-CREATE TABLE itest1 (a int generated by default as identity, b text);
---#
--- source: identity.sql:6
-CREATE TABLE itest2 (a bigint generated always as identity, b text);
---#
--- source: identity.sql:7
-CREATE TABLE itest3 (a smallint generated by default as identity (start with 7 increment by 5), b text);
---#
--- source: identity.sql:8
-ALTER TABLE itest3 ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;
---#
--- source: identity.sql:10
-SELECT table_name, column_name, column_default, is_nullable, is_identity, identity_generation, identity_start, identity_increment, identity_maximum, identity_minimum, identity_cycle FROM information_schema.columns WHERE table_name LIKE 'itest_' ORDER BY 1, 2;
---#
--- source: identity.sql:13
-SELECT sequence_name FROM information_schema.sequences WHERE sequence_name LIKE 'itest%';

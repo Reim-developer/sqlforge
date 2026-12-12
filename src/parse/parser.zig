@@ -141,6 +141,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         res_body: ?*QueryBody = null,
         res_core: ?ast.SelectCore = null,
         res_table: ?ast.TableExpr = null,
+        res_json_columns: ?[]ast.JsonTable.Column = null,
         res_table_list: SmallVector(ast.TableExpr, 2) = .{},
         res_with: ?ast.With = null,
         res_cte: ?ast.Cte = null,
@@ -296,6 +297,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parsePartitionBoundItem = ddl_mod.parsePartitionBoundItem;
         pub const parseCreateIndex = ddl_mod.parseCreateIndex;
         pub const parseCreateView = ddl_mod.parseCreateView;
+        pub const parseOfType = ddl_mod.parseOfType;
         pub const parseCreateVirtualTable = ddl_mod.parseCreateVirtualTable;
         pub const parseVirtualTableArgs = ddl_mod.parseVirtualTableArgs;
         pub const parseCreateTrigger = ddl_mod.parseCreateTrigger;

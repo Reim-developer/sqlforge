@@ -1655,6 +1655,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const dmlTarget = dml_mod.dmlTarget;
 
         pub const resolveTargets = dml_mod.resolveTargets;
+        pub const resolveInsertTargets = dml_mod.resolveInsertTargets;
         pub const checkDmlTail = dml_mod.checkDmlTail;
         pub const checkInsert = dml_mod.checkInsert;
         pub const dmlCols = dml_mod.dmlCols;

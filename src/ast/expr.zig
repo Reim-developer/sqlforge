@@ -312,6 +312,12 @@ pub const Expr = struct {
         overlaps: Overlaps,
         /// Superset variant; never produced by the SQLite parser.
         row_star: QualifiedName,
+        /// SQL/JSON special forms (PostgreSQL).
+        /// Boxed: the payload is far larger than
+        /// every other variant.
+        json: *JsonExpr,
+        /// `IS [NOT] JSON` predicate (PostgreSQL).
+        is_json: IsJson,
     };
 
     /// Payload of `unary`.
@@ -401,6 +407,181 @@ pub const Expr = struct {
         quantifier: enum { any, some, all },
         left: *Expr,
         right: *Expr,
+    };
+};
+
+/// Payload of `is_json`: `IS [NOT] JSON
+/// [VALUE|OBJECT|ARRAY|SCALAR]
+/// [{WITH|WITHOUT} UNIQUE [KEYS]]`.
+pub const IsJson = struct {
+    expr: *Expr,
+    negated: bool,
+    kind: ?enum { value, object, array, scalar } = null,
+    unique: ?JsonExpr.Unique = null,
+};
+
+/// A SQL/JSON special form (PostgreSQL):
+/// JSON_OBJECT, JSON_ARRAY, JSON_OBJECTAGG, and
+/// JSON_ARRAYAGG are PostgreSQL 15 forms;
+/// JSON_EXISTS, JSON_VALUE, and JSON_QUERY are
+/// PostgreSQL 17 forms carried in the same
+/// grammar, as MERGE BY SOURCE is. The clause
+/// types are shared across the forms: one
+/// FORMAT, RETURNING, null-treatment,
+/// uniqueness, PASSING, wrapper, quotes, and
+/// ON EMPTY / ON ERROR behavior shape serves
+/// every form that admits it.
+pub const JsonExpr = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        object: Object,
+        array: Array,
+        object_agg: ObjectAgg,
+        array_agg: ArrayAgg,
+        exists: QueryFunc,
+        value: QueryFunc,
+        query: QueryFunc,
+    };
+
+    /// A FORMAT JSON clause; `encoding` is the
+    /// ENCODING name as written (UTF8, UTF16,
+    /// UTF32 in PostgreSQL; any other word is a
+    /// semantic error there, so the grammar
+    /// carries it verbatim).
+    pub const Format = struct {
+        encoding: ?[]const u8 = null,
+    };
+
+    /// A RETURNING clause: the result type and
+    /// an optional FORMAT JSON clause.
+    pub const Returning = struct {
+        type_name: TypeName,
+        format: ?Format = null,
+    };
+
+    /// NULL ON NULL or ABSENT ON NULL.
+    pub const NullTreatment = enum { null_on_null, absent_on_null };
+
+    /// WITH UNIQUE or WITHOUT UNIQUE, with the
+    /// optional KEYS word recorded for printing.
+    pub const Unique = struct {
+        with: bool,
+        keys_word: bool = false,
+    };
+
+    /// One JSON_OBJECT or JSON_OBJECTAGG pair.
+    /// `value_form` records the `key VALUE value`
+    /// spelling against `key : value`.
+    pub const Pair = struct {
+        key: *Expr,
+        value: *Expr,
+        value_form: bool = false,
+        format: ?Format = null,
+    };
+
+    /// One JSON_ARRAY element or the JSON_ARRAYAGG
+    /// value, with its FORMAT JSON clause.
+    pub const Element = struct {
+        expr: *Expr,
+        format: ?Format = null,
+    };
+
+    pub const Object = struct {
+        pairs: []Pair = &.{},
+        null_treatment: ?NullTreatment = null,
+        unique: ?Unique = null,
+        returning: ?Returning = null,
+    };
+
+    /// The query form carries `query` and no
+    /// elements or null treatment.
+    pub const Array = struct {
+        elements: []Element = &.{},
+        query: ?*Query = null,
+        null_treatment: ?NullTreatment = null,
+        returning: ?Returning = null,
+    };
+
+    pub const ObjectAgg = struct {
+        pair: Pair,
+        null_treatment: ?NullTreatment = null,
+        unique: ?Unique = null,
+        returning: ?Returning = null,
+        filter: ?*Expr = null,
+        over: ?Window = null,
+    };
+
+    pub const ArrayAgg = struct {
+        element: Element,
+        order_by: SmallVector(OrderItem, 2) = .{},
+        null_treatment: ?NullTreatment = null,
+        returning: ?Returning = null,
+        filter: ?*Expr = null,
+        over: ?Window = null,
+    };
+
+    /// One PASSING variable: `value [FORMAT
+    /// JSON] AS name`.
+    pub const Passing = struct {
+        value: *Expr,
+        format: ?Format = null,
+        name: Name,
+    };
+
+    /// An ON EMPTY or ON ERROR behavior. The
+    /// admitted set depends on the form:
+    /// JSON_EXISTS takes TRUE, FALSE, UNKNOWN,
+    /// and ERROR; JSON_VALUE takes ERROR, NULL,
+    /// and DEFAULT; JSON_QUERY and JSON_TABLE
+    /// columns also take EMPTY ARRAY and EMPTY
+    /// OBJECT; JSON_TABLE takes ERROR and EMPTY.
+    pub const Behavior = union(enum) {
+        error_,
+        null_,
+        true_,
+        false_,
+        unknown,
+        empty,
+        empty_array,
+        empty_object,
+        default: *Expr,
+    };
+
+    /// A JSON_QUERY wrapper behavior.
+    pub const Wrapper = enum {
+        without,
+        without_array,
+        with_conditional,
+        with_conditional_array,
+        with_unconditional,
+        with_unconditional_array,
+    };
+
+    /// A JSON_QUERY quotes behavior: KEEP or
+    /// OMIT QUOTES, with the optional ON SCALAR
+    /// STRING suffix.
+    pub const Quotes = struct {
+        omit: bool,
+        on_scalar_string: bool = false,
+    };
+
+    /// JSON_EXISTS, JSON_VALUE, and JSON_QUERY:
+    /// a context item, a path expression, and
+    /// the shared clause tail. Wrapper and
+    /// quotes belong to JSON_QUERY alone; the
+    /// parser never sets them on the others.
+    pub const QueryFunc = struct {
+        context: *Expr,
+        context_format: ?Format = null,
+        path: *Expr,
+        passing: []Passing = &.{},
+        returning: ?Returning = null,
+        wrapper: ?Wrapper = null,
+        quotes: ?Quotes = null,
+        on_empty: ?Behavior = null,
+        on_error: ?Behavior = null,
     };
 };
 

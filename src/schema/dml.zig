@@ -169,6 +169,62 @@ pub fn resolveTargets(
     return self.finish(usize, 8, &targets);
 }
 
+/// Resolve an INSERT target list: root columns
+/// resolve as in resolveTargets; indirection path
+/// steps are installation properties of the column
+/// type and stay unchecked with an inventory
+/// entry, while subscript expressions check in
+/// `scope`. A plain target duplicates any earlier
+/// target of the same column; a path target
+/// duplicates only an earlier plain target, as in
+/// PostgreSQL.
+pub fn resolveInsertTargets(
+    self: anytype,
+    targets: []const ast.InsertTarget,
+    table: *const Table,
+    cols: []const ColInfo,
+    duplicate_message: ?[]const u8,
+    scope: *Scope,
+) CheckError![]const usize {
+    var resolved: SmallVector(usize, 8) = .{};
+    for (targets, 0..) |target, i| {
+        const key = try self.nameKey(target.name);
+        const found = findDmlTarget(self, cols, table, key);
+        if (found == null) {
+            try self.failRes(target.name.span, target.name.span, .unknown_column, self.nameText(target.name), .column, .unresolved, table.name, "", "no such column: {s}", .{self.nameText(target.name)});
+            continue;
+        }
+        try self.recordResolution(target.name.span, .column, .resolved, table.name, cols[found.?].name, 0);
+        if (duplicate_message) |msg| {
+            for (targets[0..i]) |earlier| {
+                const earlier_key = try self.nameKey(earlier.name);
+                if (!std.mem.eql(u8, earlier_key, key)) continue;
+                if (target.path.len == 0 or earlier.path.len == 0) {
+                    try self.fail(target.name.span, .duplicate_column, self.nameText(target.name), "{s}: {s}", .{ msg, self.nameText(target.name) });
+                }
+            }
+        }
+        if (!cols[found.?].updatable) {
+            try self.fail(target.name.span, .generated_column_write, cols[found.?].name, "cannot insert into column: {s}", .{cols[found.?].name});
+        }
+        if (target.path.len > 0) {
+            try self.noteUnchecked(target.span, "INSERT target indirection");
+            for (target.path) |step| {
+                if (step == .subscript) {
+                    if (step.subscript.lower) |lower| {
+                        _ = try self.checkExpr(lower, scope, .{ .allow_agg = false, .allow_window = false });
+                    }
+                    if (step.subscript.upper) |upper| {
+                        _ = try self.checkExpr(upper, scope, .{ .allow_agg = false, .allow_window = false });
+                    }
+                }
+            }
+        }
+        try resolved.append(self.alloc, found.?);
+    }
+    return self.finish(usize, 8, &resolved);
+}
+
 /// The shared UPDATE/DELETE tail: WHERE boolean check,
 /// ORDER BY expressions, LIMIT/OFFSET, and RETURNING.
 pub fn checkDmlTail(
@@ -208,8 +264,8 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         // assignability are unchecked, while source
         // expressions and the query shape still validate.
         try self.noteUnchecked(ins.span, "INSERT into virtual table");
-        for (ins.columns.constItems()) |col_name| {
-            try self.recordResolution(col_name.span, .column, .unchecked, table.name, "", 0);
+        for (ins.columns.constItems()) |target| {
+            try self.recordResolution(target.name.span, .column, .unchecked, table.name, "", 0);
         }
         const ectx: ExprCtx = .{ .allow_agg = false, .allow_window = false };
         switch (ins.source) {
@@ -242,7 +298,7 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
         // more than once; SQLite accepts it (the
         // later value wins).
         const dup_msg: ?[]const u8 = if (self.dialect.duplicate_dml_targets_reject) "duplicate column in INSERT list" else null;
-        for (try self.resolveTargets(ins.columns.constItems(), table, cols, dup_msg)) |t| {
+        for (try self.resolveInsertTargets(ins.columns.constItems(), table, cols, dup_msg, ctes)) |t| {
             try targets.append(self.alloc, t);
         }
     } else if (self.dialect.insert_targets == .positional) {
@@ -274,8 +330,15 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
                     try self.fail(ins.span, .arity_mismatch, "", "INSERT VALUES row has {d} expressions for {d} target columns", .{ row.len, targets.len });
                 }
                 const n = @min(row.len, targets.len);
-                for (row.constItems()[0..n], targets.constItems()[0..n]) |expr, ti| {
-                    try self.checkInsertValue(expr, &cols[ti], ctes, ectx, strict_table);
+                for (row.constItems()[0..n], targets.constItems()[0..n], 0..) |expr, ti, i| {
+                    // An indirection target takes the
+                    // element or field type, which the
+                    // root column does not decide.
+                    if (i < ins.columns.len and ins.columns.constItems()[i].path.len > 0) {
+                        _ = try self.checkExpr(expr, ctes, ectx);
+                    } else {
+                        try self.checkInsertValue(expr, &cols[ti], ctes, ectx, strict_table);
+                    }
                 }
                 for (row.constItems()[n..]) |expr| {
                     _ = try self.checkExpr(expr, ctes, ectx);
@@ -289,8 +352,9 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
                 try self.fail(ins.span, .arity_mismatch, "", "INSERT source returns {d} columns for {d} target columns", .{ outcome.cols.len, targets.len });
             }
             const n = @min(outcome.cols.len, targets.len);
-            for (outcome.cols[0..n], targets.constItems()[0..n]) |src, ti| {
+            for (outcome.cols[0..n], targets.constItems()[0..n], 0..) |src, ti, i| {
                 try checkGeneratedWrite(self, ins.span, &cols[ti], false);
+                if (i < ins.columns.len and ins.columns.constItems()[i].path.len > 0) continue;
                 try self.checkAssignable(ins.span, &cols[ti], .{
                     .class = src.class,
                     .nullable = src.nullable,
@@ -1109,7 +1173,7 @@ fn checkMergeInsert(
 ) CheckError!void {
     var targets: SmallVector(usize, 8) = .{};
     if (insert.columns.len > 0) {
-        for (try self.resolveTargets(insert.columns.constItems(), table, cols, "duplicate column in INSERT list")) |t| {
+        for (try self.resolveInsertTargets(insert.columns.constItems(), table, cols, "duplicate column in INSERT list", scope)) |t| {
             try targets.append(self.alloc, t);
         }
     } else {
@@ -1124,8 +1188,12 @@ fn checkMergeInsert(
     self.overriding_system = insert.overriding_system orelse false;
     defer self.overriding_system = saved;
     const n = @min(insert.values.len, targets.len);
-    for (insert.values.constItems()[0..n], targets.constItems()[0..n]) |expr, ti| {
-        try self.checkInsertValue(expr, &cols[ti], scope, .{ .allow_agg = false, .allow_window = false }, table.strict);
+    for (insert.values.constItems()[0..n], targets.constItems()[0..n], 0..) |expr, ti, i| {
+        if (i < insert.columns.len and insert.columns.constItems()[i].path.len > 0) {
+            _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
+        } else {
+            try self.checkInsertValue(expr, &cols[ti], scope, .{ .allow_agg = false, .allow_window = false }, table.strict);
+        }
     }
     for (insert.values.constItems()[n..]) |expr| {
         _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });

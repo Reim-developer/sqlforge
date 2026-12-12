@@ -513,6 +513,29 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
     }
 }
 
+/// Print one INSERT target with its indirection
+/// path.
+pub fn printInsertTarget(w: *Writer, ctx: Ctx, target: *const ast.InsertTarget) Writer.Error!void {
+    try printName(w, ctx, target.name);
+    for (target.path) |step| {
+        switch (step) {
+            .field => |field| {
+                try w.writeByte('.');
+                try printName(w, ctx, field);
+            },
+            .subscript => |sub| {
+                try w.writeByte('[');
+                if (sub.lower) |lower| try writeExpr(w, ctx, lower, 0);
+                if (sub.slice) {
+                    try w.writeByte(':');
+                    if (sub.upper) |upper| try writeExpr(w, ctx, upper, 0);
+                }
+                try w.writeByte(']');
+            },
+        }
+    }
+}
+
 pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!void {
     try printOptWith(w, ctx, ins.with);
     try w.writeAll(if (ins.replace) "REPLACE" else "INSERT");
@@ -520,7 +543,7 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
     try w.writeAll(" INTO ");
     try printQualifiedName(w, ctx, ins.table);
     try printOptKeywordName(w, ctx, " AS ", ins.alias);
-    try printOptParenList(w, ctx, " (", ins.columns, printName);
+    try printOptParenList(w, ctx, " (", ins.columns, printInsertTarget);
     try printOverriding(w, ins.overriding_system);
     try w.writeByte(' ');
     switch (ins.source) {
@@ -612,7 +635,7 @@ pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!vo
             .delete => try w.writeAll("DELETE"),
             .insert => |*insert| {
                 try w.writeAll("INSERT");
-                try printOptParenList(w, ctx, " (", insert.columns, printName);
+                try printOptParenList(w, ctx, " (", insert.columns, printInsertTarget);
                 try printOverriding(w, insert.overriding_system);
                 if (insert.default_values) {
                     try w.writeAll(" DEFAULT VALUES");
@@ -1684,6 +1707,33 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         }
         try w.writeByte(' ');
         try printPartitionBound(w, ctx, &po.bound);
+    } else if (ct.of_type) |of_type| {
+        try w.writeAll(" OF ");
+        try printQualifiedName(w, ctx, of_type.type_name);
+        if (of_type.elements_present) {
+            try w.writeAll(" (");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (of_type.columns.constItems()) |*col| {
+                try joiner.next(w);
+                try printName(w, ctx, col.name);
+                if (col.with_options) try w.writeAll(" WITH OPTIONS");
+                for (col.constraints.constItems(), 0..) |*c, i| {
+                    try w.writeByte(' ');
+                    try printColumnConstraint(w, ctx, c, i == 0);
+                }
+            }
+            for (of_type.constraints.constItems()) |*c| {
+                try joiner.next(w);
+                try printTableConstraint(w, ctx, c);
+            }
+            try w.writeByte(')');
+        }
+    } else if (ct.as_execute) |execute_stmt| {
+        try printOptParenList(w, ctx, " (", ct.as_columns, printName);
+        try printPgTableTail(w, ctx, ct);
+        try w.writeAll(" AS ");
+        try printExecute(w, ctx, execute_stmt);
+        return;
     } else if (ct.as_query) |q| {
         try printOptParenList(w, ctx, " (", ct.as_columns, printName);
         try printPgTableTail(w, ctx, ct);
@@ -1846,11 +1896,18 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
 }
 
 fn printCreateView(w: *Writer, ctx: Ctx, cv: *const ast.CreateView) Writer.Error!void {
-    try printCreateHead(w, cv.or_replace, cv.temp, "VIEW ", cv.if_not_exists);
+    try printCreateHead(w, cv.or_replace, cv.temp, if (cv.recursive) "RECURSIVE VIEW " else "VIEW ", cv.if_not_exists);
     try printQualifiedName(w, ctx, cv.name);
     try printOptParenList(w, ctx, " (", cv.columns, printName);
     try w.writeAll(" AS ");
     try printQuery(w, ctx, cv.query);
+    if (cv.check_option) |check_option| {
+        try w.writeAll(enumText(@TypeOf(check_option), check_option, .{
+            .plain = " WITH CHECK OPTION",
+            .local = " WITH LOCAL CHECK OPTION",
+            .cascaded = " WITH CASCADED CHECK OPTION",
+        }));
+    }
 }
 
 fn printCreateVirtualTable(w: *Writer, ctx: Ctx, vt: *const ast.CreateVirtualTable) Writer.Error!void {
@@ -1880,6 +1937,14 @@ fn printCreateTrigger(w: *Writer, ctx: Ctx, ct: *const ast.CreateTrigger) Writer
     try printCommaList(w, ctx, ct.events, " OR ", printTriggerEvent);
     try w.writeAll(" ON ");
     try printQualifiedName(w, ctx, ct.table);
+    if (ct.referencing.len > 0) {
+        try w.writeAll(" REFERENCING");
+        for (ct.referencing.constItems()) |ref| {
+            try w.writeAll(if (ref.old) " OLD" else " NEW");
+            try w.writeAll(if (ref.row) " ROW AS " else " TABLE AS ");
+            try printName(w, ctx, ref.name);
+        }
+    }
     if (ct.for_each) |fe| {
         try w.writeAll(enumText(@TypeOf(fe), fe, .{
             .row = " FOR EACH ROW",

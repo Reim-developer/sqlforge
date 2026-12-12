@@ -68,6 +68,13 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         try self.parsePgTableTail(&ct, true);
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
+    // CREATE TABLE name OF type ... is the
+    // PostgreSQL typed-table form.
+    if (pg and self.atKw(.of)) {
+        ct.of_type = try self.create(ast.OfType, try self.parseOfType());
+        try self.parsePgTableTail(&ct, true);
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
+    }
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
         const save = self.saveState();
@@ -111,7 +118,12 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         // a bare AS query may follow directly.
         try self.parsePgTableTail(&ct, false);
         if (self.eatKw(.as)) {
-            ct.as_query = try self.parseQuery();
+            if (self.atKw(.execute)) {
+                const stmt = try self.parseExecute();
+                ct.as_execute = stmt.kind.execute_stmt;
+            } else {
+                ct.as_query = try self.parseQuery();
+            }
             return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         if (ct.inherits.len > 0 or ct.access_method != null or
@@ -406,6 +418,39 @@ pub fn parsePartitionBoundItem(self: anytype) Error!ast.PartitionBoundItem {
     return .{ .expr = try self.parseExpr() };
 }
 
+/// Parse OF type_name [(elements)] of a typed
+/// table. The OF keyword is current on entry.
+/// Elements are column elements and table
+/// constraints, as in PARTITION OF.
+pub fn parseOfType(self: anytype) Error!ast.OfType {
+    const start = try self.expectKw(.of, "OF");
+    var of_type: ast.OfType = .{
+        .span = start.span,
+        .type_name = try self.parseQualifiedName(),
+    };
+    if (self.eat(.lparen)) {
+        of_type.elements_present = true;
+        if (!self.at(.rparen)) {
+            while (true) {
+                if (self.atTableConstraintStart()) {
+                    try of_type.constraints.append(
+                        self.arena,
+                        try self.parseTableConstraint(),
+                    );
+                } else {
+                    try of_type.columns.append(
+                        self.arena,
+                        try self.parsePartitionColumn(),
+                    );
+                }
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return of_type;
+}
+
 pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     // Speculative: '(' name [, name...] ')' AS query.
     const save = self.saveState();
@@ -425,7 +470,12 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
     if (ok and self.eat(.rparen) and self.atKw(.as)) {
         _ = self.advance();
         ct.as_columns = names;
-        ct.as_query = try self.parseQuery();
+        if (self.atKw(.execute)) {
+            const stmt = try self.parseExecute();
+            ct.as_execute = stmt.kind.execute_stmt;
+        } else {
+            ct.as_query = try self.parseQuery();
+        }
         return true;
     }
     self.restoreState(save);
@@ -570,7 +620,7 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_index = ci } };
 }
 
-pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool) Error!Statement {
+pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool, recursive: bool) Error!Statement {
     const start = try self.expectKw(.view, "VIEW");
     var cv: ast.CreateView = .{
         .span = start.span,
@@ -580,14 +630,40 @@ pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool) Error!Statem
         .name = undefined,
         .query = undefined,
     };
+    cv.recursive = recursive;
     cv.if_not_exists = try self.eatIfNotExists();
     cv.name = try self.parseQualifiedNameOrString();
     if (self.eat(.lparen)) {
         cv.columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
+    } else if (recursive) {
+        // A recursive view requires the column
+        // name list in PostgreSQL.
+        return self.fail(.unexpected_token, "column name list");
     }
     _ = try self.expectKw(.as, "AS");
     cv.query = try self.parseQuery();
+    // WITH [LOCAL | CASCADED] CHECK OPTION is a
+    // PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.atKw(.with) and
+        (self.peekWordIs(1, "check") or
+            ((self.peekWordIs(1, "local") or
+                self.peekWordIs(1, "cascaded")) and
+                self.peekWordIs(2, "check"))))
+    {
+        _ = self.advance(); // WITH
+        cv.check_option = if (self.eatWord("local"))
+            .local
+        else if (self.eatWord("cascaded"))
+            .cascaded
+        else
+            .plain;
+        if (!self.eatWord("check"))
+            return self.fail(.unexpected_token, "CHECK");
+        if (!self.eatWord("option"))
+            return self.fail(.unexpected_token, "OPTION");
+    }
     return .{ .span = start.span, .kind = .{ .create_view = cv } };
 }
 
@@ -659,6 +735,36 @@ pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Sta
     ct.events = events;
     _ = try self.expectKw(.on, "ON");
     ct.table = try self.parseQualifiedNameOrString();
+    // REFERENCING transition tables are a
+    // PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatWord("referencing"))
+    {
+        while (true) {
+            const ref_start = self.cur();
+            const old = if (self.eatWord("old"))
+                true
+            else if (self.eatWord("new"))
+                false
+            else
+                return self.fail(.unexpected_token, "OLD or NEW");
+            const row = if (self.eatKw(.table))
+                false
+            else if (self.eatKw(.row))
+                true
+            else
+                return self.fail(.unexpected_token, "TABLE or ROW");
+            _ = try self.expectKw(.as, "AS");
+            const ref_name = try self.parseName();
+            try ct.referencing.append(self.arena, .{
+                .span = ref_start.span,
+                .old = old,
+                .row = row,
+                .name = ref_name,
+            });
+            if (!(self.atWord("old") or self.atWord("new"))) break;
+        }
+    }
     if (self.eatKw(.for_)) {
         _ = try self.expectKw(.each, "EACH");
         switch (self.curKw() orelse return self.fail(.unexpected_token, "ROW or STATEMENT")) {
@@ -837,7 +943,11 @@ pub fn parseCreate(self: anytype) Error!Statement {
     var unlogged = false;
     if (pg and self.eatWord("unlogged")) unlogged = true;
     if (or_replace) {
-        if (self.atKw(.view) and !unlogged) return try self.parseCreateView(temp, true);
+        if (pg and self.atKw(.recursive) and self.peekKw(1) == .view and !unlogged) {
+            _ = self.advance(); // RECURSIVE
+            return try self.parseCreateView(temp, true, true);
+        }
+        if (self.atKw(.view) and !unlogged) return try self.parseCreateView(temp, true, false);
         if (self.atKw(.trigger) and !unlogged) return try self.parseCreateTrigger(temp, true);
         if (temp or unlogged or scoped) {
             return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
@@ -849,7 +959,11 @@ pub fn parseCreate(self: anytype) Error!Statement {
         return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
     }
     if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
-    if (self.atKw(.view)) return try self.parseCreateView(temp, false);
+    if (pg and self.atKw(.recursive) and self.peekKw(1) == .view) {
+        _ = self.advance(); // RECURSIVE
+        return try self.parseCreateView(temp, false, true);
+    }
+    if (self.atKw(.view)) return try self.parseCreateView(temp, false, false);
     if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp, false);
     // The remaining CREATE object kinds are
     // PostgreSQL forms. A sequence admits TEMP and

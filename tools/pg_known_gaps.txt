@@ -6,47 +6,5 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=2094 agree=2065 gaps=29 duplicates=553
+# harvest=2231 agree=2231 gaps=0 duplicates=553
 # excluded={'copy-file-or-program': 2, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
-
-## sqlforge-rejects-pg-accepts / insert: 14 case(s)
-# insert.sql:73: insert into inserttest (f2[1], f2[2]) values (1,2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:74: insert into inserttest (f2[1], f2[2]) values (3,4), (5,6);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:75: insert into inserttest (f2[1], f2[2]) select 7,8;
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:76: insert into inserttest (f2[1], f2[2]) values (1,default);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '[', expected ')'
-# insert.sql:78: insert into inserttest (f3.if1, f3.if2) values (1,array['foo']);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest" does not exist
-#   sqlforge: 1:27: unexpected '.', expected ')'
-
-## sqlforge-rejects-pg-accepts / create: 13 case(s)
-# create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:28: unexpected identifier, expected SELECT
-# create_table.sql:42: CREATE TABLE IF NOT EXISTS as_select1 AS EXECUTE select1;
-#   postgresql: ok
-#   sqlforge: 1:42: unexpected identifier, expected SELECT
-# create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
-#   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
-#   sqlforge: 1:47: expected identifier, found identifier
-# insert.sql:95: create rule irule1 as on insert to inserttest2 do also insert into inserttest (f3.if2[1], f3.if2[2]) values (new.f1,new.f2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
-#   sqlforge: 2:29: unexpected '.', expected ')'
-# insert.sql:98: create rule irule2 as on insert to inserttest2 do also insert into inserttest (f4[1].if1, f4[1].if2[2]) values (1,'fool'),(new.f1,new.f2);
-#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
-#   sqlforge: 2:29: unexpected '[', expected ')'
-
-## sqlforge-rejects-pg-accepts / with: 2 case(s)
-# with.sql:1324: WITH t AS ( INSERT INTO withz SELECT i, 'insert' FROM generate_series(0, 16) i ON CONFLICT (k) DO UPDATE SET v = withz.v || ', now update' RETURNING * ) SELECT 
-#   postgresql: semantic 42P01 ERROR:  relation "withz" does not exist
-#   sqlforge: 4:5: unexpected identifier, expected ON CONFLICT after a SELECT source without WHERE
-# merge.sql:90: WITH foo AS ( MERGE INTO target USING source ON (true) WHEN MATCHED THEN DELETE ) SELECT * FROM foo;
-#   postgresql: semantic 0A000 ERROR:  MERGE not supported in WITH query
-#   sqlforge: 2:3: unexpected identifier, expected SELECT

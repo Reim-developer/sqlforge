@@ -29,6 +29,7 @@ const lexer = @import("lex");
 const mem = @import("mem");
 const parser_mod = @import("parser.zig");
 const expr_mod = @import("expr.zig");
+const json_mod = @import("json.zig");
 const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Error = parser_mod.Error;
@@ -65,6 +66,9 @@ pub const Frame = union(enum) {
     trim: TrimFrame,
     position: PositionFrame,
     overlay: OverlayFrame,
+    json: json_mod.JsonFrame,
+    json_table: json_mod.JsonTableFrame,
+    json_columns: json_mod.JsonColumnsFrame,
     select_item: SelectItemFrame,
     group_item: GroupItemFrame,
     window_def: WindowDefFrame,
@@ -118,7 +122,7 @@ pub const TableExprFrame = struct {
 };
 
 pub const TablePrimaryFrame = struct {
-    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, alias_close } = .start,
+    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, json_table_done, alias_close } = .start,
     lateral: bool = false,
     open_span: Span = undefined,
     saved_paren: bool = false,
@@ -252,6 +256,9 @@ fn stepFrame(self: anytype) Error!void {
         .trim => |*f| try stepTrim(self, f),
         .position => |*f| try stepPosition(self, f),
         .overlay => |*f| try stepOverlay(self, f),
+        .json => |*f| try json_mod.stepJson(self, f),
+        .json_table => |*f| try json_mod.stepJsonTable(self, f),
+        .json_columns => |*f| try json_mod.stepJsonColumns(self, f),
         .select_item => |*f| try stepSelectItem(self, f),
         .group_item => |*f| try stepGroupItem(self, f),
         .window_def => |*f| try stepWindowDef(self, f),
@@ -262,7 +269,7 @@ fn stepFrame(self: anytype) Error!void {
     }
 }
 
-fn popFrame(self: anytype) void {
+pub fn popFrame(self: anytype) void {
     self.frames.len -= 1;
 }
 
@@ -504,6 +511,21 @@ fn stepBodyPrimary(self: anytype, f: *BodyPrimaryFrame) Error!void {
     }
 }
 
+/// True when the current token ends an empty
+/// PostgreSQL select list: a clause keyword or a
+/// statement boundary.
+fn atEmptySelectListEnd(self: anytype) bool {
+    switch (self.cur().kind) {
+        .rparen, .semicolon, .eof => return true,
+        else => {},
+    }
+    const kw = self.curKw() orelse return false;
+    return switch (kw) {
+        .from, .where, .group, .having, .window, .order, .limit, .offset, .fetch, .union_, .intersect, .except, .into, .for_ => true,
+        else => false,
+    };
+}
+
 fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
     switch (f.stage) {
         .start => {
@@ -523,6 +545,17 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             f.stage = .items_item;
         },
         .items_item => {
+            // PostgreSQL admits an empty select
+            // list (SELECT FROM t); DISTINCT does
+            // not admit it.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.core.items.len == 0 and f.core.distinct == .all and
+                atEmptySelectListEnd(self))
+            {
+                f.core.span = f.start_span;
+                f.stage = .from;
+                return;
+            }
             f.stage = .items_item_done;
             try pushFrame(self, .{ .select_item = .{} });
         },
@@ -644,8 +677,10 @@ fn stepTableList(self: anytype, f: *TableListFrame) Error!void {
             // An ON or USING with no join at all is a
             // semantic error in SQLite, not a syntax
             // error; the constraint is parsed and
-            // dropped.
-            if (f.list.len == 1 and f.list.constItems()[0].kind != .join and
+            // dropped. PostgreSQL rejects the form
+            // syntactically.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+                f.list.len == 1 and f.list.constItems()[0].kind != .join and
                 !(self.atKw(.on) and self.peekKw(1) == .conflict) and
                 (self.atKw(.on) or self.atKw(.using)))
             {
@@ -678,7 +713,9 @@ fn stepTableList(self: anytype, f: *TableListFrame) Error!void {
             }
             // A comma join may carry an ON or USING
             // constraint in SQLite.
-            if (f.list.len >= 2 and (self.atKw(.on) or self.atKw(.using))) {
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+                f.list.len >= 2 and (self.atKw(.on) or self.atKw(.using)))
+            {
                 f.join_right = f.list.constItems()[f.list.len - 1];
                 f.join_left = f.list.constItems()[f.list.len - 2];
                 f.list.len -= 2;
@@ -839,6 +876,14 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 popFrame(self);
                 return;
             }
+            // JSON_TABLE is a PostgreSQL table form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.atKw(.json_table) and self.peek(1).kind == .lparen)
+            {
+                f.stage = .json_table_done;
+                try pushFrame(self, .{ .json_table = .{ .lateral = f.lateral } });
+                return;
+            }
             const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
             // A table function name is a func_name in
             // PostgreSQL; a table name is a column
@@ -896,6 +941,7 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             };
             popFrame(self);
         },
+        .json_table_done => popFrame(self),
         .subquery_done => {
             const q = self.res_query.?;
             self.paren_query_ok = f.saved_paren;
@@ -1426,6 +1472,26 @@ fn stepIs(self: anytype, f: *IsFrame) Error!void {
                     else => .unknown,
                 };
                 self.res_expr = try self.makeExpr(f.left.span, .{ .is_truth = .{ .expr = f.left, .negated = f.negated, .value = value } });
+                popFrame(self);
+                return;
+            }
+            // IS [NOT] JSON [kind] [uniqueness] is
+            // a PostgreSQL predicate; the JSON word
+            // is not a column reference here.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("json")) {
+                _ = self.advance(); // JSON
+                var is_json: ast.IsJson = .{ .expr = f.left, .negated = f.negated };
+                if (self.eatWord("value")) {
+                    is_json.kind = .value;
+                } else if (self.eatWord("object")) {
+                    is_json.kind = .object;
+                } else if (self.eatWord("array")) {
+                    is_json.kind = .array;
+                } else if (self.eatWord("scalar")) {
+                    is_json.kind = .scalar;
+                }
+                is_json.unique = json_mod.eatUnique(self);
+                self.res_expr = try self.makeExpr(f.left.span, .{ .is_json = is_json });
                 popFrame(self);
                 return;
             }
@@ -2129,6 +2195,24 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .overlay = .{} });
+                    return;
+                }
+            },
+            .json_object, .json_array, .json_objectagg, .json_arrayagg, .json_exists, .json_value, .json_query => {
+                // SQL/JSON special forms are
+                // PostgreSQL forms; without them the
+                // words are function names.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .json = .{ .kind = switch (k) {
+                        .json_object => .object,
+                        .json_array => .array,
+                        .json_objectagg => .object_agg,
+                        .json_arrayagg => .array_agg,
+                        .json_exists => .exists,
+                        .json_value => .value,
+                        else => .query,
+                    } } });
                     return;
                 }
             },

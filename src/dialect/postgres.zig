@@ -101,6 +101,13 @@ pub const PgHooks = struct {
                 const stmt = try ctx.parseDelete(with);
                 return .{ .delete = try ctx.create(ast.Delete, stmt.kind.delete) };
             },
+            .merge => {
+                // PostgreSQL parses MERGE in WITH
+                // and rejects it semantically; the
+                // checker reports the verdict.
+                const stmt = try ctx.parseMerge(with);
+                return .{ .merge = stmt.kind.merge };
+            },
             else => {
                 if (with) |w| return .{ .query = try ctx.parseQueryWith(w) };
                 return .{ .query = try ctx.parseQuery() };

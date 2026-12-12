@@ -352,6 +352,17 @@ pub const PartitionOf = struct {
     bound: PartitionBound,
 };
 
+/// The OF type form of CREATE TABLE: a composite
+/// type name with optional column elements and
+/// table constraints, as in PARTITION OF.
+pub const OfType = struct {
+    span: Span,
+    type_name: QualifiedName,
+    columns: SmallVector(PartitionColumn, 4) = .{},
+    constraints: SmallVector(TableConstraint, 2) = .{},
+    elements_present: bool = false,
+};
+
 /// One storage parameter in a WITH (...) clause.
 pub const StorageParam = struct {
     span: Span,
@@ -388,6 +399,13 @@ pub const CreateTable = struct {
     /// CREATE TABLE ... AS source query, if present.
     as_query: ?*Query = null,
     as_columns: SmallVector(Name, 4) = .{},
+    /// CREATE TABLE ... AS EXECUTE prepared
+    /// statement (PostgreSQL), if present.
+    as_execute: ?*ExecuteStmt = null,
+    /// CREATE TABLE ... OF type (PostgreSQL typed
+    /// table), if present. Boxed: the payload is
+    /// far larger than the other table forms.
+    of_type: ?*OfType = null,
     /// True for UNLOGGED.
     unlogged: bool = false,
     /// INHERITS parent tables.
@@ -475,6 +493,11 @@ pub const CreateView = struct {
     /// A query statement.
     /// The view query.
     query: *Query,
+    /// True for CREATE RECURSIVE VIEW (PostgreSQL).
+    recursive: bool = false,
+    /// WITH [LOCAL | CASCADED] CHECK OPTION
+    /// (PostgreSQL), if present.
+    check_option: ?enum { plain, local, cascaded } = null,
 };
 
 /// CREATE VIRTUAL TABLE. The module arguments are an
@@ -516,6 +539,9 @@ pub const CreateTrigger = struct {
     events: SmallVector(Event, 2),
     /// The indexed or owning table.
     table: QualifiedName,
+    /// REFERENCING transition table names
+    /// (PostgreSQL), in written order.
+    referencing: SmallVector(Referencing, 2) = .{},
     for_each: ?enum { row, statement } = null,
     /// WHEN predicate, if present.
     when: ?*Expr = null,
@@ -525,6 +551,16 @@ pub const CreateTrigger = struct {
         insert,
         update: SmallVector(Name, 2),
         delete,
+    };
+
+    /// One REFERENCING element: OLD or NEW, TABLE
+    /// or ROW, AS name. PostgreSQL parses the ROW
+    /// form and rejects it semantically.
+    pub const Referencing = struct {
+        span: Span,
+        old: bool,
+        row: bool = false,
+        name: Name,
     };
 
     pub const Body = union(enum) {
@@ -1061,6 +1097,32 @@ pub const AlterFunction = struct {
 };
 
 /// INSERT (or REPLACE).
+/// One INSERT target column: a column name with an
+/// optional indirection path of field selections
+/// and subscripts (PostgreSQL). A plain target has
+/// an empty path.
+pub const InsertTarget = struct {
+    span: Span,
+    name: Name,
+    path: []Step = &.{},
+
+    /// One indirection step.
+    pub const Step = union(enum) {
+        field: Name,
+        /// [index] or [lower:upper]; a null bound
+        /// is an omitted slice bound.
+        subscript: Subscript,
+    };
+
+    /// A subscript or slice step.
+    pub const Subscript = struct {
+        lower: ?*Expr = null,
+        upper: ?*Expr = null,
+        /// True for the slice form [lower:upper].
+        slice: bool = false,
+    };
+};
+
 pub const Insert = struct {
     span: Span,
     with: ?With,
@@ -1072,7 +1134,7 @@ pub const Insert = struct {
     table: QualifiedName,
     /// Target alias for UPSERT references, if present.
     alias: ?Name = null,
-    columns: SmallVector(Name, 4) = .{},
+    columns: SmallVector(InsertTarget, 4) = .{},
     /// OVERRIDING SYSTEM VALUE (true) or
     /// OVERRIDING USER VALUE (false), PostgreSQL.
     overriding_system: ?bool = null,
@@ -1180,7 +1242,7 @@ pub const Merge = struct {
     /// INSERT [(columns)] [OVERRIDING ...]
     /// VALUES (expressions).
     pub const InsertAction = struct {
-        columns: SmallVector(Name, 4) = .{},
+        columns: SmallVector(InsertTarget, 4) = .{},
         /// OVERRIDING SYSTEM VALUE (true) or
         /// OVERRIDING USER VALUE (false).
         overriding_system: ?bool = null,

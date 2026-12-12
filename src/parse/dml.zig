@@ -53,7 +53,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     const table = try self.parseQualifiedNameOrString();
     var alias: ?Name = null;
     if (self.eatKw(.as)) alias = try self.parseNameOrString();
-    var columns: SmallVector(Name, 4) = .{};
+    var columns: SmallVector(ast.InsertTarget, 4) = .{};
     // PostgreSQL allows a parenthesized query as the
     // source with no column list: INSERT INTO t
     // (SELECT ...). SQLite rejects that form, so the
@@ -62,7 +62,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         (self.startsParenthesizedQuery() or
             (self.at(.lparen) and self.peekKw(1) == .table));
     if (!paren_query_source and self.eat(.lparen)) {
-        columns = try self.parseNameListOrString(4);
+        columns = try parseInsertTargets(self);
         _ = try self.expect(.rparen, "')'");
     }
     var overriding_system: ?bool = null;
@@ -110,7 +110,9 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         // LIMIT, SQLite reads ON as a join constraint and
         // rejects the upsert clause; a WHERE clause (or a
         // later clause) removes the ambiguity.
-        if (source == .query) {
+        if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+            source == .query)
+        {
             const q = source.query;
             if (rightmostCore(q.body)) |core| {
                 if (core.from.len > 0 and core.where == null and
@@ -471,7 +473,7 @@ pub fn parseMergeAction(self: anytype) Error!ast.Merge.Action {
     } else if (can_insert and self.eatKw(.insert)) {
         var insert: ast.Merge.InsertAction = .{ .values = .{} };
         if (self.eat(.lparen)) {
-            insert.columns = try self.parseNameListOrString(4);
+            insert.columns = try parseInsertTargets(self);
             _ = try self.expect(.rparen, "')'");
         }
         insert.overriding_system = try self.parseOverriding();
@@ -497,4 +499,51 @@ pub fn parseMergeAction(self: anytype) Error!ast.Merge.Action {
         .condition = condition,
         .action = action,
     };
+}
+
+/// Parse an INSERT target list: column names with
+/// optional indirection paths in PostgreSQL
+/// (field selections and subscripts or slices);
+/// plain names in SQLite, where a string name is
+/// also admitted.
+pub fn parseInsertTargets(
+    self: anytype,
+) Error!SmallVector(ast.InsertTarget, 4) {
+    var targets: SmallVector(ast.InsertTarget, 4) = .{};
+    while (true) {
+        const name = try self.parseNameOrString();
+        var target: ast.InsertTarget = .{
+            .span = name.span,
+            .name = name,
+        };
+        if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+            var steps: SmallVector(ast.InsertTarget.Step, 2) = .{};
+            while (true) {
+                if (self.eat(.dot)) {
+                    const field = try self.parseName();
+                    target.span = target.span.join(field.span);
+                    try steps.append(self.arena, .{ .field = field });
+                } else if (self.at(.lbracket)) {
+                    const open = self.advance();
+                    var sub: ast.InsertTarget.Subscript = .{};
+                    if (!self.at(.colon)) {
+                        sub.lower = try self.parseExpr();
+                    }
+                    if (self.eat(.colon)) {
+                        sub.slice = true;
+                        if (!self.at(.rbracket)) {
+                            sub.upper = try self.parseExpr();
+                        }
+                    }
+                    const close = try self.expect(.rbracket, "']'");
+                    target.span = target.span.join(open.span.join(close.span));
+                    try steps.append(self.arena, .{ .subscript = sub });
+                } else break;
+            }
+            target.path = try self.finishList(ast.InsertTarget.Step, 2, &steps);
+        }
+        try targets.append(self.arena, target);
+        if (!self.eat(.comma)) break;
+    }
+    return targets;
 }

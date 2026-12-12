@@ -577,6 +577,41 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
                 h.s = maxU(h.s, inner.s);
                 break;
             },
+            .json_table => |jt| {
+                h.e = maxU(h.e, jt.context.wheight);
+                h.e = maxU(h.e, jt.path.wheight);
+                for (jt.passing) |passing|
+                    h.e = maxU(h.e, passing.value.wheight);
+                var work: SmallVector([]const ast.JsonTable.Column, 4) = .{};
+                defer work.deinit(self.arena);
+                try work.append(self.arena, jt.columns);
+                while (work.len > 0) {
+                    const columns = work.constItems()[work.len - 1];
+                    work.len -= 1;
+                    for (columns) |column| {
+                        switch (column) {
+                            .nested => |nested| {
+                                h.e = maxU(h.e, nested.path.wheight);
+                                try work.append(self.arena, nested.columns);
+                            },
+                            .regular => |r| {
+                                if (r.path) |path|
+                                    h.e = maxU(h.e, path.wheight);
+                                for ([_]?ast.JsonExpr.Behavior{ r.on_empty, r.on_error }) |b| {
+                                    if (b != null and b.? == .default)
+                                        h.e = maxU(h.e, b.?.default.wheight);
+                                }
+                            },
+                            .exists => |e| {
+                                if (e.path) |path|
+                                    h.e = maxU(h.e, path.wheight);
+                            },
+                            .ordinality => {},
+                        }
+                    }
+                }
+                break;
+            },
         }
     }
     return h;

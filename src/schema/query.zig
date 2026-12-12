@@ -158,6 +158,15 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
         .field => |f| return self.nameText(f.name),
         .at_time_zone => return "timezone",
         .overlaps => return "overlaps",
+        .json => |j| return switch (j.kind) {
+            .object => "json_object",
+            .array => "json_array",
+            .object_agg => "json_objectagg",
+            .array_agg => "json_arrayagg",
+            .exists => "json_exists",
+            .value => "json_value",
+            .query => "json_query",
+        },
         else => return "?column?",
     }
 }
@@ -351,6 +360,13 @@ fn collectLockLeaves(self: anytype, scope: *Scope, te: *const ast.TableExpr, lea
                 .key = try self.nameKey(alias.name),
                 .display = self.nameText(alias.name),
                 .kind = .values,
+            });
+        },
+        .json_table => |jt| {
+            if (jt.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
             });
         },
         .join => |j| {
@@ -594,7 +610,7 @@ fn tableReferencesCte(self: anytype, te: *const ast.TableExpr, key: []const u8) 
         },
         .join => |j| return tableReferencesCte(self, j.left, key) or tableReferencesCte(self, j.right, key),
         .paren => |p| return tableReferencesCte(self, p.inner, key),
-        .subquery, .function, .values => return false,
+        .subquery, .function, .values, .json_table => return false,
     }
 }
 

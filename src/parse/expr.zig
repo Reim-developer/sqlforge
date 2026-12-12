@@ -146,6 +146,8 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             child.see(o.left, &h);
             child.see(o.right, &h);
         },
+        .json => |j| h = maxU(h, jsonChildHeight(j)),
+        .is_json => |n| child.see(n.expr, &h),
     }
     h += 1;
     return .{ .h = h, .w = h };
@@ -277,7 +279,86 @@ fn kindHeights(kind: Expr.Kind) Heights {
         .quantified => |q| plus1Pair(q.left, q.right),
         .at_time_zone => |a| plus1Pair(a.expr, a.zone),
         .overlaps => |o| plus1Pair(o.left, o.right),
+        // SQL/JSON forms are PostgreSQL-only; the
+        // SQLite accounting never sees them, and
+        // the plain child-height rule keeps the
+        // switch exhaustive.
+        .json => |j| blk: {
+            const h: u32 = jsonChildHeight(j) + 1;
+            break :blk .{ .h = h, .w = h };
+        },
+        .is_json => |n| plus1(n.expr),
     };
+}
+
+/// The tallest child height inside a SQL/JSON
+/// form: pair keys and values, elements, the
+/// context and path, PASSING values, behavior
+/// defaults, aggregate FILTER and ORDER BY and
+/// window expressions, and the JSON_ARRAY query
+/// height.
+fn jsonChildHeight(j: *const ast.JsonExpr) u32 {
+    var h: u32 = 0;
+    const see = struct {
+        fn expr(e: *const Expr, acc: *u32) void {
+            acc.* = maxU(acc.*, e.depth);
+        }
+        fn opt(e: ?*Expr, acc: *u32) void {
+            if (e) |x| expr(x, acc);
+        }
+        fn behavior(b: ?ast.JsonExpr.Behavior, acc: *u32) void {
+            if (b) |x| switch (x) {
+                .default => |e| expr(e, acc),
+                else => {},
+            };
+        }
+        fn window(w: ?ast.Window, acc: *u32) void {
+            if (w) |win| {
+                for (win.partition_by.constItems()) |e| expr(e, acc);
+                for (win.order_by.constItems()) |item| expr(item.expr, acc);
+                if (win.frame) |frame| {
+                    switch (frame.start) {
+                        .preceding, .following => |e| expr(e, acc),
+                        else => {},
+                    }
+                    if (frame.end) |end| switch (end) {
+                        .preceding, .following => |e| expr(e, acc),
+                        else => {},
+                    };
+                }
+            }
+        }
+    };
+    switch (j.kind) {
+        .object => |o| for (o.pairs) |pair| {
+            see.expr(pair.key, &h);
+            see.expr(pair.value, &h);
+        },
+        .array => |a| {
+            for (a.elements) |el| see.expr(el.expr, &h);
+            if (a.query) |q| h = maxU(h, q.qheight);
+        },
+        .object_agg => |o| {
+            see.expr(o.pair.key, &h);
+            see.expr(o.pair.value, &h);
+            see.opt(o.filter, &h);
+            see.window(o.over, &h);
+        },
+        .array_agg => |a| {
+            see.expr(a.element.expr, &h);
+            for (a.order_by.constItems()) |item| see.expr(item.expr, &h);
+            see.opt(a.filter, &h);
+            see.window(a.over, &h);
+        },
+        .exists, .value, .query => |q| {
+            see.expr(q.context, &h);
+            see.expr(q.path, &h);
+            for (q.passing) |passing| see.expr(passing.value, &h);
+            see.behavior(q.on_empty, &h);
+            see.behavior(q.on_error, &h);
+        },
+    }
+    return h;
 }
 
 fn maxU(a: u32, b: u32) u32 {

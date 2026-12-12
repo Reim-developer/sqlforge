@@ -261,13 +261,25 @@ Implemented forms:
   `EXTRACT`, `SUBSTRING`, `TRIM`, `POSITION`, and
   `OVERLAY` special forms; named function arguments
   (`name := value`, `name => value`); row comparisons;
+  the SQL/JSON special forms `JSON_OBJECT`,
+  `JSON_ARRAY`, `JSON_OBJECTAGG`, and `JSON_ARRAYAGG`
+  (pair and element clauses with `FORMAT JSON`,
+  null treatment, uniqueness, and `RETURNING`), the
+  `IS JSON` predicate, and `JSON_TABLE` in table
+  position; `JSON_EXISTS`, `JSON_VALUE`, and
+  `JSON_QUERY` with `PASSING`, `RETURNING`, wrapper
+  and quotes options, and `ON EMPTY` / `ON ERROR`
+  behaviors are the PostgreSQL 17 forms (PostgreSQL
+  16.2 rejects them, as it rejects `JSON_TABLE`);
   `FILTER` and `WITHIN GROUP` aggregates; window frames
   with `GROUPS` and frame exclusions; `AT TIME ZONE`
   at PostgreSQL precedence; the `OVERLAPS`
   row-constructor predicate; whole-row values
   (`t.*` as an expression, expanding in the select
   list).
-- Data manipulation: `INSERT`, `UPDATE`, and `DELETE`
+- Data manipulation: `INSERT` (including subscript
+  and field targets in the column list), `UPDATE`, and
+  `DELETE`
   with `RETURNING` (including `old` / `new` qualified
   references), `ON CONFLICT` with column, expression, and
   named-constraint targets, `UPDATE ... FROM`,
@@ -283,7 +295,9 @@ Implemented forms:
   `RESTRICT`.
 - Data definition: `CREATE TABLE` (including temporary
   and unlogged tables, `ON COMMIT`, `CREATE TABLE AS` a
-  query or `TABLE` command, generated columns, and
+  query, `TABLE` command, or `EXECUTE` prepared
+  statement, typed tables (`OF type` with `WITH
+  OPTIONS` column elements), generated columns, and
   `LIKE` source elements with `INCLUDING` / `EXCLUDING`
   options),
   declarative partitioning (`PARTITION BY RANGE`, `LIST`,
@@ -305,8 +319,12 @@ Implemented forms:
   TABLESPACE`, `USING INDEX` in `ALTER TABLE`), with
   `DEFERRABLE`, `NOT VALID`, and `NO INHERIT`
   constraint attributes;
-  `CREATE VIEW` and `CREATE OR REPLACE VIEW`;
+  `CREATE VIEW`, `CREATE OR REPLACE VIEW`, and
+  `CREATE RECURSIVE VIEW` (the column name list is
+  required), with `WITH [LOCAL | CASCADED] CHECK
+  OPTION`;
   `CREATE TRIGGER` and `CREATE OR REPLACE TRIGGER` with
+  `REFERENCING` transition tables and
   `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
   `CREATE FUNCTION` and `CREATE PROCEDURE`, including
   `OR REPLACE`, argument modes and defaults, `RETURNS`
@@ -417,17 +435,14 @@ promise that unlisted PostgreSQL syntax parses:
 
 - `CREATE` forms other than the implemented set above:
   the base-type form of `CREATE TYPE` (with `INPUT` /
-  `OUTPUT` functions). `CREATE TABLE AS EXECUTE` is
-  likewise unimplemented.
+  `OUTPUT` functions).
 - `DROP` and `ALTER` forms other than the implemented
   set above.
-- Query and expression forms: SQL/JSON table
-  functions such as `JSON_TABLE`. `AT LOCAL` is not
+- Query and expression forms: `AT LOCAL` is not
   PostgreSQL 16.2 syntax and rejects.
-- Data-manipulation forms: subscript and field targets
-  in `INSERT` column lists (`INSERT INTO t (a[1])`),
-  row-star assignment sources (`UPDATE t SET a = v.*`),
-  and `MERGE ... RETURNING` (a PostgreSQL 17 form).
+- Data-manipulation forms: row-star assignment sources
+  (`UPDATE t SET a = v.*`) and `MERGE ... RETURNING`
+  (a PostgreSQL 17 form).
 
 ## Dialect differences
 
@@ -457,6 +472,8 @@ schema checker's verdicts (see [schema.md](schema.md)).
 | `||` precedence | Binds tighter than `+` / `-` (power 80): `a \|\| b + c` parses as `(a \|\| b) + c`. | Binds looser than `+` / `-` (power 45): `a \|\| b + c` parses as `a \|\| (b + c)`. |
 | Custom operators (`@>`, `#>`, `~*`, and other operator runs) | Rejected; the operator set is fixed. | Accepted. |
 | `TABLE t` command | Rejected. | Accepted. |
+| SQL/JSON special forms (`JSON_OBJECT` pairs, `JSON_TABLE`, `IS JSON`) | Rejected; the names read as ordinary functions or columns where SQLite grammar admits them. | Accepted. |
+| Empty select list (`SELECT FROM t`) | Rejected. | Accepted. |
 | Locking clauses, `TABLESAMPLE`, recursive `SEARCH` / `CYCLE` | Rejected. | Accepted. |
 | `AT TIME ZONE`, `OVERLAPS`, `ORDER BY ... USING` | Rejected. | Accepted. |
 | Whole-row value `t.*` as an expression | Rejected outside the select-list expansion. | Accepted; expands in the select list. |

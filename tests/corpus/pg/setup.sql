@@ -34,3 +34,6 @@ CREATE FUNCTION check_owner() RETURNS trigger
     LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
 CREATE FUNCTION log_delete() RETURNS trigger
     LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END; $$;
+CREATE TYPE comp_t AS (x INT, y TEXT);
+CREATE TABLE arr_t (a INT[], c comp_t, k INT PRIMARY KEY, v TEXT);
+PREPARE p1 AS SELECT 1 AS x, 'a' AS y;

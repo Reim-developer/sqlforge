@@ -392,7 +392,21 @@ pub fn parseDefaultExpr(self: anytype) Error!*Expr {
     const t = self.cur();
     switch (t.kind) {
         .lparen => {
-            _ = self.advance();
+            const open = self.advance();
+            // PostgreSQL parses a subquery default
+            // and rejects it semantically; the
+            // checker reports the verdict.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                (self.atKw(.select) or self.atKw(.with) or
+                    self.atKw(.values) or self.atKw(.table)))
+            {
+                const q = try self.parseQuery();
+                const close = try self.expect(.rparen, "')'");
+                return try self.makeExpr(
+                    open.span.join(close.span),
+                    .{ .subquery = q },
+                );
+            }
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
             return e;
