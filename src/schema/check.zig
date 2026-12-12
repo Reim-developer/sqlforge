@@ -111,9 +111,7 @@ pub fn check(
         interner_mod.Interner,
         a,
         schema.dialect,
-        schema.tables,
-        schema.indexes,
-        schema.triggers,
+        schema.objects(),
         &parsed.interner,
         sql,
         &parsed.statements[0],
@@ -344,9 +342,7 @@ pub fn checkStatement(
         interner_mod.Interner,
         arena.allocator(),
         schema.dialect,
-        schema.tables,
-        schema.indexes,
-        schema.triggers,
+        schema.objects(),
         interner,
         source,
         stmt,
@@ -369,15 +365,13 @@ pub fn runCheck(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
     dialect: Dialect,
-    tables: []const Table,
-    indexes: []const model.Index,
-    triggers: []const model.Trigger,
+    objects: model.Objects,
     interner: *const InternerT,
     source: []const u8,
     stmt: *const Statement,
     options: Options,
 ) CheckError!Outcome {
-    return runCheckInner(InternerT, alloc, dialect, tables, indexes, triggers, interner, source, stmt, options, null, alloc);
+    return runCheckInner(InternerT, alloc, dialect, objects, interner, source, stmt, options, null, alloc);
 }
 
 /// `runCheck` with a resolution log attached: every name
@@ -389,9 +383,7 @@ pub fn runCheckWithResolutions(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
     dialect: Dialect,
-    tables: []const Table,
-    indexes: []const model.Index,
-    triggers: []const model.Trigger,
+    objects: model.Objects,
     interner: *const InternerT,
     source: []const u8,
     stmt: *const Statement,
@@ -399,16 +391,14 @@ pub fn runCheckWithResolutions(
     log: *SmallVector(Resolution, 8),
     log_alloc: std.mem.Allocator,
 ) CheckError!Outcome {
-    return runCheckInner(InternerT, alloc, dialect, tables, indexes, triggers, interner, source, stmt, options, log, log_alloc);
+    return runCheckInner(InternerT, alloc, dialect, objects, interner, source, stmt, options, log, log_alloc);
 }
 
 fn runCheckInner(
     comptime InternerT: type,
     alloc: std.mem.Allocator,
     dialect: Dialect,
-    tables: []const Table,
-    indexes: []const model.Index,
-    triggers: []const model.Trigger,
+    objects: model.Objects,
     interner: *const InternerT,
     source: []const u8,
     stmt: *const Statement,
@@ -416,9 +406,7 @@ fn runCheckInner(
     log: ?*SmallVector(Resolution, 8),
     log_alloc: std.mem.Allocator,
 ) CheckError!Outcome {
-    var ctx = Ctx(InternerT).init(alloc, dialect, tables, interner, source, options);
-    ctx.indexes = indexes;
-    ctx.triggers = triggers;
+    var ctx = Ctx(InternerT).init(alloc, dialect, objects, interner, source, options);
     ctx.resolution_log = log;
     ctx.resolution_log_alloc = log_alloc;
     const result_columns = try checkStatementKind(&ctx, stmt);
@@ -461,9 +449,7 @@ pub fn checkStatementWithResolutions(
         interner_mod.Interner,
         arena.allocator(),
         schema.dialect,
-        schema.tables,
-        schema.indexes,
-        schema.triggers,
+        schema.objects(),
         interner,
         source,
         stmt,

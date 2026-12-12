@@ -539,6 +539,10 @@ pub const ColInfo = struct {
     /// Excluded from implicit INSERT target lists
     /// (FTS hidden columns and the pseudo rowid).
     insert_excluded: bool = false,
+    /// User type or domain identity, as on
+    /// `model.Column`; empty for a catalog type.
+    type_key: []const u8 = "",
+    type_schema_key: []const u8 = "",
 };
 
 pub const Binding = struct {
@@ -590,6 +594,8 @@ pub const Resolved = struct {
     display: []const u8,
     element_class: TypeClass = .any,
     declared: []const u8 = "",
+    type_key: []const u8 = "",
+    type_schema_key: []const u8 = "",
     /// Display name of the binding the column was
     /// resolved through (table name or alias).
     binding_display: []const u8 = "",
@@ -641,6 +647,11 @@ pub const ExprInfo = struct {
     /// Declared type text when known (column or cast),
     /// for datetime subtype rules.
     declared: []const u8 = "",
+    /// User type or domain identity when known
+    /// (column, cast, or user-function result);
+    /// empty for a catalog type.
+    type_key: []const u8 = "",
+    type_schema_key: []const u8 = "",
     refs: SmallVector(RefUse, 2) = .{},
 
     pub fn mergeRefs(self: *ExprInfo, alloc: std.mem.Allocator, other: ExprInfo) CheckError!void {
@@ -663,6 +674,8 @@ pub const ExprInfo = struct {
     pub fn clearValue(self: *ExprInfo) void {
         self.literal = null;
         self.col_ref = null;
+        self.type_key = "";
+        self.type_schema_key = "";
     }
 
     /// Reclassify a computed value. Collation
@@ -815,6 +828,8 @@ pub const ItemsState = struct {
             .collation = info.collation,
             .collation_span = info.collation_span,
             .element_class = info.element_class,
+            .type_key = info.type_key,
+            .type_schema_key = info.type_schema_key,
             .string_literal = if (info.literal) |lit| if (lit.is_string) lit.text else null else null,
         });
         try self.col_info.append(ctx.alloc, self.infos.len);
@@ -914,6 +929,8 @@ pub fn bindingCol(binding: *const Binding, col_index: usize) Resolved {
         .display = c.name,
         .element_class = c.element_class,
         .declared = c.declared,
+        .type_key = c.type_key,
+        .type_schema_key = c.type_schema_key,
         .binding_display = binding.display,
     };
 }
@@ -934,6 +951,11 @@ pub fn Ctx(comptime InternerT: type) type {
         tables: []const Table,
         indexes: []const model.Index = &.{},
         triggers: []const model.Trigger = &.{},
+        functions: []const model.UserFunction = &.{},
+        sequences: []const model.Sequence = &.{},
+        types: []const model.UserType = &.{},
+        schemas: []const model.UserSchema = &.{},
+        extensions: []const model.Extension = &.{},
         /// Collation spans already validated, so a
         /// collation propagated through nested
         /// comparisons reports once.
@@ -1011,7 +1033,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn init(
             alloc: std.mem.Allocator,
             dialect: Dialect,
-            tables: []const Table,
+            objs: model.Objects,
             interner: *const InternerT,
             source: []const u8,
             options: Options,
@@ -1019,11 +1041,29 @@ pub fn Ctx(comptime InternerT: type) type {
             return .{
                 .alloc = alloc,
                 .dialect = dialect,
-                .tables = tables,
+                .tables = objs.tables,
+                .indexes = objs.indexes,
+                .triggers = objs.triggers,
+                .functions = objs.functions,
+                .sequences = objs.sequences,
+                .types = objs.types,
+                .schemas = objs.schemas,
+                .extensions = objs.extensions,
                 .interner = interner,
                 .source = source,
                 .options = options,
             };
+        }
+
+        /// True when `key` names a modeled schema:
+        /// a dialect schema (`public`, `pg_temp`)
+        /// or a user schema in the model.
+        pub fn knownSchema(self: *const Self, key: []const u8) bool {
+            if (self.dialect.isKnownSchema(key)) return true;
+            for (self.schemas) |s| {
+                if (std.mem.eql(u8, s.key, key)) return true;
+            }
+            return false;
         }
 
         // -- allocation helpers (comptime-safe) ---------------------

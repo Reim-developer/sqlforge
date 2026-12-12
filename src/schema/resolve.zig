@@ -142,6 +142,8 @@ pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError!
             .class = rc.class,
             .nullable = rc.nullable,
             .element_class = rc.element_class,
+            .type_key = rc.type_key,
+            .type_schema_key = rc.type_schema_key,
         });
     }
     return self.finish(ColInfo, 8, &col_infos);
@@ -162,6 +164,8 @@ pub fn tableCols(self: anytype, table: *const Table) CheckError![]const ColInfo 
             .element_class = c.element_class,
             .primary_key = c.primary_key,
             .has_default = c.has_default,
+            .type_key = c.type_key,
+            .type_schema_key = c.type_schema_key,
             .aux = c.hidden,
             .insert_excluded = c.hidden and isInsertExcludedModule(table.module),
         });
@@ -334,6 +338,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                     .col_ref = r,
                     .element_class = r.element_class,
                     .declared = r.declared,
+                    .type_key = r.type_key,
+                    .type_schema_key = r.type_schema_key,
                 };
                 try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
                 return info;
@@ -433,6 +439,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
@@ -447,6 +455,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;
@@ -461,6 +471,8 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 .col_ref = r,
                 .element_class = r.element_class,
                 .declared = r.declared,
+                .type_key = r.type_key,
+                .type_schema_key = r.type_schema_key,
             };
             try info.refs.append(self.alloc, .{ .resolved = r, .in_agg = false });
             return info;

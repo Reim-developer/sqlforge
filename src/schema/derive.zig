@@ -188,10 +188,15 @@ fn deriveInto(
     };
     if (failed) return error.DeriveFailed;
     return .{
-        .tables = outcome.tables,
+        .tables = outcome.objects.tables,
         .dialect = dialect,
-        .indexes = outcome.indexes,
-        .triggers = outcome.triggers,
+        .indexes = outcome.objects.indexes,
+        .triggers = outcome.objects.triggers,
+        .functions = outcome.objects.functions,
+        .sequences = outcome.objects.sequences,
+        .types = outcome.objects.types,
+        .schemas = outcome.objects.schemas,
+        .extensions = outcome.objects.extensions,
         .arena = arena,
     };
 }
@@ -201,9 +206,7 @@ fn deriveInto(
 /// are deep-copied into `alloc` memory, so the result does
 /// not borrow from the parse.
 pub const DeriveOutcome = struct {
-    tables: []const Table,
-    indexes: []const model.Index = &.{},
-    triggers: []const model.Trigger = &.{},
+    objects: model.Objects,
     diagnostics: []const Diagnostic,
     unchecked: []const Unchecked,
 };
@@ -251,12 +254,17 @@ pub fn deriveCore(
     statements: []const ast.Statement,
     dialect: Dialect,
 ) DeriveError!DeriveOutcome {
-    var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, &.{}, interner, source, .{});
+    var ctx = check_mod.Ctx(InternerT).init(alloc, dialect, .{}, interner, source, .{});
     var state: DeriveState = .{};
     for (statements) |*stmt| {
         ctx.tables = state.tables.constItems();
         ctx.indexes = state.indexes.constItems();
         ctx.triggers = state.triggers.constItems();
+        ctx.functions = state.functions.constItems();
+        ctx.sequences = state.sequences.constItems();
+        ctx.types = state.types.constItems();
+        ctx.schemas = state.schemas.constItems();
+        ctx.extensions = state.extensions.constItems();
         switch (stmt.kind) {
             .create_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -287,9 +295,16 @@ pub fn deriveCore(
     // Deep-copy strings so the schema does not borrow from
     // the parse's interner.
     return .{
-        .tables = try model.deepCopy(alloc, []const Table, state.tables.constItems()),
-        .indexes = try model.deepCopy(alloc, []const model.Index, state.indexes.constItems()),
-        .triggers = try model.deepCopy(alloc, []const model.Trigger, state.triggers.constItems()),
+        .objects = .{
+            .tables = try model.deepCopy(alloc, []const Table, state.tables.constItems()),
+            .indexes = try model.deepCopy(alloc, []const model.Index, state.indexes.constItems()),
+            .triggers = try model.deepCopy(alloc, []const model.Trigger, state.triggers.constItems()),
+            .functions = try model.deepCopy(alloc, []const model.UserFunction, state.functions.constItems()),
+            .sequences = try model.deepCopy(alloc, []const model.Sequence, state.sequences.constItems()),
+            .types = try model.deepCopy(alloc, []const model.UserType, state.types.constItems()),
+            .schemas = try model.deepCopy(alloc, []const model.UserSchema, state.schemas.constItems()),
+            .extensions = try model.deepCopy(alloc, []const model.Extension, state.extensions.constItems()),
+        },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
     };
@@ -301,6 +316,11 @@ const DeriveState = struct {
     tables: mem.SmallVector(Table, 4) = .{},
     indexes: mem.SmallVector(model.Index, 2) = .{},
     triggers: mem.SmallVector(model.Trigger, 2) = .{},
+    functions: mem.SmallVector(model.UserFunction, 2) = .{},
+    sequences: mem.SmallVector(model.Sequence, 2) = .{},
+    types: mem.SmallVector(model.UserType, 2) = .{},
+    schemas: mem.SmallVector(model.UserSchema, 2) = .{},
+    extensions: mem.SmallVector(model.Extension, 2) = .{},
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL

@@ -61,6 +61,13 @@ pub const Column = struct {
     /// empty when none was declared (the effective
     /// collation is then BINARY).
     collation: []const u8 = "",
+    /// Match key of the user-defined type or domain
+    /// this column is declared with (PostgreSQL);
+    /// empty for a catalog type. `type_schema_key`
+    /// is its schema match key, empty for the main
+    /// schema.
+    type_key: []const u8 = "",
+    type_schema_key: []const u8 = "",
 };
 
 /// A column identity: a table match key and a column
@@ -141,6 +148,11 @@ pub const Table = struct {
     /// True for a PostgreSQL auto-updatable view: DML is
     /// permitted, subject to per-column updatability.
     view_updatable: bool = false,
+    /// Match key of the schema the relation lives in
+    /// (PostgreSQL user schemas); empty for the main
+    /// schema. Temporary relations carry `temp` and
+    /// an empty schema key.
+    schema_key: []const u8 = "",
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -243,6 +255,10 @@ pub const Index = struct {
     /// The predicate is a conjunction of exactly the
     /// extracted bounds (no other conjuncts).
     predicate_bounds_complete: bool = false,
+    /// Match key of the schema the index lives in
+    /// (the owning table's schema); empty for the
+    /// main schema.
+    schema_key: []const u8 = "",
 };
 
 /// One modeled trigger: its name, owning table,
@@ -256,6 +272,136 @@ pub const Trigger = struct {
     on_insert: bool = false,
     on_update: bool = false,
     on_delete: bool = false,
+    /// Match key of the owning table's schema;
+    /// empty for the main schema.
+    table_schema_key: []const u8 = "",
+};
+
+/// One user schema (PostgreSQL `CREATE SCHEMA`).
+/// The modeled schemas `public` and `pg_temp`, and
+/// the catalog schemas, are dialect constants and
+/// are not listed here.
+pub const UserSchema = struct {
+    name: []const u8,
+    key: []const u8,
+};
+
+/// One installed extension (PostgreSQL
+/// `CREATE EXTENSION`).
+pub const Extension = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Match key of the schema its objects were
+    /// installed into; empty for the main schema.
+    schema_key: []const u8 = "",
+};
+
+/// One sequence (PostgreSQL `CREATE SEQUENCE`, and
+/// the sequences `serial` and identity columns
+/// create implicitly). Sequences share the
+/// relation namespace with tables, views, and
+/// indexes.
+pub const Sequence = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Match key of its schema; empty for the main
+    /// schema. Temporary sequences carry `temp`.
+    schema_key: []const u8 = "",
+    temp: bool = false,
+    /// The `OWNED BY` column, when one is recorded:
+    /// dropping that table drops the sequence.
+    owned_by_table_key: []const u8 = "",
+    owned_by_table_schema_key: []const u8 = "",
+    owned_by_column_key: []const u8 = "",
+};
+
+/// One parameter of a user function or procedure.
+pub const FunctionParam = struct {
+    /// Display name, empty when unnamed.
+    name: []const u8 = "",
+    /// Match key of the name, empty when unnamed.
+    key: []const u8 = "",
+    mode: enum { in, out, inout, variadic } = .in,
+    class: TypeClass = .any,
+    element_class: TypeClass = .any,
+    /// Declared type text (words joined, lowercased).
+    declared: []const u8 = "",
+    /// Canonical type identity for signature
+    /// matching: the catalog type name for a catalog
+    /// type, or `schema.key` for a user type, with
+    /// one `[]` suffix per array dimension.
+    type_id: []const u8 = "",
+    has_default: bool = false,
+};
+
+/// One user function or procedure (PostgreSQL
+/// `CREATE FUNCTION` / `CREATE PROCEDURE`).
+/// Overloads share a name and differ by the
+/// identity argument types (IN, INOUT, and
+/// VARIADIC parameters).
+pub const UserFunction = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Match key of its schema; empty for the main
+    /// schema.
+    schema_key: []const u8 = "",
+    procedure: bool = false,
+    params: []const FunctionParam = &.{},
+    return_class: TypeClass = .any,
+    return_element_class: TypeClass = .any,
+    /// Declared return type text; `void`, `trigger`,
+    /// and `record` keep their spellings.
+    return_declared: []const u8 = "",
+    return_type_id: []const u8 = "",
+    returns_setof: bool = false,
+    /// Result columns of a `RETURNS TABLE` function,
+    /// or of OUT parameters; empty otherwise.
+    returns_table: []const Column = &.{},
+    /// STRICT / RETURNS NULL ON NULL INPUT.
+    strict: bool = false,
+    volatility: enum { immutable, stable, volatile_ } = .volatile_,
+};
+
+/// One user-defined type or domain (PostgreSQL
+/// `CREATE TYPE` / `CREATE DOMAIN`).
+pub const UserType = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Match key of its schema; empty for the main
+    /// schema.
+    schema_key: []const u8 = "",
+    kind: enum { composite, enum_, range, domain, shell },
+    /// The type class of values of this type: the
+    /// base class for a domain, `other` otherwise.
+    class: TypeClass = .other,
+    element_class: TypeClass = .any,
+    /// Base type text of a domain, or subtype text
+    /// of a range.
+    base_declared: []const u8 = "",
+    base_type_id: []const u8 = "",
+    /// Composite attributes, in declaration order.
+    attrs: []const Column = &.{},
+    /// Enum labels, in declaration order.
+    labels: []const []const u8 = &.{},
+    /// A domain declared NOT NULL.
+    not_null: bool = false,
+    /// A domain with a DEFAULT expression.
+    has_default: bool = false,
+    /// Match keys of named domain constraints.
+    constraint_keys: []const []const u8 = &.{},
+};
+
+/// Every modeled object of a schema, bundled for
+/// the checker and derivation cores.
+pub const Objects = struct {
+    tables: []const Table = &.{},
+    indexes: []const Index = &.{},
+    triggers: []const Trigger = &.{},
+    functions: []const UserFunction = &.{},
+    sequences: []const Sequence = &.{},
+    types: []const UserType = &.{},
+    schemas: []const UserSchema = &.{},
+    extensions: []const Extension = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -270,7 +416,36 @@ pub const Schema = struct {
     /// Modeled triggers, for DROP TRIGGER and
     /// duplicate-name validation.
     triggers: []const Trigger = &.{},
+    /// Modeled user functions and procedures
+    /// (PostgreSQL), for call resolution.
+    functions: []const UserFunction = &.{},
+    /// Modeled sequences (PostgreSQL), for
+    /// `nextval` family and relation resolution.
+    sequences: []const Sequence = &.{},
+    /// Modeled user types and domains
+    /// (PostgreSQL), for type-name resolution.
+    types: []const UserType = &.{},
+    /// Modeled user schemas (PostgreSQL), beyond
+    /// the dialect's modeled schemas.
+    schemas: []const UserSchema = &.{},
+    /// Modeled installed extensions (PostgreSQL).
+    extensions: []const Extension = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
+
+    /// Every modeled object, bundled for the
+    /// checker core.
+    pub fn objects(self: *const Schema) Objects {
+        return .{
+            .tables = self.tables,
+            .indexes = self.indexes,
+            .triggers = self.triggers,
+            .functions = self.functions,
+            .sequences = self.sequences,
+            .types = self.types,
+            .schemas = self.schemas,
+            .extensions = self.extensions,
+        };
+    }
 
     pub fn deinit(self: *Schema) void {
         if (self.arena) |arena| {
@@ -391,6 +566,10 @@ pub const ResultColumn = struct {
     collation_span: Span = .{ .start = 0, .len = 0 },
     /// Element class when `class` is array.
     element_class: TypeClass = .any,
+    /// User type or domain identity of the result,
+    /// as on `Column`; empty for a catalog type.
+    type_key: []const u8 = "",
+    type_schema_key: []const u8 = "",
     /// The producing expression was a string literal with
     /// this decoded text, so a typed join (set operation)
     /// can validate the literal against the other side.
@@ -528,6 +707,11 @@ pub const Builder = struct {
     tables: SmallVector(TableBuilder, 4) = .{},
     indexes: SmallVector(Index, 2) = .{},
     triggers: SmallVector(Trigger, 2) = .{},
+    functions: SmallVector(UserFunction, 2) = .{},
+    sequences: SmallVector(Sequence, 2) = .{},
+    types: SmallVector(UserType, 2) = .{},
+    schemas: SmallVector(UserSchema, 2) = .{},
+    extensions: SmallVector(Extension, 2) = .{},
 
     pub const TableBuilder = struct {
         name: []const u8,
@@ -579,6 +763,97 @@ pub const Builder = struct {
         self.tables.deinit(self.alloc);
         self.indexes.deinit(self.alloc);
         self.triggers.deinit(self.alloc);
+        self.functions.deinit(self.alloc);
+        self.sequences.deinit(self.alloc);
+        self.types.deinit(self.alloc);
+        self.schemas.deinit(self.alloc);
+        self.extensions.deinit(self.alloc);
+    }
+
+    /// Record a user schema (PostgreSQL), so
+    /// schema-qualified names resolve against it.
+    pub fn addSchema(self: *Builder, name: []const u8) Error!void {
+        try self.schemas.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+        });
+    }
+
+    /// Record an installed extension (PostgreSQL).
+    pub fn addExtension(self: *Builder, name: []const u8) Error!void {
+        try self.extensions.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+        });
+    }
+
+    /// Record a sequence (PostgreSQL) in the main
+    /// schema, so `nextval` family calls and
+    /// relation references resolve against it.
+    pub fn addSequence(self: *Builder, name: []const u8) Error!void {
+        try self.sequences.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+        });
+    }
+
+    /// Record a user type or domain (PostgreSQL)
+    /// in the main schema. `kind` and `class`
+    /// describe its values; enum labels and
+    /// composite attributes are recorded with
+    /// `addEnumType` and `addCompositeType`.
+    pub fn addType(self: *Builder, name: []const u8, kind: @FieldType(UserType, "kind"), class: TypeClass) Error!void {
+        try self.types.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+            .kind = kind,
+            .class = class,
+        });
+    }
+
+    /// Record an enum type with its labels.
+    pub fn addEnumType(self: *Builder, name: []const u8, labels: []const []const u8) Error!void {
+        try self.types.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+            .kind = .enum_,
+            .labels = labels,
+        });
+    }
+
+    /// One parameter of a builder-recorded
+    /// function: a name (empty for unnamed), a
+    /// type class, and whether a default exists.
+    pub const ParamSpec = struct {
+        name: []const u8 = "",
+        class: TypeClass = .any,
+        element_class: TypeClass = .any,
+        mode: @FieldType(FunctionParam, "mode") = .in,
+        has_default: bool = false,
+    };
+
+    /// Record a user function (PostgreSQL) in the
+    /// main schema, so calls resolve against its
+    /// signature. Overloads are recorded by
+    /// repeated calls with the same name.
+    pub fn addFunction(self: *Builder, name: []const u8, params: []const ParamSpec, return_class: TypeClass) Error!void {
+        var built: SmallVector(FunctionParam, 4) = .{};
+        for (params) |spec| {
+            try built.append(self.alloc, .{
+                .name = spec.name,
+                .key = if (spec.name.len > 0) try self.ownedKey(self.alloc, spec.name) else "",
+                .mode = spec.mode,
+                .class = spec.class,
+                .element_class = spec.element_class,
+                .has_default = spec.has_default,
+            });
+        }
+        try self.functions.append(self.alloc, .{
+            .name = name,
+            .key = try self.ownedKey(self.alloc, name),
+            .params = try mem.finishSlice(self.alloc, FunctionParam, built.constItems()),
+            .return_class = return_class,
+        });
     }
 
     /// Record a modeled index on a table added earlier.
@@ -725,6 +1000,11 @@ pub const Builder = struct {
             .dialect = self.dialect,
             .indexes = try mem.finishSlice(alloc, Index, indexes.constItems()),
             .triggers = try mem.finishSlice(alloc, Trigger, triggers.constItems()),
+            .functions = try deepCopy(alloc, []const UserFunction, self.functions.constItems()),
+            .sequences = try deepCopy(alloc, []const Sequence, self.sequences.constItems()),
+            .types = try deepCopy(alloc, []const UserType, self.types.constItems()),
+            .schemas = try deepCopy(alloc, []const UserSchema, self.schemas.constItems()),
+            .extensions = try deepCopy(alloc, []const Extension, self.extensions.constItems()),
             .arena = arena,
         };
     }

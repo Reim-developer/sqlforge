@@ -38,6 +38,15 @@ pub const StatementKind = model.StatementKind;
 pub const Report = model.Report;
 pub const Options = model.Options;
 pub const Builder = model.Builder;
+pub const Index = model.Index;
+pub const Trigger = model.Trigger;
+pub const UserSchema = model.UserSchema;
+pub const Extension = model.Extension;
+pub const Sequence = model.Sequence;
+pub const FunctionParam = model.FunctionParam;
+pub const UserFunction = model.UserFunction;
+pub const UserType = model.UserType;
+pub const Objects = model.Objects;
 
 /// Derive a schema from DDL text. See derive.zig.
 pub const fromDdl = derive.fromDdl;
