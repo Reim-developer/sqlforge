@@ -66,7 +66,7 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     if (pg and self.atKw(.partition) and self.peekKw(1) == .of) {
         ct.partition_of = try self.create(ast.PartitionOf, try self.parsePartitionOf());
         try self.parsePgTableTail(&ct, true);
-        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (self.at(.lparen)) {
         // Column list, or column names for AS SELECT.
@@ -74,42 +74,36 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         // A column-name list before AS SELECT is a
         // PostgreSQL form; SQLite rejects it.
         if (pg and try self.tryParseAsColumns(&ct)) {
-            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+            return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         self.restoreState(save);
         _ = self.advance(); // (
-        var columns: SmallVector(ast.ColumnDef, 8) = .{};
-        var constraints: SmallVector(ast.TableConstraint, 2) = .{};
-        var like_sources: SmallVector(ast.CreateTable.LikeSource, 1) = .{};
         // PostgreSQL accepts an empty column list.
         if (!(pg and self.at(.rparen))) {
             while (true) {
                 if (pg and self.atKw(.like)) {
-                    try like_sources.append(self.arena, try self.parseLikeSource());
+                    try ct.like_sources.append(self.arena, try self.parseLikeSource());
                 } else if (self.atTableConstraintStart()) {
-                    try constraints.append(self.arena, try self.parseTableConstraint());
+                    try ct.constraints.append(self.arena, try self.parseTableConstraint());
                     // Further table constraints may follow
                     // without a comma (a trailing CONSTRAINT
                     // name, or a second constraint).
                     while (self.atTableConstraintStart()) {
-                        try constraints.append(self.arena, try self.parseTableConstraint());
+                        try ct.constraints.append(self.arena, try self.parseTableConstraint());
                     }
                 } else {
-                    try columns.append(self.arena, try self.parseColumnDef());
+                    try ct.columns.append(self.arena, try self.parseColumnDef());
                 }
                 if (!self.eat(.comma)) break;
             }
         }
         _ = try self.expect(.rparen, "')'");
-        ct.columns = columns;
-        ct.constraints = constraints;
-        ct.like_sources = like_sources;
         if (pg) {
             try self.parsePgTableTail(&ct, true);
         } else {
             try self.parseTableOptions(&ct);
         }
-        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (pg) {
         // No column list: INHERITS, USING, WITH, ON
@@ -118,19 +112,19 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         try self.parsePgTableTail(&ct, false);
         if (self.eatKw(.as)) {
             ct.as_query = try self.parseQuery();
-            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+            return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         if (ct.inherits.len > 0 or ct.access_method != null or
             ct.storage_present or ct.without_oids or
             ct.on_commit != null or ct.tablespace != null)
         {
-            return .{ .span = start.span, .kind = .{ .create_table = ct } };
+            return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         return self.fail(.unexpected_token, "'(' or AS");
     }
     if (self.eatKw(.as)) {
         ct.as_query = try self.parseQuery();
-        return .{ .span = start.span, .kind = .{ .create_table = ct } };
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     return self.fail(.unexpected_token, "'(' or AS");
 }

@@ -1,4 +1,4 @@
-//! Regression 141: PostgreSQL user functions,
+//! Regression 142: PostgreSQL user functions,
 //! sequences, types, domains, schemas, and
 //! extensions were not modeled by the schema
 //! checker.
@@ -30,7 +30,7 @@ fn status(ddl: []const u8, sql: []const u8) !schema.Status {
     return report.status;
 }
 
-test "141: user function registration and calls" {
+test "142: user function registration and calls" {
     const ddl = "CREATE FUNCTION add1(a int) RETURNS int " ++
         "LANGUAGE sql AS 'SELECT $1 + 1';";
     try testing.expectEqual(.ok, try status(ddl, "SELECT add1(1)"));
@@ -47,7 +47,7 @@ test "141: user function registration and calls" {
     ));
 }
 
-test "141: sequence, type, domain, and schema namespaces" {
+test "142: sequence, type, domain, and schema namespaces" {
     try testing.expectEqual(.ok, try status(
         "CREATE SEQUENCE s1;",
         "SELECT nextval('s1')",
@@ -71,7 +71,7 @@ test "141: sequence, type, domain, and schema namespaces" {
     try testing.expectEqual(.failed, try status("", "SELECT i FROM nosuch.t"));
 }
 
-test "141: extension presence" {
+test "142: extension presence" {
     try testing.expectEqual(.ok, try status(
         "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
         "SELECT v FROM e",

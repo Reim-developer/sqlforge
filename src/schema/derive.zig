@@ -331,7 +331,7 @@ const DeriveState = struct {
 /// TABLE statement into the state.
 fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
     switch (stmt.kind) {
-        .create_table => |*ct| {
+        .create_table => |ct| {
             const diags_before = ctx.diags.len;
             if (try ctx.deriveCreateTable(ct)) |table| {
                 try state.tables.append(alloc, table);

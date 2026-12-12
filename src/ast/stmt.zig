@@ -1564,8 +1564,11 @@ pub const Statement = struct {
         update: Update,
         /// DELETE.
         delete: Delete,
-        /// CREATE TABLE.
-        create_table: CreateTable,
+        /// CREATE TABLE. Boxed: the payload is an
+        /// order of magnitude larger than the other
+        /// core forms, and Statement values travel
+        /// by copy through the parser call chain.
+        create_table: *CreateTable,
         /// CREATE INDEX.
         create_index: CreateIndex,
         /// CREATE VIEW.

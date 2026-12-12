@@ -181,7 +181,7 @@ test "create table shape" {
         \\CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, ref_id INT REFERENCES other (id) ON DELETE CASCADE, CHECK (id > 0))
     , .sqlite);
     defer parsed.deinit();
-    const ct = &parsed.statements[0].kind.create_table;
+    const ct = parsed.statements[0].kind.create_table;
     try testing.expectEqual(@as(usize, 3), ct.columns.len);
     try testing.expectEqual(@as(usize, 1), ct.constraints.len);
     try testing.expectEqualStrings("id", parsed.nameText(ct.columns.constItems()[0].name));

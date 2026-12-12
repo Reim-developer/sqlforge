@@ -143,5 +143,6 @@ comptime {
     _ = @import("regressions/138_PostgresIndexOptions.zig");
     _ = @import("regressions/139_PostgresAlterTableIndex.zig");
     _ = @import("regressions/140_PostgresAlterObjects.zig");
-    _ = @import("regressions/141_PostgresObjectChecking.zig");
+    _ = @import("regressions/141_StatementStackFootprint.zig");
+    _ = @import("regressions/142_PostgresObjectChecking.zig");
 }

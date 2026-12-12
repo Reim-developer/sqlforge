@@ -195,6 +195,12 @@
   ordinary expression nodes no longer carry the
   function-call payload. Pre-1.0 breaking change for
   code constructing or destructuring the variant.
+- `Statement.Kind.create_table` is a boxed pointer
+  (`*CreateTable`) instead of an inline value, so
+  statement values no longer carry the 9.7 KiB
+  create-table payload through parser stack frames.
+  Pre-1.0 breaking change for code constructing or
+  destructuring the variant.
 - Hard-reserved keyword classification is a dialect
   descriptor accessor (`Desc.isHardReserved`,
   `dialect.hardReservedForMode`); the former
