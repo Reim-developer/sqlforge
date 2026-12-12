@@ -30,18 +30,31 @@ version is 0, a minor CLI release may change the
 surface documented here; see
 [stability.md](stability.md).
 
-CI builds and tests the CLI natively on Linux, macOS,
-and Windows, and cross-compiles it for
-`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-macos`,
-`aarch64-macos`, and `x86_64-windows-gnu`. The
-cross-compiled binaries are uploaded as workflow
-artifacts on each CI run; they are build outputs, not
-releases.
+CLI 0.1.0 is the first CLI release. It supports
+SQLite only: SQLite is the first stabilized CLI
+surface. PostgreSQL CLI support follows when the
+PostgreSQL surface completes; until then,
+`--type postgres` (and any other dialect name)
+fails with an unsupported diagnostic document and
+exit 1, as specified under `ast` below. The library
+PostgreSQL surface is unaffected by this CLI
+restriction.
+
+Release binaries are published for
+`x86_64-linux-musl`, `aarch64-linux-musl`,
+`x86_64-macos`, `aarch64-macos`, and
+`x86_64-windows-gnu`. The Linux binaries are
+statically linked (musl). The macOS and Windows
+binaries link system libraries, as those platforms
+require. CI additionally builds and tests the CLI
+natively on Linux, macOS, and Windows and
+cross-compiles it for the GNU Linux targets; those
+workflow artifacts are build outputs, not releases.
 
 ## ast
 
 ```sh
-sqlforge ast --type <sqlite|postgres> [file]
+sqlforge ast --type sqlite [file]
 ```
 
 Parses SQL from `file`, or from stdin when no file is
@@ -51,7 +64,7 @@ the library API; there is no default.
 
 ```sh
 echo "SELECT id, name FROM people WHERE age > 18;" | sqlforge ast --type sqlite
-sqlforge ast --type postgres query.sql
+sqlforge ast --type sqlite query.sql
 ```
 
 A successful parse writes a document of the form:
@@ -83,16 +96,23 @@ $ echo "SELECT * FORM people;" | sqlforge ast --type sqlite
 
 One stream carries one document either way, so
 consumers parse stdout unconditionally and branch on
-`ok` and the exit code. PostgreSQL forms outside the
-implemented surface fail the same way, with the
-positioned diagnostic the library reports.
+`ok` and the exit code.
+
+Any `--type` value other than `sqlite` fails the
+same way, with an `unsupported` diagnostic naming
+the supported surface:
+
+```sh
+$ echo "SELECT 1;" | sqlforge ast --type postgres
+{"version":1,"dialect":"postgres","ok":false,"diagnostic":{"kind":"unsupported","message":"unsupported dialect 'postgres': this CLI release supports sqlite only","span":{"start":0,"len":0},"line":1,"col":1}}
+```
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success; the AST document is on stdout. |
-| 1 | The input does not parse; the diagnostic document is on stdout. |
+| 1 | The input does not parse, or `--type` names an unsupported dialect; the diagnostic document is on stdout. |
 | 2 | Usage error (missing `--type`, unknown flag, unreadable file); message and usage on stderr. |
 
 `sqlforge --help`, `sqlforge ast --help`, and
