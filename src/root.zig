@@ -35,6 +35,9 @@ pub const walk = ast.walk;
 /// grammar; `postgres` parses the implemented
 /// PostgreSQL surface (see docs/grammar.md).
 pub const Dialect = dialect.Mode;
+/// Alias of `Dialect`, retained for callers that
+/// name the selection a mode. The two names denote
+/// the same type; new code should use `Dialect`.
 pub const DialectMode = Dialect;
 
 /// Options for the parse entry points. The dialect is

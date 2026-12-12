@@ -16,6 +16,12 @@ const SmallVector = small_vector.SmallVector;
 /// comptime.
 pub const default_comptime_pool_frames: usize = 8192;
 
+/// Options for `FrameStack`: whether spill chunks
+/// may be carved from a comptime pool, the pool size,
+/// and which error allocation failure reports. The
+/// defaults serve the parser and checker machines,
+/// which run at comptime; the printer overrides
+/// `write_failed_on_oom`.
 pub const FrameStackOptions = struct {
     /// Carve spill chunks from a typed pool at comptime
     /// (the parser and checker run at comptime; the
@@ -29,6 +35,17 @@ pub const FrameStackOptions = struct {
     write_failed_on_oom: bool = false,
 };
 
+/// A stack of `Frame` values with `inline_cap`
+/// frames stored inline and spill chunks of
+/// `chunk_n` frames carved from the caller's
+/// allocator (or, at comptime, from a typed pool
+/// when `opts.comptime_pool` is set). Frame addresses
+/// never move once pushed, so a caller may hold a
+/// frame pointer across nested pushes. Nesting
+/// within the inline capacity performs no
+/// allocation. Allocation failure on spill is
+/// `error.OutOfMemory`, or `error.WriteFailed` when
+/// `opts.write_failed_on_oom` is set.
 pub fn FrameStack(
     comptime Frame: type,
     comptime inline_cap: usize,
@@ -36,11 +53,19 @@ pub fn FrameStack(
     comptime opts: FrameStackOptions,
 ) type {
     return struct {
+        /// The number of frames stored inline.
         pub const inline_capacity = inline_cap;
+        /// The number of frames in each spill chunk.
         pub const chunk_len = chunk_n;
 
+        /// Inline frame storage. Slots at or past
+        /// `len` are uninitialized; address frames
+        /// through `slot`.
         inline_buf: [inline_cap]Frame = undefined,
+        /// Spill chunks in push order. Internal
+        /// storage; chunk addresses never move.
         chunks: SmallVector(*[chunk_n]Frame, 4) = .{},
+        /// The number of live frames on the stack.
         len: usize = 0,
 
         const Self = @This();

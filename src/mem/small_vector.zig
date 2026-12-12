@@ -14,6 +14,18 @@ const std = @import("std");
 /// this bound, comptime growth fails with `error.OutOfMemory`.
 pub const max_comptime_elements = 8192;
 
+/// A vector of `T` with `N` elements of inline
+/// storage. Up to `N` elements live in the value
+/// itself and perform no heap allocation; growing
+/// past `N` spills to a heap buffer owned by the
+/// vector. `deinit` releases the spill buffer (with
+/// an arena allocator it may be skipped, and the
+/// arena reclaims the buffer). Slices from `items`
+/// and `constItems` are invalidated by any operation
+/// that grows the vector. At comptime, spill storage
+/// comes from a typed pool bounded by
+/// `max_comptime_elements`; past that bound growth
+/// fails with `error.OutOfMemory`.
 pub fn SmallVector(comptime T: type, comptime N: usize) type {
     return struct {
         /// Marker for comptime reflection in the AST walker and
@@ -21,11 +33,20 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
         /// walked through `items()`, never through its raw
         /// storage (slots past `len` are uninitialized).
         pub const is_small_vector = true;
+        /// The element type.
         pub const Element = T;
+        /// The number of elements stored inline before
+        /// spilling to the heap.
         pub const inline_capacity = N;
 
+        /// Inline storage. Slots at or past `len` are
+        /// uninitialized; read elements through `items`
+        /// or `constItems`, never through this buffer.
         buf: [N]T = undefined,
+        /// The spill buffer, once the vector has grown
+        /// past `inline_capacity`; null while inline.
         heap: ?[]T = null,
+        /// The number of live elements.
         len: usize = 0,
 
         const Self = @This();

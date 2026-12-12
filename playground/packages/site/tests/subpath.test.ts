@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { check, LinkState } from "linkinator";
 import { SqlforgeWasm } from "@sqlforge/wasm-bridge";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -166,12 +167,63 @@ describe("deployed subpath", () => {
   it("renders highlighted code in guide pages", async () => {
     const api = await (await fetch(`${ORIGIN}${BASE}/reference/api/`)).text();
     expect(api).toContain("expressive-code");
-    expect(api).toContain("/sqlforge/api/generated/");
+    expect(api).toContain("/sqlforge/reference/api/ast/");
+    expect(api).not.toContain("/sqlforge/api/generated/");
     const examples = await (
       await fetch(`${ORIGIN}${BASE}/reference/examples/`)
     ).text();
     expect(examples).toContain("expressive-code");
     const home = await (await fetch(`${ORIGIN}${BASE}/`)).text();
     expect(home).toContain("expressive-code");
+  });
+
+  it("renders generated API module pages with signatures", async () => {
+    const root = await (
+      await fetch(`${ORIGIN}${BASE}/reference/api/sqlforge/`)
+    ).text();
+    expect(root).toContain("pub fn parse(allocator: std.mem.Allocator");
+    expect(root).toContain("Parse all statements in");
+    expect(root).toContain('data-testid="api-tools"');
+    const schema = await (
+      await fetch(`${ORIGIN}${BASE}/reference/api/schema/`)
+    ).text();
+    expect(schema).toContain("comptimeSchema");
+    expect(schema).toContain("pub fn check(");
+    const ast = await (
+      await fetch(`${ORIGIN}${BASE}/reference/api/ast/`)
+    ).text();
+    expect(ast).toContain("pub const Expr = struct");
+    // The former separate autodoc is gone: one reference.
+    expect(root).not.toContain("/api/generated/");
+    const generated = await fetch(`${ORIGIN}${BASE}/api/generated/`);
+    expect(generated.ok).toBe(false);
+  });
+
+  it("indexes API entries in the search index", () => {
+    const fragments = readdirSync(join(dist, "pagefind", "fragment"));
+    const corpus = fragments
+      .map((name) =>
+        gunzipSync(
+          readFileSync(join(dist, "pagefind", "fragment", name)),
+        ).toString("utf8"),
+      )
+      .join("\n");
+    expect(corpus).toContain("parseWithDiagnostic");
+    expect(corpus).toContain("comptimeSchema");
+    expect(corpus).toContain("walkNodes");
+  });
+
+  it("presents examples by use case with playground deep links", async () => {
+    const examples = await (
+      await fetch(`${ORIGIN}${BASE}/reference/examples/`)
+    ).text();
+    expect(examples).toContain("Parse a query and inspect the typed AST");
+    expect(examples).toContain(
+      "Check a query literal against a schema at compile time",
+    );
+    expect(examples).toContain("examples/parse_inspect.zig");
+    const deepLinks = examples.match(/playground\/\?sql=/g) ?? [];
+    expect(deepLinks.length).toBe(11);
+    expect(examples).toContain("dialect=postgres");
   });
 });

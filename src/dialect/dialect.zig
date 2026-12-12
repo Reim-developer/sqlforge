@@ -47,6 +47,12 @@ const mem = @import("mem");
 pub const sqlite_mod = @import("sqlite.zig");
 pub const postgres_mod = @import("postgres.zig");
 
+/// Errors a dialect hook or descriptor-driven parse
+/// step can return. `ParseError` is a syntax failure:
+/// the positioned diagnostic travels separately, in
+/// the parser state the hook context exposes.
+/// `OutOfMemory` is an allocation failure from the
+/// parse arena.
 pub const Error = error{ ParseError, OutOfMemory };
 
 /// The keyword identity type the descriptor tables
@@ -328,12 +334,21 @@ pub fn typeWordForMode(mode: Mode, kw: Keyword) bool {
     };
 }
 
+/// True when `mode` prints a parenthesized compound
+/// arm carrying ORDER BY or LIMIT in its source
+/// form, without wrapping parentheses (SQLite).
+/// Runtime-safe view of the descriptor field for the
+/// printer, which selects modes at runtime.
 pub fn bareCompoundArmsForMode(mode: Mode) bool {
     return switch (mode) {
         inline else => |m| descForMode(m).bare_compound_arms,
     };
 }
 
+/// True when `^` is right-associative in `mode`
+/// (SQLite; PostgreSQL associates it to the left).
+/// Runtime-safe view of the descriptor field for
+/// callers that select modes at runtime.
 pub fn powRightAssocForMode(mode: Mode) bool {
     return switch (mode) {
         inline else => |m| descForMode(m).pow_right_assoc,

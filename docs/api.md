@@ -249,14 +249,9 @@ Every node carries a `span: Span` (byte offset and length in
 the source). Node types are tagged unions and structs in
 `sqlforge.ast`. The field-level reference for every public
 type is generated from the doc comments in the source, so
-it cannot drift from the declarations:
-
-```sh
-zig build docs   # writes zig-out/docs/index.html
-```
-
-The generated reference is also published with the
-documentation site under `api/`. The AST is a superset of
+it cannot drift from the declarations. It is published
+with the documentation site under `reference/api/`, one
+page per public module. The AST is a superset of
 the dialect grammars: variants for constructs outside a
 dialect's grammar exist in the unions and are never
 produced by that dialect's parser; the generated

@@ -27,6 +27,14 @@ const Dialect = model.Dialect;
 const Diagnostic = model.Diagnostic;
 const Unchecked = model.Unchecked;
 
+/// Errors returned by the schema derivation entry
+/// points. `DeriveFailed` means the DDL did not
+/// derive: a parse failure, or a statement that
+/// failed validation. Use a `WithDiagnostic` variant
+/// to recover the collected diagnostics and unchecked
+/// notes. `NotImplemented` means the selected dialect
+/// surface is not implemented. `OutOfMemory` is an
+/// allocation failure; no partial schema is returned.
 pub const DeriveError = error{ OutOfMemory, DeriveFailed, NotImplemented };
 
 /// Derive a schema from DDL text under `dialect`. The

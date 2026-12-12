@@ -9,6 +9,17 @@ const std = @import("std");
 const span_mod = @import("span");
 const Span = span_mod.Span;
 
+/// The classification of one lexed token: names
+/// (`word`, the quoted-identifier forms), literals
+/// (`string`, `e_string`, `dollar_string`, `blob`,
+/// `bit_string`, `number`), parameter placeholders
+/// (`question`, `dollar_param`, `colon_param`,
+/// `at_param`), punctuation, and operators. `eof`
+/// marks the end of input and `invalid` a byte that
+/// cannot start any token. Keyword identity is not
+/// part of the kind: a `word` token carries its
+/// keyword separately, so the parser dispatches on
+/// keyword values instead of comparing text.
 pub const Kind = enum {
     eof,
     invalid,
