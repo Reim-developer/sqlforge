@@ -13,7 +13,10 @@ asks real PostgreSQL for the prepare-stage verdict:
   EXPLAIN, because PostgreSQL defers target-existence and
   conflict-target inference matching past PREPARE to
   planning; the checker mirrors the planning verdict for
-  those two constructs.
+  those constructs. Locking clauses use EXPLAIN for the
+  same reason: PostgreSQL defers the materialized-view
+  locking verdict past PREPARE to planning, and the
+  checker mirrors the planning verdict.
 - Everything else uses PREPARE, so runtime matters
   (constraint violations on data, division by zero, cast
   failures on values) are not verdicts.
@@ -84,6 +87,9 @@ def oracle_verdict(cur, sql: str) -> tuple[bool, str]:
         elif re.search(r"\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b", upper) or (
             re.search(r"\bSELECT\b.*\bINTO\b", upper)
             and not upper.startswith("INSERT")
+        ) or re.search(
+            r"\bFOR\s+(UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b",
+            upper,
         ):
             cur.execute("EXPLAIN " + body)
             cur.fetchall()

@@ -440,6 +440,34 @@ so the checker decides them too:
   (`ctid`, `xmin`, `xmax`, `cmin`, `cmax`, `tableoid`)
   resolve on tables, not on views or subqueries, and are
   not insertable.
+- Query extensions validate at prepare. Locking
+  clauses resolve `OF` names against the `FROM`
+  leaves (an unknown name, a function alias, a
+  `WITH` query alias, and a materialized-view
+  target reject) and reject with set operations,
+  `VALUES`, `DISTINCT`, `GROUP BY`, `HAVING`,
+  aggregate functions, and window functions.
+  Recursive `SEARCH` and `CYCLE` clauses require
+  the recursive `UNION` shape, validate their
+  columns against the `WITH` query column list,
+  reject duplicate and colliding added-column
+  names, and add their sequence, mark, and path
+  columns to the CTE result (the mark takes the
+  `TO`/`DEFAULT` literal class, boolean by
+  default; sequence and path are `other` class).
+  `TABLESAMPLE` validates the method against the
+  catalog (`bernoulli` and `system` are built in;
+  extension methods resolve once their extension
+  is modeled), the argument count, numeric
+  argument and seed classes, argument scope
+  (outer references only), and the target kind
+  (tables and materialized views only).
+  `AT TIME ZONE` requires a datetime operand and a
+  text or interval zone; `OVERLAPS` endpoints must
+  be datetime or interval; `ORDER BY ... USING`
+  requires an ordering operator for the ordered
+  class; a whole-row value (`t.*`) resolves its
+  binding and expands in the select list.
 - Result column names follow PostgreSQL: aliases win,
   column references use the column name, function and
   special-form items use the function or form name
@@ -784,7 +812,12 @@ validated:
   predicates the bound prover cannot decide; parameter
   type determination beyond gaps and `$0`; and
   `CASCADE` dependent-object removal beyond the modeled
-  dependents.
+  dependents; the btree operator-family membership
+  of a modeled user operator named in
+  `ORDER BY ... USING`; and the method set of an
+  installed extension beyond the known
+  `TABLESAMPLE` methods of `tsm_system_rows` and
+  `tsm_system_time`.
 
 ## Limitations
 

@@ -76,6 +76,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         "postgres_objects_schema",
         "postgres_alter_index",
         "postgres_statements",
+        "postgres_query_extensions",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

@@ -239,7 +239,18 @@ Implemented forms:
   CTEs; the `TABLE` command; set operations with
   `DISTINCT` / `ALL` and parenthesized operands;
   `LATERAL` and `WITH ORDINALITY` table expressions;
-  `ONLY` table references.
+  `ONLY` table references and the inheritance star
+  (`FROM t *`); locking clauses (`FOR UPDATE`,
+  `FOR NO KEY UPDATE`, `FOR SHARE`, and
+  `FOR KEY SHARE`, with `OF` relation lists,
+  `NOWAIT`, `SKIP LOCKED`, multiple clauses, and
+  placement before or after the `LIMIT` clause);
+  recursive `SEARCH BREADTH|DEPTH FIRST BY ... SET`
+  and `CYCLE ... SET ... [TO ... DEFAULT ...]
+  USING` clauses; `TABLESAMPLE` with method
+  arguments and `REPEATABLE` seed; `ORDER BY ...
+  USING operator` in query, aggregate, and window
+  ordering.
 - Expressions: the `::` cast operator and typed literals
   (`DATE '...'`, `INTERVAL '...'`); `ILIKE` and
   `SIMILAR TO`; quantified comparisons (`= ANY`, `<> ALL`,
@@ -251,7 +262,11 @@ Implemented forms:
   `OVERLAY` special forms; named function arguments
   (`name := value`, `name => value`); row comparisons;
   `FILTER` and `WITHIN GROUP` aggregates; window frames
-  with `GROUPS` and frame exclusions.
+  with `GROUPS` and frame exclusions; `AT TIME ZONE`
+  at PostgreSQL precedence; the `OVERLAPS`
+  row-constructor predicate; whole-row values
+  (`t.*` as an expression, expanding in the select
+  list).
 - Data manipulation: `INSERT`, `UPDATE`, and `DELETE`
   with `RETURNING` (including `old` / `new` qualified
   references), `ON CONFLICT` with column, expression, and
@@ -406,12 +421,9 @@ promise that unlisted PostgreSQL syntax parses:
   likewise unimplemented.
 - `DROP` and `ALTER` forms other than the implemented
   set above.
-- Query and expression forms: locking clauses
-  (`FOR UPDATE` and its family), `ORDER BY ... USING`
-  an operator, recursive `SEARCH` and `CYCLE` clauses,
-  `TABLESAMPLE`, `AT TIME ZONE` / `AT LOCAL`,
-  `OVERLAPS`, and SQL/JSON table functions such as
-  `JSON_TABLE`.
+- Query and expression forms: SQL/JSON table
+  functions such as `JSON_TABLE`. `AT LOCAL` is not
+  PostgreSQL 16.2 syntax and rejects.
 - Data-manipulation forms: subscript and field targets
   in `INSERT` column lists (`INSERT INTO t (a[1])`),
   row-star assignment sources (`UPDATE t SET a = v.*`),
@@ -445,6 +457,9 @@ schema checker's verdicts (see [schema.md](schema.md)).
 | `||` precedence | Binds tighter than `+` / `-` (power 80): `a \|\| b + c` parses as `(a \|\| b) + c`. | Binds looser than `+` / `-` (power 45): `a \|\| b + c` parses as `a \|\| (b + c)`. |
 | Custom operators (`@>`, `#>`, `~*`, and other operator runs) | Rejected; the operator set is fixed. | Accepted. |
 | `TABLE t` command | Rejected. | Accepted. |
+| Locking clauses, `TABLESAMPLE`, recursive `SEARCH` / `CYCLE` | Rejected. | Accepted. |
+| `AT TIME ZONE`, `OVERLAPS`, `ORDER BY ... USING` | Rejected. | Accepted. |
+| Whole-row value `t.*` as an expression | Rejected outside the select-list expansion. | Accepted; expands in the select list. |
 | `EXPLAIN ANALYZE SELECT ...` | Rejected; `EXPLAIN ANALYZE` explains the `ANALYZE` statement. | Accepted. |
 | Partitioning and `IDENTITY` DDL | Rejected; no `PARTITION BY`, `PARTITION OF`, `ATTACH`/`DETACH PARTITION`, or `IDENTITY` clause. | Accepted. |
 | `CREATE FUNCTION` / `TYPE` / `DOMAIN` / `SCHEMA` / `SEQUENCE` / `EXTENSION` / `OPERATOR CLASS` | Rejected. | Accepted; derivation registers the objects and the checker resolves against them (see [schema.md](schema.md)). |
