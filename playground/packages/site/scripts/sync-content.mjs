@@ -236,6 +236,13 @@ const EXAMPLE_PRESENTATION = new Map([
     },
   ],
   [
+    "postgres_objects_schema.zig",
+    {
+      title: "Check PostgreSQL functions, types, and sequences against a schema",
+      when: "Use the PostgreSQL schema layer when DDL defines functions, enum types, sequences, and user schemas and statements must be checked against those objects.",
+    },
+  ],
+  [
     "postgres_schema.zig",
     {
       title: "Check PostgreSQL queries against a derived schema",
