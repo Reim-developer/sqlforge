@@ -440,6 +440,10 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
         .alter_index => |ai| try printAlterIndex(w, ctx, ai),
+        .alter_sequence => |as| try printAlterSequence(w, ctx, as),
+        .alter_type => |at| try printAlterType(w, ctx, at),
+        .alter_domain => |ad| try printAlterDomain(w, ctx, ad),
+        .alter_function => |af| try printAlterFunction(w, ctx, af),
         .begin => |*b| try printBegin(w, ctx, b),
         .commit => |*c| {
             try w.writeAll("COMMIT");
@@ -892,7 +896,16 @@ fn printCreateFunction(w: *Writer, ctx: Ctx, cf: *const ast.CreateFunction) Writ
             },
         }
     }
-    const opts = &cf.options;
+    try printFunctionOptions(w, ctx, &cf.options);
+}
+
+/// Print function option clauses in canonical
+/// order, each with a leading space.
+fn printFunctionOptions(
+    w: *Writer,
+    ctx: Ctx,
+    opts: *const ast.FunctionOptions,
+) Writer.Error!void {
     try printOptKeywordName(w, ctx, " LANGUAGE ", opts.language);
     if (opts.body) |*body| {
         switch (body.*) {
@@ -1414,6 +1427,213 @@ fn printReindex(
         try w.writeAll(" CONCURRENTLY");
     }
     try printOptKeywordQualifiedName(w, ctx, " ", r.name);
+}
+
+fn printAlterSequence(
+    w: *Writer,
+    ctx: Ctx,
+    as: *const ast.AlterSequence,
+) Writer.Error!void {
+    try w.writeAll("ALTER SEQUENCE ");
+    if (as.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, as.name);
+    switch (as.action) {
+        .options => |*options| {
+            if (options.data_type) |*ty| {
+                try w.writeAll(" AS ");
+                try printTypeName(w, ctx, ty);
+            }
+            try w.writeByte(' ');
+            try printSequenceOptionList(w, ctx, &options.options, false);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .set_logged => |logged| {
+            try w.writeAll(if (logged) " SET LOGGED" else " SET UNLOGGED");
+        },
+    }
+}
+
+fn printAttributeAction(
+    w: *Writer,
+    ctx: Ctx,
+    action: *const ast.AlterType.AttributeAction,
+) Writer.Error!void {
+    switch (action.*) {
+        .add => |*add| {
+            try w.writeAll("ADD ATTRIBUTE ");
+            if (add.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printName(w, ctx, add.name);
+            try w.writeByte(' ');
+            try printTypeName(w, ctx, &add.type_name);
+            try printOptKeywordName(w, ctx, " COLLATE ", add.collate);
+            try printOptBehavior(w, add.behavior);
+        },
+        .alter => |*alter| {
+            try w.writeAll("ALTER ATTRIBUTE ");
+            try printName(w, ctx, alter.name);
+            try w.writeAll(" SET DATA TYPE ");
+            try printTypeName(w, ctx, &alter.type_name);
+            try printOptKeywordName(w, ctx, " COLLATE ", alter.collate);
+            try printOptBehavior(w, alter.behavior);
+        },
+        .drop => |*drop| {
+            try w.writeAll("DROP ATTRIBUTE ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printName(w, ctx, drop.name);
+            try printOptBehavior(w, drop.behavior);
+        },
+    }
+}
+
+fn printAlterType(
+    w: *Writer,
+    ctx: Ctx,
+    at: *const ast.AlterType,
+) Writer.Error!void {
+    try w.writeAll("ALTER TYPE ");
+    try printQualifiedName(w, ctx, at.name);
+    switch (at.action) {
+        .add_value => |*add| {
+            try w.writeAll(" ADD VALUE ");
+            if (add.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printStringLiteral(w, add.value);
+            if (add.position) |position| {
+                try w.writeAll(if (position.before) " BEFORE " else " AFTER ");
+                try printStringLiteral(w, position.value);
+            }
+        },
+        .rename_value => |*rename| {
+            try w.writeAll(" RENAME VALUE ");
+            try printStringLiteral(w, rename.from);
+            try w.writeAll(" TO ");
+            try printStringLiteral(w, rename.to);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_attribute => |*rename| {
+            try w.writeAll(" RENAME ATTRIBUTE ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
+        },
+        .attribute_actions => |actions| {
+            try w.writeByte(' ');
+            try printCommaList(w, ctx, actions, ", ", printAttributeAction);
+        },
+    }
+}
+
+fn printAlterDomain(
+    w: *Writer,
+    ctx: Ctx,
+    ad: *const ast.AlterDomain,
+) Writer.Error!void {
+    try w.writeAll("ALTER DOMAIN ");
+    try printQualifiedName(w, ctx, ad.name);
+    switch (ad.action) {
+        .set_default => |e| {
+            try w.writeAll(" SET DEFAULT ");
+            try writeExpr(w, ctx, e, 0);
+        },
+        .drop_default => try w.writeAll(" DROP DEFAULT"),
+        .set_not_null => try w.writeAll(" SET NOT NULL"),
+        .drop_not_null => try w.writeAll(" DROP NOT NULL"),
+        .add_constraint => |*add| {
+            try w.writeAll(" ADD ");
+            try printDomainConstraint(w, ctx, &add.constraint);
+            if (add.not_valid) try w.writeAll(" NOT VALID");
+        },
+        .drop_constraint => |*drop| {
+            try w.writeAll(" DROP CONSTRAINT ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printName(w, ctx, drop.name);
+            try printOptBehavior(w, drop.behavior);
+        },
+        .validate_constraint => |name| {
+            try w.writeAll(" VALIDATE CONSTRAINT ");
+            try printName(w, ctx, name);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_constraint => |*rename| {
+            try w.writeAll(" RENAME CONSTRAINT ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+fn printAlterFunction(
+    w: *Writer,
+    ctx: Ctx,
+    af: *const ast.AlterFunction,
+) Writer.Error!void {
+    try w.writeAll(if (af.procedure)
+        "ALTER PROCEDURE "
+    else
+        "ALTER FUNCTION ");
+    try printFunctionSignature(w, ctx, &af.signature);
+    switch (af.action) {
+        .options => |*options| {
+            try printFunctionOptions(w, ctx, &options.options);
+            for (options.resets.constItems()) |*reset| {
+                try w.writeAll(" RESET ");
+                switch (reset.*) {
+                    .all => try w.writeAll("ALL"),
+                    .parameter => |name| try printQualifiedName(w, ctx, name),
+                }
+            }
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |dep| {
+            if (dep.negated) try w.writeAll(" NO");
+            try w.writeAll(" DEPENDS ON EXTENSION ");
+            try printName(w, ctx, dep.name);
+        },
+    }
 }
 
 fn printBegin(w: *Writer, ctx: Ctx, b: *const ast.Begin) Writer.Error!void {

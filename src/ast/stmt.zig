@@ -889,6 +889,171 @@ pub const AlterIndex = struct {
     };
 };
 
+/// ALTER SEQUENCE (a PostgreSQL form).
+pub const AlterSequence = struct {
+    span: Span,
+    /// True when IF EXISTS was written.
+    if_exists: bool = false,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// [AS type] sequence options.
+        options: Options,
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        /// SET LOGGED (true) or SET UNLOGGED
+        /// (false).
+        set_logged: bool,
+    };
+
+    pub const Options = struct {
+        /// AS data type, when written.
+        data_type: ?TypeName = null,
+        options: SequenceOptions,
+    };
+};
+
+/// ALTER TYPE (a PostgreSQL form).
+pub const AlterType = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        add_value: AddValue,
+        rename_value: RenameValue,
+        rename_to: Name,
+        set_schema: Name,
+        owner_to: Name,
+        rename_attribute: RenameAttribute,
+        /// ADD, ALTER, and DROP ATTRIBUTE actions,
+        /// comma-separated.
+        attribute_actions: SmallVector(AttributeAction, 2),
+    };
+
+    /// ADD VALUE [IF NOT EXISTS] label
+    /// [BEFORE|AFTER label].
+    pub const AddValue = struct {
+        if_not_exists: bool = false,
+        value: []const u8,
+        position: ?Position = null,
+
+        pub const Position = struct {
+            before: bool,
+            value: []const u8,
+        };
+    };
+
+    pub const RenameValue = struct {
+        from: []const u8,
+        to: []const u8,
+    };
+
+    pub const RenameAttribute = struct { from: Name, to: Name };
+
+    pub const AttributeAction = union(enum) {
+        add: AddAttribute,
+        alter: AlterAttribute,
+        drop: DropAttribute,
+    };
+
+    /// ADD ATTRIBUTE [IF NOT EXISTS] name type
+    /// [COLLATE collation] [CASCADE|RESTRICT].
+    pub const AddAttribute = struct {
+        if_not_exists: bool = false,
+        name: Name,
+        type_name: TypeName,
+        collate: ?Name = null,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    /// ALTER ATTRIBUTE name [SET DATA] TYPE type
+    /// [COLLATE collation] [CASCADE|RESTRICT].
+    pub const AlterAttribute = struct {
+        name: Name,
+        type_name: TypeName,
+        collate: ?Name = null,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    /// DROP ATTRIBUTE [IF EXISTS] name
+    /// [CASCADE|RESTRICT].
+    pub const DropAttribute = struct {
+        if_exists: bool = false,
+        name: Name,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+};
+
+/// ALTER DOMAIN (a PostgreSQL form).
+pub const AlterDomain = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        set_default: *Expr,
+        drop_default,
+        set_not_null,
+        drop_not_null,
+        add_constraint: AddConstraint,
+        drop_constraint: DropConstraint,
+        validate_constraint: Name,
+        rename_to: Name,
+        rename_constraint: RenameConstraint,
+        owner_to: Name,
+        set_schema: Name,
+    };
+
+    pub const AddConstraint = struct {
+        constraint: CreateDomain.DomainConstraint,
+        /// True for NOT VALID.
+        not_valid: bool = false,
+    };
+
+    pub const DropConstraint = struct {
+        if_exists: bool = false,
+        name: Name,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    pub const RenameConstraint = struct { from: Name, to: Name };
+};
+
+/// ALTER FUNCTION or ALTER PROCEDURE (a
+/// PostgreSQL form).
+pub const AlterFunction = struct {
+    span: Span,
+    /// True for ALTER PROCEDURE.
+    procedure: bool = false,
+    signature: Drop.FunctionSignature,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// Option actions (volatility, security,
+        /// SET clauses, RESET clauses, and the
+        /// rest), space-separated.
+        options: Options,
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        depends_on_extension: AlterIndex.DependsOnExtension,
+    };
+
+    pub const Options = struct {
+        options: FunctionOptions = .{},
+        resets: SmallVector(Reset, 2) = .{},
+    };
+
+    /// RESET parameter, or RESET ALL.
+    pub const Reset = union(enum) {
+        all,
+        parameter: QualifiedName,
+    };
+};
+
 /// INSERT (or REPLACE).
 pub const Insert = struct {
     span: Span,
@@ -1434,6 +1599,14 @@ pub const Statement = struct {
         alter_table: AlterTable,
         /// ALTER INDEX.
         alter_index: *AlterIndex,
+        /// ALTER SEQUENCE.
+        alter_sequence: *AlterSequence,
+        /// ALTER TYPE.
+        alter_type: *AlterType,
+        /// ALTER DOMAIN.
+        alter_domain: *AlterDomain,
+        /// ALTER FUNCTION or PROCEDURE.
+        alter_function: *AlterFunction,
         /// BEGIN.
         begin: Begin,
         /// COMMIT or END.

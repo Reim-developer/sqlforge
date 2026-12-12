@@ -34,6 +34,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         "postgres_partitioning",
         "postgres_schema",
         "postgres_ddl_objects",
+        "postgres_alter_index",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

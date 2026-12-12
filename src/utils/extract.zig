@@ -127,6 +127,14 @@ const FdwOption = AlterTable.FdwOption;
 const AlterIndex = ast.AlterIndex;
 const AlterIndexColumn = AlterIndex.AlterColumn;
 const DependsOnExtension = AlterIndex.DependsOnExtension;
+const AlterSequence = ast.AlterSequence;
+const AlterType = ast.AlterType;
+const AlterDomain = ast.AlterDomain;
+const AlterFunction = ast.AlterFunction;
+const AddAttribute = AlterType.AddAttribute;
+const AlterAttribute = AlterType.AlterAttribute;
+const DropAttribute = AlterType.DropAttribute;
+const RenameAttribute = AlterType.RenameAttribute;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -373,6 +381,20 @@ fn nameRole(
     if (P == DependsOnExtension and isField(field, "name")) return .{ .role = .extension_name };
     if (P == AlterIndexColumn and isField(field, "column")) return .{ .role = .column_reference };
     if (P == AlterTable.SetType and isField(field, "collate")) return .{ .role = .collation_reference };
+    if ((P == AlterSequence or P == AlterType or P == AlterDomain or P == AlterFunction) and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .table_definition };
+    if ((P == AlterSequence or P == AlterType or P == AlterDomain or P == AlterFunction) and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if ((P == AlterSequence or P == AlterType or P == AlterDomain or P == AlterFunction) and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == AlterDomain and isField(field, "action") and isVariant(variant, "validate_constraint")) return .{ .role = .constraint_reference };
+    if (P == AddAttribute and isField(field, "name")) return .{ .role = .column_definition };
+    if (P == AddAttribute and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == AlterAttribute and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == AlterAttribute and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == DropAttribute and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == RenameAttribute and isField(field, "from")) return .{ .role = .column_reference };
+    if (P == RenameAttribute and isField(field, "to")) return .{ .role = .column_definition };
+    if (P == AlterDomain.DropConstraint and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == AlterDomain.RenameConstraint and isField(field, "from")) return .{ .role = .constraint_reference };
+    if (P == AlterDomain.RenameConstraint and isField(field, "to")) return .{ .role = .constraint_definition };
     if (P == AlterColumn and isField(field, "action") and isVariant(variant, "set_storage")) return .{ .role = .storage_parameter };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
@@ -445,6 +467,11 @@ fn qnRole(
     if (P == AlterIndex and isField(field, "action") and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
     if (P == AlterColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
     if (P == AlterIndexColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
+    if (P == AlterSequence and isField(field, "name")) return .{ .plain = .sequence_name };
+    if (P == AlterType and isField(field, "name")) return .{ .plain = .type_name };
+    if (P == AlterDomain and isField(field, "name")) return .{ .plain = .type_name };
+    if (P == AlterFunction.Reset and isField(field, "parameter")) return .{ .plain = .configuration_parameter };
+    if (P == AlterFunction.Options and isField(field, "resets") and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
     if (P == Drop.FunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Drop.AggregateSignature and isField(field, "name")) return .{ .plain = .function_reference };
 
