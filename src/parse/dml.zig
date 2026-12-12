@@ -43,17 +43,25 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
         or_conflict = try self.parseConflictAlgo() orelse
             return self.fail(.unexpected_token, "conflict algorithm");
     }
-    if (replace) {
-        // REPLACE is SQLite-only and requires INTO.
+    if (replace or @TypeOf(self.*).dialect_desc.mode == .postgres) {
+        // REPLACE requires INTO, and so does PostgreSQL
+        // INSERT (the oracle rejects INSERT without it).
         _ = try self.expectKw(.into, "INTO");
     } else {
-        _ = self.eatKw(.into); // INTO is optional in PostgreSQL.
+        _ = self.eatKw(.into); // INTO is optional in SQLite.
     }
     const table = try self.parseQualifiedNameOrString();
     var alias: ?Name = null;
     if (self.eatKw(.as)) alias = try self.parseNameOrString();
     var columns: SmallVector(Name, 4) = .{};
-    if (self.eat(.lparen)) {
+    // PostgreSQL allows a parenthesized query as the
+    // source with no column list: INSERT INTO t
+    // (SELECT ...). SQLite rejects that form, so the
+    // column list reading stays there.
+    const paren_query_source = @TypeOf(self.*).dialect_desc.mode == .postgres and
+        (self.startsParenthesizedQuery() or
+            (self.at(.lparen) and self.peekKw(1) == .table));
+    if (!paren_query_source and self.eat(.lparen)) {
         columns = try self.parseNameListOrString(4);
         _ = try self.expect(.rparen, "')'");
     }

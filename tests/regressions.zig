@@ -127,4 +127,7 @@ comptime {
     _ = @import("regressions/122_CompoundArmBoundStage.zig");
     _ = @import("regressions/123_FromTermsSingleDiagnostic.zig");
     _ = @import("regressions/124_ComptimeScopeAliasing.zig");
+    _ = @import("regressions/125_PostgresParseEnabled.zig");
+    _ = @import("regressions/126_PostgresInsertParenSelect.zig");
+    _ = @import("regressions/127_WithinGroupPrintDangle.zig");
 }

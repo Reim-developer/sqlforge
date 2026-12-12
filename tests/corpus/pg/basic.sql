@@ -1,7 +1,8 @@
 -- PostgreSQL corpus: statements valid in PostgreSQL that SQLite
 -- rejects or does not support. Every statement must parse and
--- round-trip. PostgreSQL validity is curated by hand; no live
--- PostgreSQL server is available to the harness.
+-- round-trip in PostgreSQL mode. Validity is verified against
+-- the real PostgreSQL 16.2 oracle by tools/pg_differential.py
+-- (setup schema: tests/corpus/pg/setup.sql).
 
 CREATE TABLE accounts (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -31,7 +32,6 @@ INSERT INTO accounts (owner, balance) VALUES ('ada', 10.5) RETURNING id;
 INSERT INTO accounts (owner) VALUES ('bob'), ('cid') ON CONFLICT DO NOTHING;
 INSERT INTO accounts (id, owner) VALUES (1, 'x') ON CONFLICT (id) DO UPDATE SET owner = EXCLUDED.owner WHERE accounts.balance > 0;
 INSERT INTO accounts (id, owner) VALUES (2, 'y') ON CONFLICT ON CONSTRAINT accounts_pkey DO NOTHING;
-INSERT accounts (owner) VALUES ('no-into');
 UPDATE accounts SET (balance, owner) = (0, 'reset') WHERE id = 1;
 UPDATE accounts SET balance = DEFAULT WHERE id = 2;
 DELETE FROM accounts USING (SELECT 1 AS id) AS dead WHERE accounts.id = dead.id;
@@ -125,7 +125,7 @@ SELECT * FROM accounts WHERE id = ANY (SELECT id FROM accounts);
 SELECT substring(owner FROM 'a.*' FOR '#') FROM accounts;
 CREATE INDEX ON accounts (owner);
 SELECT id FROM accounts UNION VALUES (1) ORDER BY 1;
-SELECT id FROM accounts WHERE id IN (TABLE accounts);
+SELECT id FROM accounts WHERE id IN (TABLE account_ids);
 SELECT id FROM accounts WHERE balance <> ALL (SELECT balance FROM accounts);
 CREATE TABLE ctas2 (p, q) AS SELECT 1, 2;
 SELECT * FROM (SELECT id FROM people) AS sub (uid);

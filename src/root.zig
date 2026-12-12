@@ -32,8 +32,8 @@ pub const walk = ast.walk;
 /// and required: accept/reject verdicts and operator
 /// precedence are dialect-relative, so the parser does
 /// not guess. `sqlite` validates against the SQLite
-/// grammar; `postgres` is reserved and returns
-/// error.NotImplemented. See docs/grammar.md.
+/// grammar; `postgres` parses the implemented
+/// PostgreSQL surface (see docs/grammar.md).
 pub const Dialect = dialect.Mode;
 pub const DialectMode = Dialect;
 
@@ -197,16 +197,6 @@ fn parseMode(
     source: []const u8,
     out_diag: *Diagnostic,
 ) Error!Parsed {
-    // PostgreSQL is reserved but not implemented:
-    // selecting it fails before any lexing.
-    if (mode == .postgres) {
-        out_diag.* = .{
-            .span = .{ .start = 0, .len = 0 },
-            .kind = .not_implemented,
-            .expected = "PostgreSQL support is not implemented yet",
-        };
-        return error.NotImplemented;
-    }
     const desc = dialect.descForMode(mode);
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();

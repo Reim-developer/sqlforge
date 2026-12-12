@@ -218,8 +218,3 @@ pub const postgres: dialect.Desc = .{
     .type_words = &@import("sqlite.zig").sqlite_type_words,
     .join_keywords = &@import("sqlite.zig").sqlite_join_keywords,
 };
-
-// PostgreSQL is parked: selecting it returns
-// error.NotImplemented. The descriptor and hooks
-// below remain as the seam the PostgreSQL round
-// will build on.

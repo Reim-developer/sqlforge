@@ -50,7 +50,7 @@ span, resolved through the checker's own resolution core
 | Dialect | Status |
 | --- | --- |
 | SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Where older SQLite versions differ from current SQLite (digit separators, hex-literal separators, expression-height accounting), sqlforge follows current SQLite. |
-| PostgreSQL | Not implemented. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
+| PostgreSQL | Partial. `.postgres` parses and prints the implemented surface (queries, DML, and the DDL forms in [docs/grammar.md](docs/grammar.md)) under a differential gate against PostgreSQL 16.2; unimplemented forms fail with positioned diagnostics, and the known-gap inventory is `tools/pg_known_gaps.txt`. Schema checking for PostgreSQL is not implemented yet. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
 
@@ -59,7 +59,7 @@ span, resolved through the checker's own resolution core
   and schema-checked queries, specified in
   [docs/api.md](docs/api.md) and [docs/schema.md](docs/schema.md).
 - Errors: `error.ParseError` with an optional positioned
-  diagnostic; `error.NotImplemented` for reserved dialects.
+  diagnostic; `error.NotImplemented` for reserved dialect surfaces.
   Malformed input never panics.
 - Dependencies: none at runtime. Zig 0.17.0 is required
   (`minimum_zig_version` in `build.zig.zon`).

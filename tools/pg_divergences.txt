@@ -1,0 +1,11 @@
+# Classified divergences between sqlforge (postgres mode)
+# and the PostgreSQL oracle. Format: regex :: reason. The
+# regex matches the flattened (single-line) statement text.
+#
+# Reserved for genuine oracle-version or environment skew
+# only: a syntax form whose verdict changed between
+# PostgreSQL releases, or a verdict that depends on the
+# server build. A form PostgreSQL accepts and sqlforge
+# rejects is a known gap (tools/pg_known_gaps.txt), never
+# a classification; classification does not legitimize a
+# divergence.

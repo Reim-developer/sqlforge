@@ -1463,9 +1463,12 @@ fn stepCall(w: *Writer, ctx: Ctx, f: *CallFrame) Writer.Error!void {
         },
         .order_done => {
             try w.writeByte(')');
-            if (f.call.within_group) |items| {
+            if (f.call.within_group) |*items| {
                 try w.writeAll(" WITHIN GROUP (");
                 f.stage = .within_done;
+                // Pointer capture: the order frame keeps
+                // the slice, so it must point into the
+                // AST, not into a SmallVector copy.
                 try pushFrame(ctx, .{ .order = .{ .items = items.constItems() } });
                 return;
             }

@@ -35,5 +35,5 @@ test "regression 062: join-word forms" {
         var reparsed = try sqlforge.parseOne(testing.allocator, printed, .sqlite);
         defer reparsed.deinit();
     }
-    try testing.expectError(error.NotImplemented, sqlforge.parseOne(testing.allocator, "SELECT * FROM t1 INNER OUTER JOIN t2", .postgres));
+    try testing.expectError(error.ParseError, sqlforge.parseOne(testing.allocator, "SELECT * FROM t1 INNER OUTER JOIN t2", .postgres));
 }

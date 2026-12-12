@@ -16,7 +16,7 @@ contract instead.
 | Dialect | Behavior |
 | --- | --- |
 | `.sqlite` | Parses the SQLite grammar specified below. |
-| `.postgres` | Reserved. Selecting it returns `error.NotImplemented` with a `not_implemented` diagnostic before any lexing. PostgreSQL support is not implemented yet. |
+| `.postgres` | Parses the implemented PostgreSQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
 
 The schema layer mirrors this: `schema.postgres` is a reserved
 dialect value, and schema derivation and checking with it
@@ -210,20 +210,38 @@ Expression forms:
 
 ## PostgreSQL status
 
-PostgreSQL support is not implemented yet. The `.postgres`
-dialect value exists so call sites state their dialect
-today; selecting it returns `error.NotImplemented` before
-any lexing. In SQLite mode, constructs outside the SQLite
-grammar are rejected, including constructs PostgreSQL
-accepts.
+PostgreSQL support is partial. The `.postgres` dialect
+parses and prints the implemented surface: queries
+(including DISTINCT ON, grouping sets, ROLLUP and CUBE,
+FETCH FIRST, SELECT INTO, data-modifying CTEs, and the
+TABLE command), INSERT/UPDATE/DELETE with RETURNING and
+ON CONFLICT, and the CREATE TABLE, CREATE INDEX, ALTER
+TABLE, DROP, trigger, transaction, and EXPLAIN forms the
+corpus exercises. PostgreSQL lexical rules apply:
+dollar-quoted and E-strings, dollar parameters, nested
+block comments, and PostgreSQL operator precedence.
+
+The surface is gated by a differential harness against a
+real PostgreSQL 16.2 server (tools/pg_differential.py):
+the hand-written corpus plus a harvested shard of the
+PostgreSQL regression suite must agree with the oracle
+verdict, with round-trip, on every statement. Statement
+forms outside the implemented surface (for example MERGE,
+CREATE FUNCTION and other CREATE forms, partitioning
+clauses, GRANT/REVOKE, and SET/SHOW) fail with positioned
+diagnostics; the harvested forms that are known gaps are
+inventoried in tools/pg_known_gaps.txt. In SQLite mode,
+constructs outside the SQLite grammar are rejected,
+including constructs PostgreSQL accepts. Schema checking
+for PostgreSQL is not implemented yet: `schema.postgres`
+returns `error.NotImplemented`.
 
 ## Dialect differences
 
 Verdicts are dialect-relative. The table states the
 SQLite verdict sqlforge implements for constructs where
-SQLite and PostgreSQL differ. The PostgreSQL column is
-uniform: `.postgres` returns `error.NotImplemented` for
-every input until the dialect lands.
+SQLite and PostgreSQL differ; `.postgres` accepts the
+PostgreSQL form of each construct listed.
 
 | Construct | SQLite mode |
 | --- | --- |
