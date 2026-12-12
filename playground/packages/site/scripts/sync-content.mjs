@@ -27,6 +27,7 @@ const ROUTES = new Map([
   ["performance.md", `${BASE}/guide/performance/`],
   ["testing.md", `${BASE}/guide/testing/`],
   ["stability.md", `${BASE}/guide/stability/`],
+  ["cli.md", `${BASE}/guide/cli/`],
   ["api.md", `${BASE}/reference/api/`],
 ]);
 
@@ -65,6 +66,13 @@ const GUIDES = [
     title: "Stability policy",
     description:
       "sqlforge versioning and stability: 0.x semantics, the API surface under stability, and the 1.0 criterion.",
+  },
+  {
+    file: "cli.md",
+    out: "guide/cli.md",
+    title: "Command-line interface",
+    description:
+      "The sqlforge command-line interface: subcommands, flags, exit codes, JSON output documents, and supported platforms.",
   },
   {
     file: "api.md",
@@ -211,6 +219,20 @@ const EXAMPLE_PRESENTATION = new Map([
     {
       title: "Parse PostgreSQL partitioning and IDENTITY DDL",
       when: "Use PostgreSQL mode for declarative partitioning and structured sequence options, with the same AST inspection and canonical printing as SQLite mode.",
+    },
+  ],
+  [
+    "postgres_ddl_objects.zig",
+    {
+      title: "Parse PostgreSQL functions, types, and extensions",
+      when: "Use PostgreSQL mode for CREATE FUNCTION with opaque dollar-quoted bodies, CREATE TYPE, CREATE EXTENSION, and DROP forms, with canonical printing of each object definition.",
+    },
+  ],
+  [
+    "postgres_alter_index.zig",
+    {
+      title: "Parse PostgreSQL index and ALTER forms",
+      when: "Use PostgreSQL mode for CREATE INDEX CONCURRENTLY, ALTER TABLE VALIDATE CONSTRAINT, ALTER SEQUENCE, and ALTER TYPE, with the same AST inspection as query statements.",
     },
   ],
   [
