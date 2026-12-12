@@ -40,6 +40,16 @@ export const PRESETS: readonly Preset[] = [
     sql: "CREATE TABLE events (id BIGINT GENERATED ALWAYS AS IDENTITY, region TEXT NOT NULL) PARTITION BY LIST (region);\nCREATE TABLE events_eu PARTITION OF events FOR VALUES IN ('eu');",
   },
   {
+    name: "PostgreSQL function and type DDL",
+    dialectId: 1,
+    sql: "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');\nCREATE FUNCTION bump(amount INT, step INT DEFAULT 1) RETURNS INT LANGUAGE plpgsql AS $$ BEGIN RETURN amount + step; END $$ IMMUTABLE STRICT;\nCREATE TABLE notes (id INT PRIMARY KEY, feeling mood);",
+  },
+  {
+    name: "PostgreSQL index and alter DDL",
+    dialectId: 1,
+    sql: "CREATE TABLE accounts (id INT PRIMARY KEY, owner TEXT NOT NULL);\nCREATE UNIQUE INDEX CONCURRENTLY accounts_owner_idx ON accounts (owner) NULLS NOT DISTINCT WITH (fillfactor = 70);\nALTER TABLE accounts ADD COLUMN balance NUMERIC NOT NULL DEFAULT 0;",
+  },
+  {
     name: "DDL and query",
     dialectId: 0,
     sql: "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nSELECT id, name FROM people WHERE id = 1;",
