@@ -1609,6 +1609,125 @@ pub const CreateOperatorFamily = struct {
     method: Name,
 };
 
+/// SET (a PostgreSQL form): a configuration
+/// parameter, ROLE, SESSION AUTHORIZATION,
+/// CONSTRAINTS, TRANSACTION modes, SESSION
+/// CHARACTERISTICS, or TIME ZONE.
+pub const SetStmt = struct {
+    span: Span,
+    scope: enum { session, local, transaction } = .session,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// SET parameter {TO|=} values, TO
+        /// DEFAULT, or FROM CURRENT. The shared
+        /// clause form of function definitions.
+        parameter: FunctionOptions.SetClause,
+        /// SET ROLE role, or SET ROLE NONE
+        /// (null).
+        role: ?Name,
+        /// SET SESSION AUTHORIZATION role, or
+        /// DEFAULT (null).
+        session_authorization: ?Name,
+        constraints: Constraints,
+        /// SET TRANSACTION modes.
+        transaction: TransactionModes,
+        /// SET SESSION CHARACTERISTICS AS
+        /// TRANSACTION modes.
+        session_characteristics: TransactionModes,
+        /// SET TRANSACTION SNAPSHOT 'snapshot'.
+        transaction_snapshot: []const u8,
+        time_zone: TimeZone,
+    };
+
+    /// SET CONSTRAINTS {ALL | name [, ...]}
+    /// {DEFERRED | IMMEDIATE}.
+    pub const Constraints = struct {
+        all: bool = false,
+        names: SmallVector(QualifiedName, 2) = .{},
+        deferred: bool,
+    };
+
+    /// Transaction mode clauses, as in BEGIN.
+    pub const TransactionModes = struct {
+        isolation: ?enum { read_uncommitted, read_committed, repeatable_read, serializable } = null,
+        access: ?enum { read_only, read_write } = null,
+        deferrable: ?bool = null,
+    };
+
+    /// SET TIME ZONE value, LOCAL, or DEFAULT.
+    pub const TimeZone = union(enum) {
+        value: FunctionOptions.SetClause.SetValue,
+        interval: *Expr,
+        local,
+        default_,
+    };
+};
+
+/// SHOW (a PostgreSQL form).
+pub const ShowStmt = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        parameter: QualifiedName,
+        all,
+        time_zone,
+        transaction_isolation_level,
+        session_authorization,
+    };
+};
+
+/// RESET (a PostgreSQL form).
+pub const ResetStmt = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        parameter: QualifiedName,
+        all,
+        time_zone,
+        session_authorization,
+        role,
+    };
+};
+
+/// TRUNCATE (a PostgreSQL form).
+pub const Truncate = struct {
+    span: Span,
+    tables: SmallVector(TableExpr.TableRef, 2),
+    /// RESTART IDENTITY (true) or CONTINUE
+    /// IDENTITY (false), when written.
+    restart_identity: ?bool = null,
+    behavior: ?enum { cascade, restrict } = null,
+};
+
+/// PREPARE (a PostgreSQL form). The prepared
+/// statement is a query, INSERT, UPDATE,
+/// DELETE, or MERGE.
+pub const Prepare = struct {
+    span: Span,
+    name: Name,
+    param_types: SmallVector(TypeName, 2) = .{},
+    statement: *Statement,
+};
+
+/// EXECUTE (a PostgreSQL form).
+pub const ExecuteStmt = struct {
+    span: Span,
+    name: Name,
+    args: SmallVector(*Expr, 2) = .{},
+};
+
+/// DEALLOCATE (a PostgreSQL form). A null name
+/// is DEALLOCATE ALL.
+pub const Deallocate = struct {
+    span: Span,
+    name: ?Name = null,
+    /// True when the PREPARE word was written.
+    prepare_word: bool = false,
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -1698,6 +1817,21 @@ pub const Statement = struct {
         attach: Attach,
         /// DETACH expression.
         detach: *Expr,
+        /// SET. Boxed like the other PostgreSQL
+        /// statement payloads.
+        set_stmt: *SetStmt,
+        /// SHOW.
+        show_stmt: *ShowStmt,
+        /// RESET.
+        reset_stmt: *ResetStmt,
+        /// TRUNCATE.
+        truncate: *Truncate,
+        /// PREPARE.
+        prepare: *Prepare,
+        /// EXECUTE.
+        execute_stmt: *ExecuteStmt,
+        /// DEALLOCATE.
+        deallocate: *Deallocate,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

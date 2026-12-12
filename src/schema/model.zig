@@ -501,6 +501,13 @@ pub const Prepared = struct {
     name: []const u8,
     key: []const u8,
     param_ids: []const []const u8 = &.{},
+    /// Parameter classes parallel to
+    /// `param_ids`.
+    param_classes: []const TypeClass = &.{},
+    /// Parameter count: the declared types, or
+    /// the highest $n the statement uses when
+    /// more.
+    param_count: usize = 0,
     result_columns: []const ResultColumn = &.{},
 };
 

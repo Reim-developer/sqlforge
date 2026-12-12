@@ -136,6 +136,12 @@ const AlterAttribute = AlterType.AlterAttribute;
 const DropAttribute = AlterType.DropAttribute;
 const RenameAttribute = AlterType.RenameAttribute;
 const MergeInsertAction = ast.Merge.InsertAction;
+const SetStmt = ast.SetStmt;
+const ShowStmt = ast.ShowStmt;
+const ResetStmt = ast.ResetStmt;
+const Prepare = ast.Prepare;
+const ExecuteStmt = ast.ExecuteStmt;
+const Deallocate = ast.Deallocate;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -398,6 +404,11 @@ fn nameRole(
     if (P == AlterDomain.RenameConstraint and isField(field, "from")) return .{ .role = .constraint_reference };
     if (P == AlterDomain.RenameConstraint and isField(field, "to")) return .{ .role = .constraint_definition };
     if (P == AlterColumn and isField(field, "action") and isVariant(variant, "set_storage")) return .{ .role = .storage_parameter };
+    if (P == SetStmt and isField(field, "kind") and U == SetStmt.Kind and isVariant(variant, "role")) return .{ .role = .role_reference };
+    if (P == SetStmt and isField(field, "kind") and U == SetStmt.Kind and isVariant(variant, "session_authorization")) return .{ .role = .role_reference };
+    if (P == Prepare and isField(field, "name")) return .{ .role = .prepared_definition };
+    if (P == ExecuteStmt and isField(field, "name")) return .{ .role = .prepared_reference };
+    if (P == Deallocate and isField(field, "name")) return .{ .role = .prepared_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -476,6 +487,9 @@ fn qnRole(
     if (P == AlterFunction.Options and isField(field, "resets") and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
     if (P == Drop.FunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Drop.AggregateSignature and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == SetStmt.Constraints and isField(field, "names")) return .{ .plain = .constraint_reference };
+    if (P == ShowStmt and isField(field, "kind") and U == ShowStmt.Kind and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
+    if (P == ResetStmt and isField(field, "kind") and U == ResetStmt.Kind and isVariant(variant, "parameter")) return .{ .plain = .configuration_parameter };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

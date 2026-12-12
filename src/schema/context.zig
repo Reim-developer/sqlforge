@@ -44,6 +44,7 @@ const ddl_mod = @import("ddl.zig");
 const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
+const admin_mod = @import("admin.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1641,6 +1642,14 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const checkDelete = dml_mod.checkDelete;
         pub const checkMerge = dml_mod.checkMerge;
+        pub const checkSet = admin_mod.checkSet;
+        pub const checkShow = admin_mod.checkShow;
+        pub const checkReset = admin_mod.checkReset;
+        pub const checkTruncate = admin_mod.checkTruncate;
+        pub const checkPrepare = admin_mod.checkPrepare;
+        pub const checkExecute = admin_mod.checkExecute;
+        pub const checkDeallocate = admin_mod.checkDeallocate;
+        pub const checkSettingName = admin_mod.checkSettingName;
 
         // -- DDL validation and derivation --------------------------------
         //

@@ -142,3 +142,132 @@ test "144: INSERT OVERRIDING identity values" {
         "INSERT INTO t (id, v) OVERRIDING USER VALUE VALUES (1, 'x')",
     ));
 }
+
+test "SET SHOW RESET parse and round-trip" {
+    try roundTrips("SET LOCAL search_path TO public, pg_catalog");
+    try roundTrips("SET enable_seqscan = on");
+    try roundTrips("SET work_mem TO DEFAULT");
+    try roundTrips("SET search_path FROM CURRENT");
+    try roundTrips("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY, DEFERRABLE");
+    try roundTrips("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+    try roundTrips("SET LOCAL TRANSACTION READ WRITE");
+    try roundTrips("SET CONSTRAINTS ALL DEFERRED");
+    try roundTrips("SET ROLE NONE");
+    try roundTrips("SET SESSION AUTHORIZATION DEFAULT");
+    try roundTrips("SET TIME ZONE INTERVAL '1' HOUR");
+    try roundTrips("SET TIME ZONE LOCAL");
+    try roundTrips("SHOW ALL");
+    try roundTrips("SHOW search_path");
+    try roundTrips("SHOW TRANSACTION ISOLATION LEVEL");
+    try roundTrips("SHOW TIME ZONE");
+    try roundTrips("RESET ALL");
+    try roundTrips("RESET ROLE");
+    try roundTrips("RESET work_mem");
+    try rejectsSqlite("SET work_mem = '4MB'");
+    try rejectsSqlite("SHOW ALL");
+    try rejectsSqlite("RESET ALL");
+}
+
+test "SET SHOW RESET checking" {
+    // A value assignment is honest unchecked;
+    // name verdicts are decided.
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok_with_unchecked,
+        try status("CREATE TABLE t (a int)", "SET work_mem = '4MB'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "SET bogus_param_xyz = 1"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "SET shared_buffers = '128MB'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status("CREATE TABLE t (a int)", "SHOW shared_buffers"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "SHOW bogus_param_xyz"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "SET ROLE nosuchrole"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status("CREATE TABLE t (a int)", "SET ROLE postgres"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status("CREATE TABLE t (a int, CONSTRAINT c1 CHECK (a > 0))", "SET CONSTRAINTS c1 DEFERRED"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "SET CONSTRAINTS nosuch DEFERRED"),
+    );
+}
+
+test "TRUNCATE parses, round-trips, and checks" {
+    try roundTrips("TRUNCATE TABLE ONLY t *, s RESTART IDENTITY CASCADE");
+    try roundTrips("TRUNCATE t CONTINUE IDENTITY RESTRICT");
+    try rejectsSqlite("TRUNCATE t");
+    const ddl = "CREATE TABLE p (a int PRIMARY KEY); CREATE TABLE c (b int REFERENCES p)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "TRUNCATE p, c"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "TRUNCATE p"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "TRUNCATE p CASCADE"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int); CREATE VIEW v AS SELECT a FROM t", "TRUNCATE v"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status("CREATE TABLE t (a int)", "TRUNCATE nosuch"),
+    );
+}
+
+test "PREPARE EXECUTE DEALLOCATE parse, round-trip, and check" {
+    try roundTrips("PREPARE p (int, text) AS SELECT $1, $2");
+    try roundTrips("EXECUTE p (1, 'x')");
+    try roundTrips("DEALLOCATE PREPARE p");
+    try roundTrips("DEALLOCATE ALL");
+    try rejectsSqlite("PREPARE p AS SELECT 1");
+    try rejectsPostgres("PREPARE p () AS SELECT 1");
+    try rejectsPostgres("EXECUTE p ()");
+    try rejectsPostgres("PREPARE p AS CREATE TABLE x (a int)");
+    const ddl = "CREATE TABLE t (a int); PREPARE p (int) AS SELECT a FROM t WHERE a = $1";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "EXECUTE p (1)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "EXECUTE p (1, 2)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "EXECUTE nosuchprep (1)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "PREPARE p AS SELECT 1"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "DEALLOCATE p"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "DEALLOCATE nosuchprep"),
+    );
+}

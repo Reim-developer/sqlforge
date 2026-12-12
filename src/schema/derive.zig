@@ -295,6 +295,14 @@ pub fn deriveCore(
             .alter_function,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
+            .set_stmt,
+            .show_stmt,
+            .reset_stmt,
+            .truncate,
+            .prepare,
+            .execute_stmt,
+            .deallocate,
+            => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
                 try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
@@ -408,6 +416,47 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
                     }
                 }
                 try state.triggers.append(alloc, trg);
+            }
+        },
+        else => unreachable,
+    }
+}
+
+/// Derive one PostgreSQL utility statement:
+/// validate it against the modeled state, and
+/// register or remove prepared statements.
+/// Other utility statements change no modeled
+/// object.
+fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
+    switch (stmt.kind) {
+        .set_stmt => |set_stmt| try ctx.checkSet(set_stmt),
+        .show_stmt => |show_stmt| _ = try ctx.checkShow(show_stmt),
+        .reset_stmt => |reset_stmt| try ctx.checkReset(reset_stmt),
+        .truncate => |truncate| try ctx.checkTruncate(truncate),
+        .prepare => |prepare| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.checkPrepare(prepare)) |prepared| {
+                if (ctx.diags.len == diags_before) {
+                    try state.prepared.append(alloc, prepared);
+                }
+            }
+        },
+        .execute_stmt => |execute_stmt| _ = try ctx.checkExecute(execute_stmt),
+        .deallocate => |deallocate| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.checkDeallocate(deallocate)) |key| {
+                if (ctx.diags.len != diags_before) return;
+                if (key.len == 0) {
+                    state.prepared.clearRetainingCapacity();
+                } else {
+                    var kept: mem.SmallVector(model.Prepared, 2) = .{};
+                    for (state.prepared.constItems()) |prepared| {
+                        if (!std.mem.eql(u8, prepared.key, key)) {
+                            try kept.append(alloc, prepared);
+                        }
+                    }
+                    state.prepared = kept;
+                }
             }
         },
         else => unreachable,

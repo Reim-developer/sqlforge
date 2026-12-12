@@ -204,9 +204,14 @@ pub fn canonicalTypeId(self: anytype, declared: []const u8) CheckError![]const u
 /// database has the bootstrap superuser only;
 /// other roles reject as PostgreSQL rejects an
 /// unknown role.
+/// A role PostgreSQL knows: modeled by CREATE
+/// ROLE in the schema, or one of the predefined
+/// roles every installation carries.
 pub fn roleKnown(self: anytype, key: []const u8) bool {
-    _ = self;
-    return std.mem.eql(u8, key, "postgres");
+    for (self.roles) |role| {
+        if (std.mem.eql(u8, role.key, key)) return true;
+    }
+    return pg_catalog.containsName(&pg_catalog.roles, key);
 }
 
 pub fn checkRole(self: anytype, name: ast.Name) CheckError!bool {

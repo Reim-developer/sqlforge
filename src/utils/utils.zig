@@ -124,6 +124,8 @@ pub const Role = enum {
     transaction_name,
     /// A SAVEPOINT name being defined.
     savepoint_definition,
+    prepared_definition,
+    prepared_reference,
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,

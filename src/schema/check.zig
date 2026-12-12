@@ -152,6 +152,39 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             self.statement_kind = .other;
             return self.checkMerge(m);
         },
+        .set_stmt => |set_stmt| {
+            self.statement_kind = .other;
+            try self.checkSet(set_stmt);
+            return &.{};
+        },
+        .show_stmt => |show_stmt| {
+            self.statement_kind = .other;
+            return self.checkShow(show_stmt);
+        },
+        .reset_stmt => |reset_stmt| {
+            self.statement_kind = .other;
+            try self.checkReset(reset_stmt);
+            return &.{};
+        },
+        .truncate => |truncate| {
+            self.statement_kind = .other;
+            try self.checkTruncate(truncate);
+            return &.{};
+        },
+        .prepare => |prepare| {
+            self.statement_kind = .other;
+            _ = try self.checkPrepare(prepare);
+            return &.{};
+        },
+        .execute_stmt => |execute_stmt| {
+            self.statement_kind = .other;
+            return self.checkExecute(execute_stmt);
+        },
+        .deallocate => |deallocate| {
+            self.statement_kind = .other;
+            _ = try self.checkDeallocate(deallocate);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

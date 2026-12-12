@@ -243,6 +243,9 @@ pub const TableExpr = struct {
         /// True for PostgreSQL ONLY (exclude partitions
         /// and inheritance children).
         only: bool = false,
+        /// True for the inheritance star
+        /// (PostgreSQL `table *`).
+        star: bool = false,
         name: QualifiedName,
         /// Table alias, if present.
         alias: ?TableAlias,

@@ -228,8 +228,16 @@ fn parseSignedNumberText(self: anytype) Error![]const u8 {
 /// The SET keyword is current on entry.
 fn parseFunctionSetClause(self: anytype) Error!ast.FunctionOptions.SetClause {
     const start = try self.expectKw(.set, "SET");
+    return try parseSetClauseRest(self, start.span);
+}
+
+/// Parse a SET clause body after the SET keyword
+/// and any scope word: the parameter name and its
+/// value form. Shared by function definitions and
+/// the SET statement.
+pub fn parseSetClauseRest(self: anytype, span: Span) Error!ast.FunctionOptions.SetClause {
     var clause: ast.FunctionOptions.SetClause = .{
-        .span = start.span,
+        .span = span,
         .name = try self.parsePgQualifiedName(),
         .value = undefined,
     };
@@ -258,7 +266,7 @@ fn parseFunctionSetClause(self: anytype) Error!ast.FunctionOptions.SetClause {
 
 /// Parse one SET value: a string, a signed number,
 /// or a bare or quoted word.
-fn parseSetValue(self: anytype) Error!ast.FunctionOptions.SetClause.SetValue {
+pub fn parseSetValue(self: anytype) Error!ast.FunctionOptions.SetClause.SetValue {
     const t = self.cur();
     switch (t.kind) {
         .string, .e_string, .dollar_string => {
@@ -269,7 +277,9 @@ fn parseSetValue(self: anytype) Error!ast.FunctionOptions.SetClause.SetValue {
             return .{ .number = try parseSignedNumberText(self) };
         },
         .word, .quoted_ident => {
-            const name = try self.parseNonReservedName();
+            // Values include reserved words such as
+            // ON and TRUE (SET enable_seqscan = on).
+            const name = try self.parseNameLoose();
             return .{ .word = try self.dupe(self.interner.str(name.id)) };
         },
         else => return self.fail(.expected_expression, "SET value"),

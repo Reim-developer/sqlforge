@@ -487,6 +487,13 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
             try w.writeAll("DETACH ");
             try writeExpr(w, ctx, e, 0);
         },
+        .set_stmt => |set_stmt| try printSet(w, ctx, set_stmt),
+        .show_stmt => |show_stmt| try printShow(w, ctx, show_stmt),
+        .reset_stmt => |reset_stmt| try printReset(w, ctx, reset_stmt),
+        .truncate => |truncate| try printTruncate(w, ctx, truncate),
+        .prepare => |prepare| try printPrepare(w, ctx, prepare),
+        .execute_stmt => |execute_stmt| try printExecute(w, ctx, execute_stmt),
+        .deallocate => |deallocate| try printDeallocate(w, ctx, deallocate),
     }
 }
 
@@ -594,6 +601,156 @@ pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!vo
                 try printParenList(w, ctx, " VALUES (", insert.values, printExpr);
             },
         }
+    }
+}
+
+/// Print SET.
+pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!void {
+    try w.writeAll("SET ");
+    switch (stmt.kind) {
+        .session_characteristics => |modes| {
+            try w.writeAll("SESSION CHARACTERISTICS AS TRANSACTION ");
+            try printTransactionModes(w, modes);
+            return;
+        },
+        else => {},
+    }
+    switch (stmt.scope) {
+        .session => {},
+        .local => try w.writeAll("LOCAL "),
+        .transaction => try w.writeAll("TRANSACTION "),
+    }
+    switch (stmt.kind) {
+        .parameter => |*clause| try printSetClauseBody(w, ctx, clause),
+        .role => |role| {
+            try w.writeAll("ROLE ");
+            if (role) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("NONE");
+            }
+        },
+        .session_authorization => |role| {
+            try w.writeAll("SESSION AUTHORIZATION ");
+            if (role) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("DEFAULT");
+            }
+        },
+        .constraints => |constraints| {
+            try w.writeAll("CONSTRAINTS ");
+            if (constraints.all) {
+                try w.writeAll("ALL");
+            } else {
+                try printCommaList(w, ctx, constraints.names, ", ", printQualifiedName);
+            }
+            try w.writeAll(if (constraints.deferred) " DEFERRED" else " IMMEDIATE");
+        },
+        .transaction => |modes| {
+            try w.writeAll("TRANSACTION ");
+            try printTransactionModes(w, modes);
+        },
+        .session_characteristics => unreachable,
+        .transaction_snapshot => |snapshot| {
+            try w.writeAll("TRANSACTION SNAPSHOT ");
+            try printStringLiteral(w, snapshot);
+        },
+        .time_zone => |time_zone| {
+            try w.writeAll("TIME ZONE ");
+            switch (time_zone) {
+                .value => |*value| try printSetValue(w, ctx, value),
+                .interval => |e| try writeExpr(w, ctx, e, 0),
+                .local => try w.writeAll("LOCAL"),
+                .default_ => try w.writeAll("DEFAULT"),
+            }
+        },
+    }
+}
+
+/// Print transaction modes in canonical order.
+pub fn printTransactionModes(w: *Writer, modes: ast.SetStmt.TransactionModes) Writer.Error!void {
+    var joiner: Joiner = .{ .sep = ", " };
+    if (modes.isolation) |isolation| {
+        try joiner.next(w);
+        try w.writeAll(enumText(@TypeOf(isolation), isolation, .{
+            .read_uncommitted = "ISOLATION LEVEL READ UNCOMMITTED",
+            .read_committed = "ISOLATION LEVEL READ COMMITTED",
+            .repeatable_read = "ISOLATION LEVEL REPEATABLE READ",
+            .serializable = "ISOLATION LEVEL SERIALIZABLE",
+        }));
+    }
+    if (modes.access) |access| {
+        try joiner.next(w);
+        try w.writeAll(enumText(@TypeOf(access), access, .{
+            .read_only = "READ ONLY",
+            .read_write = "READ WRITE",
+        }));
+    }
+    if (modes.deferrable) |deferrable| {
+        try joiner.next(w);
+        try w.writeAll(if (deferrable) "DEFERRABLE" else "NOT DEFERRABLE");
+    }
+}
+
+/// Print SHOW.
+pub fn printShow(w: *Writer, ctx: Ctx, stmt: *const ast.ShowStmt) Writer.Error!void {
+    try w.writeAll("SHOW ");
+    switch (stmt.kind) {
+        .parameter => |name| try printQualifiedName(w, ctx, name),
+        .all => try w.writeAll("ALL"),
+        .time_zone => try w.writeAll("TIME ZONE"),
+        .transaction_isolation_level => try w.writeAll("TRANSACTION ISOLATION LEVEL"),
+        .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+    }
+}
+
+/// Print RESET.
+pub fn printReset(w: *Writer, ctx: Ctx, stmt: *const ast.ResetStmt) Writer.Error!void {
+    try w.writeAll("RESET ");
+    switch (stmt.kind) {
+        .parameter => |name| try printQualifiedName(w, ctx, name),
+        .all => try w.writeAll("ALL"),
+        .time_zone => try w.writeAll("TIME ZONE"),
+        .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+        .role => try w.writeAll("ROLE"),
+    }
+}
+
+/// Print TRUNCATE.
+pub fn printTruncate(w: *Writer, ctx: Ctx, stmt: *const ast.Truncate) Writer.Error!void {
+    try w.writeAll("TRUNCATE TABLE ");
+    try printCommaList(w, ctx, stmt.tables, ", ", printTableRef);
+    if (stmt.restart_identity) |restart| {
+        try w.writeAll(if (restart) " RESTART IDENTITY" else " CONTINUE IDENTITY");
+    }
+    try printOptBehavior(w, stmt.behavior);
+}
+
+/// Print PREPARE.
+pub fn printPrepare(w: *Writer, ctx: Ctx, stmt: *const ast.Prepare) Writer.Error!void {
+    try w.writeAll("PREPARE ");
+    try printName(w, ctx, stmt.name);
+    try printOptParenList(w, ctx, " (", stmt.param_types, printTypeName);
+    try w.writeAll(" AS ");
+    try printStatement(w, ctx, stmt.statement);
+}
+
+/// Print EXECUTE.
+pub fn printExecute(w: *Writer, ctx: Ctx, stmt: *const ast.ExecuteStmt) Writer.Error!void {
+    try w.writeAll("EXECUTE ");
+    try printName(w, ctx, stmt.name);
+    try printOptParenList(w, ctx, " (", stmt.args, printExpr);
+}
+
+/// Print DEALLOCATE.
+pub fn printDeallocate(w: *Writer, ctx: Ctx, stmt: *const ast.Deallocate) Writer.Error!void {
+    try w.writeAll("DEALLOCATE ");
+    if (stmt.prepare_word) try w.writeAll("PREPARE ");
+    if (stmt.name) |name| {
+        try printName(w, ctx, name);
+    } else {
+        try w.writeAll("ALL");
     }
 }
 
@@ -887,6 +1044,13 @@ fn printReturnsTableColumn(w: *Writer, ctx: Ctx, col: *const ast.FunctionReturns
 
 fn printFunctionSetClause(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
     try w.writeAll(" SET ");
+    try printSetClauseBody(w, ctx, clause);
+}
+
+/// Print a SET clause body: parameter name and
+/// value form. Shared by function definitions
+/// and the SET statement.
+pub fn printSetClauseBody(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
     try printQualifiedName(w, ctx, clause.name);
     switch (clause.value) {
         .values => |values| {
@@ -1797,6 +1961,7 @@ pub fn printExplainOption(w: *Writer, ctx: Ctx, opt: *const ast.Explain.Option) 
 pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) Writer.Error!void {
     if (ref.only) try w.writeAll("ONLY ");
     try printQualifiedName(w, ctx, ref.name);
+    if (ref.star) try w.writeAll(" *");
     if (ref.alias) |alias| try printTableAlias(w, ctx, alias);
     if (ref.indexed_by) |idx| {
         try w.writeAll(" INDEXED BY ");
