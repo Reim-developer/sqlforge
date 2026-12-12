@@ -89,6 +89,7 @@ export default defineConfig({
             { label: "Benchmarking", slug: "guide/performance" },
             { label: "Testing", slug: "guide/testing" },
             { label: "Stability policy", slug: "guide/stability" },
+            { label: "Command-line interface", slug: "guide/cli" },
           ],
         },
         {
