@@ -500,9 +500,20 @@ pub fn parseCreateType(self: anytype) Error!Statement {
         .kind = .shell,
     });
     if (!self.eatKw(.as)) {
-        // A shell type, or the unimplemented
-        // base-type form, which the caller rejects
-        // as trailing input.
+        if (self.at(.lparen)) {
+            // The base-type form: a generic option
+            // list completing a shell type.
+            _ = self.advance();
+            const opts = try self.create(ast.CreateType.BaseOptions, .{
+                .span = start.span,
+            });
+            while (true) {
+                try parseBaseTypeOption(self, opts);
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, "')'");
+            ct.kind = .{ .base = opts };
+        }
         return .{ .span = start.span, .kind = .{ .create_type = ct } };
     }
     if (self.eatWord("enum")) {
@@ -590,6 +601,352 @@ fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!voi
     } else {
         return self.failAt(attr.span, .unexpected_token, "range type attribute");
     }
+}
+
+/// One generic option value of a base-type
+/// definition: a string, a signed number, or a
+/// type-name form, as PostgreSQL's generic option
+/// grammar admits. `text` is the string content,
+/// the number as written, or the name text with
+/// unquoted words folded to lower case.
+const BaseOptionValue = struct {
+    span: Span,
+    kind: enum { string, number, name },
+    text: []const u8,
+    type_name: ?ast.TypeName = null,
+};
+
+/// The folded text of a type name: its words
+/// joined by spaces, unquoted words lowercased.
+fn baseNameText(self: anytype, ty: ast.TypeName) Error![]const u8 {
+    var out: SmallVector(u8, 32) = .{};
+    for (ty.names.constItems(), 0..) |name, i| {
+        if (i > 0) try out.append(self.arena, ' ');
+        const quoted = name.span.start < self.source.len and
+            self.source[name.span.start] == '"';
+        for (self.interner.str(name.id)) |c| {
+            try out.append(self.arena, if (quoted) c else std.ascii.toLower(c));
+        }
+    }
+    const items = out.constItems();
+    return try self.dupe(items);
+}
+
+/// Parse one generic option value.
+fn parseBaseOptionValue(self: anytype) Error!BaseOptionValue {
+    const start = self.cur();
+    if (atStringLiteral(self)) {
+        const tok = self.advance();
+        return .{
+            .span = tok.span,
+            .kind = .string,
+            .text = try decodeAnyString(self, tok),
+        };
+    }
+    // A signed number, including the .5 form.
+    if (self.at(.number) or self.at(.minus) or self.at(.plus) or
+        (self.at(.dot) and self.peek(1).kind == .number))
+    {
+        var sign: []const u8 = "";
+        if (self.eat(.minus)) {
+            sign = "-";
+        } else if (self.eat(.plus)) {
+            sign = "+";
+        }
+        var text: []const u8 = undefined;
+        if (self.eat(.dot)) {
+            const n = try self.expect(.number, "numeric literal");
+            text = try std.fmt.allocPrint(self.arena, "{s}.{s}", .{ sign, n.text });
+        } else {
+            const n = try self.expect(.number, "numeric literal");
+            text = if (sign.len == 0)
+                try self.dupe(n.text)
+            else
+                try std.fmt.allocPrint(self.arena, "{s}{s}", .{ sign, n.text });
+        }
+        return .{ .span = start.span, .kind = .number, .text = text };
+    }
+    // A type-name form. A SETOF prefix is part of
+    // the typename PostgreSQL parses and carries
+    // no meaning for these options.
+    if (self.atWord("setof") and
+        (self.peek(1).kind == .word or self.peek(1).kind == .quoted_ident))
+    {
+        _ = self.advance();
+    }
+    // A name with a parenthesized type list, as in
+    // INPUT = fn(cstring): PostgreSQL parses the
+    // list and ignores it for a function option.
+    if ((self.cur().kind == .word or self.cur().kind == .quoted_ident) and
+        self.peek(1).kind == .lparen and
+        (self.peek(2).kind == .word or self.peek(2).kind == .quoted_ident))
+    {
+        const qn = try self.parseQualifiedNameLoose();
+        _ = try self.expect(.lparen, "'('");
+        while (true) {
+            const arg = try self.parsePgTypeName();
+            if (arg.params.len > 0 or arg.array_dims.len > 0) {
+                return self.failAt(arg.span, .unexpected_token, "type name");
+            }
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+        const ty: ast.TypeName = .{ .span = qn.span, .names = qn.parts };
+        return .{
+            .span = qn.span,
+            .kind = .name,
+            .text = try baseNameText(self, ty),
+            .type_name = ty,
+        };
+    }
+    // A single word is a name even when it is a
+    // keyword no typename admits (DEFAULT = true,
+    // PREFERRED = on); a qualified, multiword,
+    // parameterized, or array form is a typename.
+    const next = self.peek(1);
+    const single = next.kind == .comma or next.kind == .rparen;
+    const ty = if (single) blk: {
+        const name = try self.parseNameLoose();
+        var names: SmallVector(Name, 2) = .{};
+        try names.append(self.arena, name);
+        break :blk ast.TypeName{ .span = name.span, .names = names };
+    } else try self.parsePgTypeName();
+    return .{
+        .span = ty.span,
+        .kind = .name,
+        .text = try baseNameText(self, ty),
+        .type_name = ty,
+    };
+}
+
+/// The qualified name a function option value
+/// carries: a name form directly, or a string
+/// read as a dotted name list.
+fn baseFunctionName(self: anytype, value: BaseOptionValue) Error!QualifiedName {
+    switch (value.kind) {
+        .number => return self.failAt(value.span, .unexpected_token, "function name"),
+        .name => {
+            const ty = value.type_name.?;
+            return .{ .span = ty.span, .parts = ty.names };
+        },
+        .string => {
+            var parts: SmallVector(Name, 2) = .{};
+            var rest = value.text;
+            while (true) {
+                const dot = std.mem.indexOfScalar(u8, rest, '.');
+                const part = if (dot) |d| rest[0..d] else rest;
+                if (part.len == 0) {
+                    return self.failAt(value.span, .unexpected_token, "function name");
+                }
+                const unquoted = if (part.len >= 2 and part[0] == '"' and
+                    part[part.len - 1] == '"')
+                    part[1 .. part.len - 1]
+                else
+                    part;
+                try parts.append(self.arena, try self.internName(value.span, unquoted));
+                if (dot == null) break;
+                rest = rest[dot.? + 1 ..];
+            }
+            return .{ .span = value.span, .parts = parts };
+        },
+    }
+}
+
+/// The type name a LIKE or ELEMENT option value
+/// carries.
+fn baseTypeName(self: anytype, value: BaseOptionValue) Error!ast.TypeName {
+    switch (value.kind) {
+        .number => return self.failAt(value.span, .unexpected_token, "type name"),
+        .name => return value.type_name.?,
+        .string => {
+            const qn = try baseFunctionName(self, value);
+            return .{ .span = qn.span, .names = qn.parts };
+        },
+    }
+}
+
+/// The Boolean a generic option value carries, as
+/// PostgreSQL reads it: true, false, on, or off
+/// as a name or string, or the integer 0 or 1.
+/// Any other value rejects (42601).
+fn baseBoolean(self: anytype, value: BaseOptionValue) Error!bool {
+    switch (value.kind) {
+        .name, .string => {
+            if (std.ascii.eqlIgnoreCase(value.text, "true") or
+                std.ascii.eqlIgnoreCase(value.text, "on")) return true;
+            if (std.ascii.eqlIgnoreCase(value.text, "false") or
+                std.ascii.eqlIgnoreCase(value.text, "off")) return false;
+        },
+        .number => {
+            if (parseBaseInteger(value.text)) |n| {
+                if (n == 0) return false;
+                if (n == 1) return true;
+            }
+        },
+    }
+    return self.failAt(value.span, .unexpected_token, "Boolean value");
+}
+
+/// An integer option value as written, or null
+/// when the text is not an integer PostgreSQL
+/// admits in a generic option.
+fn parseBaseInteger(text: []const u8) ?i64 {
+    var rest = text;
+    var negative = false;
+    if (rest.len > 0 and (rest[0] == '-' or rest[0] == '+')) {
+        negative = rest[0] == '-';
+        rest = rest[1..];
+    }
+    if (rest.len == 0) return null;
+    var magnitude: i64 = 0;
+    for (rest) |c| {
+        if (c == '_') continue;
+        if (!std.ascii.isDigit(c)) return null;
+        magnitude = magnitude * 10 + (c - '0');
+        if (magnitude > 2147483647) return null;
+    }
+    return if (negative) -magnitude else magnitude;
+}
+
+fn setBaseFunction(
+    self: anytype,
+    opts: *ast.CreateType.BaseOptions,
+    comptime field: []const u8,
+    value: BaseOptionValue,
+) Error!void {
+    if (@field(opts, field) != null) return optionConflict(self);
+    @field(opts, field) = try baseFunctionName(self, value);
+}
+
+fn setBaseType(
+    self: anytype,
+    opts: *ast.CreateType.BaseOptions,
+    comptime field: []const u8,
+    value: BaseOptionValue,
+) Error!void {
+    if (@field(opts, field) != null) return optionConflict(self);
+    @field(opts, field) = try baseTypeName(self, value);
+}
+
+fn setBaseText(
+    self: anytype,
+    opts: *ast.CreateType.BaseOptions,
+    comptime field: []const u8,
+    value: BaseOptionValue,
+) Error!void {
+    if (@field(opts, field) != null) return optionConflict(self);
+    @field(opts, field) = value.text;
+}
+
+fn setBaseBoolean(
+    self: anytype,
+    opts: *ast.CreateType.BaseOptions,
+    comptime field: []const u8,
+    value: ?BaseOptionValue,
+) Error!void {
+    if (@field(opts, field) != null) return optionConflict(self);
+    @field(opts, field) = if (value) |v| try baseBoolean(self, v) else true;
+}
+
+/// Parse one base-type option. A recognized option
+/// occurs at most once (42601 on a repeat); an
+/// unrecognized generic option is ignored, as
+/// PostgreSQL ignores it. The Boolean options
+/// admit a bare form, meaning true; every other
+/// recognized option requires a value (42601).
+fn parseBaseTypeOption(self: anytype, opts: *ast.CreateType.BaseOptions) Error!void {
+    const attr = try self.parseNameLoose();
+    const raw = self.interner.str(attr.id);
+    const quoted = attr.span.start < self.source.len and
+        self.source[attr.span.start] == '"';
+    // An unquoted option name folds to lower case;
+    // a quoted name matches only as written, so
+    // "INPUT" is an unrecognized option.
+    var folded_buf: [32]u8 = undefined;
+    const text = if (quoted or raw.len > folded_buf.len)
+        raw
+    else
+        std.ascii.lowerString(&folded_buf, raw);
+    if (!self.eat(.eq)) {
+        if (std.mem.eql(u8, text, "passedbyvalue")) {
+            return setBaseBoolean(self, opts, "passed_by_value", null);
+        }
+        if (std.mem.eql(u8, text, "preferred")) {
+            return setBaseBoolean(self, opts, "preferred", null);
+        }
+        if (std.mem.eql(u8, text, "collatable")) {
+            return setBaseBoolean(self, opts, "collatable", null);
+        }
+        if (isBaseTypeOption(text)) {
+            return self.failAt(attr.span, .unexpected_token, "option value");
+        }
+        return;
+    }
+    const value = try parseBaseOptionValue(self);
+    if (std.mem.eql(u8, text, "input")) {
+        try setBaseFunction(self, opts, "input", value);
+    } else if (std.mem.eql(u8, text, "output")) {
+        try setBaseFunction(self, opts, "output", value);
+    } else if (std.mem.eql(u8, text, "receive")) {
+        try setBaseFunction(self, opts, "receive", value);
+    } else if (std.mem.eql(u8, text, "send")) {
+        try setBaseFunction(self, opts, "send", value);
+    } else if (std.mem.eql(u8, text, "typmod_in")) {
+        try setBaseFunction(self, opts, "typmod_in", value);
+    } else if (std.mem.eql(u8, text, "typmod_out")) {
+        try setBaseFunction(self, opts, "typmod_out", value);
+    } else if (std.mem.eql(u8, text, "analyze")) {
+        try setBaseFunction(self, opts, "analyze", value);
+    } else if (std.mem.eql(u8, text, "subscript")) {
+        try setBaseFunction(self, opts, "subscript", value);
+    } else if (std.mem.eql(u8, text, "internallength")) {
+        if (opts.internal_length != null) return optionConflict(self);
+        if (value.kind == .name and std.mem.eql(u8, value.text, "variable")) {
+            opts.internal_length = .variable;
+        } else if (value.kind == .number) {
+            const n = parseBaseInteger(value.text) orelse
+                return self.failAt(value.span, .unexpected_token, "integer value");
+            opts.internal_length = .{ .fixed = @intCast(n) };
+        } else {
+            return self.failAt(value.span, .unexpected_token, "integer value");
+        }
+    } else if (std.mem.eql(u8, text, "passedbyvalue")) {
+        try setBaseBoolean(self, opts, "passed_by_value", value);
+    } else if (std.mem.eql(u8, text, "alignment")) {
+        try setBaseText(self, opts, "alignment", value);
+    } else if (std.mem.eql(u8, text, "storage")) {
+        try setBaseText(self, opts, "storage", value);
+    } else if (std.mem.eql(u8, text, "like")) {
+        try setBaseType(self, opts, "like", value);
+    } else if (std.mem.eql(u8, text, "category")) {
+        try setBaseText(self, opts, "category", value);
+    } else if (std.mem.eql(u8, text, "preferred")) {
+        try setBaseBoolean(self, opts, "preferred", value);
+    } else if (std.mem.eql(u8, text, "default")) {
+        try setBaseText(self, opts, "default_value", value);
+    } else if (std.mem.eql(u8, text, "element")) {
+        try setBaseType(self, opts, "element", value);
+    } else if (std.mem.eql(u8, text, "delimiter")) {
+        try setBaseText(self, opts, "delimiter", value);
+    } else if (std.mem.eql(u8, text, "collatable")) {
+        try setBaseBoolean(self, opts, "collatable", value);
+    }
+    // An unrecognized option is ignored.
+}
+
+/// True when `text` names a recognized base-type
+/// option.
+fn isBaseTypeOption(text: []const u8) bool {
+    const names = [_][]const u8{
+        "input",          "output",     "receive", "send",
+        "typmod_in",      "typmod_out", "analyze", "subscript",
+        "internallength", "alignment",  "storage", "like",
+        "category",       "default",    "element", "delimiter",
+    };
+    for (names) |name| {
+        if (std.mem.eql(u8, text, name)) return true;
+    }
+    return false;
 }
 
 /// Parse CREATE DOMAIN. The DOMAIN word is current

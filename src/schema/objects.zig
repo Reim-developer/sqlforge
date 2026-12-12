@@ -454,16 +454,47 @@ pub fn checkCreateSequence(self: anytype, cs: *const ast.CreateSequence) CheckEr
 
 // -- types and domains --------------------------------
 
-/// Validate CREATE TYPE and return its record.
-pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?model.UserType {
+/// The result of CREATE TYPE or CREATE DOMAIN:
+/// the record, and the shell-type record it
+/// completes, when one exists. Derivation
+/// replaces that record; the checker discards it.
+pub const CreateTypeOutcome = struct {
+    record: model.UserType,
+    replaces: ?usize = null,
+};
+
+/// The index of the type with this key in exactly
+/// this schema, when one exists.
+fn findTypeIndexExact(self: anytype, key: []const u8, schema_key: []const u8) ?usize {
+    for (self.types, 0..) |*ty, i| {
+        if (std.mem.eql(u8, ty.key, key) and
+            std.mem.eql(u8, ty.schema_key, schema_key)) return i;
+    }
+    return null;
+}
+
+/// Validate CREATE TYPE and return its record. A
+/// shell type of the same name is completed by
+/// every form but the shell form itself; the
+/// base-type form requires that shell.
+pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?CreateTypeOutcome {
     const parts = ct.name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
     const schema_key = (try self.objectSchemaKey(ct.name)) orelse return null;
-    if (self.typeNameTaken(key, schema_key) or
-        self.findIndexInSchema(key, schema_key) != null)
+    const existing_index = findTypeIndexExact(self, key, schema_key);
+    const completing = if (existing_index) |i|
+        self.types[i].kind == .shell and ct.kind != .shell
+    else
+        false;
+    if (!completing and (self.typeNameTaken(key, schema_key) or
+        self.findIndexInSchema(key, schema_key) != null))
     {
         try self.fail(ct.name.span, .duplicate_object, display, "type already exists: {s}", .{display});
+        return null;
+    }
+    if (ct.kind == .base and existing_index == null) {
+        try self.fail(ct.name.span, .unknown_type, display, "type does not exist: {s}", .{display});
         return null;
     }
     var record: model.UserType = .{
@@ -471,11 +502,17 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?mod
         .key = key,
         .schema_key = schema_key,
         .kind = .shell,
+        .internal_length = 4,
+        .passed_by_value = true,
     };
     switch (ct.kind) {
         .shell => {},
         .composite => |attrs| {
             record.kind = .composite;
+            record.internal_length = -1;
+            record.passed_by_value = false;
+            record.alignment = 'd';
+            record.storage = 'x';
             var columns: SmallVector(model.Column, 4) = .{};
             for (attrs.constItems()) |attr| {
                 const attr_key = try self.nameKey(attr.name);
@@ -515,6 +552,9 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?mod
         },
         .range => |options| {
             record.kind = .range;
+            record.internal_length = -1;
+            record.passed_by_value = false;
+            record.storage = 'x';
             const subtype = options.subtype orelse {
                 try self.fail(ct.span, .constraint_violation, display, "range type requires a subtype", .{});
                 return null;
@@ -522,6 +562,7 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?mod
             const ti = try self.typeNameInfo(subtype, .column);
             record.base_declared = ti.declared;
             record.base_type_id = ti.type_id;
+            record.alignment = ti.alignment;
             if (options.collation) |collate| {
                 try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
             }
@@ -531,9 +572,335 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?mod
                 try self.noteUnchecked(ct.span, "range type options");
             }
         },
+        .base => |options| {
+            record.kind = .base;
+            if (!try checkBaseTypeOptions(self, ct, options, &record)) {
+                return null;
+            }
+        },
     }
     try self.recordResolution(ct.name.span, .type_name, .resolved, display, "", 0);
-    return record;
+    return .{
+        .record = record,
+        .replaces = if (completing) existing_index else null,
+    };
+}
+
+/// One function option of a base-type definition,
+/// with the exact signature PostgreSQL requires.
+const BaseFunctionSlot = enum {
+    input,
+    output,
+    receive,
+    send,
+    typmod_in,
+    typmod_out,
+    analyze,
+    subscript,
+
+    fn optionName(slot: BaseFunctionSlot) []const u8 {
+        return switch (slot) {
+            .input => "INPUT",
+            .output => "OUTPUT",
+            .receive => "RECEIVE",
+            .send => "SEND",
+            .typmod_in => "TYPMOD_IN",
+            .typmod_out => "TYPMOD_OUT",
+            .analyze => "ANALYZE",
+            .subscript => "SUBSCRIPT",
+        };
+    }
+};
+
+/// True when a modeled function has exactly the
+/// argument identity and return type a base-type
+/// option requires.
+fn baseFunctionMatches(
+    self: anytype,
+    candidate: *const model.UserFunction,
+    arg_ids: []const []const u8,
+    return_id: []const u8,
+) CheckError!bool {
+    if (candidate.procedure or candidate.aggregate) return false;
+    if (!std.mem.eql(u8, candidate.return_type_id, return_id)) return false;
+    const identity = try self.identityParams(candidate.params);
+    if (identity.len != arg_ids.len) return false;
+    for (identity, arg_ids) |have, want| {
+        if (!std.mem.eql(u8, have, want)) return false;
+    }
+    return true;
+}
+
+/// Validate one base-type function option: a
+/// function of the exact signature must exist in
+/// the schema the name targets, or in the catalog
+/// for the options whose signature names no user
+/// type. A catalog function can never satisfy
+/// INPUT, OUTPUT, RECEIVE, or SEND, whose
+/// signature names the type being defined.
+fn checkBaseFunction(
+    self: anytype,
+    qn: ast.QualifiedName,
+    slot: BaseFunctionSlot,
+    base_type_id: []const u8,
+) CheckError!bool {
+    const parts = qn.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+
+    // The exact signatures PostgreSQL looks up.
+    // INPUT admits the three-argument form as
+    // well as the one-argument form.
+    const arg_options: []const []const []const u8 = switch (slot) {
+        .input => &.{ &.{"cstring"}, &.{ "cstring", "oid", "int4" } },
+        .output, .send => &.{&.{base_type_id}},
+        .receive, .analyze, .subscript => &.{&.{"internal"}},
+        .typmod_in => &.{&.{"cstring[]"}},
+        .typmod_out => &.{&.{"int4"}},
+    };
+    const return_id: []const u8 = switch (slot) {
+        .input, .receive => base_type_id,
+        .output, .typmod_out => "cstring",
+        .send => "bytea",
+        .typmod_in => "int4",
+        .analyze => "bool",
+        .subscript => "internal",
+    };
+
+    // Which schemas the name searches: its own
+    // schema when qualified, the main and default
+    // schemas and then the catalog when not.
+    var catalog = parts.len == 1;
+    var want_schema: ?[]const u8 = null;
+    if (parts.len == 2) {
+        const qualifier = try self.nameKey(parts[0]);
+        if (self.dialect.isCatalogSchema(qualifier)) {
+            catalog = true;
+        } else if (self.knownSchema(qualifier)) {
+            want_schema = self.relationSchemaKey(qualifier);
+        } else {
+            // An unknown schema rejects as a missing
+            // function, not a missing schema.
+            try self.fail(qn.span, .unknown_function, display, "function does not exist: {s}", .{display});
+            return false;
+        }
+    } else if (parts.len > 2) {
+        try self.fail(qn.span, .unknown_function, display, "function does not exist: {s}", .{display});
+        return false;
+    }
+
+    for (self.functions) |*candidate| {
+        if (!std.mem.eql(u8, candidate.key, key)) continue;
+        if (want_schema) |schema_key| {
+            if (!std.mem.eql(u8, candidate.schema_key, schema_key)) continue;
+        } else if (parts.len == 1) {
+            const in_default = self.default_schema_key.len > 0 and
+                std.mem.eql(u8, candidate.schema_key, self.default_schema_key);
+            if (!in_default and candidate.schema_key.len != 0) continue;
+        } else continue;
+        for (arg_options) |arg_ids| {
+            if (try baseFunctionMatches(self, candidate, arg_ids, return_id)) {
+                try self.recordResolution(qn.span, .function, .resolved, display, "", 0);
+                return true;
+            }
+        }
+    }
+    if (catalog) {
+        const names: []const []const u8 = switch (slot) {
+            .typmod_in => &pg_catalog.typmod_in_functions,
+            .typmod_out => &pg_catalog.typmod_out_functions,
+            .analyze => &pg_catalog.analyze_functions,
+            .subscript => &pg_catalog.subscript_functions,
+            .input, .output, .receive, .send => &.{},
+        };
+        if (pg_catalog.containsName(names, key)) {
+            if (slot == .subscript and
+                std.mem.eql(u8, key, "array_subscript_handler"))
+            {
+                try self.fail(qn.span, .constraint_violation, display, "user-defined types cannot use subscripting function {s}", .{display});
+                return false;
+            }
+            try self.recordResolution(qn.span, .function, .resolved, display, "", 0);
+            return true;
+        }
+    }
+    try self.fail(qn.span, .unknown_function, display, "function does not exist for {s}: {s}", .{ slot.optionName(), display });
+    try self.recordResolution(qn.span, .function, .unresolved, "", "", 0);
+    return false;
+}
+
+/// Validate the options of a base-type definition
+/// and fill its record. False means a diagnostic
+/// was recorded. The verdicts mirror PostgreSQL
+/// 16.2: option values, the referenced functions,
+/// and the physical property combination are
+/// decided here; the category, preferred,
+/// delimiter, and default semantics beyond their
+/// stored text, and the function implementations,
+/// are properties of the installation and are
+/// reported unchecked.
+fn checkBaseTypeOptions(
+    self: anytype,
+    ct: *const ast.CreateType,
+    options: *const ast.CreateType.BaseOptions,
+    record: *model.UserType,
+) CheckError!bool {
+    // Physical properties start from the defaults,
+    // take the LIKE type's values, and are then
+    // overridden by each explicit option, in
+    // whichever order the options were written.
+    var length: i16 = -1;
+    var by_value = false;
+    var alignment: u8 = 'i';
+    var storage: u8 = 'p';
+
+    var explicit_alignment: ?u8 = null;
+    if (options.alignment) |text| {
+        explicit_alignment = if (std.ascii.eqlIgnoreCase(text, "char"))
+            'c'
+        else if (std.ascii.eqlIgnoreCase(text, "int2"))
+            's'
+        else if (std.ascii.eqlIgnoreCase(text, "int4"))
+            'i'
+        else if (std.ascii.eqlIgnoreCase(text, "double"))
+            'd'
+        else {
+            try self.fail(ct.span, .constraint_violation, text, "alignment not recognized: {s}", .{text});
+            return false;
+        };
+    }
+    var explicit_storage: ?u8 = null;
+    if (options.storage) |text| {
+        explicit_storage = if (std.ascii.eqlIgnoreCase(text, "plain"))
+            'p'
+        else if (std.ascii.eqlIgnoreCase(text, "external"))
+            'e'
+        else if (std.ascii.eqlIgnoreCase(text, "extended"))
+            'x'
+        else if (std.ascii.eqlIgnoreCase(text, "main"))
+            'm'
+        else {
+            try self.fail(ct.span, .constraint_violation, text, "storage not recognized: {s}", .{text});
+            return false;
+        };
+    }
+    if (options.category) |text| {
+        if (text.len == 0 or text[0] == 0 or text[0] >= 0x80) {
+            try self.fail(ct.span, .constraint_violation, text, "invalid type category: {s}", .{text});
+            return false;
+        }
+    }
+    if (options.like) |ty| {
+        const ti = try self.typeNameInfo(ty, .base_option);
+        if (!ti.known) return false;
+        length = ti.internal_length;
+        by_value = ti.passed_by_value;
+        alignment = ti.alignment;
+        storage = ti.storage;
+    }
+    if (options.element) |ty| {
+        const ti = try self.typeNameInfo(ty, .base_option);
+        if (!ti.known) return false;
+        if (ti.pseudo) {
+            try self.fail(ty.span, .constraint_violation, ti.declared, "array element type cannot be {s}", .{ti.declared});
+            return false;
+        }
+        record.element_class = ti.class;
+    }
+    if (options.internal_length) |declared| {
+        length = switch (declared) {
+            .variable => -1,
+            // PostgreSQL stores the length in a
+            // 16-bit field; the written value
+            // truncates before it is validated.
+            .fixed => |n| @truncate(n),
+        };
+    }
+    if (options.passed_by_value) |value| by_value = value;
+    if (explicit_alignment) |value| alignment = value;
+    if (explicit_storage) |value| storage = value;
+
+    if (options.typmod_out != null and options.typmod_in == null) {
+        try self.fail(ct.span, .constraint_violation, record.name, "type modifier output function is useless without a type modifier input function", .{});
+        return false;
+    }
+    if (options.input == null) {
+        try self.fail(ct.span, .constraint_violation, record.name, "type input function must be specified", .{});
+        return false;
+    }
+    if (options.output == null) {
+        try self.fail(ct.span, .constraint_violation, record.name, "type output function must be specified", .{});
+        return false;
+    }
+    const base_type_id = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ record.schema_key, record.key });
+    const function_options = [_]struct {
+        slot: BaseFunctionSlot,
+        name: ?ast.QualifiedName,
+    }{
+        .{ .slot = .input, .name = options.input },
+        .{ .slot = .output, .name = options.output },
+        .{ .slot = .receive, .name = options.receive },
+        .{ .slot = .send, .name = options.send },
+        .{ .slot = .typmod_in, .name = options.typmod_in },
+        .{ .slot = .typmod_out, .name = options.typmod_out },
+        .{ .slot = .analyze, .name = options.analyze },
+        .{ .slot = .subscript, .name = options.subscript },
+    };
+    for (function_options) |option| {
+        if (option.name) |qn| {
+            if (!try checkBaseFunction(self, qn, option.slot, base_type_id)) {
+                return false;
+            }
+        }
+    }
+    if (options.element != null and options.subscript == null) {
+        try self.fail(ct.span, .constraint_violation, record.name, "element type cannot be specified without a subscripting function", .{});
+        return false;
+    }
+
+    // The physical property combination.
+    if (length == 0 or length < -2) {
+        try self.fail(ct.span, .constraint_violation, record.name, "invalid type internal size {d}", .{length});
+        return false;
+    }
+    if (by_value) {
+        const want: u8 = switch (length) {
+            1 => 'c',
+            2 => 's',
+            4 => 'i',
+            8 => 'd',
+            else => {
+                try self.fail(ct.span, .constraint_violation, record.name, "internal size {d} is invalid for passed-by-value type", .{length});
+                return false;
+            },
+        };
+        if (alignment != want) {
+            try self.fail(ct.span, .constraint_violation, record.name, "alignment is invalid for passed-by-value type of size {d}", .{length});
+            return false;
+        }
+    }
+    if (length == -1 and alignment != 'i' and alignment != 'd') {
+        try self.fail(ct.span, .constraint_violation, record.name, "alignment is invalid for variable-length type", .{});
+        return false;
+    }
+    if (length == -2 and alignment != 'c') {
+        try self.fail(ct.span, .constraint_violation, record.name, "alignment is invalid for variable-length type", .{});
+        return false;
+    }
+    if (length != -1 and storage != 'p') {
+        try self.fail(ct.span, .constraint_violation, record.name, "fixed-size types must have storage PLAIN", .{});
+        return false;
+    }
+
+    record.internal_length = length;
+    record.passed_by_value = by_value;
+    record.alignment = alignment;
+    record.storage = storage;
+    record.has_default = options.default_value != null;
+    record.type_params = options.typmod_in != null;
+    record.collatable = options.collatable orelse false;
+    try self.noteUnchecked(ct.span, "base type category, preferred, delimiter, and default semantics");
+    return true;
 }
 
 /// Check one domain constraint expression with
@@ -566,13 +933,19 @@ fn checkDomainConstraintExpr(
 }
 
 /// Validate CREATE DOMAIN and return its record.
-pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!?model.UserType {
+/// A shell type of the same name is completed.
+pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!?CreateTypeOutcome {
     const parts = cd.name.parts.constItems();
     const display = self.nameText(parts[parts.len - 1]);
     const key = try self.nameKey(parts[parts.len - 1]);
     const schema_key = (try self.objectSchemaKey(cd.name)) orelse return null;
-    if (self.typeNameTaken(key, schema_key) or
-        self.findIndexInSchema(key, schema_key) != null)
+    const existing_index = findTypeIndexExact(self, key, schema_key);
+    const completing = if (existing_index) |i|
+        self.types[i].kind == .shell
+    else
+        false;
+    if (!completing and (self.typeNameTaken(key, schema_key) or
+        self.findIndexInSchema(key, schema_key) != null))
     {
         try self.fail(cd.name.span, .duplicate_object, display, "type already exists: {s}", .{display});
         return null;
@@ -589,6 +962,11 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
         .base_type_id = base.type_id,
         .not_null = base.not_null,
         .has_default = base.has_default,
+        .internal_length = base.internal_length,
+        .passed_by_value = base.passed_by_value,
+        .alignment = base.alignment,
+        .storage = base.storage,
+        .collatable = base.collatable,
     };
     var constraint_keys: SmallVector([]const u8, 2) = .{};
     for (cd.constraints.constItems()) |constraint| {
@@ -633,7 +1011,10 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
     }
     record.constraint_keys = try self.finish([]const u8, 2, &constraint_keys);
     try self.recordResolution(cd.name.span, .type_name, .resolved, display, "", 0);
-    return record;
+    return .{
+        .record = record,
+        .replaces = if (completing) existing_index else null,
+    };
 }
 
 // -- extensions ---------------------------------------

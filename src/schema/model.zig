@@ -394,7 +394,7 @@ pub const UserType = struct {
     /// Match key of its schema; empty for the main
     /// schema.
     schema_key: []const u8 = "",
-    kind: enum { composite, enum_, range, domain, shell, extension },
+    kind: enum { composite, enum_, range, domain, shell, base, extension },
     /// The type class of values of this type: the
     /// base class for a domain, `other` otherwise.
     class: TypeClass = .other,
@@ -416,6 +416,17 @@ pub const UserType = struct {
     /// The type accepts type parameters, as the
     /// `vector` extension type does.
     type_params: bool = false,
+    /// Physical storage properties, as a base-type
+    /// definition declares them and a LIKE option
+    /// copies them: internal length (-1 variable,
+    /// -2 a null-terminated string), passed by
+    /// value, alignment (c, s, i, or d), storage
+    /// (p, e, x, or m), and collatability.
+    internal_length: i16 = -1,
+    passed_by_value: bool = false,
+    alignment: u8 = 'i',
+    storage: u8 = 'p',
+    collatable: bool = false,
 };
 
 /// One operator class or family (PostgreSQL
