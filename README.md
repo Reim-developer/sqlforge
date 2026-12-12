@@ -1,19 +1,30 @@
 # sqlforge
 
-sqlforge is a SQL parser library for Zig. It parses SQLite
-SQL into a typed abstract syntax tree (AST)
-with a source span on every node, reports syntax failures as
-positioned diagnostics, and prints any accepted statement in
-a canonical form with a parse/print/parse round-trip
-guarantee.
+[![CI](https://github.com/Reim-developer/sqlforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Reim-developer/sqlforge/actions/workflows/ci.yml)
+[![Zig 0.17.0](https://img.shields.io/badge/Zig-0.17.0-f7a41d)](https://ziglang.org/download/)
+[![Playground](https://img.shields.io/badge/playground-live-2ea44f)](https://reim-developer.github.io/sqlforge/playground/)
+[![Documentation](https://img.shields.io/badge/docs-online-blue)](https://reim-developer.github.io/sqlforge/)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-On top of the parser, the schema layer derives a schema from
-DDL at compile time and checks queries against it, so the
-failures SQLite decides at prepare time - unknown tables,
-unknown columns, arity errors, aggregate misuse - fail at
-compile time instead of at runtime. Typing that SQLite
-settles at execution is not rejected; checking mirrors
-SQLite's prepare verdicts:
+sqlforge is a SQL parser library for Zig. It parses SQLite
+SQL into a typed abstract syntax tree (AST) with a source
+span on every node, reports syntax failures as positioned
+diagnostics, and prints any accepted statement in a
+canonical form with a parse/print/parse round-trip
+guarantee. The parser runs in the browser in the
+[playground](https://reim-developer.github.io/sqlforge/playground/).
+
+The schema layer derives a schema from DDL at compile time
+and checks queries against it, so the failures SQLite
+decides at prepare time - unknown tables, unknown columns,
+arity errors, aggregate misuse - fail at compile time
+instead of at runtime. Typing that SQLite settles at
+execution is not rejected; checking mirrors SQLite's
+prepare verdicts. The same validation core serves runtime
+checking of dynamic SQL, returning structured diagnostics.
+Constructs the checker does not validate are reported as
+unchecked, never silently passed. See
+[docs/schema.md](docs/schema.md).
 
 ```zig
 const schema = sqlforge.schema;
@@ -25,34 +36,24 @@ const Q = People.check("SELECT id, name FROM people WHERE id = 1");
 // re-parses the query at runtime for execution.
 ```
 
-The same validation core serves runtime checking of dynamic
-SQL, returning structured diagnostics. Constructs the checker
-does not validate are reported as unchecked, never silently
-passed. Statements SQLite accepts at prepare are accepted
-here. The dialect rules sit behind one seam so further
-dialects plug in without checker changes. See
-[docs/schema.md](docs/schema.md).
-
 The identifier layer (`sqlforge.utils`) extracts every
-identifier occurrence of a statement with its syntactic role
-and source span, and resolves occurrences against a schema
-through the checker's own resolution core, so static
-analysis tools built on sqlforge report the same verdicts
-the checker does. See [docs/api.md](docs/api.md).
+identifier occurrence with its syntactic role and source
+span, resolved through the checker's own resolution core
+(see [docs/api.md](docs/api.md)).
+
 ## Scope
 
-Dialect status:
+> [!IMPORTANT]
+> Dialect selection is explicit and required on every entry
+> point; there is no default dialect.
 
 | Dialect | Status |
 | --- | --- |
-| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Older SQLite versions differ from current SQLite in a few documented places (digit separators, hex-literal separators, expression-height accounting); where they do, sqlforge follows current SQLite. |
-| PostgreSQL | Planned. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
+| SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite (see [docs/grammar.md](docs/grammar.md) and [docs/schema.md](docs/schema.md)). Where older SQLite versions differ from current SQLite (digit separators, hex-literal separators, expression-height accounting), sqlforge follows current SQLite. |
+| PostgreSQL | Not implemented. The `.postgres` dialect value is reserved; selecting it returns `error.NotImplemented`. |
 | MySQL | Planned. |
 | T-SQL | Planned. |
 
-- Dialects: selection is explicit and required; there is no
-  default. Supported syntax and limitations are specified in
-  [docs/grammar.md](docs/grammar.md).
 - Output: a typed AST (queries, data manipulation, data
   definition, transaction control, and utility statements)
   and schema-checked queries, specified in
@@ -60,7 +61,13 @@ Dialect status:
 - Errors: `error.ParseError` with an optional positioned
   diagnostic; `error.NotImplemented` for reserved dialects.
   Malformed input never panics.
-- Dependencies: none at runtime. Zig 0.17.0 is required.
+- Dependencies: none at runtime. Zig 0.17.0 is required
+  (`minimum_zig_version` in `build.zig.zon`).
+
+> [!NOTE]
+> While the major version is 0, the API is unstable: a
+> minor release may contain breaking changes. The stability
+> policy is specified in [docs/stability.md](docs/stability.md).
 
 ## Usage
 
@@ -75,15 +82,18 @@ const core = stmt.kind.query.body.kind.select;
 // core.items, core.from, core.where are typed AST nodes.
 ```
 
-Parse failures return `error.ParseError`; the `WithDiagnostic`
-entry points also produce a positioned diagnostic that renders
-against the source text. The full API is specified in
-[docs/api.md](docs/api.md), the supported grammar in
-[docs/grammar.md](docs/grammar.md), schema checking in
-[docs/schema.md](docs/schema.md), benchmarking in
-[docs/performance.md](docs/performance.md), testing in
-[docs/testing.md](docs/testing.md), and versioning and API
-stability in [docs/stability.md](docs/stability.md).
+Parse failures return `error.ParseError`; the
+`WithDiagnostic` entry points also produce a positioned
+diagnostic that renders against the source text.
+
+| Document | Specifies |
+| --- | --- |
+| [docs/api.md](docs/api.md) | Public API |
+| [docs/grammar.md](docs/grammar.md) | Supported grammar and limitations |
+| [docs/schema.md](docs/schema.md) | Schema checking |
+| [docs/performance.md](docs/performance.md) | Benchmarking |
+| [docs/testing.md](docs/testing.md) | Test suites and differential checks |
+| [docs/stability.md](docs/stability.md) | Versioning and API stability |
 
 ## Examples
 
@@ -102,19 +112,11 @@ Each example is a self-contained program in
 | `utils_names.zig` | List every identifier occurrence with role and span, without a schema. |
 | `utils_unresolved.zig` | Report names a schema cannot resolve, with resolution identity. |
 
-## Requirements
-
-Zig 0.17.0. No runtime dependencies. The benchmark step uses
-zbench, declared as a development-only dependency in
-`build.zig.zon`.
-
 ## Verification
 
-The test suites, the differential checks against real
-SQLite, and the regression rule are specified in
-[docs/testing.md](docs/testing.md). Contribution
-requirements are specified in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Test suites, differential checks against real SQLite, and
+the regression rule: [docs/testing.md](docs/testing.md).
+Contribution requirements: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
