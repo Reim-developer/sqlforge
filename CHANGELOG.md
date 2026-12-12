@@ -10,13 +10,19 @@
   documents, and parser height-accounting fields
   omitted. The playground bridge now shares this
   model instead of maintaining its own.
-- Command-line interface: `zig build cli` builds the
-  `sqlforge` binary; `sqlforge ast --type
-  <sqlite|postgres> [file]` writes the AST JSON
-  document to stdout (diagnostic document and exit 1
-  on parse failure, exit 2 on usage errors).
-  Argument parsing is zig-clap, a lazy dependency
-  library consumers never fetch.
+- Command-line interface 0.1.0: `zig build cli`
+  builds the `sqlforge` binary; `sqlforge ast --type
+  sqlite [file]` writes the AST JSON document to
+  stdout (diagnostic document and exit 1 on parse
+  failure, exit 2 on usage errors). CLI 0.1.0
+  supports SQLite only, the first stabilized CLI
+  surface; any other `--type` value fails with an
+  unsupported diagnostic document. PostgreSQL CLI
+  support follows when the PostgreSQL surface
+  completes. Argument parsing is zig-clap, a lazy
+  dependency library consumers never fetch. Release
+  binaries: statically linked musl builds for Linux,
+  system-linked builds for macOS and Windows.
 
 - PostgreSQL dialect (partial): `.postgres` parses and
   prints the implemented PostgreSQL surface - queries

@@ -46,7 +46,11 @@ The API surface is:
   `schema_version` and is a breaking change.
 - The CLI surface documented in
   [cli.md](cli.md): subcommands, flags, exit codes,
-  and the stdout document contract.
+  and the stdout document contract. CLI 0.1.0
+  stabilizes the SQLite surface first: `--type
+  sqlite` is the supported dialect, and any other
+  dialect name is an unsupported diagnostic until a
+  later CLI release adds it.
 - Accept/reject verdicts: a change that flips the verdict
   for input a dialect's grammar decides is a breaking
   change, except where the change corrects a verdict to
