@@ -17,7 +17,7 @@
   (dollar-quoted and `E'...'` strings, dollar parameters,
   nested block comments) and operator precedence. Forms
   outside the implemented surface (for example `MERGE`,
-  `CREATE FUNCTION`, `GRANT`/`REVOKE`, and `SET`/`SHOW`)
+  `CREATE CAST`, `GRANT`/`REVOKE`, and `SET`/`SHOW`)
   fail with positioned diagnostics; the implemented and
   not-implemented inventories are specified in
   docs/grammar.md. This supersedes the 0.2.0 note that

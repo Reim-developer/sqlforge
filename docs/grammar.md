@@ -271,8 +271,23 @@ Implemented forms:
   options; `CREATE INDEX` (index methods, `INCLUDE`,
   expression and operator-class elements, `NULLS FIRST`,
   partial-index predicates, unnamed indexes);
-  `CREATE VIEW`; `CREATE TRIGGER` with
+  `CREATE VIEW` and `CREATE OR REPLACE VIEW`;
+  `CREATE TRIGGER` and `CREATE OR REPLACE TRIGGER` with
   `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
+  `CREATE FUNCTION` and `CREATE PROCEDURE`, including
+  `OR REPLACE`, argument modes and defaults, `RETURNS`
+  type, `SETOF`, `TABLE`, and `trigger` forms, language,
+  volatility, strictness, security, leakproof, parallel,
+  window, `COST` / `ROWS`, `SUPPORT`, `TRANSFORM`, and
+  `SET` clauses, and opaque string, `BEGIN ATOMIC`, and
+  `RETURN` bodies; `CREATE TYPE` composite, enum, range,
+  and shell forms; `CREATE DOMAIN` with constraints,
+  default, and collate; `CREATE SCHEMA` with
+  `AUTHORIZATION`, `IF NOT EXISTS`, and embedded
+  elements; `CREATE SEQUENCE` with all sequence options;
+  `CREATE EXTENSION` with `SCHEMA`, `VERSION`, `FROM`,
+  and `CASCADE`; `CREATE OPERATOR CLASS` and
+  `CREATE OPERATOR FAMILY`;
   `ALTER TABLE` (add, drop, and rename column and table;
   set and drop default, `NOT NULL`, and data type; add
   and drop constraint; `ATTACH` and `DETACH PARTITION`,
@@ -301,19 +316,21 @@ tools/pg_known_gaps.txt, grouped by form, and is not a
 promise that unlisted PostgreSQL syntax parses:
 
 - `MERGE`.
-- `CREATE` forms other than table, index, view, and
-  trigger: `CREATE FUNCTION`, `CREATE TYPE`,
-  `CREATE SCHEMA`, `CREATE SEQUENCE`, `CREATE EXTENSION`,
-  and the remaining `CREATE` family, including
-  `CREATE OR REPLACE` and `CREATE UNIQUE INDEX
+- `CREATE` forms other than the implemented set above:
+  `CREATE CAST`, `CREATE OPERATOR`, `CREATE AGGREGATE`,
+  `CREATE RULE`, `CREATE POLICY`, `CREATE ROLE` and
+  `CREATE USER`, `CREATE MATERIALIZED VIEW`, the
+  base-type form of `CREATE TYPE` (with `INPUT` /
+  `OUTPUT` functions), and `CREATE UNIQUE INDEX
   CONCURRENTLY`. `CREATE TABLE ... (LIKE ...)` and
   `CREATE TABLE AS EXECUTE` are likewise unimplemented.
-- `DROP` and `ALTER` forms other than the table, index,
-  view, and trigger forms above: `DROP FUNCTION` and the
-  remaining `DROP` family, `ALTER SEQUENCE`, and
-  `ALTER TABLE` actions outside the implemented set
-  (for example `OWNER TO`, `ENABLE ROW LEVEL SECURITY`,
-  `SET STORAGE`, `VALIDATE CONSTRAINT`).
+- `DROP` and `ALTER` forms other than the implemented
+  set above: `DROP RULE`, `DROP POLICY`, `DROP ROLE`
+  and `DROP USER`, `DROP MATERIALIZED VIEW`,
+  `ALTER SEQUENCE`, and `ALTER TABLE` actions outside
+  the implemented set (for example `OWNER TO`,
+  `ENABLE ROW LEVEL SECURITY`, `SET STORAGE`,
+  `VALIDATE CONSTRAINT`).
 - Privilege and session statements: `GRANT`, `REVOKE`,
   `SET`, `SHOW`, and `RESET`.
 - Utility statements: `TRUNCATE`, `PREPARE`, `EXECUTE`,

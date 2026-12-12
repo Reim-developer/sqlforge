@@ -33,6 +33,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         "utils_unresolved",
         "postgres_partitioning",
         "postgres_schema",
+        "postgres_ddl_objects",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{
