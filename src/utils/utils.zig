@@ -158,6 +158,8 @@ pub const Role = enum {
     operator_class_reference,
     /// A role name (AUTHORIZATION).
     role_reference,
+    /// A rule name (ENABLE RULE).
+    rule_reference,
 
     /// True for roles that introduce a binding.
     pub fn isDefinition(role: Role) bool {

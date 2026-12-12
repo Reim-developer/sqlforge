@@ -1118,3 +1118,10 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
     self.parseOptBehavior(&drop.behavior);
     return .{ .span = start.span, .kind = .{ .drop = drop } };
 }
+
+/// Parse an ALTER SEQUENCE, TYPE, DOMAIN,
+/// FUNCTION, or PROCEDURE statement. The ALTER
+/// keyword is current on entry.
+pub fn parseAlterObject(self: anytype) Error!Statement {
+    return self.fail(.unexpected_token, "ALTER object");
+}

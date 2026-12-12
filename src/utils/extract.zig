@@ -119,6 +119,14 @@ const OperatorPurpose = OperatorElement.Purpose;
 const OperatorName = ast.OperatorName;
 const ConstraintKey = TableConstraint.Key;
 const Exclude = TableConstraint.Exclude;
+const RenameConstraint = AlterTable.RenameConstraint;
+const ReplicaIdentity = AlterTable.ReplicaIdentity;
+const TriggerState = AlterTable.TriggerState;
+const RuleState = AlterTable.RuleState;
+const FdwOption = AlterTable.FdwOption;
+const AlterIndex = ast.AlterIndex;
+const AlterIndexColumn = AlterIndex.AlterColumn;
+const DependsOnExtension = AlterIndex.DependsOnExtension;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -342,6 +350,30 @@ fn nameRole(
     if (P == CreateOperatorFamily and isField(field, "method")) return .{ .role = .index_method };
     if (P == OperatorName and isField(field, "schema")) return .{ .role = .schema_reference };
     if (P == Drop and isField(field, "method")) return .{ .role = .index_method };
+    if (P == AlterTable and isField(field, "all_in_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterTable and isField(field, "owned_by")) return .{ .role = .role_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "validate_constraint")) return .{ .role = .constraint_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "cluster_on")) return .{ .role = .index_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "set_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "set_access_method")) return .{ .role = .access_method };
+    if (P == RenameConstraint and isField(field, "from")) return .{ .role = .constraint_reference };
+    if (P == RenameConstraint and isField(field, "to")) return .{ .role = .constraint_definition };
+    if (P == ReplicaIdentity and isField(field, "using_index")) return .{ .role = .index_reference };
+    if (P == AlterTable and isField(field, "actions") and isVariant(variant, "using_index")) return .{ .role = .index_reference };
+    if (P == TriggerState and isField(field, "target")) return .{ .role = .trigger_reference };
+    if (P == RuleState and isField(field, "name")) return .{ .role = .rule_reference };
+    if (P == FdwOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == AlterIndex and isField(field, "all_in_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterIndex and isField(field, "owned_by")) return .{ .role = .role_reference };
+    if (P == AlterIndex and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .index_definition };
+    if (P == AlterIndex and isField(field, "action") and isVariant(variant, "set_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterIndex and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == DependsOnExtension and isField(field, "name")) return .{ .role = .extension_name };
+    if (P == AlterIndexColumn and isField(field, "column")) return .{ .role = .column_reference };
+    if (P == AlterTable.SetType and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == AlterColumn and isField(field, "action") and isVariant(variant, "set_storage")) return .{ .role = .storage_parameter };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -404,6 +436,15 @@ fn qnRole(
     if (P == CreateOperatorFamily and isField(field, "name")) return .{ .definition = .operator_class_definition };
     if (P == OperatorFunction and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == OperatorElement and isField(field, "purpose") and U == OperatorPurpose and isVariant(variant, "order_by")) return .{ .plain = .operator_class_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "inherit")) return .{ .plain = .table_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "no_inherit")) return .{ .plain = .table_reference };
+    if (P == AlterTable and isField(field, "actions") and U == AlterAction and isVariant(variant, "of_type")) return .{ .plain = .type_name };
+    if (P == AlterIndex and isField(field, "name")) return .{ .plain = .index_reference };
+    if (P == AlterIndex and isField(field, "action") and isVariant(variant, "attach_partition")) return .{ .plain = .table_reference };
+    if (P == AlterIndex and isField(field, "action") and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
+    if (P == AlterColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
+    if (P == AlterIndexColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
     if (P == Drop.FunctionSignature and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Drop.AggregateSignature and isField(field, "name")) return .{ .plain = .function_reference };
 

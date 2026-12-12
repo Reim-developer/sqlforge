@@ -439,6 +439,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_operator_family => |of| try printCreateOperatorFamily(w, ctx, of),
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
+        .alter_index => |ai| try printAlterIndex(w, ctx, ai),
         .begin => |*b| try printBegin(w, ctx, b),
         .commit => |*c| {
             try w.writeAll("COMMIT");
@@ -1274,9 +1275,105 @@ fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error
     try w.writeAll("ALTER TABLE ");
     if (at.if_exists) try w.writeAll("IF EXISTS ");
     if (at.only) try w.writeAll("ONLY ");
+    if (at.all_in_tablespace) |ts| {
+        try w.writeAll("ALL IN TABLESPACE ");
+        try printName(w, ctx, ts);
+        try printOptKeywordList(w, ctx, " OWNED BY ", at.owned_by, printName);
+        try w.writeByte(' ');
+        try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
+        if (at.nowait) try w.writeAll(" NOWAIT");
+        return;
+    }
     try printQualifiedName(w, ctx, at.name);
     try w.writeByte(' ');
     try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
+}
+
+fn printAlterIndex(w: *Writer, ctx: Ctx, ai: *const ast.AlterIndex) Writer.Error!void {
+    try w.writeAll("ALTER INDEX ");
+    if (ai.all_in_tablespace) |ts| {
+        try w.writeAll("ALL IN TABLESPACE ");
+        try printName(w, ctx, ts);
+        try printOptKeywordList(w, ctx, " OWNED BY ", ai.owned_by, printName);
+        try w.writeByte(' ');
+        try printAlterIndexAction(w, ctx, &ai.action);
+        if (ai.nowait) try w.writeAll(" NOWAIT");
+        return;
+    }
+    if (ai.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, ai.name.?);
+    try w.writeByte(' ');
+    try printAlterIndexAction(w, ctx, &ai.action);
+}
+
+fn printAlterIndexAction(
+    w: *Writer,
+    ctx: Ctx,
+    action: *const ast.AlterIndex.Action,
+) Writer.Error!void {
+    switch (action.*) {
+        .rename_to => |name| {
+            try w.writeAll("RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_tablespace => |name| {
+            try w.writeAll("SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_storage_params => |params| {
+            try printParenList(w, ctx, "SET (", params, printStorageParam);
+        },
+        .reset_storage_params => |names| {
+            try printParenList(w, ctx, "RESET (", names, printQualifiedName);
+        },
+        .attach_partition => |name| {
+            try w.writeAll("ATTACH PARTITION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll("OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |dep| {
+            if (dep.negated) try w.writeAll("NO ");
+            try w.writeAll("DEPENDS ON EXTENSION ");
+            try printName(w, ctx, dep.name);
+        },
+        .alter_column => |*ac| {
+            try w.writeAll("ALTER COLUMN ");
+            switch (ac.column) {
+                .name => |name| try printName(w, ctx, name),
+                .number => |n| try w.print("{d}", .{n}),
+            }
+            switch (ac.action) {
+                .set_statistics => |n| try w.print(" SET STATISTICS {d}", .{n}),
+                .set_options => |params| {
+                    try printParenList(w, ctx, " SET (", params, printStorageParam);
+                },
+                .reset_options => |names| {
+                    try printParenList(w, ctx, " RESET (", names, printQualifiedName);
+                },
+            }
+        },
+    }
+}
+
+/// Print one OPTIONS (...) element.
+pub fn printFdwOption(
+    w: *Writer,
+    ctx: Ctx,
+    option: *const ast.AlterTable.FdwOption,
+) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(option.op), option.op, .{
+        .add = "ADD ",
+        .set = "SET ",
+        .drop = "DROP ",
+    }));
+    try printName(w, ctx, option.name);
+    if (option.value) |value| {
+        try w.writeByte(' ');
+        try printStringLiteral(w, value);
+    }
 }
 
 fn printReindex(
@@ -1471,6 +1568,7 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .set_type => |*st| {
                     try w.writeAll(" SET DATA TYPE ");
                     try printTypeName(w, ctx, &st.type_name);
+                    try printOptKeywordName(w, ctx, " COLLATE ", st.collate);
                     try printOptKeywordExpr(w, ctx, " USING ", st.using);
                 },
                 .set_default => |e| {
@@ -1514,6 +1612,26 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                         try printSequenceOptionList(w, ctx, o, true);
                     }
                 },
+                .set_storage => |name| {
+                    try w.writeAll(" SET STORAGE ");
+                    try printName(w, ctx, name);
+                },
+                .set_statistics => |n| {
+                    try w.print(" SET STATISTICS {d}", .{n});
+                },
+                .set_options => |params| {
+                    try printParenList(w, ctx, " SET (", params, printStorageParam);
+                },
+                .reset_options => |names| {
+                    try printParenList(w, ctx, " RESET (", names, printQualifiedName);
+                },
+                .drop_expression => |*drop| {
+                    try w.writeAll(" DROP EXPRESSION");
+                    if (drop.if_exists) try w.writeAll(" IF EXISTS");
+                },
+                .fdw_options => |options| {
+                    try printParenList(w, ctx, " OPTIONS (", options, printFdwOption);
+                },
             }
         },
         .add_constraint => |*c| {
@@ -1541,5 +1659,105 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .finalize = " FINALIZE",
             }));
         },
+        .validate_constraint => |name| {
+            try w.writeAll("VALIDATE CONSTRAINT ");
+            try printName(w, ctx, name);
+        },
+        .rename_constraint => |*rc| {
+            try w.writeAll("RENAME CONSTRAINT ");
+            try printName(w, ctx, rc.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rc.to);
+        },
+        .owner_to => |name| {
+            try w.writeAll("OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll("SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .row_level_security => |mode| {
+            try w.writeAll(enumText(@TypeOf(mode), mode, .{
+                .enable = "ENABLE ROW LEVEL SECURITY",
+                .disable = "DISABLE ROW LEVEL SECURITY",
+                .force = "FORCE ROW LEVEL SECURITY",
+                .no_force = "NO FORCE ROW LEVEL SECURITY",
+            }));
+        },
+        .cluster_on => |name| {
+            try w.writeAll("CLUSTER ON ");
+            try printName(w, ctx, name);
+        },
+        .set_without_cluster => try w.writeAll("SET WITHOUT CLUSTER"),
+        .set_tablespace => |name| {
+            try w.writeAll("SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_storage_params => |params| {
+            try printParenList(w, ctx, "SET (", params, printStorageParam);
+        },
+        .reset_storage_params => |names| {
+            try printParenList(w, ctx, "RESET (", names, printQualifiedName);
+        },
+        .set_logged => |logged| {
+            try w.writeAll(if (logged) "SET LOGGED" else "SET UNLOGGED");
+        },
+        .set_access_method => |name| {
+            try w.writeAll("SET ACCESS METHOD ");
+            try printName(w, ctx, name);
+        },
+        .replica_identity => |identity| {
+            try w.writeAll("REPLICA IDENTITY ");
+            switch (identity) {
+                .default => try w.writeAll("DEFAULT"),
+                .nothing => try w.writeAll("NOTHING"),
+                .full => try w.writeAll("FULL"),
+                .using_index => |name| {
+                    try w.writeAll("USING INDEX ");
+                    try printName(w, ctx, name);
+                },
+            }
+        },
+        .trigger_state => |*state| {
+            try printEnableMode(w, state.mode);
+            try w.writeAll(" TRIGGER ");
+            switch (state.target) {
+                .name => |name| try printName(w, ctx, name),
+                .all => try w.writeAll("ALL"),
+                .user => try w.writeAll("USER"),
+            }
+        },
+        .rule_state => |*state| {
+            try printEnableMode(w, state.mode);
+            try w.writeAll(" RULE ");
+            try printName(w, ctx, state.name);
+        },
+        .inherit => |name| {
+            try w.writeAll("INHERIT ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .no_inherit => |name| {
+            try w.writeAll("NO INHERIT ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .of_type => |name| {
+            try w.writeAll("OF ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .not_of => try w.writeAll("NOT OF"),
     }
+}
+
+/// Print an ENABLE or DISABLE mode prefix.
+pub fn printEnableMode(
+    w: *Writer,
+    mode: ast.AlterTable.EnableMode,
+) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(mode), mode, .{
+        .enable = "ENABLE",
+        .disable = "DISABLE",
+        .enable_replica = "ENABLE REPLICA",
+        .enable_always = "ENABLE ALWAYS",
+    }));
 }

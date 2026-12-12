@@ -292,7 +292,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCreateTrigger = ddl_mod.parseCreateTrigger;
         pub const parseCreate = ddl_mod.parseCreate;
         pub const parseDrop = ddl_mod.parseDrop;
+        pub const parseAlter = ddl_mod.parseAlter;
         pub const parseAlterTable = ddl_mod.parseAlterTable;
+        pub const parseAlterIndex = ddl_mod.parseAlterIndex;
+        pub const parseRoleName = ddl_mod.parseRoleName;
+        pub const parseAlterEnable = ddl_mod.parseAlterEnable;
+        pub const parseAlterObject = objects_mod.parseAlterObject;
+        pub const decodeAnyString = objects_mod.decodeAnyString;
+        pub const atStringLiteral = objects_mod.atStringLiteral;
         pub const parseAlterAction = ddl_mod.parseAlterAction;
         pub const parseAttachDetach = ddl_mod.parseAttachDetach;
         pub const parseTypeParam = types_mod.parseTypeParam;
@@ -679,7 +686,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         fn stmtAlter(self: *@This(), _: ?ast.With) Error!Statement {
-            return try self.parseAlterTable();
+            return try self.parseAlter();
         }
 
         fn stmtBegin(self: *@This(), _: ?ast.With) Error!Statement {

@@ -232,6 +232,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.applyAlter(alter);
             return &.{};
         },
+        .alter_index => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "ALTER INDEX");
+            return &.{};
+        },
         .explain => |*explain| {
             return checkStatementKind(self, explain.statement);
         },

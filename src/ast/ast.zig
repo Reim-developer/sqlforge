@@ -89,6 +89,7 @@ pub const CreateOperatorClass = stmt_mod.CreateOperatorClass;
 pub const CreateOperatorFamily = stmt_mod.CreateOperatorFamily;
 pub const Drop = stmt_mod.Drop;
 pub const AlterTable = stmt_mod.AlterTable;
+pub const AlterIndex = stmt_mod.AlterIndex;
 pub const Insert = stmt_mod.Insert;
 pub const Assignment = stmt_mod.Assignment;
 pub const Update = stmt_mod.Update;
