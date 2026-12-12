@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-12
 
 ### Added
 
@@ -94,8 +94,35 @@
   `ON CONFLICT` clauses on table-level `CHECK`
   constraints.
 
+- Documentation site with a generated API reference,
+  a diagnostics catalog, a dialect status table, and
+  a stability policy, plus a WebAssembly playground
+  that runs the parser in the browser and presents
+  either the typed AST with the canonical printed form
+  and its round-trip verdict, or the positioned
+  diagnostic with the failing span highlighted.
+
 ### Changed
 
+- Schema diagnostic kinds name the concrete failure:
+  collation and generated-column failures report
+  `unknown_collation` and `generated_column_loop`
+  instead of the generic `constraint_violation`, and
+  kinds with no emitter (`duplicate_alias`,
+  `unsupported_ddl`) are removed. Pre-1.0 breaking
+  change for consumers matching on kind values.
+- `Expr.function_call` is a boxed pointer
+  (`*FunctionCall`) instead of an inline value, so
+  ordinary expression nodes no longer carry the
+  function-call payload. Pre-1.0 breaking change for
+  code constructing or destructuring the variant.
+- Hard-reserved keyword classification is a dialect
+  descriptor accessor (`Desc.isHardReserved`,
+  `dialect.hardReservedForMode`); the former
+  `lex.isHardReserved` entry point is removed. The
+  parser and printer sets derive from one table, with
+  the printer set a compile-time-checked superset, so
+  quoted reserved names such as `"default"` round-trip.
 - Dialect selection is explicit and required. Parse entry
   points take a `Dialect` argument (or a `ParseOptions`
   struct whose `dialect` field has no default); callers pass
