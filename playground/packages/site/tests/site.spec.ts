@@ -185,3 +185,38 @@ test("API module pages have no horizontal scrollbar", async ({ page }) => {
   await page.locator("h3#errors-module").scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/site-api-module-polish.png" });
 });
+
+test("code surfaces use JetBrains Mono, preloaded and self-hosted", async ({
+  page,
+}) => {
+  await page.goto("reference/api/sqlforge/");
+
+  // The latin subset is preloaded from the deployed
+  // subpath; no font is fetched from a CDN.
+  const preload = page.locator('link[rel="preload"][as="font"]');
+  await expect(preload).toHaveCount(1);
+  const href = await preload.getAttribute("href");
+  expect(href).toMatch(/^\/sqlforge\/_astro\/jetbrains-mono-latin-.*\.woff2$/);
+
+  // The font actually loads and is the computed family
+  // for code blocks, inline code, and API headings.
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.load('400 16px "JetBrains Mono Variable"');
+    await document.fonts.load('700 16px "JetBrains Mono Variable"');
+    return document.fonts.check('16px "JetBrains Mono Variable"');
+  });
+  expect(loaded).toBe(true);
+
+  for (const selector of [
+    ".expressive-code pre code",
+    ".sl-markdown-content p code",
+    ".sl-markdown-content h3",
+  ]) {
+    const family = await page
+      .locator(selector)
+      .first()
+      .evaluate((el) => getComputedStyle(el).fontFamily);
+    expect(family, selector).toContain("JetBrains Mono Variable");
+  }
+  await page.screenshot({ path: "test-results/site-api-jetbrains.png" });
+});

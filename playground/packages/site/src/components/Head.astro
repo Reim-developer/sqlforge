@@ -1,0 +1,19 @@
+---
+import Default from "@astrojs/starlight/components/Head.astro";
+import jetBrainsMonoLatin from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
+
+// Preload the latin subset of JetBrains Mono, the subset
+// every code surface uses; the remaining unicode-range
+// subsets load on demand through the @font-face rules.
+// The URL comes from the build asset pipeline, so it
+// carries the deployed base path and content hash.
+---
+
+<Default><slot /></Default>
+<link
+  rel="preload"
+  href={jetBrainsMonoLatin}
+  as="font"
+  type="font/woff2"
+  crossorigin
+/>
