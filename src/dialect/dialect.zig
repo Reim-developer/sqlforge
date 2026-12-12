@@ -506,6 +506,10 @@ pub fn HookCtx(comptime P: type) type {
             return self.p.parseDelete(with);
         }
 
+        pub fn parseMerge(self: *Self, with: ?ast.With) Error!ast.Statement {
+            return self.p.parseMerge(with);
+        }
+
         pub fn parseQualifiedName(self: *Self) Error!ast.QualifiedName {
             return self.p.parseQualifiedName();
         }

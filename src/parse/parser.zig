@@ -297,6 +297,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parsePartitionBoundItem = ddl_mod.parsePartitionBoundItem;
         pub const parseCreateIndex = ddl_mod.parseCreateIndex;
         pub const parseCreateView = ddl_mod.parseCreateView;
+        pub const parseOfType = ddl_mod.parseOfType;
         pub const parseCreateVirtualTable = ddl_mod.parseCreateVirtualTable;
         pub const parseVirtualTableArgs = ddl_mod.parseVirtualTableArgs;
         pub const parseCreateTrigger = ddl_mod.parseCreateTrigger;

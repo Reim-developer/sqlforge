@@ -422,6 +422,13 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     if (ct.as_query) |query| {
         return try deriveCreateTableAs(self, ct, query, target);
     }
+    if (ct.as_execute) |execute_stmt| {
+        return try deriveCreateTableAsExecute(self, ct, execute_stmt, target);
+    }
+    if (ct.of_type) |of_type| {
+        try validateCreateTableOptions(self, ct, display);
+        return try deriveOfType(self, ct, of_type, target);
+    }
 
     if (self.dialect.max_table_columns) |cap| {
         if (ct.columns.len > cap) {
@@ -959,6 +966,143 @@ pub fn validateSelectInto(self: anytype, into: ast.SelectCore.IntoTarget, cols: 
 
 /// CREATE TABLE AS: derive the table shape from
 /// the query's result columns.
+/// Derive CREATE TABLE AS EXECUTE: the prepared
+/// statement's result columns name the table
+/// columns, as in the AS query form.
+fn deriveCreateTableAsExecute(self: anytype, ct: *const ast.CreateTable, execute_stmt: *const ast.ExecuteStmt, target: CreateTarget) CheckError!?Table {
+    const result_columns = try self.checkExecute(execute_stmt);
+    var columns: SmallVector(Column, 8) = .{};
+    if (ct.as_columns.len > 0 and ct.as_columns.len != result_columns.len) {
+        try self.fail(ct.span, .arity_mismatch, target.display, "column name list has {d} names for {d} columns", .{ ct.as_columns.len, result_columns.len });
+    }
+    for (result_columns, 0..) |rc, i| {
+        var name = rc.name;
+        var ckey = try self.rawKey(rc.name);
+        if (i < ct.as_columns.len) {
+            name = self.nameText(ct.as_columns.constItems()[i]);
+            ckey = try self.nameKey(ct.as_columns.constItems()[i]);
+        }
+        for (columns.constItems()) |c| {
+            if (std.mem.eql(u8, c.key, ckey)) {
+                try self.fail(ct.span, .duplicate_column, name, "duplicate column name: {s}", .{name});
+            }
+        }
+        try columns.append(self.alloc, .{
+            .name = name,
+            .key = ckey,
+            .class = rc.class,
+            .nullable = rc.nullable,
+            .element_class = rc.element_class,
+            .type_key = rc.type_key,
+            .type_schema_key = rc.type_schema_key,
+        });
+    }
+    if (result_columns.len == 0) {
+        try self.noteUnchecked(ct.span, "CREATE TABLE AS EXECUTE columns");
+    }
+    return .{
+        .name = target.display,
+        .key = target.key,
+        .columns = try self.finish(Column, 8, &columns),
+        .temp = target.temp_ns,
+        .schema_key = target.schema_key,
+        .unknown_columns = result_columns.len == 0,
+    };
+}
+
+/// Derive a typed table: the composite type's
+/// attributes are the columns; element column
+/// names must name attributes, and table
+/// constraints check against them.
+fn deriveOfType(self: anytype, ct: *const ast.CreateTable, of_type: *const ast.OfType, target: CreateTarget) CheckError!?Table {
+    const parts = of_type.type_name.parts.constItems();
+    const type_key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key = if (parts.len == 2)
+        try self.nameKey(parts[0])
+    else
+        "";
+    const user_type = self.findTypeIn(type_key, schema_key, parts.len == 1) orelse {
+        try self.fail(of_type.type_name.span, .unknown_type, self.nameText(parts[parts.len - 1]), "type does not exist: {s}", .{self.nameText(parts[parts.len - 1])});
+        try self.recordResolution(of_type.type_name.span, .type_name, .unresolved, "", "", 0);
+        return null;
+    };
+    try self.recordResolution(of_type.type_name.span, .type_name, .resolved, user_type.name, "", 0);
+    if (user_type.kind != .composite) {
+        try self.fail(of_type.type_name.span, .constraint_violation, user_type.name, "type is not a composite type: {s}", .{user_type.name});
+        return null;
+    }
+    var columns: SmallVector(Column, 8) = .{};
+    for (user_type.attrs) |attr| {
+        try columns.append(self.alloc, attr);
+    }
+    for (of_type.columns.constItems()) |pc| {
+        const ckey = try self.nameKey(pc.name);
+        var found: ?usize = null;
+        for (columns.constItems(), 0..) |c, i| {
+            if (std.mem.eql(u8, c.key, ckey)) found = i;
+        }
+        const index = found orelse {
+            try self.fail(pc.name.span, .unknown_column, self.nameText(pc.name), "no such column: {s}", .{self.nameText(pc.name)});
+            continue;
+        };
+        for (pc.constraints.constItems()) |constraint| {
+            switch (constraint.kind) {
+                .not_null => columns.items()[index].nullable = false,
+                .null_ => columns.items()[index].nullable = true,
+                .default => columns.items()[index].has_default = true,
+                .generated => |generated| switch (generated) {
+                    .identity_always => {
+                        columns.items()[index].generated = true;
+                        columns.items()[index].generated_kind = .identity_always;
+                        columns.items()[index].updatable = false;
+                        columns.items()[index].nullable = false;
+                    },
+                    .identity_by_default => {
+                        columns.items()[index].generated = true;
+                        columns.items()[index].generated_kind = .identity_by_default;
+                    },
+                    else => try self.noteUnchecked(pc.span, "typed table column constraint"),
+                },
+                .primary_key => {
+                    columns.items()[index].primary_key = true;
+                    columns.items()[index].nullable = false;
+                },
+                else => try self.noteUnchecked(pc.span, "typed table column constraint"),
+            }
+        }
+    }
+    var uniques: SmallVector([]const []const u8, 2) = .{};
+    const scope = try self.scopeFromColumns(target.display, target.key, columns.constItems());
+    for (of_type.constraints.constItems()) |constraint| {
+        switch (constraint.kind) {
+            .unique, .primary_key => |k| {
+                var set: SmallVector([]const u8, 4) = .{};
+                for (k.columns.constItems()) |indexed| {
+                    try self.checkIndexedColumn(indexed, scope);
+                    if (indexed.kind == .column) {
+                        try set.append(self.alloc, try self.nameKey(indexed.kind.column));
+                    }
+                }
+                if (set.len > 0) try uniques.append(self.alloc, try self.finish([]const u8, 4, &set));
+            },
+            .check => |chk| {
+                const info = try self.checkExpr(chk.expr, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
+                try self.checkBooleanOperand(chk.expr.span, info, "CHECK");
+            },
+            else => try self.noteUnchecked(constraint.span, "typed table constraint"),
+        }
+    }
+    _ = ct;
+    return .{
+        .name = target.display,
+        .key = target.key,
+        .columns = try self.finish(Column, 8, &columns),
+        .temp = target.temp_ns,
+        .schema_key = target.schema_key,
+        .uniques = try self.finish([]const []const u8, 2, &uniques),
+    };
+}
+
 fn deriveCreateTableAs(self: anytype, ct: *const ast.CreateTable, query: *const ast.Query, target: CreateTarget) CheckError!?Table {
     const display = target.display;
     const key = target.key;
@@ -1695,7 +1839,28 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     const saved_function_collector = self.function_ref_collector;
     self.ref_collector = &refs;
     self.function_ref_collector = &function_refs;
-    const outcome = try self.checkQuery(cv.query, null);
+    // A recursive view body references the view
+    // itself under its column name list.
+    var self_scope: ?*Scope = null;
+    if (cv.recursive) {
+        const scope = try self.newScope(null);
+        var cols: SmallVector(ColInfo, 8) = .{};
+        for (cv.columns.constItems()) |col| {
+            try cols.append(self.alloc, .{
+                .name = self.nameText(col),
+                .key = try self.nameKey(col),
+                .class = .any,
+                .nullable = true,
+            });
+        }
+        try scope.ctes.append(self.alloc, .{
+            .key = key,
+            .display = display,
+            .cols = try self.finish(ColInfo, 8, &cols),
+        });
+        self_scope = scope;
+    }
+    const outcome = try self.checkQuery(cv.query, self_scope);
     self.ref_collector = saved_collector;
     self.function_ref_collector = saved_function_collector;
     var view_error = false;
@@ -1718,9 +1883,21 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     if (pg_naming and cv.columns.len > outcome.cols.len) {
         try self.fail(cv.span, .arity_mismatch, display, "view column list has {d} names for {d} columns", .{ cv.columns.len, outcome.cols.len });
     }
+    if (cv.recursive and cv.columns.len != outcome.cols.len) {
+        try self.fail(cv.span, .arity_mismatch, display, "recursive view column list has {d} names for {d} columns", .{ cv.columns.len, outcome.cols.len });
+    }
     var columns: SmallVector(Column, 8) = .{};
     const col_count = if (pg_naming) outcome.cols.len else if (cv.columns.len > 0) cv.columns.len else outcome.cols.len;
     const updatable_flags = try viewUpdatableFlags(self, cv.query, outcome.cols.len);
+    if (cv.check_option != null) {
+        var any_updatable = false;
+        for (updatable_flags) |flag| {
+            if (flag) any_updatable = true;
+        }
+        if (!any_updatable) {
+            try self.fail(cv.span, .constraint_violation, display, "WITH CHECK OPTION is supported only on automatically updatable views", .{});
+        }
+    }
     var i: usize = 0;
     while (i < col_count) : (i += 1) {
         var name: []const u8 = undefined;
@@ -2553,6 +2730,55 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
     if (!table.is_view and ct.timing == .instead_of) {
         try self.fail(ct.span, .constraint_violation, table.name, "cannot create INSTEAD OF trigger on table: {s}", .{table.name});
         return;
+    }
+    // REFERENCING transition tables: ROW naming is
+    // parsed and rejected semantically; OLD TABLE
+    // requires a DELETE or UPDATE event, NEW TABLE
+    // an INSERT or UPDATE event; each may be named
+    // once, under distinct names.
+    {
+        var has_insert = false;
+        var has_update = false;
+        var has_delete = false;
+        for (ct.events.constItems()) |event| {
+            switch (event) {
+                .insert => has_insert = true,
+                .update => has_update = true,
+                .delete => has_delete = true,
+            }
+        }
+        var seen_old = false;
+        var seen_new = false;
+        for (ct.referencing.constItems(), 0..) |ref, i| {
+            if (ref.row) {
+                try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "ROW variable naming in the REFERENCING clause is not supported", .{});
+                continue;
+            }
+            if (ref.old) {
+                if (seen_old) {
+                    try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "OLD TABLE cannot be specified multiple times", .{});
+                }
+                seen_old = true;
+                if (!has_delete and !has_update) {
+                    try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "OLD TABLE can only be specified for a DELETE or UPDATE trigger", .{});
+                }
+            } else {
+                if (seen_new) {
+                    try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "NEW TABLE cannot be specified multiple times", .{});
+                }
+                seen_new = true;
+                if (!has_insert and !has_update) {
+                    try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "NEW TABLE can only be specified for an INSERT or UPDATE trigger", .{});
+                }
+            }
+            for (ct.referencing.constItems()[0..i]) |earlier| {
+                if (!earlier.row and earlier.old != ref.old and
+                    std.ascii.eqlIgnoreCase(self.nameText(earlier.name), self.nameText(ref.name)))
+                {
+                    try self.fail(ref.span, .constraint_violation, self.nameText(ref.name), "OLD TABLE name and NEW TABLE name cannot be the same", .{});
+                }
+            }
+        }
     }
     // SQLite defers UPDATE OF column validation and
     // WHEN expression resolution to trigger execution.
