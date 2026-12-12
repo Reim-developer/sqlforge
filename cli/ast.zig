@@ -2,7 +2,9 @@
 //! as one JSON document to stdout. The dialect is
 //! explicit and required, mirroring the library API:
 //! verdicts are dialect-relative, so the CLI does
-//! not guess.
+//! not guess. This CLI release supports SQLite only;
+//! any other dialect name fails with an unsupported
+//! diagnostic document.
 
 const std = @import("std");
 const clap = @import("clap");
@@ -33,13 +35,13 @@ pub const Options = struct {
 };
 
 const parsers = .{
-    .TYPE = clap.parsers.enumeration(sqlforge.Dialect),
+    .TYPE = clap.parsers.string,
     .str = clap.parsers.string,
 };
 
 const params = clap.parseParamsComptime(
     \\-h, --help          Display this help and exit.
-    \\    --type <TYPE>   SQL dialect: sqlite or postgres. Required.
+    \\    --type <TYPE>   SQL dialect: sqlite. Required.
     \\<str>
     \\
 );
@@ -66,18 +68,24 @@ pub fn run(
     defer res.deinit();
 
     if (res.args.help != 0) {
-        try w.writeAll("Usage: sqlforge ast --type <sqlite|postgres> [file]\n\nParse SQL from file (or stdin) and write the AST as one JSON\ndocument to stdout. Parse failures write a diagnostic JSON\ndocument to stdout and exit 1.\n\nOptions:\n");
+        try w.writeAll("Usage: sqlforge ast --type sqlite [file]\n\nParse SQL from file (or stdin) and write the AST as one JSON\ndocument to stdout. Parse failures write a diagnostic JSON\ndocument to stdout and exit 1.\n\nOptions:\n");
         try clap.help(w, clap.Help, &params, .{});
         return .success;
     }
-    const dialect = res.args.type orelse {
-        try reportError(io, "error: --type is required (sqlite or postgres)\n", .{});
+    const dialect_name = res.args.type orelse {
+        try reportError(io, "error: --type is required (sqlite)\n", .{});
         try usage(io);
         return .usage;
     };
+    if (!std.mem.eql(u8, dialect_name, "sqlite")) {
+        var arena_state = std.heap.ArenaAllocator.init(alloc);
+        defer arena_state.deinit();
+        try emit.unsupported(arena_state.allocator(), w, dialect_name);
+        return .diagnostic;
+    }
 
     return execute(io, alloc, .{
-        .dialect = dialect,
+        .dialect = .sqlite,
         .path = res.positionals[0],
     }, w);
 }
@@ -120,7 +128,7 @@ pub fn execute(
 fn usage(io: std.Io) !void {
     var buf: [512]u8 = undefined;
     var writer = std.Io.File.stderr().writer(io, &buf);
-    try writer.interface.writeAll("Usage: sqlforge ast --type <sqlite|postgres> [file]\n");
+    try writer.interface.writeAll("Usage: sqlforge ast --type sqlite [file]\n");
     try writer.interface.flush();
 }
 

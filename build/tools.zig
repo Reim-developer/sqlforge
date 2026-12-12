@@ -152,10 +152,28 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         cli_test_step.dependOn(&missing_type.step);
 
         const file_input = b.addRunArtifact(cli_exe);
-        file_input.addArgs(&.{ "ast", "--type", "postgres" });
-        file_input.addFileArg(b.path("tests/corpus/cli/postgres.sql"));
-        file_input.expectStdOutMatch("\"dialect\":\"postgres\",\"ok\":true");
+        file_input.addArgs(&.{ "ast", "--type", "sqlite" });
+        file_input.addFileArg(b.path("tests/corpus/cli/sqlite.sql"));
+        file_input.expectStdOutMatch("\"dialect\":\"sqlite\",\"ok\":true");
         cli_test_step.dependOn(&file_input.step);
+
+        // This CLI release supports SQLite only: any
+        // other dialect name is a diagnostic document,
+        // not a parse.
+        const postgres = b.addRunArtifact(cli_exe);
+        postgres.addArgs(&.{ "ast", "--type", "postgres" });
+        postgres.addFileArg(b.path("tests/corpus/cli/postgres.sql"));
+        postgres.expectExitCode(1);
+        postgres.expectStdOutMatch("\"dialect\":\"postgres\",\"ok\":false,\"diagnostic\":{\"kind\":\"unsupported\"");
+        postgres.expectStdOutMatch("supports sqlite only");
+        cli_test_step.dependOn(&postgres.step);
+
+        const unknown = b.addRunArtifact(cli_exe);
+        unknown.addArgs(&.{ "ast", "--type", "mysql" });
+        unknown.setStdIn(.{ .bytes = "SELECT 1;" });
+        unknown.expectExitCode(1);
+        unknown.expectStdOutMatch("\"dialect\":\"mysql\",\"ok\":false,\"diagnostic\":{\"kind\":\"unsupported\"");
+        cli_test_step.dependOn(&unknown.step);
 
         const version = b.addRunArtifact(cli_exe);
         version.addArgs(&.{"--version"});
