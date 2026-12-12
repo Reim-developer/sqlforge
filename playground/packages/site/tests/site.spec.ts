@@ -1,3 +1,7 @@
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { expect, test } from "@playwright/test";
 
 // The reference surfaces of the site, exercised in a real
@@ -108,7 +112,20 @@ test("examples are presented by use case with playground deep links", async ({
   const links = page.getByRole("link", {
     name: "Open this SQL in the playground",
   });
-  await expect(links).toHaveCount(11);
+  // One deep link per example program: the count is
+  // derived from the examples directory, never hardcoded.
+  const examplesDir = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "..",
+    "..",
+    "examples",
+  );
+  const exampleCount = readdirSync(examplesDir).filter((name) =>
+    name.endsWith(".zig"),
+  ).length;
+  await expect(links).toHaveCount(exampleCount);
   await page.screenshot({
     path: "test-results/site-examples-dark.png",
     fullPage: false,

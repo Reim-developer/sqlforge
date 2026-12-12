@@ -222,6 +222,20 @@ const EXAMPLE_PRESENTATION = new Map([
     },
   ],
   [
+    "postgres_ddl_objects.zig",
+    {
+      title: "Parse PostgreSQL functions, types, and extensions",
+      when: "Use PostgreSQL mode for CREATE FUNCTION with opaque dollar-quoted bodies, CREATE TYPE, CREATE EXTENSION, and DROP forms, with canonical printing of each object definition.",
+    },
+  ],
+  [
+    "postgres_alter_index.zig",
+    {
+      title: "Parse PostgreSQL index and ALTER forms",
+      when: "Use PostgreSQL mode for CREATE INDEX CONCURRENTLY, ALTER TABLE VALIDATE CONSTRAINT, ALTER SEQUENCE, and ALTER TYPE, with the same AST inspection as query statements.",
+    },
+  ],
+  [
     "postgres_schema.zig",
     {
       title: "Check PostgreSQL queries against a derived schema",
