@@ -254,7 +254,7 @@ The SQLite answers the seam carries:
 
 ### PostgreSQL
 
-`schema.postgres` mirrors PostgreSQL 16.2 at the prepare
+`schema.postgres` mirrors PostgreSQL 19.0 at the prepare
 stage. PostgreSQL decides names and types while preparing,
 so the checker decides them too:
 
@@ -270,7 +270,7 @@ so the checker decides them too:
   `time`, `date`, and `timestamp`.
 - Unknown functions reject. The catalog scope is exactly
   the `pg_catalog` functions, types, and collations of
-  PostgreSQL 16.2, generated from the server catalogs
+  PostgreSQL 19.0, generated from the server catalogs
   (`pg_proc`, `pg_aggregate`, `pg_type`, `pg_collation`);
   the generated table carries its provenance. Signatures
   are matched by argument classes, including defaults,
@@ -411,7 +411,9 @@ so the checker decides them too:
   rules, `ENCODING` names, duplicate
   `PASSING` variables and `JSON_TABLE` columns, and
   literal path form and variable scope; path semantics
-  beyond the literal form are unchecked. `INSERT`
+  beyond the literal form are unchecked. `JSON_SCALAR`
+  and `JSON_SERIALIZE` are not modeled and reject as
+  unknown functions. `INSERT`
   indirection targets resolve their root column under
   the duplicate-target rules; the indirection steps
   are unchecked. `GRANT` and `REVOKE` validate privilege

@@ -69,7 +69,7 @@ pub const TypingMode = enum { affinity, strict };
 pub const FunctionCatalog = enum {
     /// The hand-maintained SQLite registry table.
     sqlite,
-    /// The generated pg_catalog table (PostgreSQL 16.2).
+    /// The generated pg_catalog table (PostgreSQL 19.0).
     pg_catalog,
 };
 
@@ -689,7 +689,7 @@ pub const sqlite: Dialect = .{
 /// PostgreSQL semantics: prepare-stage typing, quoted
 /// identifiers are case-sensitive, no rowid, primary keys
 /// imply NOT NULL. The modeled environment is PostgreSQL
-/// 16.2 with the public schema as the search-path head and
+/// 19.0 with the public schema as the search-path head and
 /// pg_temp for temporary relations; the function, type, and
 /// collation catalogs are the pg_catalog sets of that
 /// version (see pg_catalog.zig).

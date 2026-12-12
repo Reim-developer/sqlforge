@@ -216,7 +216,7 @@ parses and prints the implemented surface inventoried
 below and rejects statement forms outside it with
 positioned `ParseError` diagnostics; no PostgreSQL form
 returns `error.NotImplemented`. The surface is gated by a
-differential harness against a real PostgreSQL 16.2
+differential harness against a real PostgreSQL 19.0
 server (tools/pg_differential.py): the hand-written
 corpus plus a harvested shard of the PostgreSQL
 regression suite must agree with the oracle verdict, with
@@ -269,8 +269,7 @@ Implemented forms:
   position; `JSON_EXISTS`, `JSON_VALUE`, and
   `JSON_QUERY` with `PASSING`, `RETURNING`, wrapper
   and quotes options, and `ON EMPTY` / `ON ERROR`
-  behaviors are the PostgreSQL 17 forms (PostgreSQL
-  16.2 rejects them, as it rejects `JSON_TABLE`);
+  behaviors are the PostgreSQL 17 forms;
   `FILTER` and `WITHIN GROUP` aggregates; window frames
   with `GROUPS` and frame exclusions; `AT TIME ZONE`
   at PostgreSQL precedence; the `OVERLAPS`
@@ -289,7 +288,7 @@ Implemented forms:
   and `WHEN NOT MATCHED` actions, `AND` conditions, and
   `DO NOTHING`, `UPDATE`, `DELETE`, and `INSERT` actions
   (the `BY SOURCE` and `BY TARGET` qualifiers are the
-  PostgreSQL 17 forms; PostgreSQL 16.2 rejects them);
+  PostgreSQL 17 forms);
   `TRUNCATE` with `ONLY`, the inheritance star,
   `RESTART` / `CONTINUE IDENTITY`, and `CASCADE` /
   `RESTRICT`.
@@ -420,7 +419,8 @@ Implemented forms:
   categories. Unreserved keywords (`ADD`, `ALTER`,
   `DELETE`, `INDEX`, `SET`) stand in every name
   position. Col-name keywords (`BETWEEN`,
-  `EXTRACT`, `BIGINT`) name columns, tables,
+  `EXTRACT`, `BIGINT`, `JSON`, `JSON_TABLE`,
+  `MERGE_ACTION`) name columns, tables,
   types, domains, schemas, sequences, and
   extensions, but not functions or parameters.
   Type/function-name keywords (`LEFT`, `JOIN`,
@@ -445,11 +445,19 @@ promise that unlisted PostgreSQL syntax parses:
 - `CREATE` forms other than the implemented set above.
 - `DROP` and `ALTER` forms other than the implemented
   set above.
-- Query and expression forms: `AT LOCAL` is not
-  PostgreSQL 16.2 syntax and rejects.
+- Query and expression forms: `AT LOCAL` rejects;
+  the `JSON(...)` and `JSON_SERIALIZE(...)` clause
+  forms (`FORMAT JSON`, `ENCODING`, `WITH` /
+  `WITHOUT UNIQUE KEYS`, and `RETURNING`) reject,
+  as does a `JSON_ARRAY` subquery element with
+  `FORMAT JSON`. The plain one-argument `JSON`,
+  `JSON_SCALAR`, and `JSON_SERIALIZE` calls parse.
 - Data-manipulation forms: row-star assignment sources
-  (`UPDATE t SET a = v.*`) and `MERGE ... RETURNING`
-  (a PostgreSQL 17 form).
+  (`UPDATE t SET a = v.*`), `MERGE ... RETURNING`
+  (a PostgreSQL 17 form), the `RETURNING WITH
+  (OLD AS ..., NEW AS ...)` alias clause, and a
+  qualified `UPDATE` assignment target
+  (`UPDATE t SET t.b = ...`).
 
 ## Dialect differences
 

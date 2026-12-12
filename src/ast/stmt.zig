@@ -1195,8 +1195,7 @@ pub const Assignment = struct {
 /// MERGE (a PostgreSQL form). The WHEN clauses
 /// keep written order. The BY SOURCE and BY
 /// TARGET match kinds are the PostgreSQL 17
-/// forms; PostgreSQL 16.2 accepts only the plain
-/// MATCHED and NOT MATCHED kinds.
+/// forms.
 pub const Merge = struct {
     span: Span,
     with: ?With,

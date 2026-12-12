@@ -80,12 +80,13 @@ above, or as an additive change, is an open question. No
 policy is stated here until it is decided; changelog
 entries record each widening either way.
 
-The implemented PostgreSQL surface covers the harvested
-PostgreSQL 16.2 regression statements of the files the
-corpus extractor pins, the base-type form of
-`CREATE TYPE` with its full generic option list, plus
+The implemented PostgreSQL surface is gated against
+PostgreSQL 19.0: it covers the agreeing shard of the
+harvested PostgreSQL 19.0 regression statements of the
+files the corpus extractor pins, the base-type form of
+`CREATE TYPE` with its full generic option list, and
 the PostgreSQL 17 SQL/JSON query and table forms and
-`MERGE` match qualifiers; forms outside that surface
-reject as specified in docs/grammar.md, and PostgreSQL
-17 forms other than those named there are not
-implemented.
+`MERGE` match qualifiers. The harvested forms outside
+that surface are the known-gap inventory of
+tools/pg_known_gaps.txt; they reject as specified in
+docs/grammar.md.
