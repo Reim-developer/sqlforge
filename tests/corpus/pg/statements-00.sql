@@ -2518,6 +2518,9 @@ UPDATE update_test AS t SET b = 10 WHERE t.a = 10;
 -- source: update.sql:30
 UPDATE update_test t SET b = t.b + 10 WHERE t.a = 10;
 --#
+-- source: update.sql:35
+UPDATE update_test t SET t.b = t.b + 10 WHERE t.a = 10;
+--#
 -- source: update.sql:41
 UPDATE update_test SET a=v.i FROM (VALUES(100, 20)) AS v(i, j)
   WHERE update_test.b = v.j;
@@ -2690,6 +2693,3 @@ ALTER TABLE part_c_100_200 ADD COLUMN b bigint;
 --#
 -- source: update.sql:202
 CREATE TABLE part_d_1_15 PARTITION OF part_c_100_200 FOR VALUES FROM (1) TO (15);
---#
--- source: update.sql:203
-CREATE TABLE part_d_15_20 PARTITION OF part_c_100_200 FOR VALUES FROM (15) TO (20);

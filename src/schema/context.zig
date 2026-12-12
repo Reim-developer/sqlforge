@@ -562,6 +562,12 @@ pub const Binding = struct {
     /// Set when this binding sits on the nullable side of an
     /// outer join.
     nullable_side: bool = false,
+    /// True for the RETURNING old and new row
+    /// images: visible to qualified references
+    /// and qualified stars, invisible to
+    /// unqualified resolution and plain star
+    /// expansion, as in PostgreSQL.
+    qualified_only: bool = false,
     /// Span of the name that introduced the binding
     /// (alias or table name), for duplicate-binding
     /// diagnostics.
@@ -997,6 +1003,11 @@ pub fn Ctx(comptime InternerT: type) type {
         /// identity-always columns accept explicit
         /// values.
         overriding_system: bool = false,
+        /// The RETURNING list of a MERGE is being
+        /// checked: MERGE_ACTION() is admitted
+        /// there, including in subqueries, and
+        /// nowhere else.
+        merge_returning: bool = false,
         /// The relation a CREATE RULE applies to,
         /// while its actions are checked: OLD and
         /// NEW bind to its columns.
@@ -1724,6 +1735,8 @@ pub fn Ctx(comptime InternerT: type) type {
         /// Check one SET assignment against the target table's
         /// columns. `scope` provides expression resolution.
         pub const checkAssignment = dml_mod.checkAssignment;
+        pub const resolveAssignmentTargets = dml_mod.resolveAssignmentTargets;
+        pub const checkAssignmentDuplicates = dml_mod.checkAssignmentDuplicates;
 
         pub const checkUpdate = dml_mod.checkUpdate;
 

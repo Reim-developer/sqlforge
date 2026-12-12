@@ -92,10 +92,21 @@
   (`OF type`), `CREATE RECURSIVE VIEW`, `WITH CHECK
   OPTION`, trigger `REFERENCING`, data-modifying CTE
   `INSERT ... ON CONFLICT`, and `MERGE` as a `WITH`
-  body (rejected by the checker, as in PostgreSQL)
+  body
   complete the harvested PostgreSQL regression
   surface; the empty select list (`SELECT FROM t`)
   parses in PostgreSQL mode.
+- PostgreSQL `RETURNING` extensions: `MERGE ...
+  RETURNING` with `MERGE_ACTION()`, the `RETURNING
+  WITH (OLD AS ..., NEW AS ...)` alias clause, and
+  the `old` / `new` row images bind in `RETURNING`
+  lists of `INSERT`, `UPDATE`, `DELETE`, and
+  `MERGE`; `MERGE` checks as a data-modifying
+  `WITH` body. `SET` assignment targets carry field
+  and subscript indirection paths, so a qualified
+  target (`SET t.b`) parses and rejects in schema
+  checking when no column `t` exists, as in
+  PostgreSQL.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and
@@ -112,10 +123,8 @@
   `JSON_VALUE`, and `JSON_QUERY` forms and the
   `MERGE` `BY SOURCE` / `BY TARGET` qualifiers are
   now oracle-verified. Harvested forms outside the
-  implemented surface (`MERGE ... RETURNING`, the
-  `RETURNING WITH` alias clause, the `JSON` and
-  `JSON_SERIALIZE` clause forms, and a qualified
-  `UPDATE` assignment target) are inventoried in
+  implemented surface (the `JSON` and
+  `JSON_SERIALIZE` clause forms) are inventoried in
   tools/pg_known_gaps.txt. Verdicts that changed with
   the oracle: `JSON`, `JSON_EXISTS`, `JSON_QUERY`,
   `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`,

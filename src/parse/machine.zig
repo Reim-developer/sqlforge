@@ -2395,6 +2395,17 @@ pub const CallFrame = struct {
     call: ast.FunctionCall = undefined,
 };
 
+/// True for an unqualified MERGE_ACTION call
+/// in PostgreSQL mode: the special form
+/// admits no arguments and no aggregate or
+/// window suffix, as in PostgreSQL.
+fn isMergeActionCall(self: anytype, name: QualifiedName) bool {
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return false;
+    if (name.parts.len != 1) return false;
+    const called = self.interner.str(name.parts.constItems()[0].id);
+    return std.ascii.eqlIgnoreCase(called, "merge_action");
+}
+
 fn stepCall(self: anytype, f: *CallFrame) Error!void {
     switch (f.stage) {
         .start => {
@@ -2404,6 +2415,11 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 .name = f.name,
                 .args = .{},
             };
+            if (isMergeActionCall(self, f.name) and
+                !self.at(.rparen))
+            {
+                return self.fail(.unexpected_token, "')'");
+            }
             if (self.eat(.star)) {
                 f.call.star = true;
                 f.stage = .close;
@@ -2524,6 +2540,14 @@ pub const SuffixFrame = struct {
 fn stepSuffix(self: anytype, f: *SuffixFrame) Error!void {
     switch (f.stage) {
         .start => {
+            if (isMergeActionCall(self, f.call.name) and
+                ((self.atKw(.within) and self.peekKw(1) == .group) or
+                    (self.atKw(.filter) and self.peek(1).kind == .lparen) or
+                    (self.atKw(.over) and
+                        (self.peek(1).kind == .lparen or self.peekNameStart(1)))))
+            {
+                return self.fail(.unexpected_token, "end of MERGE_ACTION()");
+            }
             // Suffix keywords start a suffix only in
             // their construct form; otherwise they are
             // fallback identifiers (an alias such as

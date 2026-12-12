@@ -31,9 +31,41 @@ pub fn parseConflictAlgo(self: anytype) Error!?ast.ConflictAlgo {
     return null;
 }
 
-pub fn parseReturning(self: anytype) Error!SmallVector(ast.SelectItem, 4) {
+/// Parse a RETURNING clause: the optional
+/// PostgreSQL WITH (OLD AS name, NEW AS name)
+/// alias clause, then the select items. The
+/// alias entries parse in written order,
+/// duplicates included; the checker decides
+/// the duplicate verdicts, as PostgreSQL
+/// decides them after parsing.
+pub fn parseReturning(self: anytype) Error!ast.Returning {
     if (!self.eatKw(.returning)) return .{};
-    return try self.parseSelectList();
+    var returning: ast.Returning = .{};
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatKw(.with))
+    {
+        _ = try self.expect(.lparen, "'('");
+        while (true) {
+            const start = self.cur();
+            const old = if (self.eatWord("old"))
+                true
+            else if (self.eatWord("new"))
+                false
+            else
+                return self.fail(.unexpected_token, "OLD or NEW");
+            _ = try self.expectKw(.as, "AS");
+            const name = try self.parseName();
+            try returning.aliases.append(self.arena, .{
+                .span = start.span.join(name.span),
+                .old = old,
+                .name = name,
+            });
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    returning.items = try self.parseSelectList();
+    return returning;
 }
 
 pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statement {
@@ -181,16 +213,16 @@ pub fn parseAssignments(self: anytype) Error!SmallVector(ast.Assignment, 4) {
 }
 
 pub fn parseAssignment(self: anytype) Error!ast.Assignment {
-    var columns: SmallVector(Name, 4) = .{};
+    var columns: SmallVector(ast.InsertTarget, 4) = .{};
     var span: Span = self.cur().span;
     if (self.eat(.lparen)) {
-        columns = try self.parseNameListOrString(4);
+        columns = try parseInsertTargets(self);
         const close = try self.expect(.rparen, "')'");
         span = span.join(close.span);
     } else {
-        const name = try self.parseNameOrString();
-        span = name.span;
-        try columns.append(self.arena, name);
+        const target = try parseInsertTarget(self);
+        span = target.span;
+        try columns.append(self.arena, target);
     }
     _ = try self.expect(.eq, "'='");
     var value: ast.Assignment.Value = undefined;
@@ -413,6 +445,7 @@ pub fn parseMerge(self: anytype, with: ?ast.With) Error!Statement {
     if (actions.len == 0) {
         return self.fail(.unexpected_token, "WHEN");
     }
+    const returning = try self.parseReturning();
     const merge = try self.create(ast.Merge, .{
         .span = start.span,
         .with = with,
@@ -420,6 +453,7 @@ pub fn parseMerge(self: anytype, with: ?ast.With) Error!Statement {
         .source = source,
         .on = on,
         .actions = actions,
+        .returning = returning,
     });
     return .{ .span = start.span, .kind = .{ .merge = merge } };
 }
@@ -511,39 +545,55 @@ pub fn parseInsertTargets(
 ) Error!SmallVector(ast.InsertTarget, 4) {
     var targets: SmallVector(ast.InsertTarget, 4) = .{};
     while (true) {
-        const name = try self.parseNameOrString();
-        var target: ast.InsertTarget = .{
-            .span = name.span,
-            .name = name,
-        };
-        if (@TypeOf(self.*).dialect_desc.pg_fragments) {
-            var steps: SmallVector(ast.InsertTarget.Step, 2) = .{};
-            while (true) {
-                if (self.eat(.dot)) {
-                    const field = try self.parseName();
-                    target.span = target.span.join(field.span);
-                    try steps.append(self.arena, .{ .field = field });
-                } else if (self.at(.lbracket)) {
-                    const open = self.advance();
-                    var sub: ast.InsertTarget.Subscript = .{};
-                    if (!self.at(.colon)) {
-                        sub.lower = try self.parseExpr();
-                    }
-                    if (self.eat(.colon)) {
-                        sub.slice = true;
-                        if (!self.at(.rbracket)) {
-                            sub.upper = try self.parseExpr();
-                        }
-                    }
-                    const close = try self.expect(.rbracket, "']'");
-                    target.span = target.span.join(open.span.join(close.span));
-                    try steps.append(self.arena, .{ .subscript = sub });
-                } else break;
-            }
-            target.path = try self.finishList(ast.InsertTarget.Step, 2, &steps);
-        }
-        try targets.append(self.arena, target);
+        try targets.append(self.arena, try parseInsertTarget(self));
         if (!self.eat(.comma)) break;
     }
     return targets;
+}
+
+/// Parse one target column: a name with an
+/// optional indirection path in PostgreSQL
+/// (field selections, subscripts or slices,
+/// and a trailing star step the checker
+/// rejects); a plain name in SQLite, where a
+/// string name is also admitted.
+pub fn parseInsertTarget(self: anytype) Error!ast.InsertTarget {
+    const name = try self.parseNameOrString();
+    var target: ast.InsertTarget = .{
+        .span = name.span,
+        .name = name,
+    };
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        var steps: SmallVector(ast.InsertTarget.Step, 2) = .{};
+        while (true) {
+            if (self.at(.dot) and self.peek(1).kind == .star) {
+                _ = self.advance(); // dot
+                const star = self.advance();
+                target.span = target.span.join(star.span);
+                try steps.append(self.arena, .star);
+                break;
+            } else if (self.eat(.dot)) {
+                const field = try self.parseName();
+                target.span = target.span.join(field.span);
+                try steps.append(self.arena, .{ .field = field });
+            } else if (self.at(.lbracket)) {
+                const open = self.advance();
+                var sub: ast.InsertTarget.Subscript = .{};
+                if (!self.at(.colon)) {
+                    sub.lower = try self.parseExpr();
+                }
+                if (self.eat(.colon)) {
+                    sub.slice = true;
+                    if (!self.at(.rbracket)) {
+                        sub.upper = try self.parseExpr();
+                    }
+                }
+                const close = try self.expect(.rbracket, "']'");
+                target.span = target.span.join(open.span.join(close.span));
+                try steps.append(self.arena, .{ .subscript = sub });
+            } else break;
+        }
+        target.path = try self.finishList(ast.InsertTarget.Step, 2, &steps);
+    }
+    return target;
 }

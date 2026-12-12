@@ -155,4 +155,5 @@ comptime {
     _ = @import("regressions/150_PostgresFieldRoundTrip.zig");
     _ = @import("regressions/151_PostgresJsonEmptyCall.zig");
     _ = @import("regressions/152_PostgresMaintainPrivilege.zig");
+    _ = @import("regressions/153_PostgresReturningOldNew.zig");
 }

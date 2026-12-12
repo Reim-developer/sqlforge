@@ -52,7 +52,7 @@ export const PRESETS: readonly Preset[] = [
   {
     name: "PostgreSQL MERGE and privileges",
     dialectId: 1,
-    sql: "CREATE TABLE accounts (id INT PRIMARY KEY, balance NUMERIC NOT NULL);\nCREATE TABLE staging (id INT, balance NUMERIC);\nMERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (staging.id, staging.balance);\nGRANT SELECT (id, balance) ON accounts TO PUBLIC;",
+    sql: "CREATE TABLE accounts (id INT PRIMARY KEY, balance NUMERIC NOT NULL);\nCREATE TABLE staging (id INT, balance NUMERIC);\nMERGE INTO accounts USING staging ON accounts.id = staging.id WHEN MATCHED THEN UPDATE SET balance = staging.balance WHEN NOT MATCHED THEN INSERT (id, balance) VALUES (staging.id, staging.balance) RETURNING merge_action(), old.balance, new.balance;\nGRANT SELECT (id, balance) ON accounts TO PUBLIC;",
   },
   {
     name: "PostgreSQL recursive SEARCH and CYCLE",

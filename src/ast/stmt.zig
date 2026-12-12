@@ -1109,6 +1109,11 @@ pub const InsertTarget = struct {
     /// One indirection step.
     pub const Step = union(enum) {
         field: Name,
+        /// A trailing .* step. PostgreSQL parses
+        /// it in a target list and rejects it at
+        /// prepare ("row expansion via \"*\" is
+        /// not supported here").
+        star,
         /// [index] or [lower:upper]; a null bound
         /// is an omitted slice bound.
         subscript: Subscript,
@@ -1120,6 +1125,26 @@ pub const InsertTarget = struct {
         upper: ?*Expr = null,
         /// True for the slice form [lower:upper].
         slice: bool = false,
+    };
+};
+
+/// A RETURNING clause: the select items and,
+/// in PostgreSQL, the optional WITH (OLD AS
+/// name, NEW AS name) alias clause. The old
+/// and new row images are visible in the items
+/// under the written aliases, or under the
+/// default names old and new for a side the
+/// clause does not rename.
+pub const Returning = struct {
+    aliases: SmallVector(Alias, 2) = .{},
+    items: SmallVector(SelectItem, 4) = .{},
+
+    /// One WITH alias entry: OLD AS name
+    /// (old true) or NEW AS name.
+    pub const Alias = struct {
+        span: Span,
+        old: bool,
+        name: Name,
     };
 };
 
@@ -1143,7 +1168,7 @@ pub const Insert = struct {
     /// ON CONFLICT clauses.
     on_conflicts: SmallVector(OnConflict, 1) = .{},
     /// RETURNING items.
-    returning: SmallVector(SelectItem, 4) = .{},
+    returning: Returning = .{},
 
     pub const Source = union(enum) {
         values: []SmallVector(*Expr, 4),
@@ -1177,10 +1202,16 @@ pub const Insert = struct {
     };
 };
 
-/// One SET assignment.
+/// One SET assignment. The target columns
+/// carry indirection paths in PostgreSQL
+/// (field selections and subscripts, as in an
+/// INSERT target list); a qualified target
+/// reads as a column name with a field path,
+/// which the checker rejects when no such
+/// column exists, as PostgreSQL does.
 pub const Assignment = struct {
     span: Span,
-    columns: SmallVector(Name, 4),
+    columns: SmallVector(InsertTarget, 4),
     value: Value,
 
     pub const Value = union(enum) {
@@ -1207,6 +1238,8 @@ pub const Merge = struct {
     /// Join condition.
     on: *Expr,
     actions: SmallVector(Action, 2),
+    /// RETURNING items (a PostgreSQL 17 form).
+    returning: Returning = .{},
 
     /// One WHEN clause.
     pub const Action = struct {
@@ -1265,7 +1298,7 @@ pub const Update = struct {
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
     /// RETURNING items.
-    returning: SmallVector(SelectItem, 4) = .{},
+    returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
 };
@@ -1280,7 +1313,7 @@ pub const Delete = struct {
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
     /// RETURNING items.
-    returning: SmallVector(SelectItem, 4) = .{},
+    returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
 };
