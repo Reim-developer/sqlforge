@@ -2126,5 +2126,1093 @@
  {
   "ddl": "",
   "sql": "SELECT concat('a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1(1)"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT nosuchfn(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1()"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1(1, 2)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1('x')"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1(a => 1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1(b => 1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT add1(1, a => 2)"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(a int DEFAULT 1, b text DEFAULT 'x') RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f()"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(a int DEFAULT 1, b text DEFAULT 'x') RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f(b => 'y')"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(a int, b text DEFAULT 'x') RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f(b => 'y')"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION f(text) RETURNS text LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION f(text) RETURNS text LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f('a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION f(text) RETURNS text LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT f(true)"
+ },
+ {
+  "ddl": "CREATE FUNCTION amb(int, text DEFAULT 'x') RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION amb(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT amb(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION v(VARIADIC a int[]) RETURNS int LANGUAGE sql AS 'SELECT $1[1]';",
+  "sql": "SELECT v(1, 2, 3)"
+ },
+ {
+  "ddl": "CREATE FUNCTION v(VARIADIC a int[]) RETURNS int LANGUAGE sql AS 'SELECT $1[1]';",
+  "sql": "SELECT v()"
+ },
+ {
+  "ddl": "CREATE FUNCTION w(a int, VARIADIC b text[]) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT w(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION w(a int, VARIADIC b text[]) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT w(1, 'x')"
+ },
+ {
+  "ddl": "CREATE FUNCTION v(VARIADIC a int[] DEFAULT '{}') RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT v()"
+ },
+ {
+  "ddl": "CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT p()"
+ },
+ {
+  "ddl": "CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT * FROM p()"
+ },
+ {
+  "ddl": "CREATE FUNCTION rt() RETURNS TABLE(x int, y text) LANGUAGE sql AS 'SELECT 1, ''a''';",
+  "sql": "SELECT x, y FROM rt()"
+ },
+ {
+  "ddl": "CREATE FUNCTION rt() RETURNS TABLE(x int, y text) LANGUAGE sql AS 'SELECT 1, ''a''';",
+  "sql": "SELECT z FROM rt()"
+ },
+ {
+  "ddl": "CREATE FUNCTION rt() RETURNS TABLE(x int, y text) LANGUAGE sql AS 'SELECT 1, ''a''';",
+  "sql": "SELECT rt()"
+ },
+ {
+  "ddl": "CREATE FUNCTION s() RETURNS SETOF int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT * FROM s()"
+ },
+ {
+  "ddl": "CREATE FUNCTION s() RETURNS SETOF int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT s()"
+ },
+ {
+  "ddl": "CREATE FUNCTION h(OUT x int, OUT y text) LANGUAGE sql AS 'SELECT 1, ''a''';",
+  "sql": "SELECT x, y FROM h()"
+ },
+ {
+  "ddl": "CREATE FUNCTION h(OUT x int, OUT y text) LANGUAGE sql AS 'SELECT 1, ''a''';",
+  "sql": "SELECT h()"
+ },
+ {
+  "ddl": "CREATE FUNCTION r() RETURNS record LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT * FROM r() AS t(a int)"
+ },
+ {
+  "ddl": "CREATE FUNCTION r() RETURNS record LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT * FROM r()"
+ },
+ {
+  "ddl": "CREATE FUNCTION upper(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT upper(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION upper(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT upper('a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION upper(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT pg_catalog.upper('a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION upper(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "SELECT public.upper('a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1'; DROP FUNCTION add1(int);",
+  "sql": "SELECT add1(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1'; ALTER FUNCTION add1(int) RENAME TO add2;",
+  "sql": "SELECT add2(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1'; ALTER FUNCTION add1(int) RENAME TO add2;",
+  "sql": "SELECT add1(1)"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER FUNCTION f() SET SCHEMA app;",
+  "sql": "SELECT app.f()"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER FUNCTION f() SET SCHEMA app;",
+  "sql": "SELECT f()"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "DROP FUNCTION add1"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION f(text) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "DROP FUNCTION f"
+ },
+ {
+  "ddl": "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE FUNCTION f(text) RETURNS int LANGUAGE sql AS 'SELECT 1'; DROP FUNCTION f(int);",
+  "sql": "SELECT f('a')"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "DROP FUNCTION nosuch(int)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "DROP FUNCTION IF EXISTS nosuch(int)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "DROP PROCEDURE add1(int)"
+ },
+ {
+  "ddl": "CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "DROP FUNCTION p()"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "ALTER FUNCTION nosuch(int) RENAME TO g"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1';"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "CREATE OR REPLACE FUNCTION add1(a int) RETURNS text LANGUAGE sql AS 'SELECT ''x''';"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "CREATE OR REPLACE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 2';"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE nosuchlang AS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f(a nosuchtype) RETURNS int LANGUAGE sql AS 'SELECT 1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS nosuchtype LANGUAGE sql AS 'SELECT 1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() LANGUAGE sql AS 'SELECT 1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE PROCEDURE p() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f(a int, a text) RETURNS int LANGUAGE sql AS 'SELECT $1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f(a int DEFAULT 'x') RETURNS int LANGUAGE sql AS 'SELECT $1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f(a int DEFAULT 1, b int) RETURNS int LANGUAGE sql AS 'SELECT $1'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1' COST -1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1' ROWS 10"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS trigger LANGUAGE sql AS 'SELECT 1'"
+ },
+ {
+  "ddl": "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TABLE t(i int);",
+  "sql": "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION nosuch()"
+ },
+ {
+  "ddl": "CREATE FUNCTION nf() RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE TABLE t(i int);",
+  "sql": "CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION nf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE VIEW v AS SELECT f() AS x;",
+  "sql": "DROP FUNCTION f()"
+ },
+ {
+  "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE VIEW v AS SELECT f() AS x; DROP FUNCTION f() CASCADE;",
+  "sql": "SELECT * FROM v"
+ },
+ {
+  "ddl": "CREATE FUNCTION pg_temp.tf() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT tf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION pg_temp.tf() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT pg_temp.tf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT nosuchschema.add1(1)"
+ },
+ {
+  "ddl": "CREATE FUNCTION add1(a int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+  "sql": "SELECT public.add1(1)"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "SELECT nextval('s1')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT nextval('nosuchseq')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT currval('nosuchseq')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT setval('nosuchseq', 1)"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "SELECT setval('s1', 10)"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "SELECT nextval('t')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT nextval('pg_class')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT nextval(NULL)"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "SELECT last_value, log_cnt, is_called FROM s1"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "SELECT nosuchcol FROM s1"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "INSERT INTO s1 VALUES (1)"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "CREATE TABLE s1(i int)"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "CREATE SEQUENCE t"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s AS text"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s AS bigint"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s INCREMENT BY 0"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s CACHE 0"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s START WITH 5 MINVALUE 10 MAXVALUE 20"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s MINVALUE 20 MAXVALUE 10"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE SEQUENCE s OWNED BY t.i;",
+  "sql": "SELECT nextval('s')"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "CREATE SEQUENCE s OWNED BY t.nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE s OWNED BY nosuch.i"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE SEQUENCE s OWNED BY t.i; DROP TABLE t;",
+  "sql": "SELECT nextval('s')"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1; ALTER SEQUENCE s1 RENAME TO s2;",
+  "sql": "SELECT nextval('s2')"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1; ALTER SEQUENCE s1 RENAME TO s2;",
+  "sql": "SELECT nextval('s1')"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1; DROP SEQUENCE s1;",
+  "sql": "SELECT nextval('s1')"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP SEQUENCE nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP SEQUENCE IF EXISTS nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SEQUENCE nosuch RESTART"
+ },
+ {
+  "ddl": "CREATE TEMP SEQUENCE ts1;",
+  "sql": "SELECT nextval('ts1')"
+ },
+ {
+  "ddl": "CREATE TEMP SEQUENCE ts1;",
+  "sql": "SELECT nextval('pg_temp.ts1')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SEQUENCE nosuchschema.s1"
+ },
+ {
+  "ddl": "CREATE TABLE ser(id serial PRIMARY KEY);",
+  "sql": "SELECT nextval('ser_id_seq')"
+ },
+ {
+  "ddl": "CREATE TABLE ser(id serial PRIMARY KEY); DROP TABLE ser;",
+  "sql": "SELECT nextval('ser_id_seq')"
+ },
+ {
+  "ddl": "CREATE TABLE idt(id int GENERATED ALWAYS AS IDENTITY);",
+  "sql": "SELECT nextval('idt_id_seq')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(id int DEFAULT nextval('nosuchseq'))"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1; CREATE SCHEMA app; ALTER SEQUENCE s1 SET SCHEMA app;",
+  "sql": "SELECT nextval('app.s1')"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "ALTER SEQUENCE s1 AS text"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "ALTER SEQUENCE s1 AS bigint"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE SEQUENCE s1;",
+  "sql": "ALTER SEQUENCE s1 OWNED BY t.i"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE SEQUENCE s1;",
+  "sql": "ALTER SEQUENCE s1 OWNED BY t.nosuch"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "INSERT INTO m VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "INSERT INTO m VALUES ('c')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "SELECT 'a'::mood"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "SELECT 'c'::mood"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "SELECT mood 'a'"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "SELECT * FROM m WHERE v = 'a'"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "SELECT * FROM m WHERE v = 'c'"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "SELECT * FROM m WHERE v = 1"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "INSERT INTO m VALUES (1)"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "SELECT 1::mood"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "SELECT v::text FROM m"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(v nosuchtype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(v public.nosuchtype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(v nosuchschema.sometype)"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "CREATE TYPE mood AS ENUM ('c')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TYPE e AS ENUM ('a', 'a')"
+ },
+ {
+  "ddl": "CREATE TYPE e AS ENUM (); CREATE TABLE t(v e);",
+  "sql": "SELECT v FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text); CREATE TABLE t(v c);",
+  "sql": "SELECT (v).a FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text); CREATE TABLE t(v c);",
+  "sql": "SELECT (v).nosuch FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text); CREATE TABLE t(v c);",
+  "sql": "SELECT (t.v).b FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text); CREATE TABLE t(v c);",
+  "sql": "SELECT v.a FROM t"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TYPE c AS (a nosuchtype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TYPE c AS (a int, a text)"
+ },
+ {
+  "ddl": "CREATE TYPE shell;",
+  "sql": "CREATE TABLE t(v shell)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TYPE r AS RANGE (subtype = nosuchtype)"
+ },
+ {
+  "ddl": "CREATE TYPE r AS RANGE (subtype = int); CREATE TABLE t(v r);",
+  "sql": "SELECT v FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood);",
+  "sql": "DROP TYPE mood"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood); DROP TYPE mood CASCADE;",
+  "sql": "SELECT v FROM m"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); DROP TYPE mood;",
+  "sql": "CREATE TABLE m(v mood)"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); ALTER TYPE mood ADD VALUE 'c'; CREATE TABLE m(v mood);",
+  "sql": "INSERT INTO m VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "ALTER TYPE mood ADD VALUE 'a'"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "ALTER TYPE mood ADD VALUE IF NOT EXISTS 'a'"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); ALTER TYPE mood RENAME VALUE 'a' TO 'z'; CREATE TABLE m(v mood);",
+  "sql": "INSERT INTO m VALUES ('z')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b');",
+  "sql": "ALTER TYPE mood RENAME VALUE 'nosuch' TO 'z'"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int); ALTER TYPE c ADD ATTRIBUTE b text; CREATE TABLE t(v c);",
+  "sql": "SELECT (v).b FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text); ALTER TYPE c DROP ATTRIBUTE b; CREATE TABLE t(v c);",
+  "sql": "SELECT (v).b FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int);",
+  "sql": "ALTER TYPE c DROP ATTRIBUTE nosuch"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a'); ALTER TYPE mood RENAME TO feeling;",
+  "sql": "CREATE TABLE m(v feeling)"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a'); ALTER TYPE mood RENAME TO feeling;",
+  "sql": "CREATE TABLE m(v mood)"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TYPE nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TYPE IF EXISTS nosuch"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE m(v mood[]);",
+  "sql": "SELECT v[1] FROM m"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE TABLE u(v t);",
+  "sql": "SELECT v FROM u"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "CREATE TYPE t AS ENUM ('a')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a');",
+  "sql": "CREATE TABLE mood(i int)"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int CHECK (VALUE > 0); CREATE TABLE t(v pos);",
+  "sql": "INSERT INTO t VALUES (1)"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int CHECK (VALUE > 0); CREATE TABLE t(v pos);",
+  "sql": "INSERT INTO t VALUES ('x')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DOMAIN d AS nosuchtype"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DOMAIN d AS int CHECK (nosuchcol > 0)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DOMAIN d AS int CHECK (VALUE + 'x')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DOMAIN d AS int DEFAULT 'x'"
+ },
+ {
+  "ddl": "CREATE DOMAIN d AS int DEFAULT 5; CREATE TABLE t(v d);",
+  "sql": "INSERT INTO t DEFAULT VALUES"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int; ALTER DOMAIN pos ADD CONSTRAINT c CHECK (VALUE > 0);",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int;",
+  "sql": "ALTER DOMAIN pos DROP CONSTRAINT nosuch"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int CONSTRAINT c CHECK (VALUE > 0); ALTER DOMAIN pos DROP CONSTRAINT c;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int; ALTER DOMAIN pos RENAME TO positive;",
+  "sql": "CREATE TABLE t(v positive)"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int; ALTER DOMAIN pos RENAME TO positive;",
+  "sql": "CREATE TABLE t(v pos)"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int; CREATE TABLE t(v pos);",
+  "sql": "DROP DOMAIN pos"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int; DROP DOMAIN pos;",
+  "sql": "CREATE TABLE t(v pos)"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE DOMAIN dm AS mood; CREATE TABLE t(v dm);",
+  "sql": "INSERT INTO t VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE DOMAIN dm AS mood; CREATE TABLE t(v dm);",
+  "sql": "INSERT INTO t VALUES ('c')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE DOMAIN dm AS mood;",
+  "sql": "DROP TYPE mood"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DOMAIN nosuch SET DEFAULT 1"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int;",
+  "sql": "ALTER DOMAIN pos SET NOT NULL"
+ },
+ {
+  "ddl": "CREATE DOMAIN pos AS int NOT NULL; CREATE TABLE t(v pos);",
+  "sql": "SELECT v FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int);",
+  "sql": "SELECT i FROM app.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int);",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE TABLE t(i int);",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT i FROM nosuch.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app;",
+  "sql": "CREATE SCHEMA app"
+ },
+ {
+  "ddl": "CREATE SCHEMA app;",
+  "sql": "CREATE SCHEMA IF NOT EXISTS app"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SCHEMA pg_catalog"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SCHEMA information_schema"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE nosuch.t(i int)"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE FUNCTION app.f() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT app.f()"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE FUNCTION app.f() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT f()"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TYPE app.mood AS ENUM ('a');",
+  "sql": "CREATE TABLE t(v app.mood)"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TYPE app.mood AS ENUM ('a');",
+  "sql": "CREATE TABLE t(v mood)"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE SEQUENCE app.s1;",
+  "sql": "SELECT nextval('app.s1')"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int);",
+  "sql": "DROP SCHEMA app"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); DROP SCHEMA app CASCADE;",
+  "sql": "SELECT i FROM app.t"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP SCHEMA nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP SCHEMA IF EXISTS nosuch"
+ },
+ {
+  "ddl": "CREATE SCHEMA app2 CREATE TABLE t(i int) CREATE VIEW v AS SELECT i FROM t;",
+  "sql": "SELECT i FROM app2.v"
+ },
+ {
+  "ddl": "CREATE SCHEMA app2 CREATE TABLE t(i int) CREATE VIEW v AS SELECT i FROM t;",
+  "sql": "SELECT i FROM app2.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA AUTHORIZATION postgres;",
+  "sql": "SELECT 1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SCHEMA app AUTHORIZATION nosuchrole"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE TEMP TABLE t(j int);",
+  "sql": "SELECT j FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE TEMP TABLE t(j int); DROP TABLE t;",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE TEMP TABLE t(i int);",
+  "sql": "SELECT i FROM pg_temp.t"
+ },
+ {
+  "ddl": "CREATE TYPE pg_temp.te AS ENUM ('a'); CREATE TABLE t(v te);",
+  "sql": "INSERT INTO t VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE t(i int); ALTER TABLE t SET SCHEMA app;",
+  "sql": "SELECT i FROM app.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE t(i int); ALTER TABLE t SET SCHEMA app;",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "ALTER TABLE t SET SCHEMA nosuch"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE TABLE t(i int);",
+  "sql": "ALTER TABLE t SET SCHEMA app"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.p(id int PRIMARY KEY); CREATE TABLE c(id int REFERENCES app.p(id));",
+  "sql": "SELECT id FROM c"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.p(id int PRIMARY KEY);",
+  "sql": "CREATE TABLE c(id int REFERENCES app.nosuch(id))"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE INDEX idx1 ON app.t(i); CREATE TABLE t2(i int); CREATE INDEX idx1 ON t2(i);",
+  "sql": "SELECT i FROM app.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE INDEX idx1 ON app.t(i);",
+  "sql": "DROP INDEX app.idx1"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE INDEX idx1 ON app.t(i);",
+  "sql": "DROP INDEX idx1"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE INDEX idx1 ON app.t(i);",
+  "sql": "REINDEX INDEX app.idx1"
+ },
+ {
+  "ddl": "",
+  "sql": "REINDEX INDEX nosuchidx"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE INDEX idx1 ON t(i);",
+  "sql": "REINDEX TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "REINDEX TABLE nosuch"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); ALTER TABLE t ADD COLUMN v mood;",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a'); CREATE TABLE t(i int); ALTER TABLE t ADD COLUMN v mood;",
+  "sql": "INSERT INTO t VALUES (1, 'a')"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); ALTER TABLE t ADD COLUMN id serial;",
+  "sql": "SELECT nextval('t_id_seq')"
+ },
+ {
+  "ddl": "CREATE TABLE t(id serial, v int); ALTER TABLE t DROP COLUMN id;",
+  "sql": "SELECT nextval('t_id_seq')"
+ },
+ {
+  "ddl": "CREATE TYPE mood AS ENUM ('a', 'b'); CREATE TABLE t(v text); ALTER TABLE t ALTER COLUMN v TYPE mood USING v::mood;",
+  "sql": "INSERT INTO t VALUES ('a')"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "ALTER TABLE t OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "ALTER TABLE t OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); ALTER TABLE app.t RENAME TO u;",
+  "sql": "SELECT i FROM app.u"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int); CREATE TABLE app.u(i int);",
+  "sql": "ALTER TABLE app.t RENAME TO u"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); SELECT i INTO app.t2 FROM t;",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE t(i int);",
+  "sql": "SELECT i INTO app.t2 FROM t"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1; CREATE TABLE t(i int);",
+  "sql": "SELECT i INTO s1 FROM t"
+ },
+ {
+  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
+  "sql": "SELECT v FROM e"
+ },
+ {
+  "ddl": "CREATE TABLE e(v vector(3));",
+  "sql": "SELECT v FROM e"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EXTENSION pgcrypto"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EXTENSION IF NOT EXISTS pgcrypto"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EXTENSION plpgsql"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EXTENSION IF NOT EXISTS plpgsql"
+ },
+ {
+  "ddl": "CREATE EXTENSION vector;",
+  "sql": "CREATE EXTENSION vector"
+ },
+ {
+  "ddl": "CREATE EXTENSION vector;",
+  "sql": "CREATE EXTENSION IF NOT EXISTS vector"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP EXTENSION nosuch"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP EXTENSION IF EXISTS nosuch"
+ },
+ {
+  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3));",
+  "sql": "DROP EXTENSION vector"
+ },
+ {
+  "ddl": "CREATE EXTENSION vector; CREATE TABLE e(v vector(3)); DROP EXTENSION vector CASCADE;",
+  "sql": "SELECT v FROM e"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE EXTENSION vector WITH SCHEMA app;",
+  "sql": "CREATE TABLE e(v app.vector(3))"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE EXTENSION vector WITH SCHEMA app;",
+  "sql": "CREATE TABLE e(v vector(3))"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EXTENSION vector WITH SCHEMA nosuch"
+ },
+ {
+  "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS 'BEGIN RETURN 1; END';",
+  "sql": "DROP EXTENSION plpgsql"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS myops FOR TYPE int USING btree AS OPERATOR 1 <, FUNCTION 1 btint4cmp(int, int); CREATE TABLE t(i int); CREATE INDEX idx ON t(i myops);",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "CREATE INDEX idx ON t(i nosuchops)"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE INDEX idx ON t(i int4_ops);",
+  "sql": "SELECT i FROM t"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE OPERATOR CLASS myops FOR TYPE nosuchtype USING btree AS OPERATOR 1 <"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE OPERATOR CLASS myops FOR TYPE int USING nosuchmethod AS OPERATOR 1 <"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS myops FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "CREATE OPERATOR CLASS myops FOR TYPE int USING btree AS OPERATOR 1 <"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS myops FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "DROP OPERATOR CLASS myops USING btree"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP OPERATOR CLASS nosuchops USING btree"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY myfam USING btree;",
+  "sql": "DROP OPERATOR FAMILY myfam USING btree"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY myfam USING btree;",
+  "sql": "CREATE OPERATOR FAMILY myfam USING btree"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP OPERATOR FAMILY nosuchfam USING btree"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE INDEX idx1 ON t(i); ALTER INDEX idx1 RENAME TO idx2;",
+  "sql": "DROP INDEX idx2"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE INDEX idx1 ON t(i); ALTER INDEX idx1 RENAME TO idx2;",
+  "sql": "DROP INDEX idx1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER INDEX nosuch RENAME TO idx2"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "ANALYZE t"
+ },
+ {
+  "ddl": "",
+  "sql": "ANALYZE nosuch"
+ },
+ {
+  "ddl": "CREATE SCHEMA app; CREATE TABLE app.t(i int);",
+  "sql": "ANALYZE app.t"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "SELECT * FROM s1"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text);",
+  "sql": "SELECT * FROM c"
+ },
+ {
+  "ddl": "CREATE TYPE c AS (a int, b text);",
+  "sql": "INSERT INTO c VALUES (1, 'x')"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); CREATE INDEX idx1 ON t(i);",
+  "sql": "SELECT * FROM idx1"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT nextval('pg_nosuchrelation')"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int);",
+  "sql": "SELECT 1 AS x, 2 AS x INTO t2"
+ },
+ {
+  "ddl": "CREATE TABLE t(i int); SELECT i INTO t2 FROM t;",
+  "sql": "SELECT i FROM t2"
+ },
+ {
+  "ddl": "CREATE FUNCTION r() RETURNS record LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT a FROM r() AS t(a nosuchtype)"
+ },
+ {
+  "ddl": "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';",
+  "sql": "SELECT * FROM f() AS t(a int)"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "UPDATE s1 SET last_value = 1"
+ },
+ {
+  "ddl": "CREATE SEQUENCE s1;",
+  "sql": "DELETE FROM s1"
  }
 ]
