@@ -140,7 +140,7 @@ test "postgres schema dialect derives and checks" {
     // with integer, and unknown functions reject.
     try checkFails(&s, "SELECT id FROM people WHERE name = 1", .type_mismatch);
     try checkFails(&s, "SELECT nosuchfn(name) FROM people", .unknown_function);
-    try checkFails(&s, "INSERT INTO people (id, name) VALUES ('abc', 'x')", .type_mismatch);
+    try checkFails(&s, "INSERT INTO people (id, name) VALUES ('abc', 'x')", .invalid_literal);
     // NOT NULL omission is a runtime matter, not prepare.
     var omitted = try checkOk(&s, "INSERT INTO people (age) VALUES (36)");
     defer omitted.deinit();

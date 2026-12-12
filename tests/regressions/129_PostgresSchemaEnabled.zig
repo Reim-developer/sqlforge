@@ -55,7 +55,7 @@ test "129: postgres derivation and prepare typing" {
     try expectOk(&s, "SELECT id, length(name) FROM people WHERE active");
     try expectOk(&s, "INSERT INTO people (age) VALUES (36)");
     try expectFail(&s, "SELECT id FROM people WHERE name = 42", .type_mismatch);
-    try expectFail(&s, "INSERT INTO people (age) VALUES ('abc')", .type_mismatch);
+    try expectFail(&s, "INSERT INTO people (age) VALUES ('abc')", .invalid_literal);
     try expectFail(&s, "SELECT nosuchfn(name) FROM people", .unknown_function);
     try expectFail(&s, "SELECT id, count(*) FROM people", .ungrouped_column);
 }
