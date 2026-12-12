@@ -151,6 +151,14 @@ UPDATE foo SET f4 = f4 + 1 RETURNING old, new;
 -- source: returning.sql:340
 CREATE TABLE zerocol();
 --#
+-- source: returning.sql:341
+INSERT INTO zerocol SELECT RETURNING old.*, new.*, *;
+--#
+-- source: returning.sql:342
+INSERT INTO zerocol SELECT
+  RETURNING old.tableoid::regclass, old.ctid,
+            new.tableoid::regclass, new.ctid, ctid, *;
+--#
 -- source: returning.sql:345
 DELETE FROM zerocol
   RETURNING old.tableoid::regclass, old.ctid,
@@ -316,6 +324,15 @@ SELECT JSON(NULL);
 -- source: sqljson.sql:4
 SELECT JSON('{ "a" : 1 } ');
 --#
+-- source: sqljson.sql:5
+SELECT JSON('{ "a" : 1 } ' FORMAT JSON);
+--#
+-- source: sqljson.sql:6
+SELECT JSON('{ "a" : 1 } ' FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:7
+SELECT JSON('{ "a" : 1 } '::bytea FORMAT JSON ENCODING UTF8);
+--#
 -- source: sqljson.sql:8
 SELECT pg_typeof(JSON('{ "a" : 1 } '));
 --#
@@ -325,14 +342,38 @@ SELECT JSON('   1   '::json);
 -- source: sqljson.sql:11
 SELECT JSON('   1   '::jsonb);
 --#
+-- source: sqljson.sql:12
+SELECT JSON('   1   '::json WITH UNIQUE KEYS);
+--#
 -- source: sqljson.sql:13
 SELECT JSON(123);
 --#
 -- source: sqljson.sql:15
 SELECT JSON('{"a": 1, "a": 2}');
 --#
+-- source: sqljson.sql:16
+SELECT JSON('{"a": 1, "a": 2}' WITH UNIQUE KEYS);
+--#
+-- source: sqljson.sql:17
+SELECT JSON('{"a": 1, "a": 2}' WITHOUT UNIQUE KEYS);
+--#
 -- source: sqljson.sql:19
 EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123');
+--#
+-- source: sqljson.sql:20
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' FORMAT JSON);
+--#
+-- source: sqljson.sql:21
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON);
+--#
+-- source: sqljson.sql:22
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON ENCODING UTF8);
+--#
+-- source: sqljson.sql:23
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITH UNIQUE KEYS);
+--#
+-- source: sqljson.sql:24
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITHOUT UNIQUE KEYS);
 --#
 -- source: sqljson.sql:27
 SELECT pg_typeof(JSON('123'));
@@ -397,11 +438,26 @@ SELECT JSON_SERIALIZE('{ "a" : 1 } ');
 -- source: sqljson.sql:52
 SELECT JSON_SERIALIZE('1');
 --#
+-- source: sqljson.sql:53
+SELECT JSON_SERIALIZE('1' FORMAT JSON);
+--#
+-- source: sqljson.sql:54
+SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING bytea);
+--#
+-- source: sqljson.sql:55
+SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING varchar);
+--#
 -- source: sqljson.sql:56
 SELECT pg_typeof(JSON_SERIALIZE(NULL));
 --#
+-- source: sqljson.sql:59
+SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING jsonb);
+--#
 -- source: sqljson.sql:62
 EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SERIALIZE('{}');
+--#
+-- source: sqljson.sql:63
+EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SERIALIZE('{}' RETURNING bytea);
 --#
 -- source: sqljson.sql:66
 SELECT JSON_OBJECT();
@@ -970,6 +1026,10 @@ SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING 
 CREATE VIEW json_array_subquery_view AS
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING text);
 --#
+-- source: sqljson.sql:458
+CREATE VIEW json_array_subquery_view AS
+SELECT JSON_ARRAY(SELECT '{"a": 1}'::text FORMAT JSON);
+--#
 -- source: sqljson.sql:466
 SELECT NULL IS JSON;
 --#
@@ -1039,6 +1099,9 @@ CREATE TYPE sqljson_mystr (
 --#
 -- source: sqljson.sql:505
 SELECT '{"a":1}'::sqljson_mystr IS JSON;
+--#
+-- source: sqljson.sql:506
+SELECT JSON('{"a":1}'::sqljson_mystr WITH UNIQUE KEYS);
 --#
 -- source: sqljson.sql:508
 CREATE CAST (sqljson_mystr AS text) WITHOUT FUNCTION AS IMPLICIT;
@@ -1158,6 +1221,9 @@ SELECT '1' IS JSON AS "any", ('1' || i) IS JSON SCALAR AS "scalar", '[]' IS NOT 
 -- source: sqljson.sql:612
 DROP VIEW is_json_view;
 --#
+-- source: sqljson.sql:615
+SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING varchar(2));
+--#
 -- source: sqljson.sql:616
 SELECT JSON_OBJECT('a': JSON_OBJECT('b': 1 RETURNING varchar(2)));
 --#
@@ -1172,6 +1238,12 @@ SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING v
 --#
 -- source: sqljson.sql:622
 CREATE DOMAIN sqljson_char2 AS char(2) CHECK (VALUE NOT IN ('12'));
+--#
+-- source: sqljson.sql:623
+SELECT JSON_SERIALIZE('123' RETURNING sqljson_char2);
+--#
+-- source: sqljson.sql:624
+SELECT JSON_SERIALIZE('12' RETURNING sqljson_char2);
 --#
 -- source: sqljson.sql:630
 CREATE FUNCTION volatile_one() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql VOLATILE;

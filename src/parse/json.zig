@@ -236,13 +236,14 @@ pub fn eatBehaviorHead(
 /// run as child frames; the shared clause tail
 /// parses in the frame's own steps.
 pub const JsonFrame = struct {
-    kind: enum { object, array, object_agg, array_agg, exists, value, query },
+    kind: enum { constructor, serialize, scalar, object, array, object_agg, array_agg, exists, value, query },
     stage: enum {
         start,
         key_done,
         value_done,
         elem_done,
         context_done,
+        single_done,
         path_done,
         query_done,
         passing_item,
@@ -353,12 +354,19 @@ pub fn stepJson(self: anytype, f: *JsonFrame) Error!void {
             _ = try self.expect(.comma, "','");
             try pushExpr(self, f, .path_done);
         },
+        .single_done => {
+            f.context = self.res_expr.?;
+            if (f.kind != .scalar)
+                f.context_format = try eatFormat(self);
+            f.stage = .tail;
+        },
         .path_done => {
             f.path = self.res_expr.?;
             f.stage = .passing_item;
         },
         .query_done => {
             f.query = self.res_query.?;
+            f.context_format = try eatFormat(self);
             f.stage = .tail;
         },
         .passing_item => try stepJsonPassing(self, f),
@@ -478,6 +486,7 @@ fn stepJsonStart(self: anytype, f: *JsonFrame) Error!void {
         },
         .array_agg => try pushExpr(self, f, .elem_done),
         .exists, .value, .query => try pushExpr(self, f, .context_done),
+        .constructor, .serialize, .scalar => try pushExpr(self, f, .single_done),
     }
 }
 
@@ -551,6 +560,14 @@ fn stepJsonPassing(self: anytype, f: *JsonFrame) Error!void {
 /// for the closing parenthesis to reject.
 fn stepJsonTail(self: anytype, f: *JsonFrame) Error!void {
     switch (f.kind) {
+        .constructor => {
+            if (f.unique == null) f.unique = eatUnique(self);
+        },
+        .serialize => {
+            if (f.returning == null)
+                f.returning = try eatReturning(self);
+        },
+        .scalar => {},
         .object, .object_agg => {
             if (f.pairs.len > 0 and f.null_treatment == null)
                 f.null_treatment = eatNullTreatment(self);
@@ -680,6 +697,17 @@ fn stepJsonClose(self: anytype, f: *JsonFrame) Error!void {
 fn finishJson(self: anytype, f: *JsonFrame) Error!void {
     const span = f.start_span.join(self.tokens[self.pos - 1].span);
     const kind: JsonExpr.Kind = switch (f.kind) {
+        .constructor => .{ .constructor = .{
+            .expr = f.context.?,
+            .format = f.context_format,
+            .unique = f.unique,
+        } },
+        .serialize => .{ .serialize = .{
+            .expr = f.context.?,
+            .format = f.context_format,
+            .returning = f.returning,
+        } },
+        .scalar => .{ .scalar = .{ .expr = f.context.? } },
         .object => .{ .object = .{
             .pairs = try self.finishList(JsonExpr.Pair, 4, &f.pairs),
             .null_treatment = f.null_treatment,
@@ -689,6 +717,7 @@ fn finishJson(self: anytype, f: *JsonFrame) Error!void {
         .array => .{ .array = .{
             .elements = try self.finishList(JsonExpr.Element, 4, &f.elements),
             .query = f.query,
+            .query_format = f.context_format,
             .null_treatment = f.null_treatment,
             .returning = f.returning,
         } },

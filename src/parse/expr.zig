@@ -330,6 +330,9 @@ fn jsonChildHeight(j: *const ast.JsonExpr) u32 {
         }
     };
     switch (j.kind) {
+        .constructor => |c| see.expr(c.expr, &h),
+        .serialize => |s| see.expr(s.expr, &h),
+        .scalar => |s| see.expr(s.expr, &h),
         .object => |o| for (o.pairs) |pair| {
             see.expr(pair.key, &h);
             see.expr(pair.value, &h);

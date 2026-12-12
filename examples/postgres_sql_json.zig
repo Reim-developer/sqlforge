@@ -6,6 +6,7 @@
 //! Expected output:
 //!   ok: SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts
 //!   ok: SELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt
+//!   ok: SELECT JSON_SERIALIZE(meta RETURNING bytea), JSON_SCALAR(id) FROM accounts
 //!   ok: INSERT INTO accounts (tags[1]) VALUES ('x')
 //!   failed: SELECT JSON_OBJECT('a': 1 RETURNING int) FROM accounts
 //!   failed: SELECT a FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (a int, a text)) jt
@@ -30,6 +31,7 @@ pub fn main(init: std.process.Init) !void {
     const statements = [_][]const u8{
         "SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts",
         "SELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt",
+        "SELECT JSON_SERIALIZE(meta RETURNING bytea), JSON_SCALAR(id) FROM accounts",
         "INSERT INTO accounts (tags[1]) VALUES ('x')",
         "SELECT JSON_OBJECT('a': 1 RETURNING int) FROM accounts",
         "SELECT a FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (a int, a text)) jt",

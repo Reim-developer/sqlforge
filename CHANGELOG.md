@@ -107,6 +107,13 @@
   target (`SET t.b`) parses and rejects in schema
   checking when no column `t` exists, as in
   PostgreSQL.
+- PostgreSQL `JSON` constructor clause forms
+  (`FORMAT JSON`, `ENCODING`, `WITH` / `WITHOUT UNIQUE
+  KEYS`), `JSON_SERIALIZE` with input `FORMAT JSON` and
+  a `RETURNING` type clause, `JSON_SCALAR`, and a
+  `JSON_ARRAY` query element with `FORMAT JSON` parse,
+  print, and schema-check their input and `RETURNING`
+  type rules.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and
@@ -122,10 +129,10 @@
   PostgreSQL 17 `JSON_TABLE`, `JSON_EXISTS`,
   `JSON_VALUE`, and `JSON_QUERY` forms and the
   `MERGE` `BY SOURCE` / `BY TARGET` qualifiers are
-  now oracle-verified. Harvested forms outside the
-  implemented surface (the `JSON` and
-  `JSON_SERIALIZE` clause forms) are inventoried in
-  tools/pg_known_gaps.txt. Verdicts that changed with
+  now oracle-verified. Every harvested statement from
+  the pinned regression files agrees with the oracle;
+  the known-gap inventory in tools/pg_known_gaps.txt
+  is empty. Verdicts that changed with
   the oracle: `JSON`, `JSON_EXISTS`, `JSON_QUERY`,
   `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`,
   `JSON_VALUE`, and `MERGE_ACTION` are col-name

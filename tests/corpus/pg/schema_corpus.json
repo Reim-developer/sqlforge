@@ -3878,5 +3878,53 @@
  {
   "ddl": "CREATE TYPE comp_t AS (x int, y text); CREATE TABLE t(a int PRIMARY KEY, b text, c comp_t, arr int[]); CREATE TABLE s(a int, b text);",
   "sql": "UPDATE t SET c.x = DEFAULT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON(b WITH UNIQUE KEYS), JSON(j), JSON(raw FORMAT JSON ENCODING UTF8) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON(a) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON(j WITH UNIQUE KEYS) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON(j WITHOUT UNIQUE KEYS) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON(b FORMAT JSON ENCODING UTF8) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_SERIALIZE(j), JSON_SERIALIZE(b RETURNING bytea), JSON_SCALAR(a) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_SERIALIZE(a) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_SERIALIZE(b RETURNING int) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_SERIALIZE(b RETURNING text FORMAT JSON ENCODING UTF8) FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_ARRAY(SELECT b FROM t FORMAT JSON)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON_ARRAY(SELECT a FROM t FORMAT JSON)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
+  "sql": "SELECT JSON('{\"a\": 1}' FORMAT JSON WITH UNIQUE KEYS), JSON_SERIALIZE('1' RETURNING varchar)"
  }
 ]

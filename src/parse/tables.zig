@@ -134,6 +134,11 @@ pub fn parseOptionalTableAlias(self: anytype) Error!?ast.TableAlias {
     } else if (self.at(.string)) {
         name = try self.parseNameOrString();
     } else {
+        // A FORMAT JSON pair is a JSON clause,
+        // never a bare table alias (it closes a
+        // JSON_ARRAY query element).
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and
+            self.atWord("format") and self.peekWordIs(1, "json")) return null;
         if (!self.atLooseNameStart()) return null;
         if (self.curKw()) |k| {
             if (@import("dialect").keywordIn(@TypeOf(self.*).dialect_desc.table_alias_stop, k)) return null;

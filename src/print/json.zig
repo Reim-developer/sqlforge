@@ -103,6 +103,7 @@ pub const JsonFrame = struct {
         pair_value_done,
         elem_done,
         context_done,
+        single_done,
         path_done,
         passing_value_done,
         query_done,
@@ -190,7 +191,19 @@ pub fn stepJson(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
             }
             f.stage = .tail;
         },
-        .order_done, .query_done => {
+        .order_done => {
+            f.stage = .tail;
+        },
+        .query_done => {
+            try printFormat(w, f.j.kind.array.query_format);
+            f.stage = .tail;
+        },
+        .single_done => {
+            try printFormat(w, switch (f.j.kind) {
+                .constructor => |c| c.format,
+                .serialize => |s| s.format,
+                else => null,
+            });
             f.stage = .tail;
         },
         .context_done => {
@@ -249,6 +262,9 @@ fn queryFuncOf(f: *JsonFrame) *const JsonExpr.QueryFunc {
 
 fn stepJsonStart(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
     try w.writeAll(switch (f.j.kind) {
+        .constructor => "JSON(",
+        .serialize => "JSON_SERIALIZE(",
+        .scalar => "JSON_SCALAR(",
         .object => "JSON_OBJECT(",
         .array => "JSON_ARRAY(",
         .object_agg => "JSON_OBJECTAGG(",
@@ -258,6 +274,9 @@ fn stepJsonStart(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
         .query => "JSON_QUERY(",
     });
     switch (f.j.kind) {
+        .constructor => |c| try pushExpr(ctx, f, c.expr, .single_done),
+        .serialize => |s| try pushExpr(ctx, f, s.expr, .single_done),
+        .scalar => |s| try pushExpr(ctx, f, s.expr, .single_done),
         .object, .object_agg => {
             if (pairsOf(f).len == 0) {
                 f.stage = .tail;
@@ -301,16 +320,19 @@ fn stepJsonTail(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
             else => null,
         }),
         1 => try printUnique(w, switch (f.j.kind) {
+            .constructor => |c| c.unique,
             .object => |o| o.unique,
             .object_agg => |o| o.unique,
             else => null,
         }),
         2 => try printReturning(w, ctx, switch (f.j.kind) {
+            .serialize => |s| s.returning,
             .object => |o| o.returning,
             .array => |a| a.returning,
             .object_agg => |o| o.returning,
             .array_agg => |a| a.returning,
             .exists, .value, .query => queryFuncOf(f).returning,
+            else => null,
         }),
         3 => if (f.j.kind == .query)
             try printWrapper(w, queryFuncOf(f).wrapper),

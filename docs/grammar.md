@@ -215,14 +215,24 @@ PostgreSQL support is partial. The `.postgres` dialect
 parses and prints the implemented surface inventoried
 below and rejects statement forms outside it with
 positioned `ParseError` diagnostics; no PostgreSQL form
-returns `error.NotImplemented`. The surface is gated by a
-differential harness against a real PostgreSQL 19.0
-server (tools/pg_differential.py): the hand-written
-corpus plus a harvested shard of the PostgreSQL
-regression suite must agree with the oracle verdict, with
-round-trip, on every statement. The harvested forms that
-are known gaps are inventoried in
-tools/pg_known_gaps.txt. In SQLite mode, constructs
+returns `error.NotImplemented`. The supported version is
+PostgreSQL 19.0, in syntax and in prepare-stage verdicts:
+runtime behavior (execution results, constraint
+satisfaction by stored rows, and other matters the
+server settles at execution) is out of scope. The
+surface is gated by a differential harness against a
+real PostgreSQL 19.0 server (tools/pg_differential.py):
+the hand-written corpus plus the harvested shard of the
+PostgreSQL regression files the corpus extractor pins
+(select, create_table, insert, update, delete, with,
+partition_join, identity, merge, returning, and sqljson)
+must agree with the oracle verdict, with round-trip, on
+every statement, and every harvested statement currently
+agrees; tools/pg_known_gaps.txt is the gap inventory for
+that harvest and is empty. The harvest is not the whole
+language: forms outside the implemented surface below
+still reject, whether or not a pinned file exercises
+them. In SQLite mode, constructs
 outside the SQLite grammar are rejected, including
 constructs PostgreSQL accepts. Schema derivation and
 checking for PostgreSQL run under `schema.postgres`; the
@@ -261,8 +271,12 @@ Implemented forms:
   `EXTRACT`, `SUBSTRING`, `TRIM`, `POSITION`, and
   `OVERLAY` special forms; named function arguments
   (`name := value`, `name => value`); row comparisons;
-  the SQL/JSON special forms `JSON_OBJECT`,
-  `JSON_ARRAY`, `JSON_OBJECTAGG`, and `JSON_ARRAYAGG`
+  the SQL/JSON special forms `JSON` (with `FORMAT JSON`,
+  `ENCODING`, and `WITH` / `WITHOUT UNIQUE KEYS`),
+  `JSON_SERIALIZE` (with input `FORMAT JSON` and a
+  `RETURNING` type clause), `JSON_SCALAR`, `JSON_OBJECT`,
+  `JSON_ARRAY` (including a query element with
+  `FORMAT JSON`), `JSON_OBJECTAGG`, and `JSON_ARRAYAGG`
   (pair and element clauses with `FORMAT JSON`,
   null treatment, uniqueness, and `RETURNING`), the
   `IS JSON` predicate, and `JSON_TABLE` in table
@@ -451,13 +465,7 @@ promise that unlisted PostgreSQL syntax parses:
 - `CREATE` forms other than the implemented set above.
 - `DROP` and `ALTER` forms other than the implemented
   set above.
-- Query and expression forms: `AT LOCAL` rejects;
-  the `JSON(...)` and `JSON_SERIALIZE(...)` clause
-  forms (`FORMAT JSON`, `ENCODING`, `WITH` /
-  `WITHOUT UNIQUE KEYS`, and `RETURNING`) reject,
-  as does a `JSON_ARRAY` subquery element with
-  `FORMAT JSON`. The plain one-argument `JSON`,
-  `JSON_SCALAR`, and `JSON_SERIALIZE` calls parse.
+- Query and expression forms: `AT LOCAL` rejects.
 - Data-manipulation forms: row-star assignment sources
   (`UPDATE t SET a = v.*`).
 

@@ -521,7 +521,7 @@ fn atEmptySelectListEnd(self: anytype) bool {
     }
     const kw = self.curKw() orelse return false;
     return switch (kw) {
-        .from, .where, .group, .having, .window, .order, .limit, .offset, .fetch, .union_, .intersect, .except, .into, .for_ => true,
+        .from, .where, .group, .having, .window, .order, .limit, .offset, .fetch, .union_, .intersect, .except, .into, .for_, .returning => true,
         else => false,
     };
 }
@@ -2216,13 +2216,16 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                     return;
                 }
             },
-            .json_object, .json_array, .json_objectagg, .json_arrayagg, .json_exists, .json_value, .json_query => {
+            .json, .json_scalar, .json_serialize, .json_object, .json_array, .json_objectagg, .json_arrayagg, .json_exists, .json_value, .json_query => {
                 // SQL/JSON special forms are
                 // PostgreSQL forms; without them the
                 // words are function names.
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .json = .{ .kind = switch (k) {
+                        .json => .constructor,
+                        .json_serialize => .serialize,
+                        .json_scalar => .scalar,
                         .json_object => .object,
                         .json_array => .array,
                         .json_objectagg => .object_agg,

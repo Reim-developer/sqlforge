@@ -6,52 +6,5 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=2728 agree=2705 gaps=23 duplicates=620
+# harvest=2728 agree=2728 gaps=0 duplicates=620
 # excluded={'copy-file-or-program': 3, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
-
-## sqlforge-rejects-pg-accepts / select: 14 case(s)
-# sqljson.sql:5: SELECT JSON('{ "a" : 1 } ' FORMAT JSON);
-#   postgresql: ok
-#   sqlforge: 1:28: unexpected identifier, expected ')'
-# sqljson.sql:6: SELECT JSON('{ "a" : 1 } ' FORMAT JSON ENCODING UTF8);
-#   postgresql: semantic 42804 ERROR:  JSON ENCODING clause is only allowed for bytea input type
-#   sqlforge: 1:28: unexpected identifier, expected ')'
-# sqljson.sql:7: SELECT JSON('{ "a" : 1 } '::bytea FORMAT JSON ENCODING UTF8);
-#   postgresql: ok
-#   sqlforge: 1:35: unexpected identifier, expected ')'
-# sqljson.sql:12: SELECT JSON(' 1 '::json WITH UNIQUE KEYS);
-#   postgresql: semantic 42804 ERROR:  cannot use non-string types with WITH UNIQUE KEYS clause
-#   sqlforge: 1:34: unexpected identifier, expected ')'
-# sqljson.sql:16: SELECT JSON('{"a": 1, "a": 2}' WITH UNIQUE KEYS);
-#   postgresql: ok
-#   sqlforge: 1:32: unexpected identifier, expected ')'
-
-## sqlforge-rejects-pg-accepts / explain: 6 case(s)
-# sqljson.sql:20: EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' FORMAT JSON);
-#   postgresql: ok
-#   sqlforge: 1:48: unexpected identifier, expected ')'
-# sqljson.sql:21: EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON);
-#   postgresql: ok
-#   sqlforge: 1:55: unexpected identifier, expected ')'
-# sqljson.sql:22: EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON ENCODING UTF8);
-#   postgresql: ok
-#   sqlforge: 1:55: unexpected identifier, expected ')'
-# sqljson.sql:23: EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITH UNIQUE KEYS);
-#   postgresql: ok
-#   sqlforge: 1:48: unexpected identifier, expected ')'
-# sqljson.sql:24: EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITHOUT UNIQUE KEYS);
-#   postgresql: ok
-#   sqlforge: 1:48: unexpected identifier, expected ')'
-
-## sqlforge-rejects-pg-accepts / insert: 2 case(s)
-# returning.sql:341: INSERT INTO zerocol SELECT RETURNING old.*, new.*, *;
-#   postgresql: semantic 42P01 ERROR:  relation "zerocol" does not exist
-#   sqlforge: 1:28: expected identifier, found identifier
-# returning.sql:342: INSERT INTO zerocol SELECT RETURNING old.tableoid::regclass, old.ctid, new.tableoid::regclass, new.ctid, ctid, *;
-#   postgresql: semantic 42P01 ERROR:  relation "zerocol" does not exist
-#   sqlforge: 2:3: expected identifier, found identifier
-
-## sqlforge-rejects-pg-accepts / create: 1 case(s)
-# sqljson.sql:458: CREATE VIEW json_array_subquery_view AS SELECT JSON_ARRAY(SELECT '{"a": 1}'::text FORMAT JSON);
-#   postgresql: ok
-#   sqlforge: 2:50: unexpected identifier, expected ')'
