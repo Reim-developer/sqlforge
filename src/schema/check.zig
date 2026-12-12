@@ -225,6 +225,46 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.checkAlterRole(alter_role);
             return &.{};
         },
+        .create_materialized_view => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateMaterializedView(v);
+            return &.{};
+        },
+        .alter_materialized_view => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterMaterializedView(v);
+            return &.{};
+        },
+        .create_cast => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateCast(v);
+            return &.{};
+        },
+        .create_operator => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateOperator(v);
+            return &.{};
+        },
+        .create_aggregate => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateAggregate(v);
+            return &.{};
+        },
+        .alter_aggregate => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterAggregate(v);
+            return &.{};
+        },
+        .refresh_materialized_view => |v| {
+            self.statement_kind = .other;
+            try self.checkRefreshMaterializedView(v);
+            return &.{};
+        },
+        .alter_operator => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterOperator(v);
+            return &.{};
+        },
         .create_table => |ct| {
             self.statement_kind = .ddl;
             if (try self.deriveCreateTable(ct)) |table| {

@@ -1733,6 +1733,14 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkAlterPolicy = objects_mod.checkAlterPolicy;
         pub const checkCreateRole = objects_mod.checkCreateRole;
         pub const checkAlterRole = objects_mod.checkAlterRole;
+        pub const checkCreateMaterializedView = objects_mod.checkCreateMaterializedView;
+        pub const checkAlterMaterializedView = objects_mod.checkAlterMaterializedView;
+        pub const checkRefreshMaterializedView = objects_mod.checkRefreshMaterializedView;
+        pub const checkCreateCast = objects_mod.checkCreateCast;
+        pub const checkCreateOperator = objects_mod.checkCreateOperator;
+        pub const checkAlterOperator = objects_mod.checkAlterOperator;
+        pub const checkCreateAggregate = objects_mod.checkCreateAggregate;
+        pub const checkAlterAggregate = objects_mod.checkAlterAggregate;
         pub const validateSequenceOptions = objects_mod.validateSequenceOptions;
         pub const validateOwnedBy = objects_mod.validateOwnedBy;
         pub const checkCreateSequence = objects_mod.checkCreateSequence;

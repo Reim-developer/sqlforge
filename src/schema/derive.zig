@@ -288,7 +288,11 @@ pub fn deriveCore(
             .create_rule,
             .create_policy,
             .create_role,
+            .create_cast,
+            .create_operator,
+            .create_aggregate,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
+            .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .alter_index,
@@ -299,6 +303,9 @@ pub fn deriveCore(
             .alter_rule,
             .alter_policy,
             .alter_role,
+            .alter_materialized_view,
+            .alter_operator,
+            .alter_aggregate,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
             .set_stmt,
@@ -310,6 +317,7 @@ pub fn deriveCore(
             .deallocate,
             .grant,
             .comment,
+            .refresh_materialized_view,
             => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
@@ -387,6 +395,11 @@ fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveSt
                 try state.tables.append(alloc, table);
             }
         },
+        .create_materialized_view => |cmv| {
+            if (try ctx.checkCreateMaterializedView(cmv)) |table| {
+                try state.tables.append(alloc, table);
+            }
+        },
         else => unreachable,
     }
 }
@@ -452,6 +465,7 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .execute_stmt => |execute_stmt| _ = try ctx.checkExecute(execute_stmt),
         .grant => |grant| try ctx.checkGrant(grant),
         .comment => |comment| try ctx.checkComment(comment),
+        .refresh_materialized_view => |v| try ctx.checkRefreshMaterializedView(v),
         .deallocate => |deallocate| {
             const diags_before = ctx.diags.len;
             if (try ctx.checkDeallocate(deallocate)) |key| {
@@ -1359,6 +1373,75 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_cast => |cc| {
+            if (try ctx.checkCreateCast(cc)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.casts.append(alloc, record);
+                }
+            }
+        },
+        .create_operator => |co| {
+            if (try ctx.checkCreateOperator(co)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.operators.append(alloc, record);
+                }
+            }
+        },
+        .create_aggregate => |ca| {
+            if (try ctx.checkCreateAggregate(ca)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    var kept: mem.SmallVector(model.Aggregate, 2) = .{};
+                    for (state.aggregates.constItems()) |existing| {
+                        if (!(std.mem.eql(u8, existing.key, record.key) and
+                            std.mem.eql(u8, existing.schema_key, record.schema_key)))
+                        {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.aggregates = kept;
+                    try state.aggregates.append(alloc, record);
+                    // The aggregate is callable like a
+                    // function.
+                    var params: mem.SmallVector(model.FunctionParam, 2) = .{};
+                    for (ca.args.direct.constItems()) |arg| {
+                        const info = try ctx.typeNameInfo(arg.type_name, .cast);
+                        try params.append(alloc, .{
+                            .class = info.class,
+                            .type_id = info.type_id,
+                        });
+                    }
+                    for (ca.args.ordered.constItems()) |arg| {
+                        const info = try ctx.typeNameInfo(arg.type_name, .cast);
+                        try params.append(alloc, .{
+                            .class = info.class,
+                            .type_id = info.type_id,
+                        });
+                    }
+                    const return_class: model.TypeClass = if (ca.options.stype) |stype|
+                        (try ctx.typeNameInfo(stype, .cast)).class
+                    else
+                        .any;
+                    var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+                    for (state.functions.constItems()) |existing| {
+                        if (!(existing.aggregate and
+                            std.mem.eql(u8, existing.key, record.key) and
+                            std.mem.eql(u8, existing.schema_key, record.schema_key)))
+                        {
+                            try kept_functions.append(alloc, existing);
+                        }
+                    }
+                    state.functions = kept_functions;
+                    try state.functions.append(alloc, .{
+                        .name = record.name,
+                        .key = record.key,
+                        .schema_key = record.schema_key,
+                        .params = try mem.finishSlice(alloc, model.FunctionParam, params.constItems()),
+                        .return_class = return_class,
+                        .aggregate = true,
+                    });
+                }
+            }
+        },
         .create_rule => |cr| {
             if (try ctx.checkCreateRule(cr)) |record| {
                 if (ctx.diags.len == diags_before) {
@@ -1434,6 +1517,44 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                     const old = state.functions.items()[outcome.index];
                     state.functions.items()[outcome.index] = outcome.value;
                     followFunctionRename(alloc, state, old, outcome.value);
+                }
+            }
+        },
+        .alter_materialized_view => |amv| {
+            if (try ctx.checkAlterMaterializedView(amv)) |index| {
+                if (ctx.diags.len == diags_before) {
+                    switch (amv.action) {
+                        .rename_to => |new_name| {
+                            state.tables.items()[index].name = ctx.nameText(new_name);
+                            state.tables.items()[index].key = try ctx.nameKey(new_name);
+                        },
+                        .set_schema => |schema| {
+                            state.tables.items()[index].schema_key =
+                                ctx.relationSchemaKey(try ctx.nameKey(schema));
+                        },
+                        else => {},
+                    }
+                }
+            }
+        },
+        .alter_operator => |ao| {
+            try ctx.checkAlterOperator(ao);
+        },
+        .alter_aggregate => |aa| {
+            const index = try ctx.checkAlterAggregate(aa);
+            if (ctx.diags.len == diags_before) {
+                if (index) |i| {
+                    switch (aa.action) {
+                        .rename_to => |new_name| {
+                            state.aggregates.items()[i].name = ctx.nameText(new_name);
+                            state.aggregates.items()[i].key = try ctx.nameKey(new_name);
+                        },
+                        .set_schema => |schema| {
+                            state.aggregates.items()[i].schema_key =
+                                ctx.relationSchemaKey(try ctx.nameKey(schema));
+                        },
+                        .owner_to => {},
+                    }
                 }
             }
         },

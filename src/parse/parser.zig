@@ -367,6 +367,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterPolicy = objects_mod.parseAlterPolicy;
         pub const parseCreateRole = objects_mod.parseCreateRole;
         pub const parseAlterRole = objects_mod.parseAlterRole;
+        pub const parseCreateMaterializedView = objects_mod.parseCreateMaterializedView;
+        pub const parseAlterMaterializedView = objects_mod.parseAlterMaterializedView;
+        pub const parseRefreshMaterializedView = objects_mod.parseRefreshMaterializedView;
+        pub const parseCreateCast = objects_mod.parseCreateCast;
+        pub const parseCreateOperator = objects_mod.parseCreateOperator;
+        pub const parseAlterOperator = objects_mod.parseAlterOperator;
+        pub const parseCreateAggregate = objects_mod.parseCreateAggregate;
+        pub const parseAlterAggregate = objects_mod.parseAlterAggregate;
         pub const parseDropObject = objects_mod.parseDropObject;
         pub const parseSetClauseRest = objects_mod.parseSetClauseRest;
         pub const parseSetValue = objects_mod.parseSetValue;
@@ -669,6 +677,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .grant, &stmtGrant },
                     .{ .revoke, &stmtRevoke },
                     .{ .comment, &stmtComment },
+                    .{ .refresh, &stmtRefresh },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -762,6 +771,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtComment(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseComment, .{self});
+        }
+
+        fn stmtRefresh(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseRefreshMaterializedView, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

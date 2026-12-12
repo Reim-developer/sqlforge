@@ -381,6 +381,9 @@ pub const UserFunction = struct {
     /// Language match key (`sql`, `plpgsql`, and
     /// the rest), for extension dependency checks.
     language_key: []const u8 = "",
+    /// True for a CREATE AGGREGATE record, which
+    /// is callable like a function.
+    aggregate: bool = false,
 };
 
 /// One user-defined type or domain (PostgreSQL

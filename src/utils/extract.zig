@@ -158,6 +158,15 @@ const CreateRole = ast.CreateRole;
 const AlterRole = ast.AlterRole;
 const RoleOptions = ast.RoleOptions;
 const RuleNotify = CreateRule.Notify;
+const CreateMaterializedView = ast.CreateMaterializedView;
+const AlterMaterializedView = ast.AlterMaterializedView;
+const RefreshMaterializedView = ast.RefreshMaterializedView;
+const CreateCast = ast.CreateCast;
+const CreateOperator = ast.CreateOperator;
+const AlterOperator = ast.AlterOperator;
+const CreateAggregate = ast.CreateAggregate;
+const AlterAggregate = ast.AlterAggregate;
+const AggregateOptions = CreateAggregate.Options;
 
 const Ref = utils.Ref;
 const Role = utils.Role;
@@ -477,6 +486,26 @@ fn nameRole(
     if (P == RoleOptions and isField(field, "in_role")) return .{ .role = .role_reference };
     if (P == RoleOptions and isField(field, "role_members")) return .{ .role = .role_reference };
     if (P == RoleOptions and isField(field, "admin")) return .{ .role = .role_reference };
+    if (P == CreateMaterializedView and isField(field, "columns")) return .{ .role = .column_definition };
+    if (P == CreateMaterializedView and isField(field, "access_method")) return .{ .role = .access_method };
+    if (P == CreateMaterializedView and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "rename_to")) return .{ .role = .table_definition };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "set_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "set_access_method")) return .{ .role = .access_method };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "depends_on_extension")) return .{ .role = .extension_name };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "no_depends_on_extension")) return .{ .role = .extension_name };
+    if (P == AlterMaterializedView.AlterColumn and isField(field, "column")) return .{ .role = .column_reference };
+    if (P == OperatorName and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == AlterOperator and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == AlterOperator and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == AlterAggregate and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .function_definition };
+    if (P == AlterAggregate and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == AlterAggregate and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == AggregateOptions and isField(field, "finalfunc_modify")) return .{ .role = .storage_parameter };
+    if (P == AggregateOptions and isField(field, "mfinalfunc_modify")) return .{ .role = .storage_parameter };
+    if (P == AggregateOptions and isField(field, "parallel")) return .{ .role = .storage_parameter };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -587,6 +616,23 @@ fn qnRole(
     if (P == CreatePolicy and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == AlterPolicy and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == AlterRole.ResetParameter and isField(field, "parameter")) return .{ .plain = .configuration_parameter };
+    if (P == CreateMaterializedView and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == AlterMaterializedView and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == RefreshMaterializedView and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == CreateOperator and isField(field, "function")) return .{ .plain = .function_reference };
+    if (P == CreateOperator and isField(field, "restrict")) return .{ .plain = .function_reference };
+    if (P == CreateOperator and isField(field, "join")) return .{ .plain = .function_reference };
+    if (P == CreateAggregate and isField(field, "name")) return .{ .definition = .function_definition };
+    if (P == AggregateOptions and isField(field, "sfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "finalfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "combinefunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "serialfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "deserialfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "msfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "minvfunc")) return .{ .plain = .function_reference };
+    if (P == AggregateOptions and isField(field, "mfinalfunc")) return .{ .plain = .function_reference };
+    if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
+    if (P == AlterMaterializedView.AlterColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

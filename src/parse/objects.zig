@@ -1921,3 +1921,463 @@ pub fn parseAlterRole(self: anytype, kind: @FieldType(ast.AlterRole, "kind")) Er
     const boxed = try self.create(ast.AlterRole, stmt);
     return .{ .span = start.span, .kind = .{ .alter_role = boxed } };
 }
+
+/// Parse CREATE MATERIALIZED VIEW (PostgreSQL).
+/// The MATERIALIZED word is current on entry.
+pub fn parseCreateMaterializedView(self: anytype) Error!Statement {
+    const start = self.advance();
+    _ = try self.expectKw(.view, "VIEW");
+    var stmt: ast.CreateMaterializedView = .{
+        .span = start.span,
+        .name = undefined,
+        .query = undefined,
+    };
+    stmt.if_not_exists = try self.eatIfNotExists();
+    stmt.name = try self.parsePgQualifiedName();
+    if (self.eat(.lparen)) {
+        stmt.columns = try self.parseCommaList(
+            Name,
+            4,
+            @TypeOf(self.*).parseColId,
+        );
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (self.eatKw(.using)) {
+        stmt.access_method = try self.parseColId();
+    }
+    if (self.atKw(.with) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.storage_present = true;
+        stmt.storage_params = try self.parseCommaList(
+            ast.StorageParam,
+            2,
+            @TypeOf(self.*).parseStorageParam,
+        );
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (self.eatWord("tablespace")) {
+        stmt.tablespace = try self.parseColId();
+    }
+    _ = try self.expectKw(.as, "AS");
+    stmt.query = try self.parseQuery();
+    stmt.with_data = try parseWithData(self);
+    const boxed = try self.create(ast.CreateMaterializedView, stmt);
+    return .{ .span = start.span, .kind = .{ .create_materialized_view = boxed } };
+}
+
+/// Parse the optional WITH [NO] DATA tail.
+fn parseWithData(self: anytype) Error!?bool {
+    if (!self.eatKw(.with)) return null;
+    const no = self.eatWord("no");
+    if (!self.eatWord("data")) {
+        return self.fail(.unexpected_token, "DATA");
+    }
+    return !no;
+}
+
+/// Parse ALTER MATERIALIZED VIEW (PostgreSQL).
+/// The ALTER keyword is current on entry;
+/// MATERIALIZED follows.
+pub fn parseAlterMaterializedView(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // MATERIALIZED
+    _ = try self.expectKw(.view, "VIEW");
+    var stmt: ast.AlterMaterializedView = .{
+        .span = start.span,
+        .name = undefined,
+        .action = undefined,
+    };
+    stmt.if_exists = try self.eatIfExists();
+    stmt.name = try self.parsePgQualifiedName();
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .rename_to = try self.parseColId() };
+    } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.action = .{ .set_schema = try self.parseColId() };
+    } else if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.eatKw(.alter)) {
+        _ = self.eatKw(.column);
+        const column = try self.parseColId();
+        var alter_column: ast.AlterMaterializedView.AlterColumn = .{
+            .column = column,
+            .action = undefined,
+        };
+        if (self.eatKw(.set)) {
+            if (self.eatWord("statistics")) {
+                alter_column.action = .{
+                    .set_statistics = try self.parseSignedInt(),
+                };
+            } else {
+                _ = try self.expect(.lparen, "'('");
+                alter_column.action = .{ .set_options = try self.parseCommaList(
+                    ast.StorageParam,
+                    2,
+                    @TypeOf(self.*).parseStorageParam,
+                ) };
+                _ = try self.expect(.rparen, "')'");
+            }
+        } else if (self.eatWord("reset")) {
+            _ = try self.expect(.lparen, "'('");
+            alter_column.action = .{ .reset_options = try self.parseCommaList(
+                QualifiedName,
+                2,
+                @TypeOf(self.*).parsePgQualifiedName,
+            ) };
+            _ = try self.expect(.rparen, "')'");
+        } else {
+            return self.fail(.unexpected_token, "SET or RESET");
+        }
+        stmt.action = .{ .alter_column = alter_column };
+    } else if (self.eatKw(.set)) {
+        if (self.eatWord("tablespace")) {
+            stmt.action = .{ .set_tablespace = try self.parseColId() };
+        } else if (self.atWord("access")) {
+            _ = self.advance();
+            if (!self.eatWord("method")) {
+                return self.fail(.unexpected_token, "METHOD");
+            }
+            stmt.action = .{ .set_access_method = try self.parseColId() };
+        } else {
+            _ = try self.expect(.lparen, "'('");
+            stmt.action = .{ .set_storage_params = try self.parseCommaList(
+                ast.StorageParam,
+                2,
+                @TypeOf(self.*).parseStorageParam,
+            ) };
+            _ = try self.expect(.rparen, "')'");
+        }
+    } else if (self.eatWord("reset")) {
+        _ = try self.expect(.lparen, "'('");
+        stmt.action = .{ .reset_storage_params = try self.parseCommaList(
+            QualifiedName,
+            2,
+            @TypeOf(self.*).parsePgQualifiedName,
+        ) };
+        _ = try self.expect(.rparen, "')'");
+    } else if (self.eatWord("depends")) {
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension")) {
+            return self.fail(.unexpected_token, "EXTENSION");
+        }
+        stmt.action = .{ .depends_on_extension = try self.parseColId() };
+    } else if (self.atWord("no") and self.peekWordIs(1, "depends")) {
+        _ = self.advance();
+        _ = self.advance();
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension")) {
+            return self.fail(.unexpected_token, "EXTENSION");
+        }
+        stmt.action = .{ .no_depends_on_extension = try self.parseColId() };
+    } else {
+        return self.fail(.unexpected_token, "materialized view action");
+    }
+    const boxed = try self.create(ast.AlterMaterializedView, stmt);
+    return .{ .span = start.span, .kind = .{ .alter_materialized_view = boxed } };
+}
+
+/// Parse REFRESH MATERIALIZED VIEW
+/// (PostgreSQL). The REFRESH keyword is current
+/// on entry.
+pub fn parseRefreshMaterializedView(self: anytype) Error!Statement {
+    const start = try self.expectKw(.refresh, "REFRESH");
+    if (!self.eatWord("materialized")) {
+        return self.fail(.unexpected_token, "MATERIALIZED");
+    }
+    _ = try self.expectKw(.view, "VIEW");
+    var stmt: ast.RefreshMaterializedView = .{
+        .span = start.span,
+        .name = undefined,
+    };
+    stmt.concurrently = self.eatWord("concurrently");
+    stmt.name = try self.parsePgQualifiedName();
+    stmt.with_data = try parseWithData(self);
+    const boxed = try self.create(ast.RefreshMaterializedView, stmt);
+    return .{ .span = start.span, .kind = .{ .refresh_materialized_view = boxed } };
+}
+
+/// Parse CREATE CAST (PostgreSQL). The CAST word
+/// is current on entry.
+pub fn parseCreateCast(self: anytype) Error!Statement {
+    const start = self.advance();
+    _ = try self.expect(.lparen, "'('");
+    var stmt: ast.CreateCast = .{
+        .span = start.span,
+        .source = try self.parsePgTypeName(),
+        .target = undefined,
+        .method = undefined,
+    };
+    _ = try self.expectKw(.as, "AS");
+    stmt.target = try self.parsePgTypeName();
+    _ = try self.expect(.rparen, "')'");
+    if (self.eatKw(.with)) {
+        if (self.eatWord("inout")) {
+            stmt.method = .inout;
+        } else {
+            _ = try self.expectKw(.function, "FUNCTION");
+            var sig: ast.Grant.FunctionSignature = .{
+                .name = try self.parsePgQualifiedName(),
+            };
+            if (self.eat(.lparen)) {
+                var args: SmallVector(ast.TypeName, 2) = .{};
+                if (!self.at(.rparen)) {
+                    args = try self.parseCommaList(
+                        ast.TypeName,
+                        2,
+                        @TypeOf(self.*).parsePgTypeName,
+                    );
+                }
+                _ = try self.expect(.rparen, "')'");
+                sig.args = args;
+            }
+            stmt.method = .{ .function = sig };
+        }
+    } else if (self.eatWord("without")) {
+        _ = try self.expectKw(.function, "FUNCTION");
+        stmt.method = .without_function;
+    } else {
+        return self.fail(.unexpected_token, "WITH or WITHOUT");
+    }
+    if (self.eatKw(.as)) {
+        if (self.eatWord("assignment")) {
+            stmt.context = .assignment;
+        } else if (self.eatWord("implicit")) {
+            stmt.context = .implicit;
+        } else if (self.eatWord("explicit")) {
+            stmt.context = .explicit;
+        } else {
+            return self.fail(.unexpected_token, "ASSIGNMENT, IMPLICIT, or EXPLICIT");
+        }
+    }
+    const boxed = try self.create(ast.CreateCast, stmt);
+    return .{ .span = start.span, .kind = .{ .create_cast = boxed } };
+}
+
+/// Parse CREATE OPERATOR (PostgreSQL). The
+/// OPERATOR word is current on entry; OPERATOR
+/// CLASS and FAMILY are dispatched elsewhere.
+pub fn parseCreateOperator(self: anytype) Error!Statement {
+    const start = self.advance();
+    var stmt: ast.CreateOperator = .{
+        .span = start.span,
+        .name = try self.parseOperatorName(),
+    };
+    _ = try self.expect(.lparen, "'('");
+    while (!self.at(.rparen)) {
+        if (self.eatWord("function")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.function = try self.parsePgQualifiedName();
+        } else if (self.eatWord("procedure")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.function = try self.parsePgQualifiedName();
+            stmt.procedure_word = true;
+        } else if (self.eatWord("leftarg")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.leftarg = try self.parsePgTypeName();
+        } else if (self.eatWord("rightarg")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.rightarg = try self.parsePgTypeName();
+        } else if (self.eatWord("commutator")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.commutator = try self.parseOperatorName();
+        } else if (self.eatWord("negator")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.negator = try self.parseOperatorName();
+        } else if (self.eatWord("restrict")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.restrict = try self.parsePgQualifiedName();
+        } else if (self.eatWord("join")) {
+            _ = try self.expect(.eq, "'='");
+            stmt.join = try self.parsePgQualifiedName();
+        } else if (self.eatWord("hashes")) {
+            stmt.hashes = true;
+        } else if (self.eatWord("merges")) {
+            stmt.merges = true;
+        } else {
+            return self.fail(.unexpected_token, "operator option");
+        }
+        if (!self.eat(.comma)) break;
+    }
+    _ = try self.expect(.rparen, "')'");
+    const boxed = try self.create(ast.CreateOperator, stmt);
+    return .{ .span = start.span, .kind = .{ .create_operator = boxed } };
+}
+
+/// Parse ALTER OPERATOR (PostgreSQL). The ALTER
+/// keyword is current on entry; OPERATOR
+/// follows.
+pub fn parseAlterOperator(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // OPERATOR
+    var stmt: ast.AlterOperator = .{
+        .span = start.span,
+        .signature = try self.parseOperatorSignature(),
+        .action = undefined,
+    };
+    if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.action = .{ .set_schema = try self.parseColId() };
+    } else {
+        return self.fail(.unexpected_token, "OWNER TO or SET SCHEMA");
+    }
+    const boxed = try self.create(ast.AlterOperator, stmt);
+    return .{ .span = start.span, .kind = .{ .alter_operator = boxed } };
+}
+
+/// Parse CREATE AGGREGATE (PostgreSQL). The
+/// AGGREGATE word is current on entry.
+pub fn parseCreateAggregate(self: anytype, or_replace: bool) Error!Statement {
+    const start = self.advance();
+    var stmt: ast.CreateAggregate = .{
+        .span = start.span,
+        .or_replace = or_replace,
+        .name = try self.parseFuncName(),
+    };
+    _ = try self.expect(.lparen, "'('");
+    if (self.eat(.star)) {
+        stmt.star = true;
+        _ = try self.expect(.rparen, "')'");
+    } else {
+        if (!self.atKw(.order) and !self.at(.rparen)) {
+            stmt.args.direct = try self.parseCommaList(
+                ast.FunctionArg,
+                2,
+                @TypeOf(self.*).parseSignatureArg,
+            );
+        }
+        if (self.eatKw(.order)) {
+            _ = try self.expectKw(.by, "BY");
+            stmt.args.order_by_present = true;
+            stmt.args.ordered = try self.parseCommaList(
+                ast.FunctionArg,
+                2,
+                @TypeOf(self.*).parseSignatureArg,
+            );
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    _ = try self.expect(.lparen, "'('");
+    stmt.options = try parseAggregateOptions(self);
+    _ = try self.expect(.rparen, "')'");
+    const boxed = try self.create(ast.CreateAggregate, stmt);
+    return .{ .span = start.span, .kind = .{ .create_aggregate = boxed } };
+}
+
+fn parseAggregateOptions(self: anytype) Error!ast.CreateAggregate.Options {
+    var options: ast.CreateAggregate.Options = .{};
+    while (!self.at(.rparen)) {
+        if (self.eatWord("sfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.sfunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("stype")) {
+            _ = try self.expect(.eq, "'='");
+            options.stype = try self.parsePgTypeName();
+        } else if (self.eatWord("sspace")) {
+            _ = try self.expect(.eq, "'='");
+            options.sspace = try self.parseSignedInt();
+        } else if (self.eatWord("finalfunc")) {
+            if (self.eat(.eq)) {
+                options.finalfunc = try self.parsePgQualifiedName();
+            } else if (self.eatWord("extra")) {
+                options.finalfunc_extra = true;
+            } else if (self.eatWord("modify")) {
+                _ = try self.expect(.eq, "'='");
+                options.finalfunc_modify = try self.parseColId();
+            } else {
+                return self.fail(.unexpected_token, "aggregate option");
+            }
+        } else if (self.eatWord("combinefunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.combinefunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("serialfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.serialfunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("deserialfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.deserialfunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("initcond")) {
+            _ = try self.expect(.eq, "'='");
+            if (!self.atStringLiteral()) {
+                return self.fail(.expected_expression, "string literal");
+            }
+            options.initcond = try self.decodeAnyString(self.advance());
+        } else if (self.eatWord("msfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.msfunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("minvfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.minvfunc = try self.parsePgQualifiedName();
+        } else if (self.eatWord("mstype")) {
+            _ = try self.expect(.eq, "'='");
+            options.mstype = try self.parsePgTypeName();
+        } else if (self.eatWord("msspace")) {
+            _ = try self.expect(.eq, "'='");
+            options.msspace = try self.parseSignedInt();
+        } else if (self.eatWord("mfinalfunc")) {
+            if (self.eat(.eq)) {
+                options.mfinalfunc = try self.parsePgQualifiedName();
+            } else if (self.eatWord("extra")) {
+                options.mfinalfunc_extra = true;
+            } else if (self.eatWord("modify")) {
+                _ = try self.expect(.eq, "'='");
+                options.mfinalfunc_modify = try self.parseColId();
+            } else {
+                return self.fail(.unexpected_token, "aggregate option");
+            }
+        } else if (self.eatWord("minitcond")) {
+            _ = try self.expect(.eq, "'='");
+            if (!self.atStringLiteral()) {
+                return self.fail(.expected_expression, "string literal");
+            }
+            options.minitcond = try self.decodeAnyString(self.advance());
+        } else if (self.eatWord("sortop")) {
+            _ = try self.expect(.eq, "'='");
+            options.sortop = try self.parseOperatorName();
+        } else if (self.eatWord("parallel")) {
+            _ = try self.expect(.eq, "'='");
+            options.parallel = try self.parseColId();
+        } else if (self.eatWord("hypothetical")) {
+            options.hypothetical = true;
+        } else {
+            return self.fail(.unexpected_token, "aggregate option");
+        }
+        if (!self.eat(.comma)) break;
+    }
+    return options;
+}
+
+/// Parse ALTER AGGREGATE (PostgreSQL). The ALTER
+/// keyword is current on entry; AGGREGATE
+/// follows.
+pub fn parseAlterAggregate(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // AGGREGATE
+    var stmt: ast.AlterAggregate = .{
+        .span = start.span,
+        .signature = try self.parseAggregateSignature(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .rename_to = try self.parseColId() };
+    } else if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.action = .{ .set_schema = try self.parseColId() };
+    } else {
+        return self.fail(.unexpected_token, "RENAME TO, OWNER TO, or SET SCHEMA");
+    }
+    const boxed = try self.create(ast.AlterAggregate, stmt);
+    return .{ .span = start.span, .kind = .{ .alter_aggregate = boxed } };
+}

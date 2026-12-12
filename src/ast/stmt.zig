@@ -2025,6 +2025,150 @@ pub const AlterRole = struct {
     };
 };
 
+/// CREATE MATERIALIZED VIEW (a PostgreSQL form).
+pub const CreateMaterializedView = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    name: QualifiedName,
+    columns: SmallVector(Name, 4) = .{},
+    access_method: ?Name = null,
+    storage_params: SmallVector(StorageParam, 2) = .{},
+    /// True when WITH (...) was written.
+    storage_present: bool = false,
+    tablespace: ?Name = null,
+    query: *Query,
+    /// WITH DATA (true) or WITH NO DATA (false),
+    /// when written.
+    with_data: ?bool = null,
+};
+
+/// ALTER MATERIALIZED VIEW (a PostgreSQL form).
+pub const AlterMaterializedView = struct {
+    span: Span,
+    if_exists: bool = false,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        set_schema: Name,
+        owner_to: Name,
+        alter_column: AlterColumn,
+        set_storage_params: SmallVector(StorageParam, 2),
+        reset_storage_params: SmallVector(QualifiedName, 2),
+        set_tablespace: Name,
+        set_access_method: Name,
+        depends_on_extension: Name,
+        no_depends_on_extension: Name,
+    };
+
+    pub const AlterColumn = struct {
+        column: Name,
+        action: union(enum) {
+            set_statistics: i64,
+            set_options: SmallVector(StorageParam, 2),
+            reset_options: SmallVector(QualifiedName, 2),
+        },
+    };
+};
+
+/// REFRESH MATERIALIZED VIEW (a PostgreSQL
+/// form).
+pub const RefreshMaterializedView = struct {
+    span: Span,
+    concurrently: bool = false,
+    name: QualifiedName,
+    with_data: ?bool = null,
+};
+
+/// CREATE CAST (a PostgreSQL form).
+pub const CreateCast = struct {
+    span: Span,
+    source: TypeName,
+    target: TypeName,
+    method: Method,
+    context: enum { explicit, assignment, implicit } = .explicit,
+
+    pub const Method = union(enum) {
+        function: Grant.FunctionSignature,
+        inout,
+        without_function,
+    };
+};
+
+/// CREATE OPERATOR (a PostgreSQL form).
+pub const CreateOperator = struct {
+    span: Span,
+    name: OperatorName,
+    function: ?QualifiedName = null,
+    /// True when PROCEDURE spelled the function
+    /// option.
+    procedure_word: bool = false,
+    leftarg: ?TypeName = null,
+    rightarg: ?TypeName = null,
+    commutator: ?OperatorName = null,
+    negator: ?OperatorName = null,
+    restrict: ?QualifiedName = null,
+    join: ?QualifiedName = null,
+    hashes: bool = false,
+    merges: bool = false,
+};
+
+/// ALTER OPERATOR (a PostgreSQL form).
+pub const AlterOperator = struct {
+    span: Span,
+    signature: Drop.OperatorSignature,
+    action: union(enum) {
+        owner_to: Name,
+        set_schema: Name,
+    },
+};
+
+/// CREATE AGGREGATE (a PostgreSQL form).
+pub const CreateAggregate = struct {
+    span: Span,
+    or_replace: bool = false,
+    name: QualifiedName,
+    args: Drop.AggregateSignature.List = .{},
+    star: bool = false,
+    options: Options = .{},
+
+    pub const Options = struct {
+        sfunc: ?QualifiedName = null,
+        stype: ?TypeName = null,
+        sspace: ?i64 = null,
+        finalfunc: ?QualifiedName = null,
+        finalfunc_extra: bool = false,
+        finalfunc_modify: ?Name = null,
+        combinefunc: ?QualifiedName = null,
+        serialfunc: ?QualifiedName = null,
+        deserialfunc: ?QualifiedName = null,
+        initcond: ?[]const u8 = null,
+        msfunc: ?QualifiedName = null,
+        minvfunc: ?QualifiedName = null,
+        mstype: ?TypeName = null,
+        msspace: ?i64 = null,
+        mfinalfunc: ?QualifiedName = null,
+        mfinalfunc_extra: bool = false,
+        mfinalfunc_modify: ?Name = null,
+        minitcond: ?[]const u8 = null,
+        sortop: ?OperatorName = null,
+        parallel: ?Name = null,
+        hypothetical: bool = false,
+    };
+};
+
+/// ALTER AGGREGATE (a PostgreSQL form).
+pub const AlterAggregate = struct {
+    span: Span,
+    signature: Drop.AggregateSignature,
+    action: union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+    },
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -2145,6 +2289,22 @@ pub const Statement = struct {
         create_role: *CreateRole,
         /// ALTER ROLE, USER, or GROUP.
         alter_role: *AlterRole,
+        /// CREATE MATERIALIZED VIEW.
+        create_materialized_view: *CreateMaterializedView,
+        /// ALTER MATERIALIZED VIEW.
+        alter_materialized_view: *AlterMaterializedView,
+        /// REFRESH MATERIALIZED VIEW.
+        refresh_materialized_view: *RefreshMaterializedView,
+        /// CREATE CAST.
+        create_cast: *CreateCast,
+        /// CREATE OPERATOR.
+        create_operator: *CreateOperator,
+        /// ALTER OPERATOR.
+        alter_operator: *AlterOperator,
+        /// CREATE AGGREGATE.
+        create_aggregate: *CreateAggregate,
+        /// ALTER AGGREGATE.
+        alter_aggregate: *AlterAggregate,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

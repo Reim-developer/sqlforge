@@ -482,3 +482,81 @@ test "CREATE ROLE parses, round-trips, and checks" {
         try status(ddl, "DROP ROLE pg_monitor"),
     );
 }
+
+test "CREATE MATERIALIZED VIEW parses, round-trips, and checks" {
+    try roundTrips("CREATE MATERIALIZED VIEW mv AS SELECT a FROM t WITH NO DATA");
+    try roundTrips("CREATE MATERIALIZED VIEW IF NOT EXISTS mv (x) USING heap WITH (fillfactor = 70) TABLESPACE pg_default AS SELECT a FROM t WITH DATA");
+    try roundTrips("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH NO DATA");
+    try roundTrips("ALTER MATERIALIZED VIEW IF EXISTS mv RENAME TO mv2");
+    try roundTrips("DROP MATERIALIZED VIEW IF EXISTS mv CASCADE");
+    try rejectsSqlite("CREATE MATERIALIZED VIEW mv AS SELECT 1");
+    const ddl = "CREATE TABLE t (a int); CREATE MATERIALIZED VIEW mv AS SELECT a FROM t";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "SELECT a FROM mv"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "INSERT INTO mv VALUES (1)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "TRUNCATE mv"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "DROP MATERIALIZED VIEW mv"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "DROP VIEW mv"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "DROP MATERIALIZED VIEW t"),
+    );
+}
+
+test "CREATE CAST, OPERATOR, and AGGREGATE parse, round-trip, and check" {
+    try roundTrips("CREATE CAST (int AS text) WITH INOUT AS ASSIGNMENT");
+    try roundTrips("CREATE OPERATOR === (FUNCTION = int4eq, LEFTARG = int, RIGHTARG = int, COMMUTATOR = ===, HASHES, MERGES)");
+    try roundTrips("CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int, INITCOND = '0', FINALFUNC = int4abs, PARALLEL = SAFE)");
+    try roundTrips("CREATE OR REPLACE AGGREGATE myagg (int ORDER BY int) (SFUNC = int4pl, STYPE = int, HYPOTHETICAL)");
+    try roundTrips("ALTER AGGREGATE sum (int) RENAME TO sum2");
+    try roundTrips("ALTER OPERATOR + (int, int) SET SCHEMA public");
+    try rejectsSqlite("CREATE CAST (int AS text) WITH INOUT");
+    const ddl = "CREATE TABLE t (a int)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE CAST (int AS text) WITH INOUT"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE CAST (int AS bigint) WITH INOUT"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE AGGREGATE badagg (int) (STYPE = int)"),
+    );
+    const with_agg = "CREATE TABLE t (a int); CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)";
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(with_agg, "SELECT myagg(a) FROM t"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(with_agg, "CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.ok,
+        try status(ddl, "CREATE OPERATOR === (FUNCTION = int4eq, LEFTARG = int, RIGHTARG = int)"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.@"error",
+        try status(ddl, "CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int)"),
+    );
+}
