@@ -158,6 +158,15 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
         .field => |f| return self.nameText(f.name),
         .at_time_zone => return "timezone",
         .overlaps => return "overlaps",
+        .json => |j| return switch (j.kind) {
+            .object => "json_object",
+            .array => "json_array",
+            .object_agg => "json_objectagg",
+            .array_agg => "json_arrayagg",
+            .exists => "json_exists",
+            .value => "json_value",
+            .query => "json_query",
+        },
         else => return "?column?",
     }
 }

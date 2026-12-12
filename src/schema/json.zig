@@ -369,10 +369,9 @@ pub fn tail(
 ) CheckError!void {
     switch (j.kind) {
         .object => |o| {
+            // A null object key rejects at execution
+            // in PostgreSQL, not at prepare.
             for (o.pairs, 0..) |pair, i| {
-                if (isNullLiteralInfo(infoAt(infos, i * 2))) {
-                    try self.fail(pair.key.span, .constraint_violation, "", "null value not allowed for object key", .{});
-                }
                 try checkFormat(self, pair.value.span, pair.format, infoAt(infos, i * 2 + 1));
             }
             try checkConstructorReturning(self, expr.span, o.returning, info);
@@ -386,9 +385,6 @@ pub fn tail(
             info.nullable = false;
         },
         .object_agg => |o| {
-            if (isNullLiteralInfo(infoAt(infos, 0))) {
-                try self.fail(o.pair.key.span, .constraint_violation, "", "null value not allowed for object key", .{});
-            }
             try checkFormat(self, o.pair.value.span, o.pair.format, infoAt(infos, 1));
             try checkConstructorReturning(self, expr.span, o.returning, info);
             info.nullable = true;
