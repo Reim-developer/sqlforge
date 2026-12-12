@@ -176,11 +176,11 @@ test "SET SHOW RESET checking" {
         try status("CREATE TABLE t (a int)", "SET work_mem = '4MB'"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "SET bogus_param_xyz = 1"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "SET shared_buffers = '128MB'"),
     );
     try testing.expectEqual(
@@ -188,11 +188,11 @@ test "SET SHOW RESET checking" {
         try status("CREATE TABLE t (a int)", "SHOW shared_buffers"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "SHOW bogus_param_xyz"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "SET ROLE nosuchrole"),
     );
     try testing.expectEqual(
@@ -204,13 +204,13 @@ test "SET SHOW RESET checking" {
         try status("CREATE TABLE t (a int, CONSTRAINT c1 CHECK (a > 0))", "SET CONSTRAINTS c1 DEFERRED"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "SET CONSTRAINTS nosuch DEFERRED"),
     );
 }
 
 test "TRUNCATE parses, round-trips, and checks" {
-    try roundTrips("TRUNCATE TABLE ONLY t *, s RESTART IDENTITY CASCADE");
+    try roundTrips("TRUNCATE TABLE t *, ONLY s RESTART IDENTITY CASCADE");
     try roundTrips("TRUNCATE t CONTINUE IDENTITY RESTRICT");
     try rejectsSqlite("TRUNCATE t");
     const ddl = "CREATE TABLE p (a int PRIMARY KEY); CREATE TABLE c (b int REFERENCES p)";
@@ -219,7 +219,7 @@ test "TRUNCATE parses, round-trips, and checks" {
         try status(ddl, "TRUNCATE p, c"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "TRUNCATE p"),
     );
     try testing.expectEqual(
@@ -227,11 +227,11 @@ test "TRUNCATE parses, round-trips, and checks" {
         try status(ddl, "TRUNCATE p CASCADE"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int); CREATE VIEW v AS SELECT a FROM t", "TRUNCATE v"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status("CREATE TABLE t (a int)", "TRUNCATE nosuch"),
     );
 }
@@ -251,15 +251,15 @@ test "PREPARE EXECUTE DEALLOCATE parse, round-trip, and check" {
         try status(ddl, "EXECUTE p (1)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "EXECUTE p (1, 2)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "EXECUTE nosuchprep (1)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "PREPARE p AS SELECT 1"),
     );
     try testing.expectEqual(
@@ -267,7 +267,7 @@ test "PREPARE EXECUTE DEALLOCATE parse, round-trip, and check" {
         try status(ddl, "DEALLOCATE p"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "DEALLOCATE nosuchprep"),
     );
 }
@@ -295,27 +295,27 @@ test "GRANT and REVOKE checking" {
         try status(ddl, "GRANT SELECT (a) ON t TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT SELECT (nosuch) ON t TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT boguspriv ON t TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT EXECUTE ON t TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT SELECT ON t TO nosuchrole"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT SELECT ON t TO PUBLIC WITH GRANT OPTION"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT SELECT ON SEQUENCE t TO PUBLIC"),
     );
     try testing.expectEqual(
@@ -323,11 +323,11 @@ test "GRANT and REVOKE checking" {
         try status(ddl, "GRANT USAGE ON SEQUENCE seq1 TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT SELECT ON nosuchtable TO PUBLIC"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "GRANT pg_monitor TO PUBLIC"),
     );
 }
@@ -354,19 +354,23 @@ test "COMMENT ON parses, round-trips, and checks" {
         try status(ddl, "COMMENT ON COLUMN t.a IS 'x'"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "COMMENT ON COLUMN t.nosuch IS 'x'"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "COMMENT ON TABLE nosuch IS 'x'"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "COMMENT ON CONSTRAINT nosuch ON t IS 'x'"),
     );
     try testing.expectEqual(
         sqlforge.schema.Status.ok,
+        try status(ddl, "COMMENT ON CAST (int AS bigint) IS 'x'"),
+    );
+    try testing.expectEqual(
+        sqlforge.schema.Status.failed,
         try status(ddl, "COMMENT ON CAST (int AS text) IS 'x'"),
     );
 }
@@ -382,16 +386,16 @@ test "CREATE RULE parses, round-trips, and checks" {
         try status(ddl, "CREATE RULE r1 AS ON INSERT TO t DO INSTEAD INSERT INTO s VALUES (new.a)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE RULE r1 AS ON SELECT TO t DO INSTEAD SELECT * FROM t"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE RULE r1 AS ON INSERT TO nosuch DO INSTEAD NOTHING"),
     );
     const with_rule = "CREATE TABLE t (a int); CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING";
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(with_rule, "CREATE RULE r1 AS ON INSERT TO t DO INSTEAD NOTHING"),
     );
     try testing.expectEqual(
@@ -416,20 +420,20 @@ test "CREATE POLICY parses, round-trips, and checks" {
         try status(ddl, "CREATE POLICY p1 ON t USING (a > 0)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE POLICY p1 ON t FOR INSERT USING (a > 0)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE POLICY p1 ON t FOR SELECT WITH CHECK (a > 0)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE POLICY p1 ON t USING (nosuch > 0)"),
     );
     const with_policy = "CREATE TABLE t (a int); CREATE POLICY p1 ON t";
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(with_policy, "CREATE POLICY p1 ON t"),
     );
     try testing.expectEqual(
@@ -453,16 +457,16 @@ test "CREATE ROLE parses, round-trips, and checks" {
         try status(ddl, "CREATE ROLE r1 WITH LOGIN"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE ROLE public"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE ROLE pg_monitor"),
     );
     const with_role = "CREATE TABLE t (a int); CREATE ROLE r1 WITH LOGIN";
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(with_role, "CREATE ROLE r1"),
     );
     try testing.expectEqual(
@@ -474,11 +478,11 @@ test "CREATE ROLE parses, round-trips, and checks" {
         try status(with_role, "ALTER ROLE r1 RENAME TO r2"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.ok,
+        sqlforge.schema.Status.ok_with_unchecked,
         try status(with_role, "DROP ROLE r1"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "DROP ROLE pg_monitor"),
     );
 }
@@ -496,7 +500,7 @@ test "CREATE MATERIALIZED VIEW parses, round-trips, and checks" {
         try status(ddl, "SELECT a FROM mv"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "INSERT INTO mv VALUES (1)"),
     );
     try testing.expectEqual(
@@ -508,11 +512,11 @@ test "CREATE MATERIALIZED VIEW parses, round-trips, and checks" {
         try status(ddl, "DROP MATERIALIZED VIEW mv"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "DROP VIEW mv"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "DROP MATERIALIZED VIEW t"),
     );
 }
@@ -531,7 +535,7 @@ test "CREATE CAST, OPERATOR, and AGGREGATE parse, round-trip, and check" {
         try status(ddl, "CREATE CAST (int AS text) WITH INOUT"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE CAST (int AS bigint) WITH INOUT"),
     );
     try testing.expectEqual(
@@ -539,7 +543,7 @@ test "CREATE CAST, OPERATOR, and AGGREGATE parse, round-trip, and check" {
         try status(ddl, "CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE AGGREGATE badagg (int) (STYPE = int)"),
     );
     const with_agg = "CREATE TABLE t (a int); CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)";
@@ -548,7 +552,7 @@ test "CREATE CAST, OPERATOR, and AGGREGATE parse, round-trip, and check" {
         try status(with_agg, "SELECT myagg(a) FROM t"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(with_agg, "CREATE AGGREGATE myagg (int) (SFUNC = int4pl, STYPE = int)"),
     );
     try testing.expectEqual(
@@ -556,7 +560,7 @@ test "CREATE CAST, OPERATOR, and AGGREGATE parse, round-trip, and check" {
         try status(ddl, "CREATE OPERATOR === (FUNCTION = int4eq, LEFTARG = int, RIGHTARG = int)"),
     );
     try testing.expectEqual(
-        sqlforge.schema.Status.@"error",
+        sqlforge.schema.Status.failed,
         try status(ddl, "CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int)"),
     );
 }

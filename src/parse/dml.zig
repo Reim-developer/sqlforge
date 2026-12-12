@@ -395,7 +395,18 @@ pub fn parseMerge(self: anytype, with: ?ast.With) Error!Statement {
     const on = try self.parseExpr();
     var actions: SmallVector(ast.Merge.Action, 2) = .{};
     while (self.atKw(.when)) {
-        try actions.append(self.arena, try self.parseMergeAction());
+        const action = try self.parseMergeAction();
+        // An unconditional WHEN clause makes a
+        // later WHEN clause of the same match kind
+        // unreachable, which PostgreSQL rejects.
+        for (actions.constItems()) |previous| {
+            if (previous.match == action.match and
+                previous.condition == null)
+            {
+                return self.fail(.unexpected_token, "unreachable WHEN clause");
+            }
+        }
+        try actions.append(self.arena, action);
     }
     if (actions.len == 0) {
         return self.fail(.unexpected_token, "WHEN");
@@ -464,13 +475,18 @@ pub fn parseMergeAction(self: anytype) Error!ast.Merge.Action {
             _ = try self.expect(.rparen, "')'");
         }
         insert.overriding_system = try self.parseOverriding();
-        _ = try self.expectKw(.values, "VALUES");
-        _ = try self.expect(.lparen, "'('");
-        const saved = self.allow_default;
-        self.allow_default = true;
-        insert.values = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
-        self.allow_default = saved;
-        _ = try self.expect(.rparen, "')'");
+        if (self.eatKw(.default)) {
+            _ = try self.expectKw(.values, "VALUES");
+            insert.default_values = true;
+        } else {
+            _ = try self.expectKw(.values, "VALUES");
+            _ = try self.expect(.lparen, "'('");
+            const saved = self.allow_default;
+            self.allow_default = true;
+            insert.values = try self.parseCommaList(*Expr, 4, @TypeOf(self.*).parseExpr);
+            self.allow_default = saved;
+            _ = try self.expect(.rparen, "')'");
+        }
         action = .{ .insert = insert };
     } else {
         return self.fail(.unexpected_token, "merge action");

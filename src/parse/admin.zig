@@ -40,6 +40,16 @@ pub fn parseSet(self: anytype) Error!Statement {
         stmt.kind = .{ .session_characteristics = try self.parseTransactionModes() };
         return boxSet(self, start.span, stmt);
     }
+    if (self.atWord("session") and self.peekWordIs(1, "authorization")) {
+        _ = self.advance();
+        _ = self.advance();
+        if (self.eatKw(.default)) {
+            stmt.kind = .{ .session_authorization = null };
+        } else {
+            stmt.kind = .{ .session_authorization = try self.parseNonReservedName() };
+        }
+        return boxSet(self, start.span, stmt);
+    }
     if (self.eatWord("session")) {
         stmt.scope = .session;
     } else if (self.eatKw(.local)) {
@@ -281,8 +291,12 @@ pub fn parseTruncate(self: anytype) Error!Statement {
     var tables: SmallVector(ast.TableExpr.TableRef, 2) = .{};
     while (true) {
         const only = self.eatKw(.only);
+        // ONLY name and ONLY (name) exclude the
+        // inheritance star; name * includes it.
+        const paren = only and self.eat(.lparen);
         const name = try self.parseQualifiedNameOrString();
-        const star = self.eat(.star);
+        if (paren) _ = try self.expect(.rparen, "')'");
+        const star = !only and self.eat(.star);
         try tables.append(self.arena, .{
             .only = only,
             .star = star,

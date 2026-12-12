@@ -375,6 +375,30 @@ so the checker decides them too:
   unchecked, as the inventory below states.
   `CREATE OPERATOR CLASS` and `OPERATOR FAMILY`
   validate schema, access method, and input type.
+  `CREATE MATERIALIZED VIEW` registers a relation that
+  rejects data manipulation and admits `SELECT`,
+  `TRUNCATE`, and `REFRESH`; `CREATE CAST`,
+  `CREATE OPERATOR`, and `CREATE AGGREGATE` validate
+  duplicates against the modeled schema and the
+  catalog, and aggregates are callable. `CREATE RULE`
+  validates the event, the relation, and each action
+  with `old` and `new` bound to the relation columns;
+  `CREATE POLICY` validates clause applicability for
+  the command and the policy expressions;
+  `CREATE ROLE`, `CREATE USER`, and `CREATE GROUP`
+  register roles, and reserved role names reject.
+  `MERGE` validates the target, source, conditions,
+  and actions. `GRANT` and `REVOKE` validate privilege
+  types per object kind, modeled object and column
+  existence, and role existence; privileges held are
+  unchecked. `SET`, `SHOW`, and `RESET` validate
+  configuration parameter names and change contexts;
+  parameter values are unchecked. `TRUNCATE` validates
+  targets and foreign-key dependencies. `PREPARE`
+  registers the prepared statement, and `EXECUTE` and
+  `DEALLOCATE` validate existence and argument count.
+  `COMMENT ON` validates modeled and catalog object
+  existence; installation object kinds are unchecked.
   Relation, type, and function namespaces follow
   PostgreSQL: relations, indexes, sequences, and types
   share a per-schema namespace, functions may share a
@@ -408,9 +432,10 @@ so the checker decides them too:
   `pg_catalog` and `information_schema` relations resolve
   with unknown columns and are reported unchecked. Other
   schema qualifiers reject as unknown schemas. Roles are
-  modeled as exactly `postgres`; other role names reject
-  as unknown where a role is named (`OWNER TO`,
-  `AUTHORIZATION`). Unquoted names fold to lower case;
+  modeled as `postgres`, the predefined roles every
+  installation carries, and every role derivation or the
+  builder registers; other role names reject as unknown
+  where a role is named (`OWNER TO`, `AUTHORIZATION`). Unquoted names fold to lower case;
   quoted names are case-sensitive. System columns
   (`ctid`, `xmin`, `xmax`, `cmin`, `cmax`, `tableoid`)
   resolve on tables, not on views or subqueries, and are

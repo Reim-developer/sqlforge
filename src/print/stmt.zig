@@ -614,7 +614,11 @@ pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!vo
                 try w.writeAll("INSERT");
                 try printOptParenList(w, ctx, " (", insert.columns, printName);
                 try printOverriding(w, insert.overriding_system);
-                try printParenList(w, ctx, " VALUES (", insert.values, printExpr);
+                if (insert.default_values) {
+                    try w.writeAll(" DEFAULT VALUES");
+                } else {
+                    try printParenList(w, ctx, " VALUES (", insert.values, printExpr);
+                }
             },
         }
     }

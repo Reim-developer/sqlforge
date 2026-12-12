@@ -3214,5 +3214,177 @@
  {
   "ddl": "CREATE SEQUENCE s1;",
   "sql": "DELETE FROM s1"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b = s.a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (s.a, 0)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED AND t.b > 0 THEN DELETE WHEN NOT MATCHED THEN DO NOTHING"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "MERGE INTO nosuch USING s ON t.a = s.a WHEN MATCHED THEN DO NOTHING"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SET work_mem = '4MB'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SET bogus_param_xyz = 1"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SET shared_buffers = '128MB'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SHOW work_mem"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SHOW ALL"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "RESET work_mem"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SET ROLE postgres"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "SET ROLE nosuchrole"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "TRUNCATE t, s RESTART IDENTITY CASCADE"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "TRUNCATE nosuch"
+ },
+ {
+  "ddl": "CREATE TABLE p(a int PRIMARY KEY); CREATE TABLE c(b int REFERENCES p);",
+  "sql": "TRUNCATE p"
+ },
+ {
+  "ddl": "CREATE TABLE p(a int PRIMARY KEY); CREATE TABLE c(b int REFERENCES p);",
+  "sql": "TRUNCATE p CASCADE"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;; PREPARE p(int) AS SELECT a FROM t WHERE a = $1;",
+  "sql": "EXECUTE p(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;; PREPARE p2(int) AS SELECT a FROM t WHERE a = $1;",
+  "sql": "EXECUTE p2(1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "EXECUTE nosuchprep(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT SELECT (a) ON t TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT SELECT (nosuch) ON t TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT boguspriv ON t TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT SELECT ON t TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT USAGE ON SEQUENCE seq1 TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "GRANT SELECT ON SEQUENCE t TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "REVOKE SELECT ON t FROM PUBLIC CASCADE"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "COMMENT ON TABLE t IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "COMMENT ON COLUMN t.a IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "COMMENT ON COLUMN t.nosuch IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE RULE r1 AS ON INSERT TO t DO INSTEAD INSERT INTO s VALUES (new.a)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE RULE r1 AS ON SELECT TO t DO INSTEAD SELECT * FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE POLICY p1 ON t USING (a > 0)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE POLICY p1 ON t FOR INSERT USING (a > 0)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE ROLE r1 WITH LOGIN"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE ROLE public"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;; CREATE ROLE r1;",
+  "sql": "GRANT SELECT ON t TO r1"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE MATERIALIZED VIEW mv AS SELECT a FROM t WITH NO DATA"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;; CREATE MATERIALIZED VIEW mv AS SELECT a FROM t;",
+  "sql": "SELECT a FROM mv"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE CAST (int AS text) WITH INOUT AS ASSIGNMENT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE CAST (int AS bigint) WITH INOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE OPERATOR === (FUNCTION = int4eq, LEFTARG = int, RIGHTARG = int)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE AGGREGATE myagg(int) (SFUNC = int4pl, STYPE = int)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;",
+  "sql": "CREATE AGGREGATE badagg(int) (STYPE = int)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b int); CREATE TABLE s(a int); CREATE SEQUENCE seq1;; CREATE AGGREGATE myagg(int) (SFUNC = int4pl, STYPE = int);",
+  "sql": "SELECT myagg(a) FROM t"
  }
 ]

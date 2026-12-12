@@ -1184,7 +1184,9 @@ pub const Merge = struct {
         /// OVERRIDING SYSTEM VALUE (true) or
         /// OVERRIDING USER VALUE (false).
         overriding_system: ?bool = null,
-        values: SmallVector(*Expr, 4),
+        /// True for INSERT DEFAULT VALUES.
+        default_values: bool = false,
+        values: SmallVector(*Expr, 4) = .{},
     };
 };
 

@@ -53,6 +53,10 @@ pub fn dmlTarget(self: anytype, qn: QualifiedName, span: Span, event: DmlEvent) 
         try self.fail(span, .constraint_violation, table.name, "table {s} may not be modified", .{table.name});
         return null;
     }
+    if (table.is_materialized_view) {
+        try self.fail(span, .constraint_violation, table.name, "cannot change materialized view: {s}", .{table.name});
+        return null;
+    }
     if (event == .insert or event == .update) {
         try self.checkGeneratedWriteLoops(table, span);
     }
@@ -1113,7 +1117,7 @@ fn checkMergeInsert(
             if (!c.insert_excluded and !c.aux) try targets.append(self.alloc, ci);
         }
     }
-    if (insert.values.len != targets.len and insert.values.len > targets.len) {
+    if (!insert.default_values and insert.values.len != targets.len and insert.values.len > targets.len) {
         try self.fail(merge.span, .arity_mismatch, "", "INSERT VALUES row has {d} expressions for {d} target columns", .{ insert.values.len, targets.len });
     }
     const saved = self.overriding_system;
