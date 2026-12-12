@@ -27,7 +27,7 @@ const QualifiedName = ast.QualifiedName;
 pub fn atOpclassStart(self: anytype) bool {
     if (!self.atLooseNameStart()) return false;
     return switch (self.curKw() orelse return true) {
-        .asc, .desc, .nulls => false,
+        .asc, .desc, .nulls, .with => false,
         else => true,
     };
 }
@@ -55,6 +55,17 @@ pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
         self.atOpclassStart())
     {
         col.opclass = try self.parseQualifiedNameLoose();
+        // Operator class parameters follow the
+        // operator class name.
+        if (self.eat(.lparen)) {
+            col.opclass_params_present = true;
+            col.opclass_params = try self.parseCommaList(
+                ast.StorageParam,
+                2,
+                @TypeOf(self.*).parseStorageParam,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
     }
     // SQLite accepts AUTOINCREMENT after a column of a
     // table PRIMARY KEY list; it carries no meaning
@@ -163,6 +174,98 @@ pub fn parseDeferrableInitially(self: anytype) Error!?bool {
     return false;
 }
 
+/// Parse NULLS [NOT] DISTINCT when present
+/// (PostgreSQL UNIQUE). Returns null when absent.
+pub fn parseNullsDistinct(self: anytype) Error!?bool {
+    if (!self.atKw(.nulls)) return null;
+    _ = self.advance();
+    const not_distinct = self.eatKw(.not);
+    _ = try self.expectKw(.distinct, "DISTINCT");
+    return not_distinct;
+}
+
+/// Parse the index-option tail of a UNIQUE,
+/// PRIMARY KEY, or EXCLUDE constraint:
+/// [INCLUDE (...)] [WITH (...)]
+/// [USING INDEX TABLESPACE name]. The fields are
+/// written through the caller's pointers.
+pub fn parseConstraintIndexTail(
+    self: anytype,
+    include: *SmallVector(Name, 2),
+    storage_params: *SmallVector(ast.StorageParam, 4),
+    storage_present: *bool,
+    tablespace: *?Name,
+) Error!void {
+    if (self.eatKw(.include)) {
+        _ = try self.expect(.lparen, "'('");
+        include.* = try self.parseNameList(2);
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (self.atKw(.with) and self.peek(1).kind == .lparen) {
+        _ = self.advance();
+        _ = self.advance();
+        storage_present.* = true;
+        storage_params.* = try self.parseCommaList(
+            ast.StorageParam,
+            4,
+            @TypeOf(self.*).parseStorageParam,
+        );
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (self.atKw(.using) and self.peekKw(1) == .index and
+        self.peekWordIs(2, "tablespace"))
+    {
+        _ = self.advance();
+        _ = self.advance();
+        _ = self.advance();
+        tablespace.* = try self.parseName();
+    }
+}
+
+/// Parse constraint attributes (PostgreSQL):
+/// DEFERRABLE, NOT DEFERRABLE, INITIALLY DEFERRED
+/// or IMMEDIATE, NOT VALID, and NO INHERIT, in any
+/// order. A repeated attribute is left for the
+/// caller to reject, matching the PostgreSQL
+/// syntax error on a conflicting attribute.
+pub fn parseConstraintAttributes(self: anytype, c: *ast.TableConstraint) Error!void {
+    while (true) {
+        if (self.atKw(.deferrable) and c.deferrable == null) {
+            _ = self.advance();
+            c.deferrable = .{ .initially = try self.parseDeferrableInitially() };
+            continue;
+        }
+        if (self.atKw(.not) and self.peekKw(1) == .deferrable and
+            c.deferrable == null)
+        {
+            _ = self.advance();
+            _ = self.advance();
+            c.deferrable = .{
+                .not_deferrable = true,
+                .initially = try self.parseDeferrableInitially(),
+            };
+            continue;
+        }
+        if (self.atKw(.initially) and c.deferrable == null) {
+            c.deferrable = .{ .initially = try self.parseDeferrableInitially() };
+            continue;
+        }
+        if (self.atKw(.not) and self.peekWordIs(1, "valid") and !c.not_valid) {
+            _ = self.advance();
+            _ = self.advance();
+            c.not_valid = true;
+            continue;
+        }
+        if (self.atKw(.no) and self.peekWordIs(1, "inherit") and !c.no_inherit) {
+            _ = self.advance();
+            _ = self.advance();
+            c.no_inherit = true;
+            continue;
+        }
+        break;
+    }
+}
+
 pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstraint {
     const start = self.cur();
     var c: ast.ColumnConstraint = .{ .span = start.span, .name = name, .kind = undefined };
@@ -223,6 +326,9 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
         .unique => {
             _ = self.advance();
             var uq: ast.ColumnConstraint.Unique = .{};
+            if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                uq.nulls_not_distinct = try self.parseNullsDistinct();
+            }
             if (self.eatKw(.on)) {
                 _ = try self.expectKw(.conflict, "CONFLICT");
                 uq.conflict = try self.parseConflictAlgo() orelse
@@ -648,8 +754,11 @@ pub fn atTableConstraintStart(self: anytype) bool {
     return switch (kw) {
         .primary => self.peekKw(1) == .key,
         .foreign => self.peekKw(1) == .key,
-        .unique => self.peek(1).kind == .lparen,
+        .unique => self.peek(1).kind == .lparen or
+            self.peekKw(1) == .nulls or self.peekKw(1) == .using,
         .check => self.peek(1).kind == .lparen,
+        .exclude => @TypeOf(self.*).dialect_desc.pg_fragments and
+            (self.peekKw(1) == .using or self.peek(1).kind == .lparen),
         // CONSTRAINT is reserved and cannot start a
         // column definition; a bare CONSTRAINT name
         // with no body is a valid empty constraint.
@@ -668,14 +777,29 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
             return c;
         }
     }
+    const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
     switch (self.curKw() orelse return self.fail(.unexpected_token, "table constraint")) {
         .primary => {
             _ = self.advance();
             _ = try self.expectKw(.key, "KEY");
-            _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseIndexedColumnList();
-            _ = try self.expect(.rparen, "')'");
-            var key: ast.TableConstraint.Key = .{ .columns = cols };
+            var key: ast.TableConstraint.Key = .{};
+            if (pg and self.atKw(.using) and self.peekKw(1) == .index and
+                !self.peekWordIs(2, "tablespace"))
+            {
+                _ = self.advance();
+                _ = self.advance();
+                key.using_index = try self.parseQualifiedName();
+            } else {
+                _ = try self.expect(.lparen, "'('");
+                key.columns = try self.parseIndexedColumnList();
+                _ = try self.expect(.rparen, "')'");
+                if (pg) try self.parseConstraintIndexTail(
+                    &key.include,
+                    &key.storage_params,
+                    &key.storage_present,
+                    &key.tablespace,
+                );
+            }
             if (self.eatKw(.on)) {
                 _ = try self.expectKw(.conflict, "CONFLICT");
                 key.conflict = try self.parseConflictAlgo() orelse
@@ -685,10 +809,25 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
         },
         .unique => {
             _ = self.advance();
-            _ = try self.expect(.lparen, "'('");
-            const cols = try self.parseIndexedColumnList();
-            _ = try self.expect(.rparen, "')'");
-            var key: ast.TableConstraint.Key = .{ .columns = cols };
+            var key: ast.TableConstraint.Key = .{};
+            if (pg) key.nulls_not_distinct = try self.parseNullsDistinct();
+            if (pg and self.atKw(.using) and self.peekKw(1) == .index and
+                !self.peekWordIs(2, "tablespace"))
+            {
+                _ = self.advance();
+                _ = self.advance();
+                key.using_index = try self.parseQualifiedName();
+            } else {
+                _ = try self.expect(.lparen, "'('");
+                key.columns = try self.parseIndexedColumnList();
+                _ = try self.expect(.rparen, "')'");
+                if (pg) try self.parseConstraintIndexTail(
+                    &key.include,
+                    &key.storage_params,
+                    &key.storage_present,
+                    &key.tablespace,
+                );
+            }
             if (self.eatKw(.on)) {
                 _ = try self.expectKw(.conflict, "CONFLICT");
                 key.conflict = try self.parseConflictAlgo() orelse
@@ -719,7 +858,44 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
             const fk = try self.parseForeignKeyRest(start.span);
             c.kind = .{ .foreign_key = .{ .columns = cols, .fk = fk } };
         },
+        .exclude => {
+            if (!pg) return self.fail(.unexpected_token, "table constraint");
+            _ = self.advance();
+            var ex: ast.TableConstraint.Exclude = .{ .elements = .{} };
+            if (self.eatKw(.using)) ex.method = try self.parseName();
+            _ = try self.expect(.lparen, "'('");
+            ex.elements = try self.parseCommaList(
+                ast.TableConstraint.Exclude.Element,
+                2,
+                @TypeOf(self.*).parseExcludeElement,
+            );
+            _ = try self.expect(.rparen, "')'");
+            try self.parseConstraintIndexTail(
+                &ex.include,
+                &ex.storage_params,
+                &ex.storage_present,
+                &ex.tablespace,
+            );
+            if (self.eatKw(.where)) {
+                _ = try self.expect(.lparen, "'('");
+                ex.where = try self.parseExpr();
+                _ = try self.expect(.rparen, "')'");
+            }
+            c.kind = .{ .exclude = ex };
+        },
         else => return self.fail(.unexpected_token, "table constraint"),
     }
+    if (pg) try self.parseConstraintAttributes(&c);
     return c;
+}
+
+/// Parse one EXCLUDE element: an indexed column
+/// or expression WITH an operator.
+pub fn parseExcludeElement(
+    self: anytype,
+) Error!ast.TableConstraint.Exclude.Element {
+    const column = try self.parseIndexedColumn();
+    _ = try self.expectKw(.with, "WITH");
+    const op = try self.parseOperatorName();
+    return .{ .column = column, .op = op };
 }

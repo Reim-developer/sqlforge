@@ -212,6 +212,12 @@ CREATE TEMPORARY TABLE unlogged2 (a int primary key);
 -- source: create_table.sql:19
 SELECT relname, relkind, relpersistence FROM pg_class WHERE relname ~ '^unlogged\d' ORDER BY relname;
 --#
+-- source: create_table.sql:20
+REINDEX INDEX unlogged1_pkey;
+--#
+-- source: create_table.sql:21
+REINDEX INDEX unlogged2_pkey;
+--#
 -- source: create_table.sql:23
 DROP TABLE unlogged2;
 --#
@@ -328,6 +334,12 @@ CREATE TABLE partitioned (
 	a2 int
 ) PARTITION BY LIST (a1, a2);
 --#
+-- source: create_table.sql:110
+CREATE TABLE partitioned (
+	a int,
+	EXCLUDE USING gist (a WITH &&)
+) PARTITION BY RANGE (a);
+--#
 -- source: create_table.sql:116
 CREATE FUNCTION retset (a int) RETURNS SETOF int AS $$ SELECT 1; $$ LANGUAGE SQL IMMUTABLE;
 --#
@@ -428,6 +440,12 @@ CREATE TABLE partitioned (
 CREATE TABLE partitioned (
 	a point
 ) PARTITION BY RANGE (a point_ops);
+--#
+-- source: create_table.sql:192
+CREATE TABLE partitioned (
+	a int,
+	CONSTRAINT check_a CHECK (a > 0) NO INHERIT
+) PARTITION BY RANGE (a);
 --#
 -- source: create_table.sql:198
 CREATE FUNCTION plusone(a int) RETURNS INT AS $$ SELECT a+1; $$ LANGUAGE SQL;
@@ -1254,6 +1272,9 @@ drop table inserttest;
 --#
 -- source: insert.sql:43
 CREATE TABLE large_tuple_test (a int, b text) WITH (fillfactor = 10);
+--#
+-- source: insert.sql:44
+ALTER TABLE large_tuple_test ALTER COLUMN b SET STORAGE plain;
 --#
 -- source: insert.sql:47
 INSERT INTO large_tuple_test (select 1, NULL);
@@ -2399,6 +2420,9 @@ DROP TRIGGER trig_d15_20 ON part_d_15_20;
 -- source: update.sql:336
 DROP FUNCTION func_parted_mod_b();
 --#
+-- source: update.sql:341
+ALTER TABLE range_parted ENABLE ROW LEVEL SECURITY;
+--#
 -- source: update.sql:351
 UPDATE range_parted set a = 'b', c = 151 WHERE a = 'a' and c = 200;
 --#
@@ -2681,30 +2705,3 @@ SELECT tableoid::regclass::text, * FROM list_parted WHERE a = 2 ORDER BY 1;
 --#
 -- source: update.sql:589
 UPDATE list_parted set b = c + a WHERE a = 2;
---#
--- source: update.sql:594
-CREATE FUNCTION func_parted_mod_b() returns trigger as $$
-BEGIN
-   NEW.b = 2; -- This is changing partition key column.
-   return NEW;
-END $$ LANGUAGE plpgsql;
---#
--- source: update.sql:599
-CREATE TRIGGER parted_mod_b before update on sub_part1
-   for each row execute procedure func_parted_mod_b();
---#
--- source: update.sql:602
-SELECT tableoid::regclass::text, * FROM list_parted ORDER BY 1, 2, 3, 4;
---#
--- source: update.sql:606
-UPDATE list_parted set c = 70 WHERE b  = 1;
---#
--- source: update.sql:609
-DROP TRIGGER parted_mod_b ON sub_part1;
---#
--- source: update.sql:613
-CREATE OR REPLACE FUNCTION func_parted_mod_b() returns trigger as $$
-BEGIN
-   raise notice 'Trigger: Got OLD row %, but returning NULL', OLD;
-   return NULL;
-END $$ LANGUAGE plpgsql;

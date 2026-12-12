@@ -232,6 +232,34 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.applyAlter(alter);
             return &.{};
         },
+        .alter_index => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "ALTER INDEX");
+            return &.{};
+        },
+        .alter_sequence => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "ALTER SEQUENCE");
+            return &.{};
+        },
+        .alter_type => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "ALTER TYPE");
+            return &.{};
+        },
+        .alter_domain => {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, "ALTER DOMAIN");
+            return &.{};
+        },
+        .alter_function => |af| {
+            self.statement_kind = .ddl;
+            try self.noteUnchecked(stmt.span, if (af.procedure)
+                "ALTER PROCEDURE"
+            else
+                "ALTER FUNCTION");
+            return &.{};
+        },
         .explain => |*explain| {
             return checkStatementKind(self, explain.statement);
         },

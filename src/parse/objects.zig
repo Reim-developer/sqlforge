@@ -1118,3 +1118,372 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
     self.parseOptBehavior(&drop.behavior);
     return .{ .span = start.span, .kind = .{ .drop = drop } };
 }
+
+/// Parse a string literal value (enum labels and
+/// the like).
+fn parseStringValue(self: anytype) Error![]const u8 {
+    if (!atStringLiteral(self)) {
+        return self.fail(.expected_expression, "string literal");
+    }
+    return try decodeAnyString(self, self.advance());
+}
+
+/// Parse the shared RENAME TO, OWNER TO, and SET
+/// SCHEMA actions. Returns the action tag name
+/// through the caller's union by value.
+fn parseRenameOwnerSchema(
+    self: anytype,
+    comptime Action: type,
+) Error!?Action {
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        return .{ .rename_to = try self.parseName() };
+    }
+    if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        return .{ .owner_to = try self.parseRoleName() };
+    }
+    if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        return .{ .set_schema = try self.parseName() };
+    }
+    return null;
+}
+
+/// Parse ALTER SEQUENCE. The ALTER keyword is
+/// current on entry; SEQUENCE follows.
+fn parseAlterSequence(self: anytype, start: Token) Error!Statement {
+    _ = self.advance(); // SEQUENCE
+    const as = try self.create(ast.AlterSequence, .{
+        .span = start.span,
+        .name = undefined,
+        .action = undefined,
+    });
+    as.if_exists = try self.eatIfExists();
+    as.name = try self.parsePgQualifiedName();
+    if (try parseRenameOwnerSchema(self, ast.AlterSequence.Action)) |action| {
+        as.action = action;
+        return .{ .span = start.span, .kind = .{ .alter_sequence = as } };
+    }
+    if (self.atKw(.set) and
+        (self.peekWordIs(1, "logged") or self.peekWordIs(1, "unlogged")))
+    {
+        _ = self.advance();
+        as.action = .{ .set_logged = self.eatWord("logged") };
+        if (as.action.set_logged == false) _ = self.eatWord("unlogged");
+        return .{ .span = start.span, .kind = .{ .alter_sequence = as } };
+    }
+    var options: ast.AlterSequence.Options = .{
+        .options = .{ .span = self.cur().span },
+    };
+    if (self.eatKw(.as)) {
+        options.data_type = try self.parsePgTypeName();
+    }
+    var count: usize = 0;
+    while (try self.parseSequenceOption(&options.options)) {
+        if (options.options.sequence_name != null) {
+            return self.fail(.unexpected_token, "sequence option");
+        }
+        count += 1;
+    }
+    if (count == 0 and options.data_type == null) {
+        return self.fail(.unexpected_token, "ALTER SEQUENCE action");
+    }
+    as.action = .{ .options = options };
+    return .{ .span = start.span, .kind = .{ .alter_sequence = as } };
+}
+
+/// Parse one ALTER TYPE attribute action.
+fn parseAttributeAction(
+    self: anytype,
+) Error!ast.AlterType.AttributeAction {
+    if (self.eatKw(.add)) {
+        if (!self.eatWord("attribute"))
+            return self.fail(.unexpected_token, "ATTRIBUTE");
+        var add: ast.AlterType.AddAttribute = .{
+            .name = undefined,
+            .type_name = undefined,
+        };
+        add.if_not_exists = try self.eatIfNotExists();
+        add.name = try self.parseColId();
+        add.type_name = try self.parsePgTypeName();
+        if (self.eatKw(.collate)) add.collate = try self.parseColId();
+        self.parseOptBehavior(&add.behavior);
+        return .{ .add = add };
+    }
+    if (self.eatKw(.alter)) {
+        if (!self.eatWord("attribute"))
+            return self.fail(.unexpected_token, "ATTRIBUTE");
+        var alter: ast.AlterType.AlterAttribute = .{
+            .name = try self.parseColId(),
+            .type_name = undefined,
+        };
+        if (self.eatKw(.set)) _ = try self.expectKw(.data, "DATA");
+        _ = try self.expectKw(.type, "TYPE");
+        alter.type_name = try self.parsePgTypeName();
+        if (self.eatKw(.collate)) alter.collate = try self.parseColId();
+        self.parseOptBehavior(&alter.behavior);
+        return .{ .alter = alter };
+    }
+    if (self.eatKw(.drop)) {
+        if (!self.eatWord("attribute"))
+            return self.fail(.unexpected_token, "ATTRIBUTE");
+        var drop: ast.AlterType.DropAttribute = .{ .name = undefined };
+        drop.if_exists = try self.eatIfExists();
+        drop.name = try self.parseColId();
+        self.parseOptBehavior(&drop.behavior);
+        return .{ .drop = drop };
+    }
+    return self.fail(.unexpected_token, "ADD, ALTER, or DROP ATTRIBUTE");
+}
+
+/// Parse ALTER TYPE. The ALTER keyword is current
+/// on entry; TYPE follows.
+fn parseAlterType(self: anytype, start: Token) Error!Statement {
+    _ = self.advance(); // TYPE
+    const at = try self.create(ast.AlterType, .{
+        .span = start.span,
+        .name = try self.parseAnyName(),
+        .action = undefined,
+    });
+    if (self.atKw(.add) and self.peekWordIs(1, "value")) {
+        _ = self.advance(); // ADD
+        _ = self.advance(); // VALUE
+        var add: ast.AlterType.AddValue = .{ .value = undefined };
+        add.if_not_exists = try self.eatIfNotExists();
+        add.value = try parseStringValue(self);
+        if (self.eatKw(.before)) {
+            add.position = .{
+                .before = true,
+                .value = try parseStringValue(self),
+            };
+        } else if (self.eatKw(.after)) {
+            add.position = .{
+                .before = false,
+                .value = try parseStringValue(self),
+            };
+        }
+        at.action = .{ .add_value = add };
+        return .{ .span = start.span, .kind = .{ .alter_type = at } };
+    }
+    if (self.atKw(.rename) and self.peekWordIs(1, "value")) {
+        _ = self.advance();
+        _ = self.advance();
+        const from = try parseStringValue(self);
+        _ = try self.expectKw(.to, "TO");
+        at.action = .{ .rename_value = .{
+            .from = from,
+            .to = try parseStringValue(self),
+        } };
+        return .{ .span = start.span, .kind = .{ .alter_type = at } };
+    }
+    if (self.atKw(.rename) and self.peekWordIs(1, "attribute")) {
+        _ = self.advance();
+        _ = self.advance();
+        const from = try self.parseColId();
+        _ = try self.expectKw(.to, "TO");
+        at.action = .{ .rename_attribute = .{
+            .from = from,
+            .to = try self.parseColId(),
+        } };
+        return .{ .span = start.span, .kind = .{ .alter_type = at } };
+    }
+    if (try parseRenameOwnerSchema(self, ast.AlterType.Action)) |action| {
+        at.action = action;
+        return .{ .span = start.span, .kind = .{ .alter_type = at } };
+    }
+    var actions: SmallVector(ast.AlterType.AttributeAction, 2) = .{};
+    while (true) {
+        try actions.append(self.arena, try parseAttributeAction(self));
+        if (!self.eat(.comma)) break;
+    }
+    at.action = .{ .attribute_actions = actions };
+    return .{ .span = start.span, .kind = .{ .alter_type = at } };
+}
+
+/// Parse ALTER DOMAIN. The ALTER keyword is
+/// current on entry; DOMAIN follows.
+fn parseAlterDomain(self: anytype, start: Token) Error!Statement {
+    _ = self.advance(); // DOMAIN
+    const ad = try self.create(ast.AlterDomain, .{
+        .span = start.span,
+        .name = try self.parseAnyName(),
+        .action = undefined,
+    });
+    if (self.atKw(.rename) and self.peekKw(1) == .constraint) {
+        _ = self.advance();
+        _ = self.advance();
+        const from = try self.parseColId();
+        _ = try self.expectKw(.to, "TO");
+        ad.action = .{ .rename_constraint = .{
+            .from = from,
+            .to = try self.parseColId(),
+        } };
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    if (try parseRenameOwnerSchema(self, ast.AlterDomain.Action)) |action| {
+        ad.action = action;
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    if (self.eatKw(.set)) {
+        if (self.eatKw(.default)) {
+            ad.action = .{
+                .set_default = try self.parseExprBp(ast.bp.and_ + 1),
+            };
+        } else if (self.eatKw(.not)) {
+            _ = try self.expectKw(.null, "NULL");
+            ad.action = .set_not_null;
+        } else {
+            return self.fail(.unexpected_token, "DEFAULT or NOT NULL");
+        }
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    if (self.eatKw(.drop)) {
+        if (self.eatKw(.default)) {
+            ad.action = .drop_default;
+        } else if (self.eatKw(.not)) {
+            _ = try self.expectKw(.null, "NULL");
+            ad.action = .drop_not_null;
+        } else if (self.eatKw(.constraint)) {
+            var drop: ast.AlterDomain.DropConstraint = .{
+                .name = undefined,
+            };
+            drop.if_exists = try self.eatIfExists();
+            drop.name = try self.parseColId();
+            self.parseOptBehavior(&drop.behavior);
+            ad.action = .{ .drop_constraint = drop };
+        } else {
+            return self.fail(.unexpected_token, "DEFAULT, NOT NULL, or CONSTRAINT");
+        }
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    if (self.eatWord("validate")) {
+        _ = try self.expectKw(.constraint, "CONSTRAINT");
+        ad.action = .{ .validate_constraint = try self.parseColId() };
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    if (self.eatKw(.add)) {
+        var add: ast.AlterDomain.AddConstraint = .{
+            .constraint = undefined,
+        };
+        var cname: ?Name = null;
+        if (self.eatKw(.constraint)) cname = try self.parseColId();
+        const span = self.cur().span;
+        if (self.eatKw(.check)) {
+            _ = try self.expect(.lparen, "'('");
+            const e = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            add.constraint = .{
+                .span = span,
+                .name = cname,
+                .kind = .{ .check = e },
+            };
+        } else if (self.atKw(.not) and self.peekKw(1) == .null) {
+            _ = self.advance();
+            _ = self.advance();
+            add.constraint = .{
+                .span = span,
+                .name = cname,
+                .kind = .not_null,
+            };
+        } else if (self.eatKw(.null)) {
+            add.constraint = .{
+                .span = span,
+                .name = cname,
+                .kind = .null_,
+            };
+        } else {
+            return self.fail(.unexpected_token, "domain constraint");
+        }
+        if (self.atKw(.not) and self.peekWordIs(1, "valid")) {
+            _ = self.advance();
+            _ = self.advance();
+            add.not_valid = true;
+        }
+        ad.action = .{ .add_constraint = add };
+        return .{ .span = start.span, .kind = .{ .alter_domain = ad } };
+    }
+    return self.fail(.unexpected_token, "ALTER DOMAIN action");
+}
+
+/// Parse ALTER FUNCTION or PROCEDURE. The ALTER
+/// keyword is current on entry.
+fn parseAlterFunction(
+    self: anytype,
+    start: Token,
+    procedure: bool,
+) Error!Statement {
+    _ = self.advance(); // FUNCTION or PROCEDURE
+    const af = try self.create(ast.AlterFunction, .{
+        .span = start.span,
+        .procedure = procedure,
+        .signature = try parseFunctionSignature(self),
+        .action = undefined,
+    });
+    if (try parseRenameOwnerSchema(self, ast.AlterFunction.Action)) |action| {
+        af.action = action;
+        return .{ .span = start.span, .kind = .{ .alter_function = af } };
+    }
+    if (self.atWord("depends") or
+        (self.atKw(.no) and self.peekWordIs(1, "depends")))
+    {
+        const negated = self.eatKw(.no);
+        _ = self.eatWord("depends");
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension"))
+            return self.fail(.unexpected_token, "EXTENSION");
+        af.action = .{ .depends_on_extension = .{
+            .name = try self.parseName(),
+            .negated = negated,
+        } };
+        return .{ .span = start.span, .kind = .{ .alter_function = af } };
+    }
+    var options: ast.AlterFunction.Options = .{};
+    var count: usize = 0;
+    while (true) {
+        if (self.eatWord("reset")) {
+            if (self.eatKw(.all)) {
+                try options.resets.append(self.arena, .all);
+            } else {
+                try options.resets.append(self.arena, .{
+                    .parameter = try self.parseQualifiedNameLoose(),
+                });
+            }
+            count += 1;
+            continue;
+        }
+        const before = self.pos;
+        try parseFunctionOptions(self, &options.options);
+        if (self.pos == before) break;
+        count += 1;
+    }
+    if (count == 0) {
+        return self.fail(.unexpected_token, "ALTER FUNCTION action");
+    }
+    af.action = .{ .options = options };
+    return .{ .span = start.span, .kind = .{ .alter_function = af } };
+}
+
+/// Parse an ALTER SEQUENCE, TYPE, DOMAIN,
+/// FUNCTION, or PROCEDURE statement. The ALTER
+/// keyword is current on entry.
+pub fn parseAlterObject(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    if (self.atWord("sequence")) {
+        return try @call(.never_inline, parseAlterSequence, .{ self, start });
+    }
+    if (self.atKw(.type)) {
+        return try @call(.never_inline, parseAlterType, .{ self, start });
+    }
+    if (self.atWord("domain")) {
+        return try @call(.never_inline, parseAlterDomain, .{ self, start });
+    }
+    if (self.atKw(.function)) {
+        return try @call(.never_inline, parseAlterFunction, .{ self, start, false });
+    }
+    if (self.atKw(.procedure)) {
+        return try @call(.never_inline, parseAlterFunction, .{ self, start, true });
+    }
+    return self.fail(.unexpected_token, "ALTER object");
+}

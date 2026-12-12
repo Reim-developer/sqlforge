@@ -88,6 +88,10 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
 }
 
 pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table {
+    if (alter.all_in_tablespace != null) {
+        try self.noteUnchecked(alter.span, "ALTER TABLE ALL IN TABLESPACE");
+        return null;
+    }
     const parts = alter.name.parts.constItems();
     const key = try self.nameKey(parts[parts.len - 1]);
     const found_table = if (parts.len == 2) blk: {
@@ -143,6 +147,48 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             .drop_constraint => |drop_c| try alterDropConstraint(self, table, &state, drop_c),
             .attach_partition => |attach| try alterAttachPartition(self, table, &state, attach),
             .detach_partition => |detach| try alterDetachPartition(self, table, &state, detach),
+            .validate_constraint => |cname| {
+                const ckey = try self.nameKey(cname);
+                var found = false;
+                for (state.constraints.constItems()) |c| {
+                    if (std.mem.eql(u8, c.key, ckey)) found = true;
+                }
+                if (!found) {
+                    try self.fail(cname.span, .constraint_violation, self.nameText(cname), "constraint does not exist: {s}", .{self.nameText(cname)});
+                }
+            },
+            .rename_constraint => |rename| {
+                const from_key = try self.nameKey(rename.from);
+                var found = false;
+                for (state.constraints.items()) |*c| {
+                    if (std.mem.eql(u8, c.key, from_key)) {
+                        c.name = self.nameText(rename.to);
+                        c.key = try self.nameKey(rename.to);
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    try self.fail(rename.from.span, .constraint_violation, self.nameText(rename.from), "constraint does not exist: {s}", .{self.nameText(rename.from)});
+                }
+            },
+            .owner_to,
+            .set_schema,
+            .row_level_security,
+            .cluster_on,
+            .set_without_cluster,
+            .set_tablespace,
+            .set_storage_params,
+            .reset_storage_params,
+            .set_logged,
+            .set_access_method,
+            .replica_identity,
+            .trigger_state,
+            .rule_state,
+            .inherit,
+            .no_inherit,
+            .of_type,
+            .not_of,
+            => try self.noteUnchecked(alter.span, "ALTER TABLE action"),
         }
     }
     return try finishAlteredTable(self, table, &state);
@@ -464,6 +510,13 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
             state.columns.items()[index.?].generated_kind = .none;
             state.columns.items()[index.?].has_default = false;
         },
+        .set_storage, .set_statistics, .set_options, .reset_options, .fdw_options => {
+            try self.noteUnchecked(alter_col.name.span, "ALTER COLUMN option");
+        },
+        .drop_expression => {
+            state.columns.items()[index.?].generated = false;
+            state.columns.items()[index.?].generated_kind = .none;
+        },
         .set_identity => |set_id| {
             const col = state.columns.constItems()[index.?];
             const is_identity = col.generated_kind == .identity_always or col.generated_kind == .identity_by_default;
@@ -612,6 +665,7 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                 .columns = try self.finish([]const u8, 4, &local_keys),
             });
         },
+        .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
         .empty => {},
     }
 }

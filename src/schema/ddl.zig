@@ -693,6 +693,7 @@ fn derivePartitionOf(self: anytype, ct: *const ast.CreateTable, po: *const ast.P
                 }
                 try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, parent);
             },
+            .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
             .empty => {},
         }
     }
@@ -793,6 +794,7 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
                 const first = if (cols.len > 0) cols.constItems()[0] else "";
                 try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_fkey", .{ key, first }), .foreign_key, try self.finish([]const u8, 4, &cols), false, constraint.span);
             },
+            .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
             .empty => {},
         }
     }
@@ -1153,6 +1155,12 @@ fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const 
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
             .primary_key, .empty => {},
+            .exclude => |ex| {
+                for (ex.elements.constItems()) |element| {
+                    try self.checkIndexedColumn(element.column, scope);
+                }
+                try self.noteUnchecked(constraint.span, "EXCLUDE constraint");
+            },
             .unique => |k| {
                 var set: SmallVector([]const u8, 4) = .{};
                 var all_columns = true;

@@ -271,8 +271,17 @@ Implemented forms:
   methods (`USING`), storage parameters (`WITH (...)`),
   tablespaces, and structured `IDENTITY` sequence
   options; `CREATE INDEX` (index methods, `INCLUDE`,
-  expression and operator-class elements, `NULLS FIRST`,
-  partial-index predicates, unnamed indexes);
+  expression and operator-class elements with operator
+  class parameters, collations, `NULLS FIRST`,
+  `NULLS [NOT] DISTINCT`, `CONCURRENTLY`, `ON ONLY`,
+  storage parameters, tablespaces, partial-index
+  predicates, unnamed indexes) and `DROP INDEX
+  CONCURRENTLY`; `EXCLUDE` constraints and the index
+  options of `UNIQUE` and `PRIMARY KEY` constraints
+  (`INCLUDE`, storage parameters, `USING INDEX
+  TABLESPACE`, `USING INDEX` in `ALTER TABLE`), with
+  `DEFERRABLE`, `NOT VALID`, and `NO INHERIT`
+  constraint attributes;
   `CREATE VIEW` and `CREATE OR REPLACE VIEW`;
   `CREATE TRIGGER` and `CREATE OR REPLACE TRIGGER` with
   `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
@@ -290,11 +299,35 @@ Implemented forms:
   `CREATE EXTENSION` with `SCHEMA`, `VERSION`, `FROM`,
   and `CASCADE`; `CREATE OPERATOR CLASS` and
   `CREATE OPERATOR FAMILY`;
-  `ALTER TABLE` (add, drop, and rename column and table;
-  set and drop default, `NOT NULL`, and data type; add
-  and drop constraint; `ATTACH` and `DETACH PARTITION`,
+  `ALTER TABLE` (add, drop, and rename column, table,
+  and constraint; set and drop default, `NOT NULL`,
+  data type with collation, storage, statistics, and
+  attribute options; add, drop, and validate
+  constraint; `ATTACH` and `DETACH PARTITION`,
   including `CONCURRENTLY` and `FINALIZE`; identity
-  `ADD`, `DROP`, and `SET` forms); `DROP TABLE`,
+  `ADD`, `DROP`, and `SET` forms; `OWNER TO`, `SET
+  SCHEMA`, row level security, `CLUSTER ON`, storage
+  parameters, `SET LOGGED` and `SET UNLOGGED`, access
+  method, replica identity, trigger and rule state,
+  `INHERIT`, typed-table `OF` and `NOT OF`, and the
+  `ALL IN TABLESPACE` form); `ALTER INDEX` (rename,
+  tablespace, storage parameters, `ATTACH PARTITION`,
+  owner, extension dependency, column statistics and
+  options, and the `ALL IN TABLESPACE` form);
+  `ALTER SEQUENCE` (all sequence options including
+  `RESTART` and `OWNED BY`, `AS` type, rename, owner,
+  schema, logged state); `ALTER TYPE` (enum `ADD
+  VALUE` and `RENAME VALUE`, composite attribute add,
+  alter, drop, and rename, rename, owner, schema);
+  `ALTER DOMAIN` (default, `NOT NULL`, add, drop, and
+  validate constraint, rename, owner, schema);
+  `ALTER FUNCTION` and `ALTER PROCEDURE` (volatility,
+  strictness, security, leakproof, parallel, `COST`,
+  `ROWS`, `SUPPORT`, `SET` and `RESET` clauses,
+  rename, owner, schema, extension dependency);
+  `REINDEX` (index, table, schema, database, and
+  system kinds, `CONCURRENTLY`, `VERBOSE`, and
+  `TABLESPACE` options); `DROP TABLE`,
   `DROP INDEX`, `DROP VIEW`, and `DROP TRIGGER` with
   `IF EXISTS`, multiple names, and `CASCADE`.
 - Transactions and utilities: `BEGIN` with isolation
@@ -342,20 +375,15 @@ promise that unlisted PostgreSQL syntax parses:
   `CREATE RULE`, `CREATE POLICY`, `CREATE ROLE` and
   `CREATE USER`, `CREATE MATERIALIZED VIEW`, the
   base-type form of `CREATE TYPE` (with `INPUT` /
-  `OUTPUT` functions), and `CREATE UNIQUE INDEX
-  CONCURRENTLY`. `CREATE TABLE AS EXECUTE` is likewise
-  unimplemented.
+  `OUTPUT` functions). `CREATE TABLE AS EXECUTE` is
+  likewise unimplemented.
 - `DROP` and `ALTER` forms other than the implemented
   set above: `DROP RULE`, `DROP POLICY`, `DROP ROLE`
-  and `DROP USER`, `DROP MATERIALIZED VIEW`,
-  `ALTER SEQUENCE`, and `ALTER TABLE` actions outside
-  the implemented set (for example `OWNER TO`,
-  `ENABLE ROW LEVEL SECURITY`, `SET STORAGE`,
-  `VALIDATE CONSTRAINT`).
+  and `DROP USER`, and `DROP MATERIALIZED VIEW`.
 - Privilege and session statements: `GRANT`, `REVOKE`,
   `SET`, `SHOW`, and `RESET`.
 - Utility statements: `TRUNCATE`, `PREPARE`, `EXECUTE`,
-  `DEALLOCATE`, `COMMENT ON`, and `REINDEX`.
+  `DEALLOCATE`, and `COMMENT ON`.
 - Query and expression forms: locking clauses
   (`FOR UPDATE` and its family), `ORDER BY ... USING`
   an operator, recursive `SEARCH` and `CYCLE` clauses,

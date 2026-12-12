@@ -9,6 +9,67 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: merge.sql:26
+ALTER TABLE target2 OWNER TO regress_merge_no_privs;
+--#
+-- source: merge.sql:27
+ALTER TABLE source2 OWNER TO regress_merge_no_privs;
+--#
+-- source: merge.sql:43
+MERGE INTO target t RANDOMWORD
+USING source AS s
+ON t.tid = s.sid
+WHEN MATCHED THEN
+	UPDATE SET balance = 0;
+--#
+-- source: merge.sql:49
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN MATCHED THEN
+	INSERT DEFAULT VALUES;
+--#
+-- source: merge.sql:55
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN NOT MATCHED THEN
+	INSERT INTO target DEFAULT VALUES;
+--#
+-- source: merge.sql:61
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN NOT MATCHED THEN
+	INSERT VALUES (1,1), (2,2);
+--#
+-- source: merge.sql:67
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN NOT MATCHED THEN
+	INSERT SELECT (1, 1);
+--#
+-- source: merge.sql:73
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN NOT MATCHED THEN
+	UPDATE SET balance = 0;
+--#
+-- source: merge.sql:79
+MERGE INTO target t
+USING source AS s
+ON t.tid = s.sid
+WHEN MATCHED THEN
+	UPDATE target SET balance = 0;
+--#
+-- source: merge.sql:102
+CREATE VIEW tv AS SELECT * FROM target;
+--#
+-- source: merge.sql:108
+DROP VIEW tv;
+--#
 -- source: merge.sql:185
 ROLLBACK;
 --#
@@ -422,6 +483,12 @@ CREATE TRIGGER del_trig BEFORE DELETE ON pa_target
 CREATE TRIGGER ins_trig BEFORE INSERT ON pa_target
   FOR EACH ROW EXECUTE PROCEDURE trig_fn();
 --#
+-- source: merge.sql:1164
+ALTER TABLE pa_target ENABLE ROW LEVEL SECURITY;
+--#
+-- source: merge.sql:1165
+ALTER TABLE pa_target FORCE ROW LEVEL SECURITY;
+--#
 -- source: merge.sql:1174
 DROP TABLE pa_source;
 --#
@@ -568,6 +635,9 @@ CREATE TABLE measurement_y2007m01 (
 --#
 -- source: merge.sql:1374
 ALTER TABLE measurement_y2007m01 DROP COLUMN filler;
+--#
+-- source: merge.sql:1375
+ALTER TABLE measurement_y2007m01 INHERIT measurement;
 --#
 -- source: merge.sql:1376
 INSERT INTO measurement VALUES (0, '2005-07-21', 5, 15);

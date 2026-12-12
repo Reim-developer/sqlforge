@@ -522,6 +522,12 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         .table = undefined,
         .columns = .{},
     };
+    // CONCURRENTLY is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatWord("concurrently"))
+    {
+        ci.concurrently = true;
+    }
     ci.if_not_exists = try self.eatIfNotExists();
     if (!self.atKw(.on)) {
         ci.name = try self.parseQualifiedNameOrString();
@@ -530,6 +536,9 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         return self.fail(.expected_identifier, "index name");
     }
     _ = try self.expectKw(.on, "ON");
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) {
+        ci.only = true;
+    }
     ci.table = try self.parseQualifiedNameOrString();
     // Index access methods are a PostgreSQL form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) {
@@ -543,6 +552,23 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         _ = try self.expect(.lparen, "'('");
         ci.include = try self.parseNameList(2);
         _ = try self.expect(.rparen, "')'");
+    }
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        ci.nulls_not_distinct = try self.parseNullsDistinct();
+        if (self.atKw(.with) and self.peek(1).kind == .lparen) {
+            _ = self.advance();
+            _ = self.advance();
+            ci.storage_present = true;
+            ci.storage_params = try self.parseCommaList(
+                ast.StorageParam,
+                4,
+                @TypeOf(self.*).parseStorageParam,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+        if (self.eatWord("tablespace")) {
+            ci.tablespace = try self.parseName();
+        }
     }
     if (self.eatKw(.where)) {
         ci.where = try self.parseExpr();
@@ -895,6 +921,13 @@ pub fn parseDrop(self: anytype) Error!Statement {
         },
         else => return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER"),
     }
+    // DROP INDEX CONCURRENTLY is a PostgreSQL form.
+    var concurrently = false;
+    if (kind == .index and @TypeOf(self.*).dialect_desc.pg_fragments and
+        self.eatWord("concurrently"))
+    {
+        concurrently = true;
+    }
     const if_exists = try self.eatIfExists();
     const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameOrString);
     var on_table: ?QualifiedName = null;
@@ -911,11 +944,167 @@ pub fn parseDrop(self: anytype) Error!Statement {
             .span = start.span,
             .kind = kind,
             .if_exists = if_exists,
+            .concurrently = concurrently,
             .names = names,
             .on_table = on_table,
             .behavior = behavior,
         } },
     };
+}
+
+/// Parse a role name: an ordinary name, or one of
+/// the reserved role words CURRENT_ROLE,
+/// CURRENT_USER, SESSION_USER, and USER.
+pub fn parseRoleName(self: anytype) Error!Name {
+    const words = [_][]const u8{
+        "current_role", "current_user", "session_user", "user",
+    };
+    for (words) |word| {
+        if (self.atWord(word)) {
+            const tok = self.advance();
+            return try self.internName(tok.span, tok.text);
+        }
+    }
+    return try self.parseName();
+}
+
+/// Parse an ALTER statement. ALTER TABLE is the
+/// shared form; the remaining object kinds are
+/// PostgreSQL forms, never inlined into this
+/// dispatch for frame-size reasons.
+pub fn parseAlter(self: anytype) Error!Statement {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (self.peekKw(1) == .index) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterIndex, .{self});
+        }
+        if (self.peekWordIs(1, "sequence") or self.peekKw(1) == .type or
+            self.peekWordIs(1, "domain") or self.peekKw(1) == .function or
+            self.peekKw(1) == .procedure)
+        {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterObject, .{self});
+        }
+    }
+    return try self.parseAlterTable();
+}
+
+/// Parse ALTER INDEX (PostgreSQL).
+pub fn parseAlterIndex(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = try self.expectKw(.index, "INDEX");
+    const ai = try self.create(ast.AlterIndex, .{
+        .span = start.span,
+        .action = undefined,
+    });
+    if (self.eatKw(.all)) {
+        _ = try self.expectKw(.in_, "IN");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        ai.all_in_tablespace = try self.parseName();
+        if (self.eatWord("owned")) {
+            _ = try self.expectKw(.by, "BY");
+            ai.owned_by = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseRoleName,
+            );
+        }
+        _ = try self.expectKw(.set, "SET");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        ai.action = .{ .set_tablespace = try self.parseName() };
+        ai.nowait = self.eatWord("nowait");
+        return .{ .span = start.span, .kind = .{ .alter_index = ai } };
+    }
+    ai.if_exists = try self.eatIfExists();
+    ai.name = try self.parseQualifiedName();
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        ai.action = .{ .rename_to = try self.parseName() };
+    } else if (self.eatKw(.set)) {
+        if (self.eatWord("tablespace")) {
+            ai.action = .{ .set_tablespace = try self.parseName() };
+        } else if (self.eat(.lparen)) {
+            const params = try self.parseCommaList(
+                ast.StorageParam,
+                4,
+                @TypeOf(self.*).parseStorageParam,
+            );
+            _ = try self.expect(.rparen, "')'");
+            ai.action = .{ .set_storage_params = params };
+        } else {
+            return self.fail(.unexpected_token, "TABLESPACE or '('");
+        }
+    } else if (self.eatWord("reset")) {
+        _ = try self.expect(.lparen, "'('");
+        const names = try self.parseCommaList(
+            QualifiedName,
+            4,
+            @TypeOf(self.*).parseQualifiedNameLoose,
+        );
+        _ = try self.expect(.rparen, "')'");
+        ai.action = .{ .reset_storage_params = names };
+    } else if (self.eatWord("attach")) {
+        _ = try self.expectKw(.partition, "PARTITION");
+        ai.action = .{ .attach_partition = try self.parseQualifiedName() };
+    } else if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        ai.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.atWord("depends") or
+        (self.atKw(.no) and self.peekWordIs(1, "depends")))
+    {
+        const negated = self.eatKw(.no);
+        _ = self.eatWord("depends");
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension"))
+            return self.fail(.unexpected_token, "EXTENSION");
+        ai.action = .{ .depends_on_extension = .{
+            .name = try self.parseName(),
+            .negated = negated,
+        } };
+    } else if (self.eatKw(.alter)) {
+        _ = self.eatKw(.column);
+        var alter_col: ast.AlterIndex.AlterColumn = .{
+            .column = undefined,
+            .action = undefined,
+        };
+        if (self.at(.number)) {
+            alter_col.column = .{ .number = try self.parseSignedInt() };
+        } else {
+            alter_col.column = .{ .name = try self.parseName() };
+        }
+        if (self.eatKw(.set)) {
+            if (self.eatWord("statistics")) {
+                alter_col.action = .{
+                    .set_statistics = try self.parseSignedInt(),
+                };
+            } else if (self.eat(.lparen)) {
+                const params = try self.parseCommaList(
+                    ast.StorageParam,
+                    4,
+                    @TypeOf(self.*).parseStorageParam,
+                );
+                _ = try self.expect(.rparen, "')'");
+                alter_col.action = .{ .set_options = params };
+            } else {
+                return self.fail(.unexpected_token, "STATISTICS or '('");
+            }
+        } else if (self.eatWord("reset")) {
+            _ = try self.expect(.lparen, "'('");
+            const names = try self.parseCommaList(
+                QualifiedName,
+                4,
+                @TypeOf(self.*).parseQualifiedNameLoose,
+            );
+            _ = try self.expect(.rparen, "')'");
+            alter_col.action = .{ .reset_options = names };
+        } else {
+            return self.fail(.unexpected_token, "SET or RESET");
+        }
+        ai.action = .{ .alter_column = alter_col };
+    } else {
+        return self.fail(.unexpected_token, "ALTER INDEX action");
+    }
+    return .{ .span = start.span, .kind = .{ .alter_index = ai } };
 }
 
 pub fn parseAlterTable(self: anytype) Error!Statement {
@@ -929,6 +1118,44 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
     // ALTER TABLE ONLY name is a PostgreSQL form.
     var only = false;
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) only = true;
+    // ALTER TABLE ALL IN TABLESPACE ... SET
+    // TABLESPACE ... [NOWAIT] is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.all)) {
+        _ = self.advance();
+        _ = try self.expectKw(.in_, "IN");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        const from_ts = try self.parseName();
+        var owned_by: SmallVector(Name, 2) = .{};
+        if (self.eatWord("owned")) {
+            _ = try self.expectKw(.by, "BY");
+            owned_by = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseRoleName,
+            );
+        }
+        _ = try self.expectKw(.set, "SET");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        const to_ts = try self.parseName();
+        const nowait = self.eatWord("nowait");
+        var all_actions: SmallVector(ast.AlterTable.Action, 1) = .{};
+        try all_actions.append(self.arena, .{ .set_tablespace = to_ts });
+        return .{
+            .span = start.span,
+            .kind = .{ .alter_table = .{
+                .span = start.span,
+                .if_exists = if_exists,
+                .only = only,
+                .all_in_tablespace = from_ts,
+                .owned_by = owned_by,
+                .nowait = nowait,
+                .name = .{ .span = start.span, .parts = .{} },
+                .actions = all_actions,
+            } },
+        };
+    }
     const name = try self.parseQualifiedNameOrString();
     // ATTACH PARTITION and DETACH PARTITION cannot
     // combine with other actions in PostgreSQL.
@@ -973,7 +1200,166 @@ pub fn parseAttachDetach(self: anytype) Error!ast.AlterTable.Action {
     return .{ .detach_partition = .{ .name = name, .mode = mode } };
 }
 
+/// Parse ENABLE, DISABLE, FORCE, and NO FORCE
+/// actions: ROW LEVEL SECURITY, TRIGGER, and RULE.
+pub fn parseAlterEnable(self: anytype) Error!ast.AlterTable.Action {
+    if (self.eatWord("force")) {
+        _ = try self.expectKw(.row, "ROW");
+        if (!self.eatWord("level") or !self.eatWord("security"))
+            return self.fail(.unexpected_token, "LEVEL SECURITY");
+        return .{ .row_level_security = .force };
+    }
+    if (self.atKw(.no)) {
+        _ = self.advance();
+        _ = self.eatWord("force");
+        _ = try self.expectKw(.row, "ROW");
+        if (!self.eatWord("level") or !self.eatWord("security"))
+            return self.fail(.unexpected_token, "LEVEL SECURITY");
+        return .{ .row_level_security = .no_force };
+    }
+    const enable = self.eatWord("enable");
+    if (!enable) _ = self.eatWord("disable");
+    var mode: ast.AlterTable.EnableMode =
+        if (enable) .enable else .disable;
+    if (enable and self.eatWord("replica")) {
+        mode = .enable_replica;
+    } else if (enable and self.eatKw(.always)) {
+        mode = .enable_always;
+    }
+    if (self.eatKw(.row)) {
+        if (mode != .enable and mode != .disable)
+            return self.fail(.unexpected_token, "TRIGGER or RULE");
+        if (!self.eatWord("level") or !self.eatWord("security"))
+            return self.fail(.unexpected_token, "LEVEL SECURITY");
+        return .{ .row_level_security = if (enable) .enable else .disable };
+    }
+    if (self.eatKw(.trigger)) {
+        var state: ast.AlterTable.TriggerState = .{
+            .mode = mode,
+            .target = undefined,
+        };
+        if (self.eatKw(.all)) {
+            state.target = .all;
+        } else if (self.atKw(.user) and
+            !(self.peek(1).kind == .comma or self.peek(1).kind == .semicolon or
+                self.peek(1).kind == .eof))
+        {
+            // A trigger named user followed by more
+            // input is a name; the bare USER target
+            // ends the action.
+            state.target = .{ .name = try self.parseName() };
+        } else if (self.eatKw(.user)) {
+            state.target = .user;
+        } else {
+            state.target = .{ .name = try self.parseName() };
+        }
+        return .{ .trigger_state = state };
+    }
+    if (self.eatWord("rule")) {
+        return .{ .rule_state = .{
+            .mode = mode,
+            .name = try self.parseName(),
+        } };
+    }
+    return self.fail(.unexpected_token, "ROW LEVEL SECURITY, TRIGGER, or RULE");
+}
+
 pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
+    // The remaining ALTER TABLE actions are
+    // PostgreSQL forms.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (self.eatWord("validate")) {
+            _ = try self.expectKw(.constraint, "CONSTRAINT");
+            return .{ .validate_constraint = try self.parseName() };
+        }
+        if (self.eatWord("owner")) {
+            _ = try self.expectKw(.to, "TO");
+            return .{ .owner_to = try self.parseRoleName() };
+        }
+        if (self.eatWord("cluster")) {
+            _ = try self.expectKw(.on, "ON");
+            return .{ .cluster_on = try self.parseName() };
+        }
+        if (self.eatWord("replica")) {
+            _ = try self.expectKw(.identity, "IDENTITY");
+            if (self.eatKw(.default)) return .{ .replica_identity = .default };
+            if (self.eatWord("nothing")) return .{ .replica_identity = .nothing };
+            if (self.eatKw(.full)) return .{ .replica_identity = .full };
+            _ = try self.expectKw(.using, "USING");
+            _ = try self.expectKw(.index, "INDEX");
+            return .{ .replica_identity = .{
+                .using_index = try self.parseName(),
+            } };
+        }
+        if (self.eatWord("inherit")) {
+            return .{ .inherit = try self.parseQualifiedName() };
+        }
+        if (self.atKw(.no) and self.peekWordIs(1, "inherit")) {
+            _ = self.advance();
+            _ = self.advance();
+            return .{ .no_inherit = try self.parseQualifiedName() };
+        }
+        if (self.eatKw(.of)) {
+            return .{ .of_type = try self.parseQualifiedName() };
+        }
+        if (self.atKw(.not) and self.peekKw(1) == .of) {
+            _ = self.advance();
+            _ = self.advance();
+            return .not_of;
+        }
+        if (self.atWord("enable") or self.atWord("disable") or
+            self.atWord("force") or
+            (self.atKw(.no) and self.peekWordIs(1, "force")))
+        {
+            return try self.parseAlterEnable();
+        }
+        if (self.atKw(.set) and (self.peekWordIs(1, "schema") or
+            self.peekWordIs(1, "tablespace") or
+            self.peekWordIs(1, "logged") or
+            self.peekWordIs(1, "unlogged") or
+            self.peekWordIs(1, "access") or
+            self.peekKw(1) == .without or
+            self.peek(1).kind == .lparen))
+        {
+            _ = self.advance(); // SET
+            if (self.eatWord("schema")) {
+                return .{ .set_schema = try self.parseName() };
+            }
+            if (self.eatWord("tablespace")) {
+                return .{ .set_tablespace = try self.parseName() };
+            }
+            if (self.eatWord("logged")) return .{ .set_logged = true };
+            if (self.eatWord("unlogged")) return .{ .set_logged = false };
+            if (self.eatWord("access")) {
+                if (!self.eatWord("method"))
+                    return self.fail(.unexpected_token, "METHOD");
+                return .{ .set_access_method = try self.parseName() };
+            }
+            if (self.eatKw(.without)) {
+                if (!self.eatWord("cluster"))
+                    return self.fail(.unexpected_token, "CLUSTER");
+                return .set_without_cluster;
+            }
+            _ = try self.expect(.lparen, "'('");
+            const params = try self.parseCommaList(
+                ast.StorageParam,
+                4,
+                @TypeOf(self.*).parseStorageParam,
+            );
+            _ = try self.expect(.rparen, "')'");
+            return .{ .set_storage_params = params };
+        }
+        if (self.eatWord("reset")) {
+            _ = try self.expect(.lparen, "'('");
+            const names = try self.parseCommaList(
+                QualifiedName,
+                4,
+                @TypeOf(self.*).parseQualifiedNameLoose,
+            );
+            _ = try self.expect(.rparen, "')'");
+            return .{ .reset_storage_params = names };
+        }
+    }
     if (self.eatKw(.add)) {
         // ADD table-constraint is a PostgreSQL form.
         if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atTableConstraintStart()) {
@@ -1007,6 +1393,16 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         return .{ .drop_column = .{ .if_exists = if_exists, .name = cname, .behavior = behavior } };
     }
     if (self.eatKw(.rename)) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and
+            self.eatKw(.constraint))
+        {
+            const from = try self.parseName();
+            _ = try self.expectKw(.to, "TO");
+            return .{ .rename_constraint = .{
+                .from = from,
+                .to = try self.parseName(),
+            } };
+        }
         if (self.eatKw(.to)) {
             return .{ .rename_to = try self.parseNameOrString() };
         }
@@ -1106,9 +1502,11 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
                 const ty = try self.parseTypeName(true, .cast_operator);
+                var collate: ?Name = null;
+                if (self.eatKw(.collate)) collate = try self.parseCollateName();
                 var using: ?*Expr = null;
                 if (self.eatKw(.using)) using = try self.parseExpr();
-                return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
+                return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .collate = collate, .using = using } } } };
             }
             if (self.eatKw(.default)) {
                 return .{ .alter_column = .{ .name = cname, .action = .{ .set_default = try self.parseExpr() } } };
@@ -1116,6 +1514,27 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             if (self.eatKw(.not)) {
                 _ = try self.expectKw(.null, "NULL");
                 return .{ .alter_column = .{ .name = cname, .action = .set_not_null } };
+            }
+            if (self.eatWord("storage")) {
+                return .{ .alter_column = .{ .name = cname, .action = .{
+                    .set_storage = try self.parseName(),
+                } } };
+            }
+            if (self.eatWord("statistics")) {
+                return .{ .alter_column = .{ .name = cname, .action = .{
+                    .set_statistics = try self.parseSignedInt(),
+                } } };
+            }
+            if (self.eat(.lparen)) {
+                const params = try self.parseCommaList(
+                    ast.StorageParam,
+                    4,
+                    @TypeOf(self.*).parseStorageParam,
+                );
+                _ = try self.expect(.rparen, "')'");
+                return .{ .alter_column = .{ .name = cname, .action = .{
+                    .set_options = params,
+                } } };
             }
             return self.fail(.unexpected_token, "DATA TYPE, DEFAULT, or NOT NULL");
         }
@@ -1127,13 +1546,64 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                 _ = try self.expectKw(.null, "NULL");
                 return .{ .alter_column = .{ .name = cname, .action = .drop_not_null } };
             }
+            if (self.eatWord("expression")) {
+                const if_exists = try self.eatIfExists();
+                return .{ .alter_column = .{ .name = cname, .action = .{
+                    .drop_expression = .{ .if_exists = if_exists },
+                } } };
+            }
             return self.fail(.unexpected_token, "DEFAULT or NOT NULL");
+        }
+        if (self.eatWord("reset")) {
+            _ = try self.expect(.lparen, "'('");
+            const names = try self.parseCommaList(
+                QualifiedName,
+                4,
+                @TypeOf(self.*).parseQualifiedNameLoose,
+            );
+            _ = try self.expect(.rparen, "')'");
+            return .{ .alter_column = .{ .name = cname, .action = .{
+                .reset_options = names,
+            } } };
+        }
+        if (self.eatWord("options")) {
+            _ = try self.expect(.lparen, "'('");
+            var options: SmallVector(ast.AlterTable.FdwOption, 2) = .{};
+            while (true) {
+                var option: ast.AlterTable.FdwOption = .{
+                    .op = undefined,
+                    .name = undefined,
+                };
+                if (self.eatKw(.add)) {
+                    option.op = .add;
+                } else if (self.eatKw(.set)) {
+                    option.op = .set;
+                } else if (self.eatKw(.drop)) {
+                    option.op = .drop;
+                } else {
+                    return self.fail(.unexpected_token, "ADD, SET, or DROP");
+                }
+                option.name = try self.parseName();
+                if (option.op != .drop) {
+                    if (!self.atStringLiteral())
+                        return self.fail(.expected_expression, "option value string");
+                    option.value = try self.decodeAnyString(self.advance());
+                }
+                try options.append(self.arena, option);
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, "')'");
+            return .{ .alter_column = .{ .name = cname, .action = .{
+                .fdw_options = options,
+            } } };
         }
         if (self.eatKw(.type)) {
             const ty = try self.parseTypeName(true, .cast_operator);
+            var collate: ?Name = null;
+            if (self.eatKw(.collate)) collate = try self.parseCollateName();
             var using: ?*Expr = null;
             if (self.eatKw(.using)) using = try self.parseExpr();
-            return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .using = using } } } };
+            return .{ .alter_column = .{ .name = cname, .action = .{ .set_type = .{ .type_name = ty, .collate = collate, .using = using } } } };
         }
         return self.fail(.unexpected_token, "SET, DROP, or TYPE");
     }

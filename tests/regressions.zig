@@ -140,4 +140,7 @@ comptime {
     _ = @import("regressions/135_PostgresDropObjects.zig");
     _ = @import("regressions/136_PostgresKeywordNames.zig");
     _ = @import("regressions/137_KeywordTypeNameRoundTrip.zig");
+    _ = @import("regressions/138_PostgresIndexOptions.zig");
+    _ = @import("regressions/139_PostgresAlterTableIndex.zig");
+    _ = @import("regressions/140_PostgresAlterObjects.zig");
 }

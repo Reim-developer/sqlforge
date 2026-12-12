@@ -41,6 +41,12 @@ pub const IndexedColumn = struct {
     kind: Kind,
     collate: ?Name = null,
     opclass: ?QualifiedName = null,
+    /// Operator class parameters, the parenthesized
+    /// list after the operator class name
+    /// (PostgreSQL).
+    opclass_params: SmallVector(StorageParam, 2) = .{},
+    /// True when the parameter list was written.
+    opclass_params_present: bool = false,
     order: ?enum { asc, desc } = null,
     nulls: ?enum { first, last } = null,
 
@@ -140,7 +146,12 @@ pub const ColumnConstraint = struct {
         autoincrement: bool = false,
     };
     pub const NotNull = struct { conflict: ?ConflictAlgo = null };
-    pub const Unique = struct { conflict: ?ConflictAlgo = null };
+    pub const Unique = struct {
+        conflict: ?ConflictAlgo = null,
+        /// NULLS NOT DISTINCT (true) or NULLS
+        /// DISTINCT (false), PostgreSQL.
+        nulls_not_distinct: ?bool = null,
+    };
     pub const Generated = union(enum) {
         stored: *Expr,
         virtual: *Expr,
@@ -167,12 +178,20 @@ pub const TableConstraint = struct {
     name: ?Name = null,
     /// The statement form.
     kind: Kind,
+    /// DEFERRABLE / INITIALLY attributes
+    /// (PostgreSQL).
+    deferrable: ?ColumnConstraint.Deferrable = null,
+    /// True for NOT VALID (PostgreSQL).
+    not_valid: bool = false,
+    /// True for NO INHERIT (PostgreSQL).
+    no_inherit: bool = false,
 
     pub const Kind = union(enum) {
         primary_key: Key,
         unique: Key,
         check: Check,
         foreign_key: ForeignKeyConstraint,
+        exclude: Exclude,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -184,8 +203,48 @@ pub const TableConstraint = struct {
     };
 
     pub const Key = struct {
-        columns: SmallVector(IndexedColumn, 2),
+        columns: SmallVector(IndexedColumn, 2) = .{},
         conflict: ?ConflictAlgo = null,
+        /// NULLS NOT DISTINCT (true) or NULLS
+        /// DISTINCT (false), PostgreSQL UNIQUE.
+        nulls_not_distinct: ?bool = null,
+        /// INCLUDE columns (PostgreSQL).
+        include: SmallVector(Name, 2) = .{},
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
+        /// USING INDEX name: the constraint takes an
+        /// existing index (PostgreSQL ALTER TABLE).
+        using_index: ?QualifiedName = null,
+    };
+
+    /// An EXCLUDE constraint (PostgreSQL).
+    pub const Exclude = struct {
+        /// Index access method (USING ...), if
+        /// present.
+        method: ?Name = null,
+        elements: SmallVector(Element, 2),
+        /// INCLUDE columns.
+        include: SmallVector(Name, 2) = .{},
+        /// Storage parameters from WITH (...).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name.
+        tablespace: ?Name = null,
+        /// Partial-index predicate, if present.
+        where: ?*Expr = null,
+
+        /// One exclusion element: an indexed column
+        /// or expression WITH an operator.
+        pub const Element = struct {
+            column: IndexedColumn,
+            op: OperatorName,
+        };
     };
 
     pub const ForeignKeyConstraint = struct {
@@ -374,9 +433,13 @@ pub const CreateIndex = struct {
     span: Span,
     /// True for CREATE UNIQUE INDEX.
     unique: bool,
+    /// True for CONCURRENTLY (PostgreSQL).
+    concurrently: bool = false,
     /// True when IF NOT EXISTS was written.
     if_not_exists: bool,
     name: ?QualifiedName,
+    /// True for ON ONLY table (PostgreSQL).
+    only: bool = false,
     /// The indexed or owning table.
     table: QualifiedName,
     /// Index access method (USING ...), if present.
@@ -384,6 +447,16 @@ pub const CreateIndex = struct {
     columns: SmallVector(IndexedColumn, 2),
     /// INCLUDE columns.
     include: SmallVector(Name, 2) = .{},
+    /// NULLS NOT DISTINCT (true) or NULLS DISTINCT
+    /// (false), PostgreSQL.
+    nulls_not_distinct: ?bool = null,
+    /// Storage parameters from WITH (...)
+    /// (PostgreSQL).
+    storage_params: SmallVector(StorageParam, 4) = .{},
+    /// True when a WITH (...) clause was written.
+    storage_present: bool = false,
+    /// TABLESPACE name (PostgreSQL).
+    tablespace: ?Name = null,
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
 };
@@ -491,6 +564,9 @@ pub const Drop = struct {
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
+    /// True for DROP INDEX CONCURRENTLY
+    /// (PostgreSQL).
+    concurrently: bool = false,
     /// Names being dropped: the name-list kinds
     /// (table, index, view, trigger, type, domain,
     /// schema, sequence, extension, operator class,
@@ -559,6 +635,13 @@ pub const AlterTable = struct {
     if_exists: bool,
     /// True when ONLY preceded the table name.
     only: bool = false,
+    /// ALL IN TABLESPACE name (PostgreSQL); the
+    /// table name is then absent (empty parts).
+    all_in_tablespace: ?Name = null,
+    /// OWNED BY roles of the ALL form.
+    owned_by: SmallVector(Name, 2) = .{},
+    /// True for NOWAIT in the ALL form.
+    nowait: bool = false,
     name: QualifiedName,
     /// ALTER TABLE actions.
     actions: SmallVector(Action, 1),
@@ -573,6 +656,85 @@ pub const AlterTable = struct {
         drop_constraint: DropConstraint,
         attach_partition: AttachPartition,
         detach_partition: DetachPartition,
+        /// VALIDATE CONSTRAINT name (PostgreSQL).
+        validate_constraint: Name,
+        /// RENAME CONSTRAINT from TO to
+        /// (PostgreSQL).
+        rename_constraint: RenameConstraint,
+        /// OWNER TO role (PostgreSQL).
+        owner_to: Name,
+        /// SET SCHEMA name (PostgreSQL).
+        set_schema: Name,
+        /// ENABLE, DISABLE, FORCE, or NO FORCE ROW
+        /// LEVEL SECURITY (PostgreSQL).
+        row_level_security: enum { enable, disable, force, no_force },
+        /// CLUSTER ON index (PostgreSQL).
+        cluster_on: Name,
+        /// SET WITHOUT CLUSTER (PostgreSQL).
+        set_without_cluster,
+        /// SET TABLESPACE name (PostgreSQL).
+        set_tablespace: Name,
+        /// SET (storage parameters) (PostgreSQL).
+        set_storage_params: SmallVector(StorageParam, 4),
+        /// RESET (storage parameters)
+        /// (PostgreSQL).
+        reset_storage_params: SmallVector(QualifiedName, 4),
+        /// SET LOGGED (true) or SET UNLOGGED
+        /// (false), PostgreSQL.
+        set_logged: bool,
+        /// SET ACCESS METHOD name (PostgreSQL).
+        set_access_method: Name,
+        /// REPLICA IDENTITY ... (PostgreSQL).
+        replica_identity: ReplicaIdentity,
+        /// ENABLE or DISABLE TRIGGER
+        /// (PostgreSQL).
+        trigger_state: TriggerState,
+        /// ENABLE or DISABLE RULE (PostgreSQL).
+        rule_state: RuleState,
+        /// INHERIT parent (PostgreSQL).
+        inherit: QualifiedName,
+        /// NO INHERIT parent (PostgreSQL).
+        no_inherit: QualifiedName,
+        /// OF type (PostgreSQL).
+        of_type: QualifiedName,
+        /// NOT OF (PostgreSQL).
+        not_of,
+    };
+
+    /// RENAME CONSTRAINT from TO to.
+    pub const RenameConstraint = struct { from: Name, to: Name };
+
+    /// A REPLICA IDENTITY specification.
+    pub const ReplicaIdentity = union(enum) {
+        default,
+        nothing,
+        full,
+        using_index: Name,
+    };
+
+    /// The mode of an ENABLE or DISABLE TRIGGER
+    /// or RULE action.
+    pub const EnableMode = enum {
+        enable,
+        disable,
+        enable_replica,
+        enable_always,
+    };
+
+    /// ENABLE or DISABLE TRIGGER target.
+    pub const TriggerState = struct {
+        mode: EnableMode,
+        target: union(enum) {
+            name: Name,
+            all,
+            user,
+        },
+    };
+
+    /// ENABLE or DISABLE RULE name.
+    pub const RuleState = struct {
+        mode: EnableMode,
+        name: Name,
     };
 
     /// ATTACH PARTITION name bound.
@@ -609,6 +771,34 @@ pub const AlterTable = struct {
         add_identity: AddIdentity,
         drop_identity: DropIdentity,
         set_identity: SetIdentity,
+        /// SET STORAGE name (PostgreSQL).
+        set_storage: Name,
+        /// SET STATISTICS value (PostgreSQL).
+        set_statistics: i64,
+        /// SET (attribute options) (PostgreSQL).
+        set_options: SmallVector(StorageParam, 4),
+        /// RESET (attribute options)
+        /// (PostgreSQL).
+        reset_options: SmallVector(QualifiedName, 4),
+        /// DROP EXPRESSION [IF EXISTS]
+        /// (PostgreSQL).
+        drop_expression: DropExpression,
+        /// OPTIONS (...) foreign-data-wrapper
+        /// options (PostgreSQL).
+        fdw_options: SmallVector(FdwOption, 2),
+    };
+
+    /// DROP EXPRESSION [IF EXISTS].
+    pub const DropExpression = struct {
+        if_exists: bool = false,
+    };
+
+    /// One OPTIONS (...) element.
+    pub const FdwOption = struct {
+        op: enum { add, set, drop },
+        name: Name,
+        /// The string value; absent for DROP.
+        value: ?[]const u8 = null,
     };
 
     /// ADD GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY.
@@ -638,12 +828,229 @@ pub const AlterTable = struct {
         /// The SET sequence options and RESTART.
         options: SequenceOptions,
     };
-    pub const SetType = struct { type_name: TypeName, using: ?*Expr };
+    pub const SetType = struct {
+        type_name: TypeName,
+        collate: ?Name = null,
+        using: ?*Expr,
+    };
     pub const DropConstraint = struct {
         /// True when IF EXISTS was written.
         if_exists: bool,
         name: Name,
         behavior: ?enum { cascade, restrict },
+    };
+};
+
+/// ALTER INDEX (a PostgreSQL form). The ALL IN
+/// TABLESPACE form carries `all_in_tablespace`
+/// and no index name.
+pub const AlterIndex = struct {
+    span: Span,
+    /// True when IF EXISTS was written.
+    if_exists: bool = false,
+    name: ?QualifiedName = null,
+    /// ALL IN TABLESPACE name, when written.
+    all_in_tablespace: ?Name = null,
+    /// OWNED BY roles of the ALL form.
+    owned_by: SmallVector(Name, 2) = .{},
+    /// True for NOWAIT in the ALL form.
+    nowait: bool = false,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        set_tablespace: Name,
+        set_storage_params: SmallVector(StorageParam, 4),
+        reset_storage_params: SmallVector(QualifiedName, 4),
+        attach_partition: QualifiedName,
+        owner_to: Name,
+        depends_on_extension: DependsOnExtension,
+        alter_column: AlterColumn,
+    };
+
+    /// DEPENDS ON EXTENSION name, or NO DEPENDS
+    /// ON EXTENSION name when negated.
+    pub const DependsOnExtension = struct {
+        name: Name,
+        negated: bool = false,
+    };
+
+    /// ALTER COLUMN column-or-number action.
+    pub const AlterColumn = struct {
+        column: union(enum) {
+            name: Name,
+            number: i64,
+        },
+        action: union(enum) {
+            set_statistics: i64,
+            set_options: SmallVector(StorageParam, 4),
+            reset_options: SmallVector(QualifiedName, 4),
+        },
+    };
+};
+
+/// ALTER SEQUENCE (a PostgreSQL form).
+pub const AlterSequence = struct {
+    span: Span,
+    /// True when IF EXISTS was written.
+    if_exists: bool = false,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// [AS type] sequence options.
+        options: Options,
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        /// SET LOGGED (true) or SET UNLOGGED
+        /// (false).
+        set_logged: bool,
+    };
+
+    pub const Options = struct {
+        /// AS data type, when written.
+        data_type: ?TypeName = null,
+        options: SequenceOptions,
+    };
+};
+
+/// ALTER TYPE (a PostgreSQL form).
+pub const AlterType = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        add_value: AddValue,
+        rename_value: RenameValue,
+        rename_to: Name,
+        set_schema: Name,
+        owner_to: Name,
+        rename_attribute: RenameAttribute,
+        /// ADD, ALTER, and DROP ATTRIBUTE actions,
+        /// comma-separated.
+        attribute_actions: SmallVector(AttributeAction, 2),
+    };
+
+    /// ADD VALUE [IF NOT EXISTS] label
+    /// [BEFORE|AFTER label].
+    pub const AddValue = struct {
+        if_not_exists: bool = false,
+        value: []const u8,
+        position: ?Position = null,
+
+        pub const Position = struct {
+            before: bool,
+            value: []const u8,
+        };
+    };
+
+    pub const RenameValue = struct {
+        from: []const u8,
+        to: []const u8,
+    };
+
+    pub const RenameAttribute = struct { from: Name, to: Name };
+
+    pub const AttributeAction = union(enum) {
+        add: AddAttribute,
+        alter: AlterAttribute,
+        drop: DropAttribute,
+    };
+
+    /// ADD ATTRIBUTE [IF NOT EXISTS] name type
+    /// [COLLATE collation] [CASCADE|RESTRICT].
+    pub const AddAttribute = struct {
+        if_not_exists: bool = false,
+        name: Name,
+        type_name: TypeName,
+        collate: ?Name = null,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    /// ALTER ATTRIBUTE name [SET DATA] TYPE type
+    /// [COLLATE collation] [CASCADE|RESTRICT].
+    pub const AlterAttribute = struct {
+        name: Name,
+        type_name: TypeName,
+        collate: ?Name = null,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    /// DROP ATTRIBUTE [IF EXISTS] name
+    /// [CASCADE|RESTRICT].
+    pub const DropAttribute = struct {
+        if_exists: bool = false,
+        name: Name,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+};
+
+/// ALTER DOMAIN (a PostgreSQL form).
+pub const AlterDomain = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        set_default: *Expr,
+        drop_default,
+        set_not_null,
+        drop_not_null,
+        add_constraint: AddConstraint,
+        drop_constraint: DropConstraint,
+        validate_constraint: Name,
+        rename_to: Name,
+        rename_constraint: RenameConstraint,
+        owner_to: Name,
+        set_schema: Name,
+    };
+
+    pub const AddConstraint = struct {
+        constraint: CreateDomain.DomainConstraint,
+        /// True for NOT VALID.
+        not_valid: bool = false,
+    };
+
+    pub const DropConstraint = struct {
+        if_exists: bool = false,
+        name: Name,
+        behavior: ?enum { cascade, restrict } = null,
+    };
+
+    pub const RenameConstraint = struct { from: Name, to: Name };
+};
+
+/// ALTER FUNCTION or ALTER PROCEDURE (a
+/// PostgreSQL form).
+pub const AlterFunction = struct {
+    span: Span,
+    /// True for ALTER PROCEDURE.
+    procedure: bool = false,
+    signature: Drop.FunctionSignature,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// Option actions (volatility, security,
+        /// SET clauses, RESET clauses, and the
+        /// rest), space-separated.
+        options: Options,
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        depends_on_extension: AlterIndex.DependsOnExtension,
+    };
+
+    pub const Options = struct {
+        options: FunctionOptions = .{},
+        resets: SmallVector(Reset, 2) = .{},
+    };
+
+    /// RESET parameter, or RESET ALL.
+    pub const Reset = union(enum) {
+        all,
+        parameter: QualifiedName,
     };
 };
 
@@ -1190,6 +1597,16 @@ pub const Statement = struct {
         drop: Drop,
         /// ALTER TABLE.
         alter_table: AlterTable,
+        /// ALTER INDEX.
+        alter_index: *AlterIndex,
+        /// ALTER SEQUENCE.
+        alter_sequence: *AlterSequence,
+        /// ALTER TYPE.
+        alter_type: *AlterType,
+        /// ALTER DOMAIN.
+        alter_domain: *AlterDomain,
+        /// ALTER FUNCTION or PROCEDURE.
+        alter_function: *AlterFunction,
         /// BEGIN.
         begin: Begin,
         /// COMMIT or END.
@@ -1218,6 +1635,19 @@ pub const Statement = struct {
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
     pub const Analyze = struct { name: ?QualifiedName };
-    pub const Reindex = struct { name: ?QualifiedName };
+    /// REINDEX. The bare form (kind `bare`) is the
+    /// SQLite form and the PostgreSQL legacy form;
+    /// the remaining kinds and the options are
+    /// PostgreSQL forms.
+    pub const Reindex = struct {
+        kind: enum { bare, index, table, schema, database, system } = .bare,
+        /// True for CONCURRENTLY.
+        concurrently: bool = false,
+        /// True for the VERBOSE option.
+        verbose: bool = false,
+        /// TABLESPACE option name, when written.
+        tablespace: ?Name = null,
+        name: ?QualifiedName = null,
+    };
     pub const Attach = struct { expr: *Expr, name: Name, key: ?*Expr };
 };

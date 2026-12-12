@@ -89,6 +89,9 @@ pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) W
     }
     try printOptKeywordName(w, ctx, " COLLATE ", col.collate);
     try printOptKeywordQualifiedName(w, ctx, " ", col.opclass);
+    if (col.opclass_params_present) {
+        try printParenList(w, ctx, " (", col.opclass_params, printStorageParam);
+    }
     try printOrderNulls(w, col.order, col.nulls);
 }
 
@@ -126,6 +129,33 @@ pub fn printForeignKey(w: *Writer, ctx: Ctx, fk: *const ast.ForeignKey) Writer.E
     }
 }
 
+/// Print NULLS [NOT] DISTINCT when written.
+pub fn printNullsDistinct(w: *Writer, value: ?bool) Writer.Error!void {
+    if (value) |not_distinct| {
+        try w.writeAll(if (not_distinct)
+            " NULLS NOT DISTINCT"
+        else
+            " NULLS DISTINCT");
+    }
+}
+
+/// Print the INCLUDE / WITH / USING INDEX
+/// TABLESPACE tail of an index constraint.
+pub fn printConstraintIndexTail(
+    w: *Writer,
+    ctx: Ctx,
+    include: anytype,
+    storage_params: anytype,
+    storage_present: bool,
+    tablespace: ?ast.Name,
+) Writer.Error!void {
+    try printOptParenList(w, ctx, " INCLUDE (", include, printName);
+    if (storage_present) {
+        try printParenList(w, ctx, " WITH (", storage_params, printStorageParam);
+    }
+    try printOptKeywordName(w, ctx, " USING INDEX TABLESPACE ", tablespace);
+}
+
 pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstraint, is_first: bool) Writer.Error!void {
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
@@ -148,6 +178,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
         .null_ => try w.writeAll("NULL"),
         .unique => |uq| {
             try w.writeAll("UNIQUE");
+            try printNullsDistinct(w, uq.nulls_not_distinct);
             try printOptOnConflict(w, uq.conflict);
         },
         .check => |e| try printKeywordParenExpr(w, ctx, "CHECK (", e),
@@ -298,11 +329,40 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
     }
     switch (c.kind) {
         .primary_key => |*key| {
-            try printParenList(w, ctx, "PRIMARY KEY (", key.columns, printIndexedColumn);
+            try w.writeAll("PRIMARY KEY");
+            if (key.using_index) |idx| {
+                try w.writeAll(" USING INDEX ");
+                try printQualifiedName(w, ctx, idx);
+            } else {
+                try printParenList(w, ctx, " (", key.columns, printIndexedColumn);
+                try printConstraintIndexTail(
+                    w,
+                    ctx,
+                    key.include,
+                    key.storage_params,
+                    key.storage_present,
+                    key.tablespace,
+                );
+            }
             try printOptOnConflict(w, key.conflict);
         },
         .unique => |*key| {
-            try printParenList(w, ctx, "UNIQUE (", key.columns, printIndexedColumn);
+            try w.writeAll("UNIQUE");
+            try printNullsDistinct(w, key.nulls_not_distinct);
+            if (key.using_index) |idx| {
+                try w.writeAll(" USING INDEX ");
+                try printQualifiedName(w, ctx, idx);
+            } else {
+                try printParenList(w, ctx, " (", key.columns, printIndexedColumn);
+                try printConstraintIndexTail(
+                    w,
+                    ctx,
+                    key.include,
+                    key.storage_params,
+                    key.storage_present,
+                    key.tablespace,
+                );
+            }
             try printOptOnConflict(w, key.conflict);
         },
         .check => |*check| {
@@ -314,8 +374,47 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
             try w.writeAll(" REFERENCES ");
             try printForeignKey(w, ctx, &fkc.fk);
         },
+        .exclude => |*ex| {
+            try w.writeAll("EXCLUDE");
+            try printOptKeywordName(w, ctx, " USING ", ex.method);
+            try printParenList(w, ctx, " (", ex.elements, printExcludeElement);
+            try printConstraintIndexTail(
+                w,
+                ctx,
+                ex.include,
+                ex.storage_params,
+                ex.storage_present,
+                ex.tablespace,
+            );
+            if (ex.where) |where| {
+                try printKeywordParenExpr(w, ctx, " WHERE (", where);
+            }
+        },
         .empty => {},
     }
+    if (c.deferrable) |d| {
+        if (d.not_deferrable) try w.writeAll(" NOT");
+        try w.writeAll(" DEFERRABLE");
+        if (d.initially) |deferred| {
+            try w.writeAll(if (deferred)
+                " INITIALLY DEFERRED"
+            else
+                " INITIALLY IMMEDIATE");
+        }
+    }
+    if (c.not_valid) try w.writeAll(" NOT VALID");
+    if (c.no_inherit) try w.writeAll(" NO INHERIT");
+}
+
+/// Print one EXCLUDE element.
+pub fn printExcludeElement(
+    w: *Writer,
+    ctx: Ctx,
+    element: *const ast.TableConstraint.Exclude.Element,
+) Writer.Error!void {
+    try printIndexedColumn(w, ctx, &element.column);
+    try w.writeAll(" WITH ");
+    try printOperatorName(w, ctx, element.op);
 }
 
 /// Print one statement (without a trailing semicolon).
@@ -340,6 +439,11 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_operator_family => |of| try printCreateOperatorFamily(w, ctx, of),
         .drop => |*d| try printDrop(w, ctx, d),
         .alter_table => |*at| try printAlterTable(w, ctx, at),
+        .alter_index => |ai| try printAlterIndex(w, ctx, ai),
+        .alter_sequence => |as| try printAlterSequence(w, ctx, as),
+        .alter_type => |at| try printAlterType(w, ctx, at),
+        .alter_domain => |ad| try printAlterDomain(w, ctx, ad),
+        .alter_function => |af| try printAlterFunction(w, ctx, af),
         .begin => |*b| try printBegin(w, ctx, b),
         .commit => |*c| {
             try w.writeAll("COMMIT");
@@ -376,10 +480,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
             try w.writeAll("ANALYZE");
             try printOptKeywordQualifiedName(w, ctx, " ", a.name);
         },
-        .reindex => |*r| {
-            try w.writeAll("REINDEX");
-            try printOptKeywordQualifiedName(w, ctx, " ", r.name);
-        },
+        .reindex => |*r| try printReindex(w, ctx, r),
         .attach => |*a| try printAttach(w, ctx, a),
         .detach => |e| {
             try w.writeAll("DETACH ");
@@ -619,16 +720,23 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
     try w.writeAll("CREATE ");
     if (ci.unique) try w.writeAll("UNIQUE ");
     try w.writeAll("INDEX ");
+    if (ci.concurrently) try w.writeAll("CONCURRENTLY ");
     if (ci.if_not_exists) try w.writeAll("IF NOT EXISTS ");
     if (ci.name) |name| {
         try printQualifiedName(w, ctx, name);
         try w.writeByte(' ');
     }
     try w.writeAll("ON ");
+    if (ci.only) try w.writeAll("ONLY ");
     try printQualifiedName(w, ctx, ci.table);
     try printOptKeywordName(w, ctx, " USING ", ci.method);
     try printParenList(w, ctx, " (", ci.columns, printIndexedColumn);
     try printOptParenList(w, ctx, " INCLUDE (", ci.include, printName);
+    try printNullsDistinct(w, ci.nulls_not_distinct);
+    if (ci.storage_present) {
+        try printParenList(w, ctx, " WITH (", ci.storage_params, printStorageParam);
+    }
+    try printOptKeywordName(w, ctx, " TABLESPACE ", ci.tablespace);
     try printOptKeywordExpr(w, ctx, " WHERE ", ci.where);
 }
 
@@ -788,7 +896,16 @@ fn printCreateFunction(w: *Writer, ctx: Ctx, cf: *const ast.CreateFunction) Writ
             },
         }
     }
-    const opts = &cf.options;
+    try printFunctionOptions(w, ctx, &cf.options);
+}
+
+/// Print function option clauses in canonical
+/// order, each with a leading space.
+fn printFunctionOptions(
+    w: *Writer,
+    ctx: Ctx,
+    opts: *const ast.FunctionOptions,
+) Writer.Error!void {
     try printOptKeywordName(w, ctx, " LANGUAGE ", opts.language);
     if (opts.body) |*body| {
         switch (body.*) {
@@ -1138,6 +1255,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .operator_class = "OPERATOR CLASS ",
         .operator_family = "OPERATOR FAMILY ",
     }));
+    if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
     switch (d.kind) {
         .function, .procedure => {
@@ -1170,9 +1288,352 @@ fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error
     try w.writeAll("ALTER TABLE ");
     if (at.if_exists) try w.writeAll("IF EXISTS ");
     if (at.only) try w.writeAll("ONLY ");
+    if (at.all_in_tablespace) |ts| {
+        try w.writeAll("ALL IN TABLESPACE ");
+        try printName(w, ctx, ts);
+        try printOptKeywordList(w, ctx, " OWNED BY ", at.owned_by, printName);
+        try w.writeByte(' ');
+        try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
+        if (at.nowait) try w.writeAll(" NOWAIT");
+        return;
+    }
     try printQualifiedName(w, ctx, at.name);
     try w.writeByte(' ');
     try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
+}
+
+fn printAlterIndex(w: *Writer, ctx: Ctx, ai: *const ast.AlterIndex) Writer.Error!void {
+    try w.writeAll("ALTER INDEX ");
+    if (ai.all_in_tablespace) |ts| {
+        try w.writeAll("ALL IN TABLESPACE ");
+        try printName(w, ctx, ts);
+        try printOptKeywordList(w, ctx, " OWNED BY ", ai.owned_by, printName);
+        try w.writeByte(' ');
+        try printAlterIndexAction(w, ctx, &ai.action);
+        if (ai.nowait) try w.writeAll(" NOWAIT");
+        return;
+    }
+    if (ai.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, ai.name.?);
+    try w.writeByte(' ');
+    try printAlterIndexAction(w, ctx, &ai.action);
+}
+
+fn printAlterIndexAction(
+    w: *Writer,
+    ctx: Ctx,
+    action: *const ast.AlterIndex.Action,
+) Writer.Error!void {
+    switch (action.*) {
+        .rename_to => |name| {
+            try w.writeAll("RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_tablespace => |name| {
+            try w.writeAll("SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_storage_params => |params| {
+            try printParenList(w, ctx, "SET (", params, printStorageParam);
+        },
+        .reset_storage_params => |names| {
+            try printParenList(w, ctx, "RESET (", names, printQualifiedName);
+        },
+        .attach_partition => |name| {
+            try w.writeAll("ATTACH PARTITION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll("OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |dep| {
+            if (dep.negated) try w.writeAll("NO ");
+            try w.writeAll("DEPENDS ON EXTENSION ");
+            try printName(w, ctx, dep.name);
+        },
+        .alter_column => |*ac| {
+            try w.writeAll("ALTER COLUMN ");
+            switch (ac.column) {
+                .name => |name| try printName(w, ctx, name),
+                .number => |n| try w.print("{d}", .{n}),
+            }
+            switch (ac.action) {
+                .set_statistics => |n| try w.print(" SET STATISTICS {d}", .{n}),
+                .set_options => |params| {
+                    try printParenList(w, ctx, " SET (", params, printStorageParam);
+                },
+                .reset_options => |names| {
+                    try printParenList(w, ctx, " RESET (", names, printQualifiedName);
+                },
+            }
+        },
+    }
+}
+
+/// Print one OPTIONS (...) element.
+pub fn printFdwOption(
+    w: *Writer,
+    ctx: Ctx,
+    option: *const ast.AlterTable.FdwOption,
+) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(option.op), option.op, .{
+        .add = "ADD ",
+        .set = "SET ",
+        .drop = "DROP ",
+    }));
+    try printName(w, ctx, option.name);
+    if (option.value) |value| {
+        try w.writeByte(' ');
+        try printStringLiteral(w, value);
+    }
+}
+
+fn printReindex(
+    w: *Writer,
+    ctx: Ctx,
+    r: *const ast.Statement.Reindex,
+) Writer.Error!void {
+    try w.writeAll("REINDEX");
+    if (r.verbose or r.tablespace != null or
+        (r.concurrently and r.kind == .bare))
+    {
+        try w.writeAll(" (");
+        var joiner: Joiner = .{ .sep = ", " };
+        if (r.verbose) {
+            try joiner.next(w);
+            try w.writeAll("VERBOSE");
+        }
+        if (r.concurrently and r.kind == .bare) {
+            try joiner.next(w);
+            try w.writeAll("CONCURRENTLY");
+        }
+        if (r.tablespace) |ts| {
+            try joiner.next(w);
+            try w.writeAll("TABLESPACE ");
+            try printName(w, ctx, ts);
+        }
+        try w.writeByte(')');
+    }
+    try w.writeAll(enumText(@TypeOf(r.kind), r.kind, .{
+        .bare = "",
+        .index = " INDEX",
+        .table = " TABLE",
+        .schema = " SCHEMA",
+        .database = " DATABASE",
+        .system = " SYSTEM",
+    }));
+    if (r.concurrently and r.kind != .bare) {
+        try w.writeAll(" CONCURRENTLY");
+    }
+    try printOptKeywordQualifiedName(w, ctx, " ", r.name);
+}
+
+fn printAlterSequence(
+    w: *Writer,
+    ctx: Ctx,
+    as: *const ast.AlterSequence,
+) Writer.Error!void {
+    try w.writeAll("ALTER SEQUENCE ");
+    if (as.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, as.name);
+    switch (as.action) {
+        .options => |*options| {
+            if (options.data_type) |*ty| {
+                try w.writeAll(" AS ");
+                try printTypeName(w, ctx, ty);
+            }
+            try w.writeByte(' ');
+            try printSequenceOptionList(w, ctx, &options.options, false);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .set_logged => |logged| {
+            try w.writeAll(if (logged) " SET LOGGED" else " SET UNLOGGED");
+        },
+    }
+}
+
+fn printAttributeAction(
+    w: *Writer,
+    ctx: Ctx,
+    action: *const ast.AlterType.AttributeAction,
+) Writer.Error!void {
+    switch (action.*) {
+        .add => |*add| {
+            try w.writeAll("ADD ATTRIBUTE ");
+            if (add.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printName(w, ctx, add.name);
+            try w.writeByte(' ');
+            try printTypeName(w, ctx, &add.type_name);
+            try printOptKeywordName(w, ctx, " COLLATE ", add.collate);
+            try printOptBehavior(w, add.behavior);
+        },
+        .alter => |*alter| {
+            try w.writeAll("ALTER ATTRIBUTE ");
+            try printName(w, ctx, alter.name);
+            try w.writeAll(" SET DATA TYPE ");
+            try printTypeName(w, ctx, &alter.type_name);
+            try printOptKeywordName(w, ctx, " COLLATE ", alter.collate);
+            try printOptBehavior(w, alter.behavior);
+        },
+        .drop => |*drop| {
+            try w.writeAll("DROP ATTRIBUTE ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printName(w, ctx, drop.name);
+            try printOptBehavior(w, drop.behavior);
+        },
+    }
+}
+
+fn printAlterType(
+    w: *Writer,
+    ctx: Ctx,
+    at: *const ast.AlterType,
+) Writer.Error!void {
+    try w.writeAll("ALTER TYPE ");
+    try printQualifiedName(w, ctx, at.name);
+    switch (at.action) {
+        .add_value => |*add| {
+            try w.writeAll(" ADD VALUE ");
+            if (add.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+            try printStringLiteral(w, add.value);
+            if (add.position) |position| {
+                try w.writeAll(if (position.before) " BEFORE " else " AFTER ");
+                try printStringLiteral(w, position.value);
+            }
+        },
+        .rename_value => |*rename| {
+            try w.writeAll(" RENAME VALUE ");
+            try printStringLiteral(w, rename.from);
+            try w.writeAll(" TO ");
+            try printStringLiteral(w, rename.to);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_attribute => |*rename| {
+            try w.writeAll(" RENAME ATTRIBUTE ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
+        },
+        .attribute_actions => |actions| {
+            try w.writeByte(' ');
+            try printCommaList(w, ctx, actions, ", ", printAttributeAction);
+        },
+    }
+}
+
+fn printAlterDomain(
+    w: *Writer,
+    ctx: Ctx,
+    ad: *const ast.AlterDomain,
+) Writer.Error!void {
+    try w.writeAll("ALTER DOMAIN ");
+    try printQualifiedName(w, ctx, ad.name);
+    switch (ad.action) {
+        .set_default => |e| {
+            try w.writeAll(" SET DEFAULT ");
+            try writeExpr(w, ctx, e, 0);
+        },
+        .drop_default => try w.writeAll(" DROP DEFAULT"),
+        .set_not_null => try w.writeAll(" SET NOT NULL"),
+        .drop_not_null => try w.writeAll(" DROP NOT NULL"),
+        .add_constraint => |*add| {
+            try w.writeAll(" ADD ");
+            try printDomainConstraint(w, ctx, &add.constraint);
+            if (add.not_valid) try w.writeAll(" NOT VALID");
+        },
+        .drop_constraint => |*drop| {
+            try w.writeAll(" DROP CONSTRAINT ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printName(w, ctx, drop.name);
+            try printOptBehavior(w, drop.behavior);
+        },
+        .validate_constraint => |name| {
+            try w.writeAll(" VALIDATE CONSTRAINT ");
+            try printName(w, ctx, name);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_constraint => |*rename| {
+            try w.writeAll(" RENAME CONSTRAINT ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+fn printAlterFunction(
+    w: *Writer,
+    ctx: Ctx,
+    af: *const ast.AlterFunction,
+) Writer.Error!void {
+    try w.writeAll(if (af.procedure)
+        "ALTER PROCEDURE "
+    else
+        "ALTER FUNCTION ");
+    try printFunctionSignature(w, ctx, &af.signature);
+    switch (af.action) {
+        .options => |*options| {
+            try printFunctionOptions(w, ctx, &options.options);
+            for (options.resets.constItems()) |*reset| {
+                try w.writeAll(" RESET ");
+                switch (reset.*) {
+                    .all => try w.writeAll("ALL"),
+                    .parameter => |name| try printQualifiedName(w, ctx, name),
+                }
+            }
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |dep| {
+            if (dep.negated) try w.writeAll(" NO");
+            try w.writeAll(" DEPENDS ON EXTENSION ");
+            try printName(w, ctx, dep.name);
+        },
+    }
 }
 
 fn printBegin(w: *Writer, ctx: Ctx, b: *const ast.Begin) Writer.Error!void {
@@ -1327,6 +1788,7 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .set_type => |*st| {
                     try w.writeAll(" SET DATA TYPE ");
                     try printTypeName(w, ctx, &st.type_name);
+                    try printOptKeywordName(w, ctx, " COLLATE ", st.collate);
                     try printOptKeywordExpr(w, ctx, " USING ", st.using);
                 },
                 .set_default => |e| {
@@ -1370,6 +1832,26 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                         try printSequenceOptionList(w, ctx, o, true);
                     }
                 },
+                .set_storage => |name| {
+                    try w.writeAll(" SET STORAGE ");
+                    try printName(w, ctx, name);
+                },
+                .set_statistics => |n| {
+                    try w.print(" SET STATISTICS {d}", .{n});
+                },
+                .set_options => |params| {
+                    try printParenList(w, ctx, " SET (", params, printStorageParam);
+                },
+                .reset_options => |names| {
+                    try printParenList(w, ctx, " RESET (", names, printQualifiedName);
+                },
+                .drop_expression => |*drop| {
+                    try w.writeAll(" DROP EXPRESSION");
+                    if (drop.if_exists) try w.writeAll(" IF EXISTS");
+                },
+                .fdw_options => |options| {
+                    try printParenList(w, ctx, " OPTIONS (", options, printFdwOption);
+                },
             }
         },
         .add_constraint => |*c| {
@@ -1397,5 +1879,105 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .finalize = " FINALIZE",
             }));
         },
+        .validate_constraint => |name| {
+            try w.writeAll("VALIDATE CONSTRAINT ");
+            try printName(w, ctx, name);
+        },
+        .rename_constraint => |*rc| {
+            try w.writeAll("RENAME CONSTRAINT ");
+            try printName(w, ctx, rc.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rc.to);
+        },
+        .owner_to => |name| {
+            try w.writeAll("OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll("SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .row_level_security => |mode| {
+            try w.writeAll(enumText(@TypeOf(mode), mode, .{
+                .enable = "ENABLE ROW LEVEL SECURITY",
+                .disable = "DISABLE ROW LEVEL SECURITY",
+                .force = "FORCE ROW LEVEL SECURITY",
+                .no_force = "NO FORCE ROW LEVEL SECURITY",
+            }));
+        },
+        .cluster_on => |name| {
+            try w.writeAll("CLUSTER ON ");
+            try printName(w, ctx, name);
+        },
+        .set_without_cluster => try w.writeAll("SET WITHOUT CLUSTER"),
+        .set_tablespace => |name| {
+            try w.writeAll("SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_storage_params => |params| {
+            try printParenList(w, ctx, "SET (", params, printStorageParam);
+        },
+        .reset_storage_params => |names| {
+            try printParenList(w, ctx, "RESET (", names, printQualifiedName);
+        },
+        .set_logged => |logged| {
+            try w.writeAll(if (logged) "SET LOGGED" else "SET UNLOGGED");
+        },
+        .set_access_method => |name| {
+            try w.writeAll("SET ACCESS METHOD ");
+            try printName(w, ctx, name);
+        },
+        .replica_identity => |identity| {
+            try w.writeAll("REPLICA IDENTITY ");
+            switch (identity) {
+                .default => try w.writeAll("DEFAULT"),
+                .nothing => try w.writeAll("NOTHING"),
+                .full => try w.writeAll("FULL"),
+                .using_index => |name| {
+                    try w.writeAll("USING INDEX ");
+                    try printName(w, ctx, name);
+                },
+            }
+        },
+        .trigger_state => |*state| {
+            try printEnableMode(w, state.mode);
+            try w.writeAll(" TRIGGER ");
+            switch (state.target) {
+                .name => |name| try printName(w, ctx, name),
+                .all => try w.writeAll("ALL"),
+                .user => try w.writeAll("USER"),
+            }
+        },
+        .rule_state => |*state| {
+            try printEnableMode(w, state.mode);
+            try w.writeAll(" RULE ");
+            try printName(w, ctx, state.name);
+        },
+        .inherit => |name| {
+            try w.writeAll("INHERIT ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .no_inherit => |name| {
+            try w.writeAll("NO INHERIT ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .of_type => |name| {
+            try w.writeAll("OF ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .not_of => try w.writeAll("NOT OF"),
     }
+}
+
+/// Print an ENABLE or DISABLE mode prefix.
+pub fn printEnableMode(
+    w: *Writer,
+    mode: ast.AlterTable.EnableMode,
+) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(mode), mode, .{
+        .enable = "ENABLE",
+        .disable = "DISABLE",
+        .enable_replica = "ENABLE REPLICA",
+        .enable_always = "ENABLE ALWAYS",
+    }));
 }
