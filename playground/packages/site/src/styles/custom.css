@@ -281,3 +281,62 @@
   color: var(--sl-color-gray-3);
   font-size: 0.875rem;
 }
+
+/* API module pages never scroll sideways: signatures,
+   index rows, and field tables wrap inside the content
+   column instead. Other pages keep the wide-table
+   scroll treatment above. */
+.sl-markdown-content:has(.api-tools) {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.sl-markdown-content:has(.api-tools) table {
+  display: table;
+  width: 100%;
+  overflow-x: visible;
+}
+
+.sl-markdown-content:has(.api-tools) th,
+.sl-markdown-content:has(.api-tools) td {
+  overflow-wrap: anywhere;
+}
+
+.sl-markdown-content:has(.api-tools) td code,
+.sl-markdown-content:has(.api-tools) th code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sl-markdown-content:has(.api-tools) .expressive-code,
+.sl-markdown-content:has(.api-tools) .expressive-code .frame,
+.sl-markdown-content:has(.api-tools) .expressive-code pre {
+  max-width: 100%;
+}
+
+.sl-markdown-content:has(.api-tools) .expressive-code pre {
+  overflow-x: hidden;
+}
+
+.sl-markdown-content:has(.api-tools) .expressive-code code {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0;
+}
+
+.sl-markdown-content:has(.api-tools) .expressive-code code,
+.sl-markdown-content:has(.api-tools) .expressive-code .ec-line,
+.sl-markdown-content:has(.api-tools) .expressive-code .ec-line .code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sl-markdown-content:has(.api-tools) h3,
+.sl-markdown-content:has(.api-tools) h4 {
+  overflow-wrap: anywhere;
+}
+
+.api-tools input {
+  min-width: 0;
+}

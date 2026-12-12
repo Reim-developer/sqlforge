@@ -8,11 +8,26 @@
 
 const std = @import("std");
 
+/// A string with small-string optimization: up to
+/// `inline_capacity` bytes are stored inline in the
+/// value, and longer strings spill to a heap buffer
+/// owned by the value. `init` copies the input;
+/// `deinit` releases the heap buffer, if any, with
+/// the same allocator. The bytes returned by `str`
+/// stay valid until `deinit`.
 pub const SsoString = struct {
+    /// The largest byte length stored inline, without
+    /// a heap allocation.
     pub const inline_capacity = 22;
 
+    /// The string length in bytes.
     len: usize = 0,
+    /// Inline storage. Bytes at or past `len` are
+    /// uninitialized; read the string through `str`.
     buf: [inline_capacity]u8 = undefined,
+    /// The heap buffer holding the string once it has
+    /// spilled past `inline_capacity`; null while
+    /// inline.
     heap: ?[]u8 = null,
 
     /// Copy `s` into an SsoString, allocating only when `s`
@@ -37,6 +52,7 @@ pub const SsoString = struct {
         return self.heap != null;
     }
 
+    /// True when the stored bytes equal `other`.
     pub fn eql(self: *const SsoString, other: []const u8) bool {
         return std.mem.eql(u8, self.str(), other);
     }

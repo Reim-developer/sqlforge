@@ -10,20 +10,46 @@
 const std = @import("std");
 const mem = @import("mem");
 
+/// The identifier of one interned string. Ids are
+/// assigned in first-sight order starting at 0 and are
+/// meaningful only to the `Interner` that issued them:
+/// the same text interned in two interners may carry
+/// different ids, and an id from one interner must not
+/// be resolved through another.
 pub const InternedId = u32;
 
+/// A string interner: each distinct text maps to one
+/// `InternedId`, so name equality is an integer
+/// comparison. Entries live in fixed-size blocks that
+/// never move, so slices returned by `str` stay valid
+/// until `deinit`. The interner owns every entry;
+/// call `deinit` with the allocator passed to `init`
+/// (the same allocator is stored in `alloc`).
 pub const Interner = struct {
+    /// The allocator that owns all entry storage.
     alloc: std.mem.Allocator,
+    /// Text-to-id index. Internal storage; use `intern`
+    /// and `str` rather than reading it directly.
     map: std.StringHashMapUnmanaged(InternedId) = .empty,
+    /// Entry blocks in id order. Internal storage; the
+    /// blocks never move once allocated.
     blocks: std.ArrayListUnmanaged(*Block) = .empty,
+    /// The number of distinct interned strings; also
+    /// the next id `intern` will assign.
     count: usize = 0,
 
     const Block = [64]mem.SsoString;
 
+    /// Create an empty interner owning its storage
+    /// through `alloc`. No allocation happens until
+    /// the first `intern` call.
     pub fn init(alloc: std.mem.Allocator) Interner {
         return .{ .alloc = alloc };
     }
 
+    /// Release every entry and all index storage.
+    /// Slices previously returned by `str` and ids
+    /// previously issued are invalid afterwards.
     pub fn deinit(self: *Interner) void {
         for (0..self.count) |i| {
             self.entry(@intCast(i)).deinit(self.alloc);

@@ -234,7 +234,12 @@ pub const Expr = struct {
     /// expressions are checked against, mirroring
     /// SQLITE_MAX_EXPR_DEPTH. The parser rejects
     /// nodes whose effective height exceeds the
-    /// dialect limit.
+    /// dialect limit. The field is exposed on this
+    /// public struct, but it is parser bookkeeping,
+    /// not grammar structure: consumers must not read
+    /// meaning into the value beyond the parser's
+    /// bound enforcement, and structural equality
+    /// ignores it.
     wheight: u32 = 1,
 
     pub const Kind = union(enum) {
