@@ -7,8 +7,11 @@
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
+// The host page loads JetBrains Mono (the documentation
+// site self-hosts it); the system stack remains as the
+// fallback for other embeddings.
 export const MONO_FONT =
-  "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
+  "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
 export function makeEditorTheme(contentMinHeight: string): Extension {
   return EditorView.theme({

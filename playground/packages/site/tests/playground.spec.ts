@@ -185,3 +185,26 @@ test("the PostgreSQL partitioning preset round-trips", async ({ page }) => {
     "round-trip: ok",
   );
 });
+
+test("editor and AST tree use JetBrains Mono", async ({ page }) => {
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.load('400 16px "JetBrains Mono Variable"');
+    return document.fonts.check('16px "JetBrains Mono Variable"');
+  });
+  expect(loaded).toBe(true);
+
+  const editorFamily = await page
+    .locator(".cm-content")
+    .first()
+    .evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(editorFamily).toContain("JetBrains Mono Variable");
+
+  await page.getByTestId("run-button").click();
+  await expect(page.getByTestId("ast-pane")).toBeVisible();
+  const treeFamily = await page
+    .locator(".tree-node")
+    .first()
+    .evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(treeFamily).toContain("JetBrains Mono Variable");
+  await page.screenshot({ path: "test-results/playground-jetbrains.png" });
+});
