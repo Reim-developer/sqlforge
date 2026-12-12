@@ -6,7 +6,7 @@
 # hand. These are gaps to implement, not
 # classifications: pg_differential.py --full
 # reports them as unclassified divergences.
-# harvest=2094 agree=1796 gaps=298 duplicates=553
+# harvest=2094 agree=1810 gaps=284 duplicates=553
 # excluded={'copy-file-or-program': 2, 'copy-stdin': 2, 'do-block-executes': 6, 'psql-meta': 1}
 
 ## sqlforge-rejects-pg-accepts / merge: 75 case(s)
@@ -26,7 +26,7 @@
 #   postgresql: semantic 42P01 ERROR:  relation "itest16" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
 
-## sqlforge-rejects-pg-accepts / create: 45 case(s)
+## sqlforge-rejects-pg-accepts / create: 43 case(s)
 # create_table.sql:39: CREATE TABLE as_select1 AS EXECUTE select1;
 #   postgresql: ok
 #   sqlforge: 1:28: unexpected identifier, expected SELECT
@@ -36,12 +36,12 @@
 # create_table.sql:75: CREATE TABLE default_expr_agg (a int DEFAULT (select 1));
 #   postgresql: semantic 0A000 ERROR:  cannot use subquery in DEFAULT expression
 #   sqlforge: 1:47: expected identifier, found identifier
-# create_table.sql:110: CREATE TABLE partitioned ( a int, EXCLUDE USING gist (a WITH &&) ) PARTITION BY RANGE (a);
-#   postgresql: semantic 0A000 ERROR:  exclusion constraints are not supported on partitioned tables
-#   sqlforge: 3:10: unexpected identifier, expected ')'
-# create_table.sql:192: CREATE TABLE partitioned ( a int, CONSTRAINT check_a CHECK (a > 0) NO INHERIT ) PARTITION BY RANGE (a);
-#   postgresql: semantic 42P16 ERROR:  cannot add NO INHERIT constraint to partitioned table "partitioned"
-#   sqlforge: 3:35: unexpected identifier, expected ')'
+# insert.sql:95: create rule irule1 as on insert to inserttest2 do also insert into inserttest (f3.if2[1], f3.if2[2]) values (new.f1,new.f2);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
+#   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
+# insert.sql:98: create rule irule2 as on insert to inserttest2 do also insert into inserttest (f4[1].if1, f4[1].if2[2]) values (1,'fool'),(new.f1,new.f2);
+#   postgresql: semantic 42P01 ERROR:  relation "inserttest2" does not exist
+#   sqlforge: 1:8: unexpected identifier, expected TABLE, INDEX, VIEW, or TRIGGER
 
 ## sqlforge-rejects-pg-accepts / with: 37 case(s)
 # with.sql:327: WITH RECURSIVE t(id, path) AS ( VALUES(1,ARRAY[]::integer[]) UNION ALL SELECT tree.id, t.path || tree.id FROM tree JOIN t ON (tree.parent_id = t.id) ) SELECT t1
@@ -162,23 +162,6 @@
 #   postgresql: semantic 42P01 ERROR:  relation "onek" does not exist
 #   sqlforge: 3:21: unexpected identifier, expected ';' or end of input
 
-## sqlforge-rejects-pg-accepts / alter: 10 case(s)
-# insert.sql:44: ALTER TABLE large_tuple_test ALTER COLUMN b SET STORAGE plain;
-#   postgresql: semantic 42P01 ERROR:  relation "large_tuple_test" does not exist
-#   sqlforge: 1:49: unexpected identifier, expected DATA TYPE, DEFAULT, or NOT NULL
-# update.sql:341: ALTER TABLE range_parted ENABLE ROW LEVEL SECURITY;
-#   postgresql: semantic 42P01 ERROR:  relation "range_parted" does not exist
-#   sqlforge: 1:26: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-# identity.sql:241: ALTER SEQUENCE itest6_a_seq OWNED BY NONE;
-#   postgresql: semantic 42P01 ERROR:  relation "itest6_a_seq" does not exist
-#   sqlforge: 1:7: unexpected identifier, expected TABLE
-# merge.sql:18: ALTER TABLE target OWNER TO regress_merge_privs;
-#   postgresql: semantic 42P01 ERROR:  relation "target" does not exist
-#   sqlforge: 1:20: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-# merge.sql:19: ALTER TABLE source OWNER TO regress_merge_privs;
-#   postgresql: semantic 42P01 ERROR:  relation "source" does not exist
-#   sqlforge: 1:20: unexpected identifier, expected ADD, DROP, RENAME, or ALTER
-
 ## sqlforge-rejects-pg-accepts / grant: 9 case(s)
 # insert.sql:440: grant select (a) on key_desc_1 to regress_insert_other_user;
 #   postgresql: semantic 42P01 ERROR:  relation "key_desc_1" does not exist
@@ -263,14 +246,6 @@
 #   sqlforge: 1:1: expected statement, found identifier
 # merge.sql:779: execute foom2 (1, 1);
 #   postgresql: semantic 26000 ERROR:  prepared statement "foom2" does not exist
-#   sqlforge: 1:1: expected statement, found identifier
-
-## sqlforge-rejects-pg-accepts / reindex: 2 case(s)
-# create_table.sql:20: REINDEX INDEX unlogged1_pkey;
-#   postgresql: semantic 42P01 ERROR:  relation "unlogged1_pkey" does not exist
-#   sqlforge: 1:1: expected statement, found identifier
-# create_table.sql:21: REINDEX INDEX unlogged2_pkey;
-#   postgresql: semantic 42P01 ERROR:  relation "unlogged2_pkey" does not exist
 #   sqlforge: 1:1: expected statement, found identifier
 
 ## sqlforge-rejects-pg-accepts / deallocate: 1 case(s)

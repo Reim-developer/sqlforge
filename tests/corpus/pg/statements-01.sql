@@ -9,6 +9,33 @@
 -- or both reject). Known gaps live in
 -- full_harvest.sql and tools/pg_known_gaps.txt.
 --#
+-- source: update.sql:594
+CREATE FUNCTION func_parted_mod_b() returns trigger as $$
+BEGIN
+   NEW.b = 2; -- This is changing partition key column.
+   return NEW;
+END $$ LANGUAGE plpgsql;
+--#
+-- source: update.sql:599
+CREATE TRIGGER parted_mod_b before update on sub_part1
+   for each row execute procedure func_parted_mod_b();
+--#
+-- source: update.sql:602
+SELECT tableoid::regclass::text, * FROM list_parted ORDER BY 1, 2, 3, 4;
+--#
+-- source: update.sql:606
+UPDATE list_parted set c = 70 WHERE b  = 1;
+--#
+-- source: update.sql:609
+DROP TRIGGER parted_mod_b ON sub_part1;
+--#
+-- source: update.sql:613
+CREATE OR REPLACE FUNCTION func_parted_mod_b() returns trigger as $$
+BEGIN
+   raise notice 'Trigger: Got OLD row %, but returning NULL', OLD;
+   return NULL;
+END $$ LANGUAGE plpgsql;
+--#
 -- source: update.sql:618
 CREATE TRIGGER trig_skip_delete before delete on sub_part2
    for each row execute procedure func_parted_mod_b();
@@ -2949,6 +2976,9 @@ SELECT table_name, column_name, is_identity, identity_generation FROM informatio
 -- source: identity.sql:236
 ALTER TABLE itest6 ALTER COLUMN b SET INCREMENT BY 2;
 --#
+-- source: identity.sql:241
+ALTER SEQUENCE itest6_a_seq OWNED BY NONE;
+--#
 -- source: identity.sql:246
 CREATE TABLE itest7 (a int GENERATED ALWAYS AS IDENTITY);
 --#
@@ -3139,6 +3169,12 @@ INSERT INTO target VALUES (3, 30);
 -- source: merge.sql:16
 SELECT t.ctid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
 --#
+-- source: merge.sql:18
+ALTER TABLE target OWNER TO regress_merge_privs;
+--#
+-- source: merge.sql:19
+ALTER TABLE source OWNER TO regress_merge_privs;
+--#
 -- source: merge.sql:21
 CREATE TABLE target2 (tid integer, balance integer)
   WITH (autovacuum_enabled=off);
@@ -3146,58 +3182,3 @@ CREATE TABLE target2 (tid integer, balance integer)
 -- source: merge.sql:23
 CREATE TABLE source2 (sid integer, delta integer)
   WITH (autovacuum_enabled=off);
---#
--- source: merge.sql:43
-MERGE INTO target t RANDOMWORD
-USING source AS s
-ON t.tid = s.sid
-WHEN MATCHED THEN
-	UPDATE SET balance = 0;
---#
--- source: merge.sql:49
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN MATCHED THEN
-	INSERT DEFAULT VALUES;
---#
--- source: merge.sql:55
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN NOT MATCHED THEN
-	INSERT INTO target DEFAULT VALUES;
---#
--- source: merge.sql:61
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN NOT MATCHED THEN
-	INSERT VALUES (1,1), (2,2);
---#
--- source: merge.sql:67
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN NOT MATCHED THEN
-	INSERT SELECT (1, 1);
---#
--- source: merge.sql:73
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN NOT MATCHED THEN
-	UPDATE SET balance = 0;
---#
--- source: merge.sql:79
-MERGE INTO target t
-USING source AS s
-ON t.tid = s.sid
-WHEN MATCHED THEN
-	UPDATE target SET balance = 0;
---#
--- source: merge.sql:102
-CREATE VIEW tv AS SELECT * FROM target;
---#
--- source: merge.sql:108
-DROP VIEW tv;
