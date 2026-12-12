@@ -223,7 +223,10 @@ describe("deployed subpath", () => {
     );
     expect(examples).toContain("examples/parse_inspect.zig");
     const deepLinks = examples.match(/playground\/\?sql=/g) ?? [];
-    expect(deepLinks.length).toBe(11);
+    const exampleCount = readdirSync(
+      join(siteRoot, "..", "..", "..", "examples"),
+    ).filter((name) => name.endsWith(".zig")).length;
+    expect(deepLinks.length).toBe(exampleCount);
     expect(examples).toContain("dialect=postgres");
   });
 });

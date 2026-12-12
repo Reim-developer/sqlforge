@@ -496,6 +496,27 @@ occurrences with roles and spans, and
 [examples/utils_unresolved.zig](../examples/utils_unresolved.zig)
 reports resolved and unresolved names against a schema.
 
+## JSON serialization
+
+`sqlforge.json` serializes a parse to one JSON
+document through a typed model and `std.json`;
+no JSON text is hand-written. `buildDocument(arena,
+dialect, interner, statements)` builds the model and
+`writeDocument(writer, doc)` serializes it;
+`diagnosticFrom(arena, source, diag)` and
+`writeFailure` do the same for a parse failure. The
+document carries `version`
+(`json.schema_version`, currently 1), `dialect`,
+`ok`, and `statements` (or `diagnostic`). Nodes carry
+`kind`, `span`, and `fields` in declaration order;
+tagged unions carry the variant name and payload;
+names resolve through the interner to identifier
+text. Parser height-accounting fields are omitted.
+Model allocations come from the caller's arena and
+string leaves borrow from the parse, so the parse
+must outlive serialization. The command-line
+interface ([cli.md](cli.md)) emits this document.
+
 ## Module layout
 
 Source is grouped by subsystem under `src/`:
@@ -508,6 +529,7 @@ Source is grouped by subsystem under `src/`:
 | `src/parse/` | Recursive-descent statement parser with Pratt expression parsing: core (`parser.zig`) and sibling modules by node family (`expr.zig`, `query.zig`, `tables.zig`, `dml.zig`, `ddl.zig`, `constraints.zig`, `types.zig`, `special.zig`, `names.zig`, `literals.zig`, `lists.zig`, `stmt.zig`). |
 | `src/print/` | Canonical SQL printer: core (`printer.zig`) and sibling modules by node family (`expr.zig`, `stmt.zig`, `query.zig`). |
 | `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
+| `src/json/` | JSON AST model and reflective builder (`json.zig`). |
 | `src/utils/` | Identifier extraction: occurrence types and API (`utils.zig`), syntactic extraction (`extract.zig`), checker-resolved extraction (`resolve.zig`). |
 | `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
 | `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives (`small_vector.zig`, `sso_string.zig`, barrel `mem.zig`). |
@@ -518,5 +540,6 @@ The root module re-exports each subsystem as
 `sqlforge.lex`, `sqlforge.interner`, `sqlforge.ast`,
 `sqlforge.dialect`, `sqlforge.parse_mod`,
 `sqlforge.print_mod`, `sqlforge.schema`, `sqlforge.utils`,
+`sqlforge.json`,
 and `sqlforge.walk`, with `errors`, `lexer`, `parser`, and
 `printer` as aliases.

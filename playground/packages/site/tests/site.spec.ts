@@ -56,11 +56,29 @@ test("API module page shows fields, methods, and related links", async ({
   page,
 }) => {
   await page.goto("reference/api/ast/");
-  await expect(page.locator("h3#expr")).toBeVisible();
+  // Display names are the bare declaration name: the page
+  // title, the sidebar, entry headings, and method
+  // headings carry no qualified path prefix. Anchors keep
+  // their established form.
+  await expect(
+    page.getByRole("heading", { name: "ast", level: 1 }),
+  ).toBeVisible();
+  await expect(page.locator("h3#expr")).toHaveText(/^Expr/);
   await expect(page.locator(".sl-markdown-content")).toContainText(
     "pub const Expr = struct",
   );
-  await expect(page.locator("h4#spanslice")).toBeVisible();
+  await expect(page.locator("h4#spanslice")).toHaveText("slice");
+  const qualifiedHeadings = await page.evaluate(() =>
+    [...document.querySelectorAll(".sl-markdown-content h2, .sl-markdown-content h3, .sl-markdown-content h4")]
+      .map((heading) => heading.textContent.trim())
+      .filter((text) => text.includes(".") || text.includes("/")),
+  );
+  expect(qualifiedHeadings).toEqual([]);
+  const sidebar = page.locator(".sidebar-content");
+  await expect(
+    sidebar.getByRole("link", { name: "ast", exact: true }),
+  ).toBeVisible();
+  await expect(sidebar).not.toContainText("sqlforge.ast");
   const related = page.locator(
     'a[href="/sqlforge/reference/api/ast/#statement"]',
   );

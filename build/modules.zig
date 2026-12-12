@@ -30,7 +30,8 @@ pub const specs = [_]Spec{
     .{ .name = "printer", .root = "src/print/printer.zig", .deps = &.{ "span", "ast", "lex", "interner", "mem", "dialect" } },
     .{ .name = "schema", .root = "src/schema/schema.zig", .deps = &.{ "span", "mem", "diag", "lex", "ast", "parser", "printer", "interner", "dialect" } },
     .{ .name = "utils", .root = "src/utils/utils.zig", .deps = &.{ "span", "mem", "ast", "interner", "schema" } },
-    .{ .name = "sqlforge", .root = "src/root.zig", .deps = &.{ "span", "mem", "diag", "lex", "ast", "parser", "printer", "interner", "schema", "utils", "dialect", "build_options" } },
+    .{ .name = "json", .root = "src/json/json.zig", .deps = &.{ "span", "ast", "interner", "diag", "dialect" } },
+    .{ .name = "sqlforge", .root = "src/root.zig", .deps = &.{ "span", "mem", "diag", "lex", "ast", "parser", "printer", "interner", "schema", "utils", "json", "dialect", "build_options" } },
 };
 
 /// The created subsystem modules, one field per spec
@@ -47,6 +48,7 @@ pub const Modules = struct {
     printer: *std.Build.Module,
     schema: *std.Build.Module,
     utils: *std.Build.Module,
+    json: *std.Build.Module,
     sqlforge: *std.Build.Module,
     build_options: *std.Build.Module,
     /// The generated build-options source file, for
