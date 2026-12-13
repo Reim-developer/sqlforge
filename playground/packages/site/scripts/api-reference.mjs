@@ -13,7 +13,6 @@
 // signature and description on these pages.
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 export const BASE = "/sqlforge";
@@ -62,13 +61,11 @@ export const MODULES = [
   { id: "interner", title: "interner", entry: "src/lex/interner.zig" },
 ];
 
+// Zig is resolved from PATH, with the ZIG environment
+// variable as an explicit override. No toolchain
+// location is assumed.
 function zigBinary() {
-  if (process.env.ZIG !== undefined) return process.env.ZIG;
-  const local = join(
-    process.env.HOME ?? "",
-    "workspace/zig-toolchain/zig-x86_64-linux-0.17.0/zig",
-  );
-  return existsSync(local) ? local : "zig";
+  return process.env.ZIG ?? "zig";
 }
 
 // Run the extractor and return the page models, with
