@@ -193,7 +193,7 @@ def dml_stmt(rng):
 
 
 def generate(seed, shard, count):
-    rng = random.Random((seed, shard))
+    rng = random.Random(seed * 1000003 + shard)
     out = []
     for _ in range(count):
         sql = dml_stmt(rng) if rng.random() < 0.45 else select_stmt(rng)
@@ -235,7 +235,14 @@ def oracle_verdicts(psql, dsn, statements):
         "CREATE FUNCTION verdict(q text) RETURNS boolean "
         "LANGUAGE plpgsql AS $f$ BEGIN "
         "IF q ~* 'on conflict.*do update' THEN "
-        "EXECUTE 'EXPLAIN ' || q; "
+        # PREPARE first: parameter-gap and type
+        # verdicts EXPLAIN would lose.
+        "EXECUTE 'PREPARE qq AS ' || q; "
+        "EXECUTE 'DEALLOCATE qq'; "
+        # EXPLAIN takes no parameters: typed
+        # parameters become typed NULLs.
+        "EXECUTE 'EXPLAIN ' || regexp_replace(q, "
+        "'\\$[0-9]+::([a-z]+)', 'NULL::\\1', 'g'); "
         "ELSE "
         "EXECUTE 'PREPARE qq AS ' || q; "
         "EXECUTE 'DEALLOCATE qq'; "
