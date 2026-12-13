@@ -10,6 +10,10 @@ import { expect, test } from "@playwright/test";
 test.beforeEach(async ({ page }) => {
   await page.goto("playground/");
   await expect(page.getByTestId("sql-editor")).toBeVisible();
+  // Monaco loads lazily; wait for the editor itself.
+  await expect(
+    page.getByTestId("sql-editor").locator(".monaco-editor"),
+  ).toBeVisible();
   await expect(page.getByTestId("run-button")).toBeVisible();
 });
 
@@ -88,16 +92,16 @@ test("running the valid preset shows the AST first, then the canonical print", a
 
 test("completion offers SQL keywords in a themed popup", async ({ page }) => {
   const editor = page.getByTestId("sql-editor");
-  await editor.locator(".cm-content").click();
+  await editor.locator(".view-lines").click();
   await page.keyboard.press("Control+a");
   await page.keyboard.type("SEL");
 
-  const popup = editor.locator(".cm-tooltip-autocomplete");
+  const popup = editor.locator(".suggest-widget.visible");
   await expect(popup).toBeVisible();
   await expect(popup).toContainText("SELECT");
 
   // The popup follows the site theme instead of the
-  // CodeMirror default palette.
+  // Monaco default palette.
   const background = await popup.evaluate(
     (node) => getComputedStyle(node).backgroundColor,
   );
@@ -124,7 +128,7 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
   await expect(diagnostic).toContainText("line 1, column 10");
   await expect(page.getByTestId("ast-pane")).toHaveCount(0);
 
-  const highlighted = editor.locator(".cm-diagnostic-span");
+  const highlighted = editor.locator(".sqlforge-diagnostic-span");
   await expect(highlighted).toBeVisible();
   await expect(highlighted).toContainText("FORM");
 
@@ -194,7 +198,7 @@ test("editor and AST tree use JetBrains Mono", async ({ page }) => {
   expect(loaded).toBe(true);
 
   const editorFamily = await page
-    .locator(".cm-content")
+    .locator(".view-lines")
     .first()
     .evaluate((el) => getComputedStyle(el).fontFamily);
   expect(editorFamily).toContain("JetBrains Mono Variable");
@@ -207,4 +211,77 @@ test("editor and AST tree use JetBrains Mono", async ({ page }) => {
     .evaluate((el) => getComputedStyle(el).fontFamily);
   expect(treeFamily).toContain("JetBrains Mono Variable");
   await page.screenshot({ path: "test-results/playground-jetbrains.png" });
+});
+
+test("status bar tracks cursor and selection, aligned with the text", async ({
+  page,
+}) => {
+  const status = page.getByTestId("editor-status");
+  await expect(status).toContainText("Ln 1, Col 1");
+
+  const editor = page.getByTestId("sql-editor");
+  await editor.locator(".view-lines").click();
+  await page.keyboard.press("Control+a");
+  // The valid preset is 57 characters on one line.
+  await expect(status).toContainText("Ln 1, Col 58 (57 selected)");
+
+  // Regression: the selection band must sit exactly on
+  // the text line, not offset by the documentation
+  // theme's flow-spacing margins.
+  const geometry = await editor.evaluate((host) => {
+    const selected = host.querySelector(".selected-text");
+    const line = host.querySelector(".view-line");
+    if (selected === null || line === null) return null;
+    const band = selected.getBoundingClientRect();
+    const text = line.getBoundingClientRect();
+    return {
+      bandTop: band.top,
+      bandHeight: band.height,
+      textTop: text.top,
+      textHeight: text.height,
+      bandColor: getComputedStyle(selected).backgroundColor,
+    };
+  });
+  expect(geometry).not.toBeNull();
+  if (geometry !== null) {
+    expect(Math.abs(geometry.bandTop - geometry.textTop)).toBeLessThan(1);
+    expect(Math.abs(geometry.bandHeight - geometry.textHeight)).toBeLessThan(1);
+    // Faint selection, as in VS Code: translucent, never
+    // an opaque block.
+    expect(geometry.bandColor).toMatch(/^rgba\(/);
+  }
+
+  await page.keyboard.press("End");
+  await expect(status).toContainText("Ln 1, Col 58");
+  await expect(status).not.toContainText("selected");
+  await page.keyboard.press("ArrowLeft");
+  await expect(status).toContainText("Ln 1, Col 57");
+
+  await page.screenshot({ path: "test-results/playground-selection.png" });
+});
+
+test("typing replaces the document and Mod+Enter runs it", async ({ page }) => {
+  const editor = page.getByTestId("sql-editor");
+  await editor.locator(".view-lines").click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("SELECT 42;");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByTestId("ast-pane")).toBeVisible();
+  await expect(page.getByTestId("print-pane")).toContainText("SELECT 42");
+  await expect(page.getByTestId("roundtrip-badge")).toContainText(
+    "round-trip: ok",
+  );
+});
+
+test("deep link loads SQL and dialect into the editor", async ({ page }) => {
+  await page.goto(
+    "playground/?sql=" +
+      encodeURIComponent("SELECT 1;\nSELECT 2;") +
+      "&dialect=postgres",
+  );
+  const editor = page.getByTestId("sql-editor");
+  await expect(editor.locator(".monaco-editor")).toBeVisible();
+  await expect(editor).toContainText("SELECT 2;");
+  await expect(page.getByTestId("dialect-select")).toHaveValue("1");
+  await expect(page.getByTestId("editor-status")).toContainText("Ln 1, Col 1");
 });
