@@ -262,7 +262,20 @@ pub fn parseTimeZoneValue(self: anytype) Error!ast.SetStmt.TimeZone {
         // MINUTE]: the field words follow the
         // literal in this grammar position.
         const expr = try self.parseExpr();
-        if (expr.kind == .typed_literal and self.eatWord("hour")) {
+        // Only the interval literal form is admitted
+        // here; a bare INTERVAL word or a general
+        // expression is a syntax error in
+        // PostgreSQL.
+        if (expr.kind != .typed_literal or
+            expr.kind.typed_literal.type_name.names.len == 0 or
+            !std.ascii.eqlIgnoreCase(
+                self.interner.str(expr.kind.typed_literal.type_name.names.constItems()[0].id),
+                "interval",
+            ))
+        {
+            return self.fail(.unexpected_token, "interval literal");
+        }
+        if (self.eatWord("hour")) {
             var names = expr.kind.typed_literal.type_name.names;
             try names.append(self.arena, .{
                 .span = expr.span,

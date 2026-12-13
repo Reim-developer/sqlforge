@@ -54,3 +54,10 @@ test "empty distinct on list rejects" {
     );
     try roundTrip("SELECT DISTINCT ON (id) id, tags FROM accounts");
 }
+
+test "set time zone interval form" {
+    try rejects("SET TIME ZONE INTERVAL");
+    try rejects("SET TIME ZONE INTERVAL * '1'");
+    try roundTrip("SET TIME ZONE INTERVAL '1' HOUR");
+    try roundTrip("SET TIME ZONE INTERVAL '1' HOUR TO MINUTE");
+}
