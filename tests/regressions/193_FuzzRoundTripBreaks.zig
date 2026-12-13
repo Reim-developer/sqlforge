@@ -29,6 +29,9 @@
 //!   parenthesis (shard 2, index 358758).
 //! - OPERATOR(ROW.-) printed with a quoted schema
 //!   that did not re-parse (shard 2, index 941347).
+//! - OFFSET before FETCH FIRST printed FETCH
+//!   first, which read FETCH as a select-item
+//!   alias on re-parse (shard 2, index 1180097).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -144,4 +147,13 @@ test "assignment subquery requires parentheses" {
 test "quoted operator schema round-trips" {
     try roundTrip("SELECT OPERATOR(ROW.-) a FROM t");
     try roundTrip("SELECT OPERATOR(pg_catalog.-) a FROM t");
+}
+
+test "fetch first without from or order by round-trips" {
+    try roundTrip("SELECT 1 FETCH FIRST 10 ROWS ONLY");
+    try roundTrip(
+        "SELECT foo FROM (SELECT 1 OFFSET 0 " ++
+            "FETCH FIRST 10 ROWS WITH TIES) AS foo",
+    );
+    try roundTrip("SELECT 1 AS fetch");
 }
