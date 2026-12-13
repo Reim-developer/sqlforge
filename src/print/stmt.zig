@@ -813,7 +813,23 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         .transaction => try w.writeAll("TRANSACTION "),
     }
     switch (stmt.kind) {
-        .parameter => |*clause| try printSetClauseBody(w, ctx, clause),
+        .parameter => |*clause| {
+            // A parameter named like a scope or kind
+            // starter (session, role, ...) prints
+            // quoted, or re-parse reads the starter.
+            const first = ctx.interner.str(
+                clause.name.parts.constItems()[0].id,
+            );
+            const starter = for ([_][]const u8{
+                "session", "local",       "transaction",
+                "role",    "constraints", "schema",
+                "names",   "time",
+            }) |word| {
+                if (std.ascii.eqlIgnoreCase(first, word))
+                    break true;
+            } else false;
+            try printSetClauseBodyMode(w, ctx, clause, starter);
+        },
         .role => |role| {
             try w.writeAll("ROLE ");
             if (role) |name| {
@@ -2319,7 +2335,27 @@ fn printFunctionSetClause(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptio
 /// value form. Shared by function definitions
 /// and the SET statement.
 pub fn printSetClauseBody(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
-    try printQualifiedName(w, ctx, clause.name);
+    try printSetClauseBodyMode(w, ctx, clause, false);
+}
+
+fn printSetClauseBodyMode(
+    w: *Writer,
+    ctx: Ctx,
+    clause: *const ast.FunctionOptions.SetClause,
+    quote_first: bool,
+) Writer.Error!void {
+    if (quote_first) {
+        const parts = clause.name.parts.constItems();
+        try w.writeByte('"');
+        try w.writeAll(ctx.interner.str(parts[0].id));
+        try w.writeByte('"');
+        for (parts[1..]) |part| {
+            try w.writeByte('.');
+            try printName(w, ctx, part);
+        }
+    } else {
+        try printQualifiedName(w, ctx, clause.name);
+    }
     switch (clause.value) {
         .values => |values| {
             try w.writeAll(" = ");

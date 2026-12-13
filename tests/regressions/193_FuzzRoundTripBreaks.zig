@@ -47,6 +47,9 @@
 //! - An XMLEXISTS PASSING operator form printed
 //!   bare, outside the primary-expression operand
 //!   slot (shard 3, index 3710345).
+//! - SET SESSION SESSION TO x printed the
+//!   parameter name bare as the scope starter
+//!   (shard 0, index 4446281).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -227,4 +230,9 @@ test "xml passing operator forms round-trip" {
             "(CAST('<a/>' AS xml) BETWEEN SYMMETRIC 1 AND 5))",
     );
     try roundTrip("SELECT XMLEXISTS('//a' PASSING (x + 1))");
+}
+
+test "set parameter named like a starter round-trips" {
+    try roundTrip("SET SESSION SESSION TO regress_range_parted_user");
+    try roundTrip("SET LOCAL role = x");
 }
