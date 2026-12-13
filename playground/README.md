@@ -8,13 +8,13 @@ AST with the canonical printed form and its round-trip verdict.
 
 ## Layout
 
-| Path                        | Contents                                                                                                                                                       |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/wasm-bridge/`     | Typed WebAssembly boundary: module loading, `run(sql, dialect)` returning the discriminated-union result, AST types, diagnostic catalog, Vitest boundary tests |
-| `packages/wasm-bridge/zig/` | Zig WebAssembly entry module and AST serializer                                                                                                                |
-| `packages/playground/`      | Vue 3 playground component: editor, dialect selector, presets, AST tree pane, canonical-print pane with round-trip indicator, diagnostic highlighting          |
-| `packages/site/`            | Astro documentation site embedding the playground component                                                                                                    |
-| `ci/`                       | GitHub Pages workflow, staged for landing                                                                                                                      |
+| Path                        | Contents                                                                                                                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/wasm-bridge/`     | Typed WebAssembly boundary: module loading, `run(sql, dialect)` returning the discriminated-union result, AST types, diagnostic catalog, Vitest boundary tests                                 |
+| `packages/wasm-bridge/zig/` | Zig WebAssembly entry module and AST serializer                                                                                                                                                |
+| `packages/playground/`      | Vue 3 playground component: Monaco editor (lazy-loaded, self-hosted worker), dialect selector, presets, AST tree pane, canonical-print pane with round-trip indicator, diagnostic highlighting |
+| `packages/site/`            | Astro documentation site embedding the playground component                                                                                                                                    |
+| `ci/`                       | GitHub Pages workflow, staged for landing                                                                                                                                                      |
 
 Guide pages render the markdown in `../docs` directly; the site does
 not fork documentation content. The API reference pages are generated
@@ -29,14 +29,17 @@ Requirements: Zig 0.17.0, Node.js 24, pnpm 10.
 zig build playground-wasm   # from the repository root
 cd playground
 pnpm install
-pnpm -r build               # bridge, playground component, site
+pnpm -r build               # bridge, playground declarations, site
 pnpm -r test                # Vitest boundary tests
 pnpm -r typecheck
 pnpm run lint
 ```
 
 The site development server runs from `packages/site` with
-`pnpm dev`.
+`pnpm dev`. The site consumes the playground package from source
+so the Monaco editor worker, its lazy chunks, and its styles are
+bundled once, under the site base path; the playground build
+emits the type declarations the site typecheck reads.
 
 ## WebAssembly boundary
 

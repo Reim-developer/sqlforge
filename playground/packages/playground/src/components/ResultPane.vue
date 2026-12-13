@@ -9,14 +9,13 @@
  */
 import type { AstNode, Diagnostic, DialectId } from "@sqlforge/wasm-bridge";
 import { nextTick, ref, watch } from "vue";
-import { useCodeMirror } from "@/composables/useCodeMirror";
+import { useMonaco } from "@/composables/useMonaco";
 import type { PlaygroundPhase } from "@/composables/usePlayground";
 import AstTree from "@/components/AstTree.vue";
 import DiagnosticView from "@/components/DiagnosticView.vue";
 import EditorHost from "@/components/EditorHost.vue";
 import type { EditorHostHandle } from "@/components/handles";
 import PaneShell from "@/components/PaneShell.vue";
-import { printExtensions, sqlExtensions } from "@/editor/extensions";
 
 const props = defineProps<{
   phase: PlaygroundPhase;
@@ -32,7 +31,12 @@ const props = defineProps<{
 
 const astHost = ref<HTMLElement | null>(null);
 const printHostComponent = ref<EditorHostHandle | null>(null);
-const printEditor = useCodeMirror();
+const printEditor = useMonaco({
+  readOnly: true,
+  ariaLabel: "Canonical printed SQL",
+  minHeight: 64,
+  maxHeight: 416,
+});
 let printMounted = false;
 
 function setAllDetails(open: boolean): void {
@@ -44,7 +48,7 @@ function setAllDetails(open: boolean): void {
 watch(
   () => props.dialectId,
   (id) => {
-    if (printMounted) printEditor.reconfigureDialect(sqlExtensions(id));
+    if (printMounted) printEditor.setDialect(id);
   },
 );
 
@@ -60,11 +64,7 @@ watch(
     const host = printHostComponent.value?.host;
     if (host === null || host === undefined) return;
     if (!printMounted) {
-      printEditor.mount(
-        host,
-        "",
-        printExtensions(printEditor.compartment, props.dialectId),
-      );
+      printEditor.mount(host, "", props.dialectId);
       printMounted = true;
     }
     // Display form: the canonical text without its

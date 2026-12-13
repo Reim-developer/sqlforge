@@ -2,7 +2,7 @@
  * Playground state machine: SQL text, dialect, preset,
  * and the run result with its phase (empty, failure,
  * diagnostic, success). The editor components own their
- * CodeMirror views; this composable owns the state and
+ * Monaco editors; this composable owns the state and
  * calls the hooks when the editor document must change
  * (preset selection) so the two stay in step.
  */

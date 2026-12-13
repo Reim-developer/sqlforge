@@ -137,7 +137,12 @@ test("examples are presented by use case with playground deep links", async ({
   });
 
   // The deep link loads the example SQL and dialect.
-  await links.first().click();
+  // Select the parse example by its SQL: example order
+  // on the page is presentation, not contract.
+  await page
+    .locator('a[href*="next_age"]')
+    .first()
+    .click();
   await expect(page.getByTestId("sql-editor")).toContainText(
     "SELECT id, name, age + 1 AS next_age FROM people",
   );
