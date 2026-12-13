@@ -1131,9 +1131,6 @@ pub fn parseCreateSchema(self: anytype) Error!Statement {
     cs.if_not_exists = try self.eatIfNotExists();
     if (!self.atWord("authorization")) {
         cs.name = try self.parseColId();
-    } else if (cs.if_not_exists) {
-        // IF NOT EXISTS requires a schema name.
-        return self.fail(.expected_identifier, "schema name");
     }
     if (self.eatWord("authorization")) {
         // A role specification: a non-reserved name
@@ -1149,7 +1146,18 @@ pub fn parseCreateSchema(self: anytype) Error!Statement {
     // KiB, so an inline buffer here would dominate
     // the parser frame.
     var elements: SmallVector(Statement, 0) = .{};
-    while (self.atKw(.create)) {
+    while (self.atKw(.create) or self.atKw(.grant)) {
+        if (self.atKw(.grant)) {
+            // An embedded GRANT is the privilege
+            // form only; a role membership grant is
+            // a syntax error in PostgreSQL.
+            const grant = try self.parseGrant();
+            if (grant.kind.grant.kind == .roles) {
+                return self.failAt(grant.span, .unexpected_token, "schema element");
+            }
+            try elements.append(self.arena, grant);
+            continue;
+        }
         if (!atSchemaElement(self)) {
             return self.fail(.unexpected_token, "schema element");
         }

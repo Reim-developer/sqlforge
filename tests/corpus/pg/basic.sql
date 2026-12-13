@@ -461,3 +461,6 @@ CREATE VIEW view_opts_si WITH (security_invoker) AS SELECT a FROM t;
 CREATE VIEW view_opts_co WITH (check_option = local) AS SELECT a FROM t WHERE a > 0;
 CREATE VIEW view_opts_all (x) WITH (security_barrier = false, security_invoker = true, check_option = cascaded) AS SELECT a FROM t;
 CREATE OR REPLACE VIEW view_opts_sb WITH (security_barrier) AS SELECT a FROM t;
+CREATE SCHEMA schema_grant CREATE TABLE schema_grant.tt (a int) GRANT SELECT ON schema_grant.tt TO PUBLIC;
+CREATE SCHEMA schema_grant_all GRANT SELECT ON ALL TABLES IN SCHEMA schema_grant_all TO PUBLIC;
+CREATE SCHEMA IF NOT EXISTS AUTHORIZATION CURRENT_USER;

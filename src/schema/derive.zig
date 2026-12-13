@@ -1380,6 +1380,7 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                     .create_table, .create_view, .create_virtual_table => try deriveCreateRelation(alloc, ctx, state, element),
                     .create_index, .create_trigger => try deriveCreateIndexTrigger(alloc, ctx, state, element),
                     .create_sequence => try deriveCreateObject(alloc, ctx, state, element),
+                    .grant => |grant| try ctx.checkGrant(grant),
                     else => try ctx.noteUnchecked(element.span, "CREATE SCHEMA element"),
                 }
             }

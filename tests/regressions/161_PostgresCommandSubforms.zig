@@ -120,3 +120,22 @@ test "161: CREATE VIEW WITH options" {
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (check_option = local) AS SELECT a + 1 AS x FROM t"));
     try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE VIEW v WITH (check_option = cascaded) AS SELECT a, b + 1 AS x FROM t"));
 }
+
+test "161: CREATE SCHEMA embedded GRANT and AUTHORIZATION" {
+    try roundTrips("CREATE SCHEMA s CREATE TABLE s.tt (a int) GRANT SELECT ON s.tt TO PUBLIC");
+    try roundTrips("CREATE SCHEMA s GRANT SELECT ON ALL TABLES IN SCHEMA s TO PUBLIC");
+    try roundTrips("CREATE SCHEMA s GRANT SELECT ON TABLE t TO PUBLIC CREATE VIEW s.v AS SELECT a FROM t");
+    try roundTrips("CREATE SCHEMA IF NOT EXISTS AUTHORIZATION r");
+    try roundTrips("CREATE SCHEMA AUTHORIZATION r");
+    try roundTrips("CREATE SCHEMA IF NOT EXISTS s AUTHORIZATION r CREATE TABLE s.tt (a int)");
+    try rejectsPostgres("CREATE SCHEMA s REVOKE SELECT ON TABLE t FROM PUBLIC");
+    try rejectsPostgres("CREATE SCHEMA s GRANT r1 TO r2");
+    try rejectsPostgres("CREATE SCHEMA s CREATE INDEX i ON t (a) GRANT r1 TO r2");
+
+    var derived = try schema.fromDdl(testing.allocator, "CREATE TABLE t (a int); CREATE SCHEMA s CREATE TABLE s.tt (a int) GRANT SELECT ON s.tt TO PUBLIC;", schema.postgres);
+    defer derived.deinit();
+    var report = try schema.check(testing.allocator, &derived, "SELECT a FROM s.tt", .{});
+    defer report.deinit();
+    try testing.expectEqual(schema.Status.ok, report.status);
+    try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, "CREATE SCHEMA s GRANT SELECT ON TABLE nosuch TO PUBLIC;", schema.postgres));
+}

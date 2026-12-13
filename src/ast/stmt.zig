@@ -1693,8 +1693,9 @@ pub const CreateDomain = struct {
 /// is absent only in the AUTHORIZATION form,
 /// where the schema takes the role name.
 /// Embedded elements are the CREATE TABLE, VIEW,
-/// INDEX, SEQUENCE, and TRIGGER statements the
-/// PostgreSQL grammar admits there.
+/// INDEX, SEQUENCE, and TRIGGER statements and
+/// the privilege GRANT statements the PostgreSQL
+/// grammar admits there.
 pub const CreateSchema = struct {
     span: Span,
     /// True when IF NOT EXISTS was written.
