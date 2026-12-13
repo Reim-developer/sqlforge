@@ -170,6 +170,15 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
             .value => "json_value",
             .query => "json_query",
         },
+        .xml => |x| return switch (x.kind) {
+            .element => "xmlelement",
+            .forest => "xmlforest",
+            .pi => "xmlpi",
+            .root => "xmlroot",
+            .parse => "xmlparse",
+            .serialize => "xmlserialize",
+            .exists => "xmlexists",
+        },
         else => return "?column?",
     }
 }
@@ -244,6 +253,15 @@ pub fn checkSelectItems(
             .star => try state.addStar(self, scope, item.span),
             .qualified_star => |qn| try state.addQualifiedStar(self, qn, scope, item.span),
             .expr => |aliased| {
+                if (aliased.expr.kind == .row_star) {
+                    try state.addQualifiedStar(self, aliased.expr.kind.row_star, scope, aliased.expr.span);
+                    continue;
+                }
+                if (aliased.expr.kind == .expand) {
+                    const info = try self.checkExpr(aliased.expr.kind.expand, scope, ectx);
+                    try state.addExpand(self, aliased, info);
+                    continue;
+                }
                 const info = try self.checkExpr(aliased.expr, scope, ectx);
                 try state.recordExpr(self, aliased, info);
             },
@@ -371,6 +389,20 @@ fn collectLockLeaves(self: anytype, scope: *Scope, te: *const ast.TableExpr, lea
         },
         .json_table => |jt| {
             if (jt.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
+            });
+        },
+        .rows_from => |rf| {
+            if (rf.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
+            });
+        },
+        .xml_table => |xt| {
+            if (xt.alias) |alias| try leaves.append(self.alloc, .{
                 .key = try self.nameKey(alias.name),
                 .display = self.nameText(alias.name),
                 .kind = .function,
@@ -617,7 +649,7 @@ fn tableReferencesCte(self: anytype, te: *const ast.TableExpr, key: []const u8) 
         },
         .join => |j| return tableReferencesCte(self, j.left, key) or tableReferencesCte(self, j.right, key),
         .paren => |p| return tableReferencesCte(self, p.inner, key),
-        .subquery, .function, .values, .json_table => return false,
+        .subquery, .function, .values, .json_table, .rows_from, .xml_table => return false,
     }
 }
 

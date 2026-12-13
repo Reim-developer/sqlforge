@@ -670,6 +670,12 @@ pub const ExprInfo = struct {
     /// empty for a catalog type.
     type_key: []const u8 = "",
     type_schema_key: []const u8 = "",
+    /// The fields of an anonymous record value
+    /// (a ROW constructor), for (expr).*
+    /// expansion. Empty for other values; a
+    /// composite-typed value expands through its
+    /// type instead.
+    record_fields: []const ResultColumn = &.{},
     refs: SmallVector(RefUse, 2) = .{},
 
     pub fn mergeRefs(self: *ExprInfo, alloc: std.mem.Allocator, other: ExprInfo) CheckError!void {
@@ -694,6 +700,7 @@ pub const ExprInfo = struct {
         self.col_ref = null;
         self.type_key = "";
         self.type_schema_key = "";
+        self.record_fields = &.{};
     }
 
     /// Reclassify a computed value. Collation
@@ -850,6 +857,46 @@ pub const ItemsState = struct {
         }
         try ctx.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
         try ctx.expandStar(&self.result, &self.col_refs, &self.col_info, scope, binding, span);
+    }
+
+    /// Expand a (expr).* select item: the fields
+    /// of an anonymous record, or the attributes
+    /// of a composite-typed value. A scalar value
+    /// rejects, as in PostgreSQL; an undecidable
+    /// value reports unchecked.
+    pub fn addExpand(self: *ItemsState, ctx: anytype, aliased: ast.SelectItem.AliasedExpr, info: ExprInfo) CheckError!void {
+        if (info.has_agg) self.has_agg = true;
+        if (info.record_fields.len > 0) {
+            for (info.record_fields) |field| {
+                try self.result.append(ctx.alloc, field);
+                try self.col_info.append(ctx.alloc, null);
+                try self.col_refs.append(ctx.alloc, null);
+            }
+            return;
+        }
+        if (info.type_key.len > 0) {
+            if (ctx.compositeAttrs(info.type_key, info.type_schema_key)) |attrs| {
+                for (attrs) |attr| {
+                    if (attr.hidden) continue;
+                    try self.result.append(ctx.alloc, .{
+                        .name = attr.name,
+                        .class = attr.class,
+                        .nullable = true,
+                        .element_class = attr.element_class,
+                        .type_key = attr.type_key,
+                        .type_schema_key = attr.type_schema_key,
+                    });
+                    try self.col_info.append(ctx.alloc, null);
+                    try self.col_refs.append(ctx.alloc, null);
+                }
+                return;
+            }
+        }
+        if (info.class == .any or info.class == .other or info.is_param) {
+            try ctx.noteUnchecked(aliased.expr.span, "row expansion");
+            return;
+        }
+        try ctx.fail(aliased.expr.span, .type_mismatch, "", "type {s} is not composite", .{className(info.class)});
     }
 
     pub fn recordExpr(self: *ItemsState, ctx: anytype, aliased: ast.SelectItem.AliasedExpr, info: ExprInfo) CheckError!void {
@@ -1246,6 +1293,44 @@ pub fn Ctx(comptime InternerT: type) type {
         /// options (shell types rejected, pseudo-types
         /// reported to the caller).
         pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast, function_signature, base_option }) CheckError!TypeInfo {
+            if (ty.anchored) {
+                // [schema.]table.column%TYPE resolves
+                // to the referenced column type; an
+                // unknown relation or column rejects,
+                // as in PostgreSQL.
+                const parts = ty.names.constItems();
+                const table_name = parts[parts.len - 2];
+                const column_name = parts[parts.len - 1];
+                const table = if (parts.len == 3)
+                    self.findTableInSchema(try self.nameKey(table_name), try self.nameKey(parts[0]))
+                else
+                    self.findTable(try self.nameKey(table_name));
+                const tbl = table orelse {
+                    try self.fail(ty.span, .unknown_table, self.nameText(table_name), "relation does not exist: {s}", .{self.nameText(table_name)});
+                    try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                    return .{ .class = .any, .known = false };
+                };
+                const column_key = try self.nameKey(column_name);
+                for (tbl.columns) |column| {
+                    if (!std.mem.eql(u8, column.key, column_key)) continue;
+                    try self.recordResolution(ty.span, .type_name, .resolved, column.declared, "", 0);
+                    var type_id = try self.canonicalTypeId(column.declared);
+                    if (column.class == .array) {
+                        type_id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{type_id});
+                    }
+                    return .{
+                        .class = column.class,
+                        .element_class = column.element_class,
+                        .declared = column.declared,
+                        .type_key = column.type_key,
+                        .type_schema_key = column.type_schema_key,
+                        .type_id = type_id,
+                    };
+                }
+                try self.fail(ty.span, .unknown_column, self.nameText(column_name), "column does not exist: {s}", .{self.nameText(column_name)});
+                try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                return .{ .class = .any, .known = false };
+            }
             const text = try self.typeNameText(ty);
             if (self.dialect.type_catalog == .affinity) {
                 if (ty.array_dims.len > 0) {
@@ -1649,6 +1734,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const joinCaseResult = expr_mod.joinCaseResult;
         pub const checkWindowSpec = machine_mod.checkWindowSpec;
         pub const checkLikeOperator = expr_mod.checkLikeOperator;
+        pub const resolveOperator = expr_mod.resolveOperator;
         pub const combineDatetimeArithmetic = expr_mod.combineDatetimeArithmetic;
         pub const checkJsonOperand = expr_mod.checkJsonOperand;
         pub const checkTextOperand = expr_mod.checkTextOperand;
@@ -1687,6 +1773,7 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const addTableExpr = machine_mod.addTableExpr;
         pub const bindTableFunction = tables_mod.bindTableFunction;
+        pub const bindRowsFrom = tables_mod.bindRowsFrom;
         pub const bindEponymousTvf = tables_mod.bindEponymousTvf;
 
         pub const mergeUsingColumn = tables_mod.mergeUsingColumn;

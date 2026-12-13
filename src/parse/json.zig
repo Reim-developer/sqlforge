@@ -172,62 +172,104 @@ pub fn eatQuotes(self: anytype) Error!?JsonExpr.Quotes {
 }
 
 /// The outcome of starting a behavior clause:
-/// a complete behavior, a DEFAULT whose
-/// expression the caller parses on the frame
-/// machine, or no clause.
+/// a complete behavior with its clause, a
+/// DEFAULT whose expression the caller parses
+/// on the frame machine (the ON EMPTY or
+/// ON ERROR clause follows the expression), or
+/// no clause.
 pub const BehaviorStart = union(enum) {
     none,
-    behavior: JsonExpr.Behavior,
+    behavior: struct { empty: bool, behavior: JsonExpr.Behavior },
     default_expr,
 };
 
-/// Parse the head of an ON EMPTY or ON ERROR
-/// clause (`empty` selects the clause). A
-/// DEFAULT behavior returns `default_expr` with
-/// the expression still to parse; every other
-/// admitted behavior completes here. A behavior
-/// word outside the context set is a syntax
-/// error, as in PostgreSQL.
+/// Parse the head of a behavior clause:
+/// behavior ON EMPTY or behavior ON ERROR, as
+/// PostgreSQL spells it (DEFAULT 0 ON EMPTY,
+/// ERROR ON ERROR). A DEFAULT behavior returns
+/// `default_expr` with the expression still to
+/// parse; the caller then reads the clause
+/// with eatBehaviorClause. A behavior word
+/// outside the context set is a syntax error.
 pub fn eatBehaviorHead(
     self: anytype,
-    empty: bool,
     context: BehaviorContext,
 ) Error!BehaviorStart {
-    if (!self.atKw(.on)) return .none;
-    const clause_word: []const u8 = if (empty) "empty" else "error";
-    if (!self.peekWordIs(1, clause_word)) return .none;
+    // DEFAULT always starts a behavior in this
+    // position.
+    if (self.atKw(.default) and (context == .value or context == .query)) {
+        _ = self.advance();
+        return .default_expr;
+    }
+    const candidate: ?struct { words: usize, behavior: JsonExpr.Behavior } =
+        if (self.atWord("error"))
+            .{ .words = 1, .behavior = .error_ }
+        else if (self.atKw(.null))
+            .{ .words = 1, .behavior = .null_ }
+        else if (self.atKw(.true_))
+            .{ .words = 1, .behavior = .true_ }
+        else if (self.atKw(.false_))
+            .{ .words = 1, .behavior = .false_ }
+        else if (self.atKw(.unknown))
+            .{ .words = 1, .behavior = .unknown }
+        else if (self.atWord("empty") and self.peekWordIs(1, "array"))
+            .{ .words = 2, .behavior = .empty_array }
+        else if (self.atWord("empty") and self.peekWordIs(1, "object"))
+            .{ .words = 2, .behavior = .empty_object }
+        else if (self.atWord("empty"))
+            .{ .words = 1, .behavior = .empty }
+        else
+            null;
+    const cand = candidate orelse return .none;
+    // The behavior must be followed by ON EMPTY
+    // or ON ERROR; otherwise the word belongs
+    // to the surrounding clause.
+    if (!(self.peekKw(cand.words) == .on and
+        (self.peekWordIs(cand.words + 1, "empty") or
+            self.peekWordIs(cand.words + 1, "error"))))
+        return .none;
+    const empty = self.peekWordIs(cand.words + 1, "empty");
+    const admitted = switch (context) {
+        .exists => !empty and switch (cand.behavior) {
+            .error_, .true_, .false_, .unknown => true,
+            else => false,
+        },
+        .value => switch (cand.behavior) {
+            .error_, .null_ => true,
+            else => false,
+        },
+        .query => switch (cand.behavior) {
+            .error_, .null_, .empty_array, .empty_object => true,
+            else => false,
+        },
+        .table => !empty and switch (cand.behavior) {
+            .error_, .empty => true,
+            else => false,
+        },
+    };
+    if (!admitted)
+        return self.fail(.unexpected_token, "behavior ON EMPTY or ON ERROR");
+    for (0..cand.words) |_| _ = self.advance();
     _ = self.advance(); // ON
     _ = self.advance(); // EMPTY or ERROR
-    if (self.eatWord("error")) {
-        return .{ .behavior = .error_ };
-    }
-    switch (context) {
-        .exists => {
-            if (self.eatKw(.true_)) return .{ .behavior = .true_ };
-            if (self.eatKw(.false_)) return .{ .behavior = .false_ };
-            if (self.eatKw(.unknown)) return .{ .behavior = .unknown };
-        },
-        .value, .query => {
-            if (self.eatKw(.null)) return .{ .behavior = .null_ };
-            if (context == .query and self.atWord("empty")) {
-                if (self.peekWordIs(1, "array")) {
-                    _ = self.advance();
-                    _ = self.advance();
-                    return .{ .behavior = .empty_array };
-                }
-                if (self.peekWordIs(1, "object")) {
-                    _ = self.advance();
-                    _ = self.advance();
-                    return .{ .behavior = .empty_object };
-                }
-            }
-            if (self.eatKw(.default)) return .default_expr;
-        },
-        .table => {
-            if (self.eatWord("empty")) return .{ .behavior = .empty };
-        },
-    }
-    return self.fail(.unexpected_token, "ON EMPTY or ON ERROR behavior");
+    return .{ .behavior = .{ .empty = empty, .behavior = cand.behavior } };
+}
+
+/// Read the ON EMPTY or ON ERROR clause after
+/// a DEFAULT behavior expression. True for
+/// ON EMPTY.
+pub fn eatBehaviorClause(self: anytype, context: BehaviorContext) Error!bool {
+    if (!self.eatKw(.on))
+        return self.fail(.unexpected_token, "ON EMPTY or ON ERROR");
+    const empty = if (self.eatWord("empty"))
+        true
+    else if (self.eatWord("error"))
+        false
+    else
+        return self.fail(.unexpected_token, "ON EMPTY or ON ERROR");
+    if ((context == .exists or context == .table) and empty)
+        return self.fail(.unexpected_token, "ON ERROR");
+    return empty;
 }
 
 /// One JSON expression form on the frame
@@ -388,9 +430,18 @@ pub fn stepJson(self: anytype, f: *JsonFrame) Error!void {
         },
         .behavior_default_done => {
             const behavior: JsonExpr.Behavior = .{ .default = self.res_expr.? };
-            if (f.behavior_empty) {
+            const context: BehaviorContext = switch (f.kind) {
+                .exists => .exists,
+                .value => .value,
+                else => .query,
+            };
+            if (try eatBehaviorClause(self, context)) {
+                if (f.on_empty != null or f.on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON EMPTY clause");
                 f.on_empty = behavior;
             } else {
+                if (f.on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON ERROR clause");
                 f.on_error = behavior;
             }
             f.stage = .tail;
@@ -591,19 +642,13 @@ fn stepJsonTail(self: anytype, f: *JsonFrame) Error!void {
         .exists => {
             if (f.returning == null)
                 f.returning = try eatReturning(self);
-            if (f.on_error == null) {
-                if (try behaviorStep(self, f, false, .exists)) return;
-            }
+            if (try behaviorStep(self, f, .exists)) return;
         },
         .value => {
             if (f.returning == null)
                 f.returning = try eatReturning(self);
-            if (f.on_empty == null) {
-                if (try behaviorStep(self, f, true, .value)) return;
-            }
-            if (f.on_error == null) {
-                if (try behaviorStep(self, f, false, .value)) return;
-            }
+            if (try behaviorStep(self, f, .value)) return;
+            if (try behaviorStep(self, f, .value)) return;
         },
         .query => {
             if (f.returning == null)
@@ -612,12 +657,8 @@ fn stepJsonTail(self: anytype, f: *JsonFrame) Error!void {
                 f.wrapper = try eatWrapper(self);
             if (f.quotes == null)
                 f.quotes = try eatQuotes(self);
-            if (f.on_empty == null) {
-                if (try behaviorStep(self, f, true, .query)) return;
-            }
-            if (f.on_error == null) {
-                if (try behaviorStep(self, f, false, .query)) return;
-            }
+            if (try behaviorStep(self, f, .query)) return;
+            if (try behaviorStep(self, f, .query)) return;
         },
     }
     f.stage = .close;
@@ -629,21 +670,23 @@ fn stepJsonTail(self: anytype, f: *JsonFrame) Error!void {
 fn behaviorStep(
     self: anytype,
     f: *JsonFrame,
-    empty: bool,
     context: BehaviorContext,
 ) Error!bool {
-    switch (try eatBehaviorHead(self, empty, context)) {
+    switch (try eatBehaviorHead(self, context)) {
         .none => return false,
         .behavior => |b| {
-            if (empty) {
-                f.on_empty = b;
+            if (b.empty) {
+                if (f.on_empty != null or f.on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON EMPTY clause");
+                f.on_empty = b.behavior;
             } else {
-                f.on_error = b;
+                if (f.on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON ERROR clause");
+                f.on_error = b.behavior;
             }
             return false;
         },
         .default_expr => {
-            f.behavior_empty = empty;
             try pushExpr(self, f, .behavior_default_done);
             return true;
         },
@@ -839,9 +882,9 @@ pub fn stepJsonTable(self: anytype, f: *JsonTableFrame) Error!void {
         .columns_done => {
             const columns = self.res_json_columns.?;
             var on_error: ?JsonExpr.Behavior = null;
-            switch (try eatBehaviorHead(self, false, .table)) {
+            switch (try eatBehaviorHead(self, .table)) {
                 .none => {},
-                .behavior => |b| on_error = b,
+                .behavior => |b| on_error = b.behavior,
                 .default_expr => unreachable,
             }
             const close = try self.expect(.rparen, "')'");
@@ -939,13 +982,16 @@ pub fn stepJsonColumns(self: anytype, f: *JsonColumnsFrame) Error!void {
         .col_behavior_default_done => {
             const behavior: JsonExpr.Behavior =
                 .{ .default = self.res_expr.? };
-            if (f.behavior_phase == 0) {
+            if (try eatBehaviorClause(self, .query)) {
+                if (f.pending_on_empty != null or f.pending_on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON EMPTY clause");
                 f.pending_on_empty = behavior;
-                f.behavior_phase = 1;
             } else {
+                if (f.pending_on_error != null)
+                    return self.fail(.unexpected_token, "duplicate ON ERROR clause");
                 f.pending_on_error = behavior;
-                f.behavior_phase = 2;
             }
+            f.behavior_phase += 1;
             f.stage = .col_tail;
         },
     }
@@ -996,16 +1042,19 @@ fn stepJsonColumnTail(self: anytype, f: *JsonColumnsFrame) Error!void {
             f.pending_quotes = try eatQuotes(self);
     }
     while (f.behavior_phase < 2) {
-        const empty = f.behavior_phase == 0;
         const context: BehaviorContext =
             if (f.pending_exists) .exists else .query;
-        switch (try eatBehaviorHead(self, empty, context)) {
+        switch (try eatBehaviorHead(self, context)) {
             .none => break,
             .behavior => |b| {
-                if (empty) {
-                    f.pending_on_empty = b;
+                if (b.empty) {
+                    if (f.pending_on_empty != null or f.pending_on_error != null)
+                        return self.fail(.unexpected_token, "duplicate ON EMPTY clause");
+                    f.pending_on_empty = b.behavior;
                 } else {
-                    f.pending_on_error = b;
+                    if (f.pending_on_error != null)
+                        return self.fail(.unexpected_token, "duplicate ON ERROR clause");
+                    f.pending_on_error = b.behavior;
                 }
                 f.behavior_phase += 1;
             },

@@ -507,11 +507,24 @@ pub fn printArgTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Er
 }
 
 fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: bool) Writer.Error!void {
+    if (ty.anchored) {
+        for (ty.names.constItems(), 0..) |name, i| {
+            if (i > 0) try w.writeByte('.');
+            try printName(w, ctx, name);
+        }
+        try w.writeAll("%TYPE");
+        return;
+    }
     for (ty.names.constItems(), 0..) |name, i| {
         if (i > 0) try w.writeByte(' ');
         try printTypeNameWord(w, ctx, name, bare_setof);
+        if (ty.params_at != null and ty.params_at.? == i + 1) {
+            try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
+        }
     }
-    try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
+    if (ty.params_at == null) {
+        try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
+    }
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');
         if (dim) |d| try w.print("{d}", .{d});

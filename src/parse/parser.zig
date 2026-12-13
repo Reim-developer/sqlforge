@@ -352,6 +352,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseVacuum = stmt_mod.parseVacuum;
         pub const parseAttach = stmt_mod.parseAttach;
         pub const parsePgTypeName = objects_mod.parsePgTypeName;
+        pub const parseFunctionTypeName = objects_mod.parseFunctionTypeName;
+        pub const parseBoolValue = objects_mod.parseBoolValue;
         pub const parseFunctionDefArg = objects_mod.parseFunctionDefArg;
         pub const parseSignatureArg = objects_mod.parseSignatureArg;
         pub const parseReturnsTableColumn = objects_mod.parseReturnsTableColumn;

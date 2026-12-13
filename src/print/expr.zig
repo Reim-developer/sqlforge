@@ -77,6 +77,8 @@ pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
         },
         .current_user => try w.writeAll("CURRENT_USER"),
         .session_user => try w.writeAll("SESSION_USER"),
+        .user => try w.writeAll("USER"),
+        .current_schema => try w.writeAll("CURRENT_SCHEMA"),
     }
 }
 
@@ -132,6 +134,7 @@ const binary_op_texts = blk: {
             .starts_with => "^@",
             .at_at => "@@",
             .custom => "",
+            .qualified => "",
         };
     }
     break :blk table;
@@ -145,7 +148,12 @@ pub fn binaryOpText(op: ast.BinaryOp) []const u8 {
 pub fn exprBp(ctx: Ctx, e: *const Expr) u8 {
     return switch (e.kind) {
         .binary => |b| dialect_mod.bindingPowerForMode(ctx.mode, b.op),
-        .unary => |u| if (u.op == .not_) ast.bp.not_operand else dialect_mod.unaryMinusBpForMode(ctx.mode),
+        .unary => |u| if (u.op == .not_)
+            ast.bp.not_operand
+        else if (u.op == .qualified or u.op == .custom)
+            ast.bp.comparison
+        else
+            dialect_mod.unaryMinusBpForMode(ctx.mode),
         .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .quantified, .overlaps, .is_json => ast.bp.comparison,
         .at_time_zone => ast.bp.at_time_zone,
         // A whole-row value prints bare; a field or
@@ -153,6 +161,7 @@ pub fn exprBp(ctx: Ctx, e: *const Expr) u8 {
         // the postfix context, as PostgreSQL
         // requires `(t.*).a`.
         .row_star => 89,
+        .expand => 89,
         else => ast.bp.primary,
     };
 }

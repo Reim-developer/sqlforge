@@ -241,9 +241,14 @@ modeled and unchecked surfaces are specified in
 
 Implemented forms:
 
-- Queries: `DISTINCT ON`, `GROUPING SETS`, `ROLLUP`, and
-  `CUBE`; `FETCH FIRST` / `FETCH NEXT`, `LIMIT ALL`, and
-  bare `OFFSET`; `SELECT ... INTO`; data-modifying CTE
+- Queries: `DISTINCT ON`, `GROUP BY DISTINCT` and
+  `GROUP BY ALL` (including with `GROUPING SETS`,
+  `ROLLUP`, and `CUBE`); `FETCH FIRST` / `FETCH NEXT`
+  with `WITH TIES`, `LIMIT ALL`, and bare `OFFSET`;
+  `SELECT ... INTO` (including `GLOBAL` / `LOCAL`
+  temporary table targets); `JOIN ... USING (...)
+  AS alias`; `ROWS FROM (...)` with `WITH ORDINALITY`
+  and column aliases; `ONLY (t)` table references; data-modifying CTE
   bodies (`INSERT`, `UPDATE`, and `DELETE` with
   `RETURNING`) and `MATERIALIZED` / `NOT MATERIALIZED`
   CTEs; the `TABLE` command; set operations with
@@ -286,10 +291,29 @@ Implemented forms:
   behaviors are the PostgreSQL 17 forms;
   `FILTER` and `WITHIN GROUP` aggregates; window frames
   with `GROUPS` and frame exclusions; `AT TIME ZONE`
-  at PostgreSQL precedence; the `OVERLAPS`
+  and `AT LOCAL` at PostgreSQL precedence, including
+  chained forms; the `OVERLAPS`
   row-constructor predicate; whole-row values
   (`t.*` as an expression, expanding in the select
-  list).
+  list) and parenthesized row expansion
+  (`(ROW(1, 2)).*`, `(f(1)).*`); `OPERATOR(schema.op)`
+  in infix and prefix position and in
+  `ORDER BY ... USING OPERATOR(...)`; prefix `@`
+  absolute value; `BETWEEN SYMMETRIC` and
+  `NOT BETWEEN SYMMETRIC`; `VARIADIC` call arguments;
+  bare `USER` and `CURRENT_SCHEMA`;
+  `SUBSTRING(x SIMILAR pattern ESCAPE e)`;
+  the XML special forms `XMLELEMENT` (with
+  `XMLATTRIBUTES`), `XMLFOREST`, `XMLCONCAT`,
+  `XMLPI`, `XMLROOT`, `XMLPARSE`, `XMLSERIALIZE`,
+  and `XMLAGG`, `XMLEXISTS` with `PASSING`, and
+  `XMLTABLE` with `XMLNAMESPACES`, `PASSING`, and
+  `FOR ORDINALITY`, `PATH`, `DEFAULT`, and
+  `NOT NULL` columns. JSON behavior clauses spell
+  the behavior first (`DEFAULT 0 ON EMPTY`,
+  `ERROR ON ERROR`), in `JSON_TABLE` columns and
+  the `JSON_EXISTS` / `JSON_VALUE` / `JSON_QUERY`
+  forms.
 - Data manipulation: `INSERT` (including subscript
   and field targets in the column list), `UPDATE`, and
   `DELETE`
@@ -297,7 +321,8 @@ Implemented forms:
   images and the `RETURNING WITH (OLD AS ..., NEW AS
   ...)` alias clause), `ON CONFLICT` with column, expression, and
   named-constraint targets, `UPDATE ... FROM`,
-  `DELETE ... USING`, multi-column `SET` with field
+  `DELETE ... USING`, `WHERE CURRENT OF cursor` in
+  `UPDATE` and `DELETE`, multi-column `SET` with field
   and subscript assignment targets (a qualified target
   such as `SET t.b` reads as a column name with a field
   path), `DEFAULT`
@@ -350,8 +375,17 @@ Implemented forms:
   type, `SETOF`, `TABLE`, and `trigger` forms, language,
   volatility, strictness, security, leakproof, parallel,
   window, `COST` / `ROWS`, `SUPPORT`, `TRANSFORM`, and
-  `SET` clauses, and opaque string, `BEGIN ATOMIC`, and
-  `RETURN` bodies; `CREATE TYPE` composite, enum, range,
+  `SET` clauses, opaque string, `BEGIN ATOMIC`, and
+  `RETURN` bodies, and `%TYPE` anchored argument and
+  return types (`t.a%TYPE`); `CREATE AGGREGATE` with
+  the moving-aggregate options (`MSFUNC`, `MINVFUNC`,
+  `MSTYPE`, `MSSPACE`, `MFINALFUNC`,
+  `MFINALFUNC_EXTRA`, `MFINALFUNC_MODIFY`,
+  `MINITCOND`) and `FINALFUNC_EXTRA`,
+  `FINALFUNC_MODIFY`, `PARALLEL`, and `HYPOTHETICAL`;
+  type precision before the zone clause
+  (`timestamp(3) with time zone`,
+  `time(3) without time zone`); `CREATE TYPE` composite, enum, range,
   shell, and base-type forms, the last with the full
   generic option list (`INPUT`, `OUTPUT`, `RECEIVE`,
   `SEND`, `TYPMOD_IN`, `TYPMOD_OUT`, `ANALYZE`,
@@ -465,7 +499,6 @@ promise that unlisted PostgreSQL syntax parses:
 - `CREATE` forms other than the implemented set above.
 - `DROP` and `ALTER` forms other than the implemented
   set above.
-- Query and expression forms: `AT LOCAL` rejects.
 
 ## Dialect differences
 

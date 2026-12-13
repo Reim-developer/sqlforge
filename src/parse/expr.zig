@@ -102,6 +102,10 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             child.see(sub.string, &h);
             child.seeOpt(sub.from, &h);
             child.seeOpt(sub.for_, &h);
+            if (sub.similar) |sim| {
+                child.see(sim.pattern, &h);
+                child.see(sim.escape, &h);
+            }
         },
         .trim => |tr| {
             child.see(tr.source, &h);
@@ -133,6 +137,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             }
         },
         .field => |f| child.see(f.base, &h),
+        .expand => |e| child.see(e, &h),
         .collate => |c| child.see(c.expr, &h),
         .quantified => |q| {
             child.see(q.left, &h);
@@ -140,13 +145,14 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
         },
         .at_time_zone => |a| {
             child.see(a.expr, &h);
-            child.see(a.zone, &h);
+            child.seeOpt(a.zone, &h);
         },
         .overlaps => |o| {
             child.see(o.left, &h);
             child.see(o.right, &h);
         },
         .json => |j| h = maxU(h, jsonChildHeight(j)),
+        .xml => |x| h = maxU(h, xmlChildHeight(x)),
         .is_json => |n| child.see(n.expr, &h),
     }
     h += 1;
@@ -225,9 +231,14 @@ fn kindHeights(kind: Expr.Kind) Heights {
         .function_call => |call| callHeights(call),
         .extract => |x| plus1(x.source),
         .substring => |sub| blk: {
-            const h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_))) + 1;
-            const w = maxU(h, maxU(sub.string.wheight, maxU(optW(sub.from), optW(sub.for_))));
-            break :blk .{ .h = h, .w = w };
+            var h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_)));
+            var w: u32 = maxU(sub.string.wheight, maxU(optW(sub.from), optW(sub.for_)));
+            if (sub.similar) |sim| {
+                h = maxU(h, maxU(sim.pattern.depth, sim.escape.depth));
+                w = maxU(w, maxU(sim.pattern.wheight, sim.escape.wheight));
+            }
+            h += 1;
+            break :blk .{ .h = h, .w = maxU(h, w) };
         },
         .trim => |tr| blk: {
             const h: u32 = maxU(tr.source.depth, optH(tr.chars)) + 1;
@@ -275,9 +286,10 @@ fn kindHeights(kind: Expr.Kind) Heights {
             break :blk .{ .h = h, .w = maxU(h, w) };
         },
         .field => |f| plus1(f.base),
+        .expand => |e| plus1(e),
         .collate => |c| .{ .h = c.expr.depth, .w = c.expr.wheight },
         .quantified => |q| plus1Pair(q.left, q.right),
-        .at_time_zone => |a| plus1Pair(a.expr, a.zone),
+        .at_time_zone => |a| if (a.zone) |zone| plus1Pair(a.expr, zone) else plus1(a.expr),
         .overlaps => |o| plus1Pair(o.left, o.right),
         // SQL/JSON forms are PostgreSQL-only; the
         // SQLite accounting never sees them, and
@@ -285,6 +297,10 @@ fn kindHeights(kind: Expr.Kind) Heights {
         // switch exhaustive.
         .json => |j| blk: {
             const h: u32 = jsonChildHeight(j) + 1;
+            break :blk .{ .h = h, .w = h };
+        },
+        .xml => |x| blk: {
+            const h: u32 = xmlChildHeight(x) + 1;
             break :blk .{ .h = h, .w = h };
         },
         .is_json => |n| plus1(n.expr),
@@ -359,6 +375,35 @@ fn jsonChildHeight(j: *const ast.JsonExpr) u32 {
             for (q.passing) |passing| see.expr(passing.value, &h);
             see.behavior(q.on_empty, &h);
             see.behavior(q.on_error, &h);
+        },
+    }
+    return h;
+}
+
+/// The tallest child height inside an XML form.
+fn xmlChildHeight(x: *const ast.XmlExpr) u32 {
+    var h: u32 = 0;
+    const see = struct {
+        fn expr(e: *const Expr, acc: *u32) void {
+            acc.* = maxU(acc.*, e.depth);
+        }
+    };
+    switch (x.kind) {
+        .element => |e| {
+            for (e.attributes) |attr| see.expr(attr.value, &h);
+            for (e.content) |content| see.expr(content, &h);
+        },
+        .forest => |items| for (items) |item| see.expr(item.value, &h),
+        .pi => |p| if (p.content) |content| see.expr(content, &h),
+        .root => |r| {
+            see.expr(r.xml, &h);
+            if (r.version == .expr) see.expr(r.version.expr, &h);
+        },
+        .parse => |p| see.expr(p.expr, &h),
+        .serialize => |s| see.expr(s.expr, &h),
+        .exists => |e| {
+            see.expr(e.path, &h);
+            see.expr(e.passing.expr, &h);
         },
     }
     return h;
@@ -444,6 +489,7 @@ pub fn callArgW(call: *const ast.FunctionCall) u32 {
         w = maxU(w, switch (arg) {
             .expr => |e| e.wheight,
             .named => |n| n.value.wheight,
+            .variadic => |e| e.wheight,
         });
     }
     return w;
@@ -456,6 +502,7 @@ fn callHeights(call: *const ast.FunctionCall) Heights {
         const e = switch (arg) {
             .expr => |x| x,
             .named => |n| n.value,
+            .variadic => |x| x,
         };
         h = maxU(h, e.depth);
         w = maxU(w, e.wheight);

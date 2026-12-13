@@ -101,6 +101,8 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
     var span: Span = self.cur().span;
     var last_text: []const u8 = "";
     var after_dot = false;
+    var early_params: SmallVector(i64, 2) = .{};
+    var params_at: ?usize = null;
     while (true) {
         const t = self.cur();
         if (t.kind == .word) {
@@ -236,6 +238,27 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             span = span.join(joined_span);
             continue;
         }
+        // Precision before the zone clause:
+        // timestamp(3) with time zone and
+        // time(3) without time zone
+        // (PostgreSQL). The zone clause must
+        // follow; varchar(3) with time zone is
+        // a syntax error there.
+        if (t.kind == .lparen and @TypeOf(self.*).dialect_desc.pg_fragments and
+            names.len == 1 and params_at == null and
+            (std.ascii.eqlIgnoreCase(last_text, "timestamp") or
+                std.ascii.eqlIgnoreCase(last_text, "time")) and
+            self.peek(1).kind == .number and self.peek(2).kind == .rparen and
+            (self.peekWordIs(3, "with") or self.peekWordIs(3, "without")) and
+            self.peekWordIs(4, "time") and self.peekWordIs(5, "zone"))
+        {
+            _ = self.advance(); // (
+            early_params = try self.parseCommaList(i64, 2, @TypeOf(self.*).parseTypeParam);
+            const close = try self.expect(.rparen, "')'");
+            span = span.join(close.span);
+            params_at = 1;
+            continue;
+        }
         if (t.kind == .string and mode != .typed_literal and mode != .pg_type) {
             // SQLite type names are nm sequences, and nm
             // includes string literals. A typed literal
@@ -250,8 +273,14 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         if (required) return self.fail(.expected_identifier, "type name");
         return .{ .span = self.cur().span, .names = .{} };
     }
-    var params: SmallVector(i64, 2) = .{};
-    if (self.eat(.lparen)) {
+    var params: SmallVector(i64, 2) = early_params;
+    if (params_at == null and self.eat(.lparen)) {
+        // Precision after the zone clause is a
+        // syntax error in PostgreSQL:
+        // timestamp with time zone(3).
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and
+            std.ascii.eqlIgnoreCase(last_text, "zone"))
+            return self.fail(.unexpected_token, "type name");
         params = try self.parseCommaList(i64, 2, @TypeOf(self.*).parseTypeParam);
         const close = try self.expect(.rparen, "')'");
         span = span.join(close.span);
@@ -293,5 +322,6 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         .names = names,
         .params = params,
         .array_dims = dims,
+        .params_at = params_at,
     };
 }

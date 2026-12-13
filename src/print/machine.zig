@@ -26,6 +26,7 @@ const printer_core = @import("printer.zig");
 const expr_mod = @import("expr.zig");
 const stmt_mod = @import("stmt.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 const Ctx = printer_core.Ctx;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
@@ -63,6 +64,8 @@ pub const Frame = union(enum) {
     json: json_mod.JsonFrame,
     json_table: json_mod.JsonTableFrame,
     json_columns: json_mod.JsonColumnsFrame,
+    xml: xml_mod.XmlFrame,
+    xml_table: xml_mod.XmlTableFrame,
 };
 
 /// Chunked frame stack: inline frames first, then
@@ -193,6 +196,8 @@ fn stepFrame(w: *Writer, ctx: Ctx) Writer.Error!void {
         .json => |*f| try json_mod.stepJson(w, ctx, f),
         .json_table => |*f| try json_mod.stepJsonTable(w, ctx, f),
         .json_columns => |*f| try json_mod.stepJsonColumns(w, ctx, f),
+        .xml => |*f| try xml_mod.stepXml(w, ctx, f),
+        .xml_table => |*f| try xml_mod.stepXmlTable(w, ctx, f),
     }
 }
 
@@ -244,7 +249,10 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
         .limit_count => {
             if (f.q.limit) |limit| {
                 if (limit.count) |count| {
-                    try w.writeAll(" LIMIT ");
+                    try w.writeAll(if (limit.with_ties)
+                        " FETCH FIRST "
+                    else
+                        " LIMIT ");
                     f.stage = .limit_offset;
                     try pushFrame(ctx, .{ .expr = .{ .e = count, .ctx_bp = 0 } });
                     return;
@@ -263,6 +271,7 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
         },
         .limit_offset => {
             f.stage = .close;
+            if (f.q.limit.?.with_ties) try w.writeAll(" ROWS WITH TIES");
             if (f.q.limit.?.offset) |offset| {
                 try w.writeAll(" OFFSET ");
                 try pushFrame(ctx, .{ .expr = .{ .e = offset, .ctx_bp = 0 } });
@@ -548,6 +557,11 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         .from => {
             if (f.core.into) |into| {
                 try w.writeAll(" INTO ");
+                switch (into.scope) {
+                    .none => {},
+                    .global => try w.writeAll("GLOBAL "),
+                    .local => try w.writeAll("LOCAL "),
+                }
                 if (into.temp) try w.writeAll("TEMP ");
                 if (into.unlogged) try w.writeAll("UNLOGGED ");
                 try w.writeAll("TABLE ");
@@ -582,6 +596,7 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         .where_done => {
             if (f.core.group_by.len > 0) {
                 try w.writeAll(" GROUP BY ");
+                if (f.core.group_by_distinct) try w.writeAll("DISTINCT ");
                 f.index = 0;
                 f.stage = .group;
                 return;
@@ -788,7 +803,7 @@ fn stepValues(w: *Writer, ctx: Ctx, f: *ValuesFrame) Writer.Error!void {
 }
 
 pub const TableFrame = struct {
-    stage: enum { start, spine_left, spine_right, spine_right_done, spine_constraint_done, child_done } = .start,
+    stage: enum { start, spine_left, spine_right, spine_right_done, spine_constraint_done, child_done, rows_call, rows_call_done } = .start,
     t: *const ast.TableExpr,
     buf: [64]*const ast.TableExpr = undefined,
     n: usize = 0,
@@ -821,6 +836,15 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                 .json_table => |jt| {
                     f.stage = .child_done;
                     try pushFrame(ctx, .{ .json_table = .{ .t = jt } });
+                },
+                .xml_table => |xt| {
+                    f.stage = .child_done;
+                    try pushFrame(ctx, .{ .xml_table = .{ .t = xt } });
+                },
+                .rows_from => {
+                    try w.writeAll("ROWS FROM (");
+                    f.i = 0;
+                    f.stage = .rows_call;
                 },
                 .paren => |*p| {
                     try w.writeByte('(');
@@ -863,10 +887,27 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     try w.writeByte(')');
                     if (p.alias) |alias| try printTableAlias(w, ctx, alias);
                 },
-                .json_table => {},
+                .json_table, .xml_table => {},
                 else => unreachable,
             }
             popFrame(ctx);
+        },
+        .rows_call => {
+            const rf = f.t.kind.rows_from;
+            if (f.i >= rf.calls.len) {
+                try w.writeByte(')');
+                if (rf.with_ordinality) try w.writeAll(" WITH ORDINALITY");
+                if (rf.alias) |alias| try printTableAlias(w, ctx, alias);
+                popFrame(ctx);
+                return;
+            }
+            if (f.i > 0) try w.writeAll(", ");
+            f.stage = .rows_call_done;
+            try pushFrame(ctx, .{ .call = .{ .call = &rf.calls[f.i] } });
+        },
+        .rows_call_done => {
+            f.i += 1;
+            f.stage = .rows_call;
         },
         .spine_left => {
             f.i = f.n;
@@ -901,7 +942,13 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                         try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
                         return;
                     },
-                    .using => |cols| try printer_core.printParenList(w, ctx, " USING (", cols, printName),
+                    .using => |cols| {
+                        try printer_core.printParenList(w, ctx, " USING (", cols, printName);
+                        if (j.using_alias) |alias| {
+                            try w.writeAll(" AS ");
+                            try printName(w, ctx, alias);
+                        }
+                    },
                 }
             }
             f.stage = .spine_right;
@@ -940,6 +987,13 @@ pub const ExprFrame = struct {
     index: usize = 0,
 };
 
+/// Print an OPERATOR(schema.op) wrapper.
+fn printQualifiedOperator(w: *Writer, ctx: Ctx, op: *const ast.OperatorName) Writer.Error!void {
+    try w.writeAll("OPERATOR(");
+    try stmt_mod.printOperatorName(w, ctx, op.*);
+    try w.writeByte(')');
+}
+
 fn exprClose(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
     if (f.paren) try w.writeByte(')');
     popFrame(ctx);
@@ -954,7 +1008,13 @@ fn stepExpr(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .binary_left_done => {
             const b = f.e.kind.binary;
-            try w.print(" {s} ", .{binaryOpText(b.op)});
+            if (b.op == .qualified) {
+                try w.writeByte(' ');
+                try printQualifiedOperator(w, ctx, b.op.qualified);
+                try w.writeByte(' ');
+            } else {
+                try w.print(" {s} ", .{binaryOpText(b.op)});
+            }
             const bp = dialect_mod.bindingPowerForMode(ctx.mode, b.op);
             const right_assoc = b.op == .pow and dialect_mod.powRightAssocForMode(ctx.mode);
             const right_bp = if (right_assoc) bp else bp + 1;
@@ -1026,7 +1086,11 @@ fn stepExpr(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
 fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
     switch (f.e.kind) {
         .unary => |u| {
-            if (u.op == .abs) try w.writeByte(')');
+            if (u.op == .abs or u.op == .custom) try w.writeByte(')');
+            f.stage = .close;
+        },
+        .expand => {
+            try w.writeAll(").*");
             f.stage = .close;
         },
         .is_null => |n| {
@@ -1062,6 +1126,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .between => |b| {
             try w.writeAll(if (b.negated) " NOT BETWEEN " else " BETWEEN ");
+            if (b.symmetric) try w.writeAll("SYMMETRIC ");
             f.stage = .third_done;
             try pushFrame(ctx, .{ .expr = .{ .e = b.low, .ctx_bp = ast.bp.above_comparison } });
         },
@@ -1111,6 +1176,12 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .substring => |s| {
+            if (s.similar) |sim| {
+                try w.writeAll(" SIMILAR ");
+                f.stage = .third_done;
+                try pushFrame(ctx, .{ .expr = .{ .e = sim.pattern, .ctx_bp = 0 } });
+                return;
+            }
             if (s.from) |from| {
                 try w.writeAll(" FROM ");
                 f.stage = .third_done;
@@ -1184,7 +1255,13 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .quantified => |q| {
-            try w.print(" {s} ", .{binaryOpText(q.op)});
+            if (q.op == .qualified) {
+                try w.writeByte(' ');
+                try printQualifiedOperator(w, ctx, q.op.qualified);
+                try w.writeByte(' ');
+            } else {
+                try w.print(" {s} ", .{binaryOpText(q.op)});
+            }
             try w.writeAll(enumText(@TypeOf(q.quantifier), q.quantifier, .{
                 .any = "ANY (",
                 .some = "SOME (",
@@ -1202,13 +1279,18 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .case_when;
         },
         .at_time_zone => |a| {
+            const zone = a.zone orelse {
+                try w.writeAll(" AT LOCAL");
+                f.stage = .close;
+                return;
+            };
             try w.writeAll(" AT TIME ZONE ");
             f.stage = .close;
             // The zone operand binds tighter than
             // the operator itself on reparse: a
             // nested AT TIME ZONE zone and looser
             // forms parenthesize.
-            try pushFrame(ctx, .{ .expr = .{ .e = a.zone, .ctx_bp = ast.bp.at_time_zone + 1 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = zone, .ctx_bp = ast.bp.at_time_zone + 1 } });
         },
         .overlaps => |o| {
             try w.writeAll(" OVERLAPS ");
@@ -1238,6 +1320,12 @@ fn stepExprThird(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .substring => |s| {
+            if (s.similar) |sim| {
+                try w.writeAll(" ESCAPE ");
+                f.stage = .close_paren;
+                try pushFrame(ctx, .{ .expr = .{ .e = sim.escape, .ctx_bp = 0 } });
+                return;
+            }
             if (s.for_) |for_| {
                 try w.writeAll(" FOR ");
                 f.stage = .close_paren;
@@ -1338,21 +1426,44 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .unary => |u| {
-            try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
-                .neg = "-",
-                .pos = "+",
-                .not_ = "NOT ",
-                .bit_not = "~",
-                .abs = "@",
-                .sqrt = "|/",
-                .cbrt = "||/",
-            }));
+            if (u.op == .qualified) {
+                try printQualifiedOperator(w, ctx, u.qualified.?);
+                try w.writeByte(' ');
+            } else if (u.op == .custom) {
+                try w.writeAll(u.custom_text);
+            } else {
+                try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
+                    .neg = "-",
+                    .pos = "+",
+                    .not_ = "NOT ",
+                    .bit_not = "~",
+                    .abs = "@",
+                    .sqrt = "|/",
+                    .cbrt = "||/",
+                    .qualified = "",
+                    .custom = "",
+                }));
+            }
             f.stage = .second_done;
-            if (u.op == .abs) {
-                // "@x" lexes as a parameter, so the
-                // operand always prints parenthesized.
+            // A unary operator directly before an
+            // absolute-value operand would merge
+            // into one operator run (-@, ~@, |/@).
+            if (u.op != .abs and u.op != .not_ and
+                u.expr.kind == .unary and u.expr.kind.unary.op == .abs)
+            {
+                try w.writeByte(' ');
+            }
+            if (u.op == .abs or u.op == .custom) {
+                // The operand prints parenthesized:
+                // a bare operand could merge with
+                // the operator run on reparse.
                 try w.writeByte('(');
                 try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = 0 } });
+            } else if (u.op == .qualified) {
+                // The operand reparses at the
+                // comparison floor: a comparison
+                // operand parenthesizes.
+                try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = ast.bp.above_comparison } });
             } else {
                 // Unary operators are
                 // right-associative: a unary operand
@@ -1531,6 +1642,15 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try w.writeAll(".*");
             f.stage = .close;
         },
+        .expand => |base| {
+            try w.writeByte('(');
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = base, .ctx_bp = 0 } });
+        },
+        .xml => |x| {
+            f.stage = .close;
+            try pushFrame(ctx, .{ .xml = .{ .x = x } });
+        },
         .json => |j| {
             f.stage = .close;
             try pushFrame(ctx, .{ .json = .{ .j = j } });
@@ -1634,6 +1754,10 @@ fn stepArg(w: *Writer, ctx: Ctx, f: *ArgFrame) Writer.Error!void {
                     try printName(w, ctx, n.name);
                     try w.writeAll(if (n.fat_arrow) " => " else " := ");
                     try pushFrame(ctx, .{ .expr = .{ .e = n.value, .ctx_bp = 0 } });
+                },
+                .variadic => |e| {
+                    try w.writeAll("VARIADIC ");
+                    try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
                 },
             }
         },

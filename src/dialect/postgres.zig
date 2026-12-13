@@ -70,8 +70,17 @@ pub const PgHooks = struct {
             .span = start.span,
             .name = undefined,
         };
+        if (ctx.eatKw(.global)) {
+            into.scope = .global;
+        } else if (ctx.eatKw(.local)) {
+            into.scope = .local;
+        }
         if (ctx.eatKw(.temp) or ctx.eatWord("temporary")) {
             into.temp = true;
+        } else if (into.scope != .none) {
+            // GLOBAL and LOCAL require TEMP or
+            // TEMPORARY in PostgreSQL.
+            return ctx.fail(.unexpected_token, "TEMP or TEMPORARY");
         } else if (ctx.eatWord("unlogged")) {
             into.unlogged = true;
         }
@@ -181,7 +190,12 @@ pub const PgHooks = struct {
         }
         if (!ctx.eatKw(.row) and !ctx.eatKw(.rows))
             return ctx.fail(.unexpected_token, "ROW or ROWS");
-        _ = try ctx.expectKw(.only, "ONLY");
+        if (ctx.eatKw(.with)) {
+            _ = try ctx.expectKw(.ties, "TIES");
+            limit.with_ties = true;
+        } else {
+            _ = try ctx.expectKw(.only, "ONLY");
+        }
         limit.span = start.span.join(limit.count.?.span);
         return true;
     }

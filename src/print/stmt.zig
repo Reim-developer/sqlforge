@@ -583,7 +583,12 @@ pub fn printUpdate(w: *Writer, ctx: Ctx, upd: *const ast.Update) Writer.Error!vo
     try w.writeAll(" SET ");
     try printAssignments(w, ctx, upd.assignments.constItems());
     try printOptKeywordList(w, ctx, " FROM ", upd.from, printTableExpr);
-    try printOptKeywordExpr(w, ctx, " WHERE ", upd.where);
+    if (upd.current_of) |cursor| {
+        try w.writeAll(" WHERE CURRENT OF ");
+        try printName(w, ctx, cursor);
+    } else {
+        try printOptKeywordExpr(w, ctx, " WHERE ", upd.where);
+    }
     try printReturning(w, ctx, upd.returning);
     try printOrderLimit(w, ctx, upd.order_by.constItems(), upd.limit);
 }
@@ -593,7 +598,12 @@ pub fn printDelete(w: *Writer, ctx: Ctx, del: *const ast.Delete) Writer.Error!vo
     try w.writeAll("DELETE FROM ");
     try printTableRef(w, ctx, &del.table);
     try printOptKeywordList(w, ctx, " USING ", del.using, printTableExpr);
-    try printOptKeywordExpr(w, ctx, " WHERE ", del.where);
+    if (del.current_of) |cursor| {
+        try w.writeAll(" WHERE CURRENT OF ");
+        try printName(w, ctx, cursor);
+    } else {
+        try printOptKeywordExpr(w, ctx, " WHERE ", del.where);
+    }
     try printReturning(w, ctx, del.returning);
     try printOrderLimit(w, ctx, del.order_by.constItems(), del.limit);
 }
@@ -1655,6 +1665,14 @@ pub fn printCreateAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.CreateAggrega
     if (options.hypothetical) {
         try joiner.next(w);
         try w.writeAll("HYPOTHETICAL");
+    }
+    for (options.unknown) |opt| {
+        try joiner.next(w);
+        try printName(w, ctx, opt.name);
+        if (opt.value) |value| {
+            try w.writeAll(" = ");
+            try w.writeAll(value);
+        }
     }
     try w.writeByte(')');
 }
@@ -3055,7 +3073,9 @@ pub fn printExplainOption(w: *Writer, ctx: Ctx, opt: *const ast.Explain.Option) 
 
 pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) Writer.Error!void {
     if (ref.only) try w.writeAll("ONLY ");
+    if (ref.only_paren) try w.writeByte('(');
     try printQualifiedName(w, ctx, ref.name);
+    if (ref.only_paren) try w.writeByte(')');
     if (ref.star) try w.writeAll(" *");
     if (ref.alias) |alias| try printTableAlias(w, ctx, alias);
     if (ref.tablesample) |sample| {

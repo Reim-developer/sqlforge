@@ -577,6 +577,25 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
                 h.s = maxU(h.s, inner.s);
                 break;
             },
+            .rows_from => |rf| {
+                for (rf.calls) |*call| {
+                    const arg_w = @TypeOf(self.*).callArgW(call);
+                    h.e = maxU(h.e, arg_w);
+                }
+                break;
+            },
+            .xml_table => |xt| {
+                for (xt.namespaces) |ns| {
+                    if (ns.uri) |uri| h.e = maxU(h.e, uri.wheight);
+                }
+                h.e = maxU(h.e, xt.row.wheight);
+                h.e = maxU(h.e, xt.passing.expr.wheight);
+                for (xt.columns) |column| {
+                    if (column.path) |path| h.e = maxU(h.e, path.wheight);
+                    if (column.default) |default| h.e = maxU(h.e, default.wheight);
+                }
+                break;
+            },
             .json_table => |jt| {
                 h.e = maxU(h.e, jt.context.wheight);
                 h.e = maxU(h.e, jt.path.wheight);

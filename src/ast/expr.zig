@@ -37,6 +37,10 @@ pub const Literal = union(enum) {
     current_timestamp: ?u32,
     current_user,
     session_user,
+    /// Bare USER (PostgreSQL).
+    user,
+    /// Bare CURRENT_SCHEMA (PostgreSQL).
+    current_schema,
 };
 
 /// A parameter placeholder.
@@ -94,6 +98,10 @@ pub const BinaryOp = union(enum) {
     starts_with,
     at_at,
     custom: []const u8,
+    /// OPERATOR(schema.op) infix form
+    /// (PostgreSQL), boxed like OrderItem's
+    /// using_op.
+    qualified: *ast.OperatorName,
 
     const Tag = std.meta.Tag(BinaryOp);
 
@@ -122,6 +130,7 @@ pub const BinaryOp = union(enum) {
                 .starts_with,
                 .at_at,
                 .custom,
+                .qualified,
                 => bp.other_op,
                 .bit_and, .bit_or, .shift_left, .shift_right => bp.bitwise,
                 .add, .sub => bp.additive,
@@ -208,6 +217,12 @@ pub const UnaryOp = enum {
     abs,
     sqrt,
     cbrt,
+    /// OPERATOR(schema.op) prefix form
+    /// (PostgreSQL); the name rides on Unary.
+    qualified,
+    /// A custom prefix operator run
+    /// (PostgreSQL); the text rides on Unary.
+    custom,
 };
 
 /// One expression node.
@@ -312,16 +327,31 @@ pub const Expr = struct {
         overlaps: Overlaps,
         /// Superset variant; never produced by the SQLite parser.
         row_star: QualifiedName,
+        /// (expr).* row expansion (PostgreSQL):
+        /// the base composite value.
+        expand: *Expr,
         /// SQL/JSON special forms (PostgreSQL).
         /// Boxed: the payload is far larger than
         /// every other variant.
         json: *JsonExpr,
         /// `IS [NOT] JSON` predicate (PostgreSQL).
         is_json: IsJson,
+        /// XML special forms (PostgreSQL). Boxed
+        /// like `json`.
+        xml: *XmlExpr,
     };
 
     /// Payload of `unary`.
-    pub const Unary = struct { op: UnaryOp, expr: *Expr };
+    pub const Unary = struct {
+        op: UnaryOp,
+        expr: *Expr,
+        /// The operator name for the qualified
+        /// prefix form.
+        qualified: ?*ast.OperatorName = null,
+        /// The operator text for the custom
+        /// prefix form.
+        custom_text: []const u8 = "",
+    };
     /// Payload of `binary`.
     pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
     /// Payload of `is_null`; `negated` is true for `IS NOT NULL` and `NOTNULL`.
@@ -335,7 +365,7 @@ pub const Expr = struct {
     /// Payload of `is_distinct_from`.
     pub const IsDistinctFrom = struct { left: *Expr, right: *Expr, negated: bool };
     /// Payload of `between`.
-    pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
+    pub const Between = struct { expr: *Expr, negated: bool, symmetric: bool = false, low: *Expr, high: *Expr };
     /// Payload of `in_`.
     pub const In = struct { expr: *Expr, negated: bool, source: InSource };
     pub const InSource = union(enum) {
@@ -365,7 +395,18 @@ pub const Expr = struct {
     /// Payload of `extract`.
     pub const Extract = struct { field: Name, source: *Expr };
     /// Payload of `substring`.
-    pub const Substring = struct { string: *Expr, from: ?*Expr, for_: ?*Expr };
+    pub const Substring = struct {
+        string: *Expr,
+        from: ?*Expr,
+        for_: ?*Expr,
+        /// The SIMILAR pattern form:
+        /// substring(string SIMILAR pattern
+        /// ESCAPE escape). The escape is
+        /// required in PostgreSQL.
+        similar: ?Similar = null,
+
+        pub const Similar = struct { pattern: *Expr, escape: *Expr };
+    };
     pub const Trim = struct {
         mode: enum { both, leading, trailing },
         chars: ?*Expr,
@@ -397,7 +438,12 @@ pub const Expr = struct {
     /// Payload of `typed_literal`; `value` is the decoded string.
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
     /// Payload of `at_time_zone`.
-    pub const AtTimeZone = struct { expr: *Expr, zone: *Expr };
+    pub const AtTimeZone = struct {
+        expr: *Expr,
+        /// The zone operand; null is the
+        /// AT LOCAL form.
+        zone: ?*Expr,
+    };
     /// Payload of `overlaps`; each side is a
     /// two-element row value or `ROW(...)` call.
     pub const Overlaps = struct { left: *Expr, right: *Expr };
@@ -418,6 +464,101 @@ pub const IsJson = struct {
     negated: bool,
     kind: ?enum { value, object, array, scalar } = null,
     unique: ?JsonExpr.Unique = null,
+};
+
+/// An XML special form (PostgreSQL):
+/// XMLELEMENT, XMLFOREST, XMLPI, XMLROOT,
+/// XMLPARSE, XMLSERIALIZE, and XMLEXISTS.
+/// XMLCONCAT and XMLAGG are ordinary function
+/// and aggregate calls in the catalog.
+pub const XmlExpr = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        element: Element,
+        forest: []NamedOpt,
+        pi: Pi,
+        root: Root,
+        parse: Parse,
+        serialize: Serialize,
+        exists: Exists,
+    };
+
+    /// A value with its AS name, as in
+    /// XMLATTRIBUTES(value AS name).
+    pub const Named = struct {
+        value: *Expr,
+        name: Name,
+    };
+
+    /// A value with an optional AS name, as in
+    /// XMLFOREST(value [AS name]). An unnamed
+    /// value must be a column reference.
+    pub const NamedOpt = struct {
+        value: *Expr,
+        name: ?Name = null,
+    };
+
+    pub const Element = struct {
+        name: Name,
+        attributes: []NamedOpt = &.{},
+        content: []*Expr = &.{},
+    };
+
+    pub const Pi = struct {
+        name: Name,
+        content: ?*Expr = null,
+    };
+
+    pub const Root = struct {
+        xml: *Expr,
+        version: Version,
+        standalone: ?Standalone = null,
+
+        pub const Standalone = enum { yes, no, no_value };
+
+        pub const Version = union(enum) {
+            expr: *Expr,
+            no_value,
+        };
+    };
+
+    pub const Parse = struct {
+        document: bool,
+        expr: *Expr,
+    };
+
+    pub const Serialize = struct {
+        document: bool,
+        expr: *Expr,
+        type_name: TypeName,
+    };
+
+    pub const Exists = struct {
+        path: *Expr,
+        passing: Passing,
+    };
+
+    /// A PASSING clause operand. The operand is
+    /// a primary expression in PostgreSQL: a
+    /// cast or operator form needs parentheses.
+    pub const Passing = struct {
+        by: By = .none,
+        expr: *Expr,
+
+        pub const By = enum { none, value, ref };
+    };
+
+    /// One XMLNAMESPACES entry.
+    pub const Namespace = struct {
+        uri: ?*Expr = null,
+        alias: ?Name = null,
+        /// True for the DEFAULT entry, which
+        /// PostgreSQL parses and then rejects
+        /// as not supported.
+        is_default: bool = false,
+    };
 };
 
 /// A SQL/JSON special form (PostgreSQL):
@@ -639,6 +780,10 @@ pub const FunctionCall = struct {
         /// The ordered expression.
         expr: *Expr,
         named: Named,
+        /// VARIADIC expr (PostgreSQL): the array
+        /// argument of a variadic call, always
+        /// the last argument.
+        variadic: *Expr,
 
         pub const Named = struct {
             name: Name,
@@ -705,4 +850,6 @@ pub const Limit = struct {
     count: ?*Expr,
     /// Offset expression, if present.
     offset: ?*Expr,
+    /// FETCH ... WITH TIES (PostgreSQL).
+    with_ties: bool = false,
 };

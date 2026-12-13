@@ -415,6 +415,11 @@ so the checker decides them too:
   entries and alias collisions with scope bindings
   reject. `MERGE_ACTION()` is admitted only in a
   `MERGE` `RETURNING` list, including in subqueries.
+  `WHERE CURRENT OF` in `UPDATE` and `DELETE`
+  parses and prints; cursor existence is
+  unchecked, as cursors are not modeled, and the
+  construct is reported in the unchecked
+  inventory.
   `SET` assignment targets resolve their root column
   under the plain and indirection duplicate rule (a
   qualified target reads as a column name with a

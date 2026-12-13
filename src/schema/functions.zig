@@ -406,6 +406,7 @@ fn scoreCandidate(
     candidate: *const model.UserFunction,
     args: []const ExprInfo,
     arg_names: []const ?[]const u8,
+    variadic_last: bool,
 ) ?i32 {
     var identity: [128]*const model.FunctionParam = undefined;
     var identity_len: usize = 0;
@@ -437,7 +438,17 @@ fn scoreCandidate(
             index = positional;
             positional += 1;
         }
-        if (index < fixed_len) {
+        if (variadic_last and i == args.len - 1 and variadic and
+            index >= fixed_len)
+        {
+            // VARIADIC array argument fills the
+            // variadic parameter as one array.
+            const param = params[params.len - 1];
+            if (!self.argCompat(param.class, param.element_class, arg))
+                return null;
+            variadic_supplied += 1;
+            score += argScore(param.class, arg);
+        } else if (index < fixed_len) {
             if (seen[index]) return null;
             seen[index] = true;
             const param = params[index];
@@ -485,6 +496,7 @@ pub fn matchUserFunction(
     schema_key: ?[]const u8,
     args: []const ExprInfo,
     arg_names: []const ?[]const u8,
+    variadic_last: bool,
 ) UserFnMatch {
     var best: ?UserFnMatch.Matched = null;
     var ambiguous = false;
@@ -498,7 +510,7 @@ pub fn matchUserFunction(
                 std.mem.eql(u8, candidate.schema_key, self.default_schema_key);
             if (!in_default and candidate.schema_key.len != 0) continue;
         }
-        const score = scoreCandidate(self, candidate, args, arg_names) orelse continue;
+        const score = scoreCandidate(self, candidate, args, arg_names, variadic_last) orelse continue;
         if (candidate.procedure) {
             procedure_match = candidate;
             continue;

@@ -1231,6 +1231,11 @@ pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const Res
         try self.addTableExpr(scope, table_expr, ctes);
     }
     try checkDuplicateBindings(self, scope, upd.span);
+    if (upd.current_of) |cursor| {
+        // Cursor existence is unchecked until
+        // DECLARE lands; the inventory records it.
+        try self.noteUnchecked(cursor.span, "WHERE CURRENT OF cursor");
+    }
     try self.checkAssignmentDuplicates(upd.assignments.constItems(), cols);
     for (upd.assignments.constItems()) |assignment| {
         try self.checkAssignment(assignment, scope, table, cols, table.strict);
@@ -1251,6 +1256,9 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
         try self.addTableExpr(scope, table_expr, ctes);
     }
     try checkDuplicateBindings(self, scope, del.span);
+    if (del.current_of) |cursor| {
+        try self.noteUnchecked(cursor.span, "WHERE CURRENT OF cursor");
+    }
     return self.checkDmlTail(scope, del.where, del.order_by.constItems(), del.limit, del.returning, table, cols);
 }
 

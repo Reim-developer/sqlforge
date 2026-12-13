@@ -30,6 +30,7 @@ const mem = @import("mem");
 const parser_mod = @import("parser.zig");
 const expr_mod = @import("expr.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Error = parser_mod.Error;
@@ -69,6 +70,8 @@ pub const Frame = union(enum) {
     json: json_mod.JsonFrame,
     json_table: json_mod.JsonTableFrame,
     json_columns: json_mod.JsonColumnsFrame,
+    xml: xml_mod.XmlFrame,
+    xml_table: xml_mod.XmlTableFrame,
     select_item: SelectItemFrame,
     group_item: GroupItemFrame,
     window_def: WindowDefFrame,
@@ -119,15 +122,17 @@ pub const TableExprFrame = struct {
     pending_kind: ast.TableExpr.JoinKind = .inner,
     pending_natural: bool = false,
     pending_right: ast.TableExpr = undefined,
+    pending_using_alias: ?Name = null,
 };
 
 pub const TablePrimaryFrame = struct {
-    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, json_table_done, alias_close } = .start,
+    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, json_table_done, alias_close, rows_call_done } = .start,
     lateral: bool = false,
     open_span: Span = undefined,
     saved_paren: bool = false,
     inner: ?ast.TableExpr = null,
     pending_right: ast.TableExpr = undefined,
+    rows_calls: SmallVector(ast.FunctionCall, 2) = .{},
 };
 
 pub const WithFrame = struct {
@@ -259,6 +264,8 @@ fn stepFrame(self: anytype) Error!void {
         .json => |*f| try json_mod.stepJson(self, f),
         .json_table => |*f| try json_mod.stepJsonTable(self, f),
         .json_columns => |*f| try json_mod.stepJsonColumns(self, f),
+        .xml => |*f| try xml_mod.stepXml(self, f),
+        .xml_table => |*f| try xml_mod.stepXmlTable(self, f),
         .select_item => |*f| try stepSelectItem(self, f),
         .group_item => |*f| try stepGroupItem(self, f),
         .window_def => |*f| try stepWindowDef(self, f),
@@ -596,6 +603,13 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             if (self.atKw(.group)) {
                 _ = self.advance();
                 _ = try self.expectKw(.by, "BY");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.distinct)) {
+                        f.core.group_by_distinct = true;
+                    } else {
+                        _ = self.eatKw(.all);
+                    }
+                }
                 f.stage = .group_item_done;
                 try pushFrame(self, .{ .group_item = .{} });
                 return;
@@ -607,6 +621,13 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             if (self.atKw(.group)) {
                 _ = self.advance();
                 _ = try self.expectKw(.by, "BY");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.distinct)) {
+                        f.core.group_by_distinct = true;
+                    } else {
+                        _ = self.eatKw(.all);
+                    }
+                }
                 f.stage = .group_item_done;
                 try pushFrame(self, .{ .group_item = .{} });
                 return;
@@ -781,6 +802,7 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
             for (0..op.span) |_| _ = self.advance();
             f.pending_kind = op.kind;
             f.pending_natural = op.natural;
+            f.pending_using_alias = null;
             f.stage = .right_done;
             try pushFrame(self, .{ .table_primary = .{} });
         },
@@ -801,6 +823,11 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
                 const cols = try self.parseNameList(2);
                 _ = try self.expect(.rparen, "')'");
                 constraint = .{ .using = cols };
+                // USING (...) AS alias names the
+                // merged column (PostgreSQL).
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.as)) {
+                    f.pending_using_alias = try self.parseName();
+                }
             }
             try finishJoin(self, f, constraint);
             f.stage = .loop;
@@ -824,6 +851,7 @@ fn finishJoin(self: anytype, f: *TableExprFrame, constraint: ?ast.TableExpr.Cons
             .natural = f.pending_natural,
             .right = right_ptr,
             .constraint = constraint,
+            .using_alias = f.pending_using_alias,
         } },
     };
 }
@@ -876,6 +904,27 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 popFrame(self);
                 return;
             }
+            // ROWS FROM (f(...), ...) is a
+            // PostgreSQL table form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.atKw(.rows) and self.peekKw(1) == .from)
+            {
+                f.open_span = self.advance().span; // ROWS
+                _ = try self.expectKw(.from, "FROM");
+                _ = try self.expect(.lparen, "'('");
+                f.stage = .rows_call_done;
+                const name = try self.parseFuncName();
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
+            // XMLTABLE is a PostgreSQL table form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.atKw(.xmltable) and self.peek(1).kind == .lparen)
+            {
+                f.stage = .json_table_done;
+                try pushFrame(self, .{ .xml_table = .{ .lateral = f.lateral } });
+                return;
+            }
             // JSON_TABLE is a PostgreSQL table form.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 self.atKw(.json_table) and self.peek(1).kind == .lparen)
@@ -885,6 +934,12 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 return;
             }
             const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
+            // ONLY (table) parenthesized spelling.
+            var only_paren = false;
+            if (only and self.at(.lparen)) {
+                _ = self.advance();
+                only_paren = true;
+            }
             // A table function name is a func_name in
             // PostgreSQL; a table name is a column
             // identifier. The '(' decides. The
@@ -911,7 +966,9 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 try self.parseFuncName()
             else
                 try self.parseQualifiedNameOrString();
-            if (self.at(.lparen)) {
+            if (only_paren) {
+                _ = try self.expect(.rparen, "')'");
+            } else if (self.at(.lparen)) {
                 f.stage = .fn_done;
                 try pushFrame(self, .{ .call = .{ .name = name } });
                 return;
@@ -925,9 +982,9 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             // clause that follows it in PostgreSQL;
             // the bare lateral name rejects here.
             const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
-            const star = pg and self.eat(.star);
+            const star = pg and !only_paren and self.eat(.star);
             const alias = try self.parseOptionalTableAlias();
-            var ref: ast.TableExpr.TableRef = .{ .only = only, .star = star, .name = name, .alias = alias };
+            var ref: ast.TableExpr.TableRef = .{ .only = only, .only_paren = only_paren, .star = star, .name = name, .alias = alias };
             if (pg and self.atKw(.tablesample)) {
                 if (f.lateral)
                     return self.fail(.unexpected_token, "subquery or function after LATERAL");
@@ -956,6 +1013,31 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 .span = call.span,
                 .lateral = f.lateral,
                 .kind = .{ .function = .{ .call = call, .alias = alias, .with_ordinality = with_ordinality } },
+            };
+            popFrame(self);
+        },
+        .rows_call_done => {
+            try f.rows_calls.append(self.arena, self.res_call.?);
+            if (self.eat(.comma)) {
+                const name = try self.parseFuncName();
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
+            _ = try self.expect(.rparen, "')'");
+            var with_ordinality = false;
+            if (self.eatKw(.with)) {
+                _ = try self.expectKw(.ordinality, "ORDINALITY");
+                with_ordinality = true;
+            }
+            const alias = try self.parseOptionalTableAlias();
+            self.res_table = .{
+                .span = f.open_span,
+                .lateral = f.lateral,
+                .kind = .{ .rows_from = .{
+                    .calls = try self.finishList(ast.FunctionCall, 2, &f.rows_calls),
+                    .alias = alias,
+                    .with_ordinality = with_ordinality,
+                } },
             };
             popFrame(self);
         },
@@ -1139,6 +1221,7 @@ pub const BpFrame = struct {
     left: ?*Expr = null,
     pending_op: ast.BinaryOp = .add,
     pending_negated: bool = false,
+    pending_symmetric: bool = false,
     pending_low: ?*Expr = null,
     pending_pattern: ?*Expr = null,
     pending_like_op: @FieldType(Expr.Like, "op") = .like,
@@ -1177,7 +1260,7 @@ fn stepBp(self: anytype, f: *BpFrame) Error!void {
         },
         .between_high => {
             const high = self.res_expr.?;
-            f.left = try self.makeExpr(f.left.?.span.join(high.span), .{ .between = .{ .expr = f.left.?, .negated = f.pending_negated, .low = f.pending_low.?, .high = high } });
+            f.left = try self.makeExpr(f.left.?.span.join(high.span), .{ .between = .{ .expr = f.left.?, .negated = f.pending_negated, .symmetric = f.pending_symmetric, .low = f.pending_low.?, .high = high } });
             f.stage = .loop;
         },
         .in_done => {
@@ -1287,7 +1370,9 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // SQLite two-word postfix: expr NOT NULL means
     // IS NOT NULL. NOT before IN, LIKE, BETWEEN, and
     // the other infix forms is handled below.
-    if (self.atKw(.not) and self.peekKw(1) == .null) {
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+        self.atKw(.not) and self.peekKw(1) == .null)
+    {
         if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance(); // NOT
         const t = self.advance(); // NULL
@@ -1337,6 +1422,18 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // BETWEEN
+                // BETWEEN SYMMETRIC and BETWEEN
+                // ASYMMETRIC are PostgreSQL forms;
+                // the asymmetric spelling is the
+                // default and canonicalizes away.
+                f.pending_symmetric = false;
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.symmetric)) {
+                        f.pending_symmetric = true;
+                    } else {
+                        _ = self.eatKw(.asymmetric);
+                    }
+                }
                 // The low operand binds looser than the
                 // comparison forms (it may contain =, IN,
                 // IS, or a nested BETWEEN) and stops at
@@ -1384,6 +1481,14 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                         return bpFinish(self, f);
                     }
                 }
+                // SIMILAR without TO is not the
+                // infix operator: it ends the
+                // expression, so the substring
+                // SIMILAR form and a bare alias
+                // read correctly; elsewhere the
+                // caller rejects the word.
+                if (fk == .similar and self.peekKw(if (negated) 2 else 1) != .to)
+                    return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance();
                 if (fk == .similar) _ = try self.expectKw(.to, "TO");
@@ -1412,6 +1517,15 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // concatenation and arithmetic and a chained
     // AT TIME ZONE associates to the left.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.at) and
+        self.peekKw(1) == .local)
+    {
+        if (ast.bp.at_time_zone <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // AT
+        const local = self.advance(); // LOCAL
+        f.left = try self.makeExpr(f.left.?.span.join(local.span), .{ .at_time_zone = .{ .expr = f.left.?, .zone = null } });
+        return;
+    }
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.at) and
         self.peekKw(1) == .time and self.peekKw(2) == .zone)
     {
         if (ast.bp.at_time_zone <= min_bp) return bpFinish(self, f);
@@ -1433,6 +1547,38 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
         _ = self.advance(); // OVERLAPS
         f.stage = .overlaps_done;
         try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+        return;
+    }
+    // OPERATOR(schema.op) infix (PostgreSQL)
+    // binds as an other operator, left
+    // associative, and admits a quantified
+    // right operand.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.operator) and
+        self.peek(1).kind == .lparen)
+    {
+        if (ast.bp.other_op <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // OPERATOR
+        _ = try self.expect(.lparen, "'('");
+        const name = try self.parseOperatorName();
+        _ = try self.expect(.rparen, "')'");
+        f.pending_op = .{ .qualified = try self.create(ast.OperatorName, name) };
+        if (self.cur().kind == .word and self.peek(1).kind == .lparen) {
+            if (expr_mod.quantifierOf(self.cur().text)) |q| {
+                _ = self.advance(); // ANY/ALL/SOME
+                _ = self.advance(); // (
+                f.pending_quantifier = q;
+                if (self.atSubqueryStart()) {
+                    f.stage = .quant_query;
+                    try pushFrame(self, .{ .query = .{} });
+                } else {
+                    f.stage = .quant_expr;
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                }
+                return;
+            }
+        }
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.other_op } });
         return;
     }
     // Operator tokens.
@@ -1609,6 +1755,7 @@ pub const UnaryFrame = struct {
     op: ast.UnaryOp = .neg,
     op_span: Span = undefined,
     chain_text: []const u8 = "",
+    qualified: ?*ast.OperatorName = null,
 };
 
 fn isUnaryOpChain(text: []const u8) bool {
@@ -1647,6 +1794,40 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 try pushFrame(self, .{ .bp = .{ .min_bp = operand_bp } });
                 return;
             }
+            // OPERATOR(schema.op) prefix
+            // (PostgreSQL): the operand binds
+            // looser than a comparison and tighter
+            // than AND, as in OPERATOR(-) 2^2 = -4
+            // with the operand stopping before a
+            // comparison.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.operator) and
+                self.peek(1).kind == .lparen)
+            {
+                _ = self.advance(); // OPERATOR
+                _ = try self.expect(.lparen, "'('");
+                const name = try self.parseOperatorName();
+                _ = try self.expect(.rparen, "')'");
+                f.op = .qualified;
+                f.op_span = t.span;
+                f.qualified = try self.create(ast.OperatorName, name);
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+                return;
+            }
+            // A custom prefix operator run
+            // (PostgreSQL): -@x is the operator
+            // -@, not negation of an absolute
+            // value. The operand floor matches
+            // the qualified prefix form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and t.kind == .custom_op) {
+                _ = self.advance();
+                f.op = .custom;
+                f.op_span = t.span;
+                f.chain_text = try self.dupe(t.text);
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+                return;
+            }
             // The lexer merges operator runs, so SQLite
             // chained unary forms such as ~+x and -~x
             // arrive as one custom operator token. A
@@ -1673,7 +1854,12 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
         },
         .wrap => {
             const operand = self.res_expr.?;
-            self.res_expr = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{ .op = f.op, .expr = operand } });
+            self.res_expr = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{
+                .op = f.op,
+                .expr = operand,
+                .qualified = f.qualified,
+                .custom_text = if (f.op == .custom) f.chain_text else "",
+            } });
             popFrame(self);
         },
         .chain => {
@@ -1768,6 +1954,22 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
                 _ = self.advance(); // dot
                 const star = self.advance();
                 f.base = try self.makeExpr(f.base.span.join(star.span), .{ .row_star = f.base.kind.column });
+                f.was_paren = false;
+                return;
+            }
+            // (expr).* row expansion (PostgreSQL)
+            // on a parenthesized composite value.
+            // A bare name took the whole-row path
+            // above; an unparenthesized base such
+            // as ROW(1, 2).* is a syntax error, so
+            // the dot is left for the caller.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and f.was_paren and
+                f.base.kind != .row_star and f.base.kind != .expand and
+                self.at(.dot) and self.peek(1).kind == .star)
+            {
+                _ = self.advance(); // dot
+                const star = self.advance();
+                f.base = try self.makeExpr(f.base.span.join(star.span), .{ .expand = f.base });
                 f.was_paren = false;
                 return;
             }
@@ -2158,6 +2360,27 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 try pushFrame(self, .{ .query = .{} });
                 return;
             },
+            .user, .current_schema => {
+                // Bare USER and CURRENT_SCHEMA are
+                // PostgreSQL value keywords. USER()
+                // and user.x are syntax errors there;
+                // CURRENT_SCHEMA() is the function
+                // call form and falls through.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind != .lparen and
+                    self.peek(1).kind != .dot)
+                {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .{ .literal = if (k == .user) .user else .current_schema });
+                    popFrame(self);
+                    return;
+                }
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and k == .user)
+                    return self.fail(.expected_expression, "");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind == .dot)
+                    return self.fail(.expected_expression, "");
+            },
             .current_catalog, .current_role, .localtime, .localtimestamp => {
                 // Reserved value keywords in
                 // PostgreSQL, read as a column
@@ -2237,6 +2460,26 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                         .json_exists => .exists,
                         .json_value => .value,
                         else => .query,
+                    } } });
+                    return;
+                }
+            },
+            .xmlelement, .xmlforest, .xmlpi, .xmlroot, .xmlparse, .xmlserialize, .xmlexists => {
+                // XML special forms are PostgreSQL
+                // forms; without them the words are
+                // function names. XMLATTRIBUTES and
+                // XMLNAMESPACES stand only inside
+                // their parent forms.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .xml = .{ .kind = switch (k) {
+                        .xmlelement => .element,
+                        .xmlforest => .forest,
+                        .xmlpi => .pi,
+                        .xmlroot => .root,
+                        .xmlparse => .parse,
+                        .xmlserialize => .serialize,
+                        else => .exists,
                     } } });
                     return;
                 }
@@ -2473,7 +2716,11 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
             try pushFrame(self, .{ .arg = .{} });
         },
         .arg_done => {
-            try f.call.args.append(self.arena, self.res_arg.?);
+            const arg = self.res_arg.?;
+            try f.call.args.append(self.arena, arg);
+            if (arg == .variadic and self.at(.comma)) {
+                return self.fail(.unexpected_token, "')' after VARIADIC argument");
+            }
             if (self.eat(.comma)) {
                 f.stage = .arg_item;
                 return;
@@ -2505,7 +2752,7 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
 }
 
 pub const ArgFrame = struct {
-    stage: enum { start, expr_done, named_done } = .start,
+    stage: enum { start, expr_done, named_done, variadic_done } = .start,
     name: Name = undefined,
     fat_arrow: bool = false,
 };
@@ -2513,6 +2760,16 @@ pub const ArgFrame = struct {
 fn stepArg(self: anytype, f: *ArgFrame) Error!void {
     switch (f.stage) {
         .start => {
+            // VARIADIC expr (PostgreSQL): the
+            // array argument of a variadic call.
+            // It must be the last argument; the
+            // call frame rejects a comma after it.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.variadic)) {
+                _ = self.advance(); // VARIADIC
+                f.stage = .variadic_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
             // Named notation: name := expr or name =>
             // expr. A PostgreSQL form.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atLooseNameStart() and
@@ -2534,6 +2791,10 @@ fn stepArg(self: anytype, f: *ArgFrame) Error!void {
         },
         .named_done => {
             self.res_arg = .{ .named = .{ .name = f.name, .value = self.res_expr.?, .fat_arrow = f.fat_arrow } };
+            popFrame(self);
+        },
+        .variadic_done => {
+            self.res_arg = .{ .variadic = self.res_expr.? };
             popFrame(self);
         },
     }
@@ -2740,11 +3001,13 @@ fn stepExtract(self: anytype, f: *ExtractFrame) Error!void {
 }
 
 pub const SubstringFrame = struct {
-    stage: enum { start, string_done, from_done, for_done, for_only_done, close_sub, arg_item, close_call, suffix_done } = .start,
+    stage: enum { start, string_done, from_done, for_done, for_only_done, similar_pattern_done, similar_escape_done, close_sub, arg_item, close_call, suffix_done } = .start,
     start_span: Span = undefined,
     string: ?*Expr = null,
     from: ?*Expr = null,
     for_: ?*Expr = null,
+    similar_pattern: ?*Expr = null,
+    similar_escape: ?*Expr = null,
     args: SmallVector(ast.FunctionCall.Arg, 4) = .{},
 };
 
@@ -2766,6 +3029,11 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
             }
             if (self.eatKw(.for_)) {
                 f.stage = .for_only_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.eatKw(.similar)) {
+                f.stage = .similar_pattern_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
@@ -2795,9 +3063,23 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
             f.for_ = self.res_expr;
             f.stage = .close_sub;
         },
+        .similar_pattern_done => {
+            f.similar_pattern = self.res_expr;
+            _ = try self.expectKw(.escape, "ESCAPE");
+            f.stage = .similar_escape_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .similar_escape_done => {
+            f.similar_escape = self.res_expr;
+            f.stage = .close_sub;
+        },
         .close_sub => {
             const close = try self.expect(.rparen, "')'");
-            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .substring = .{ .string = f.string.?, .from = f.from, .for_ = f.for_ } });
+            const similar: ?ast.Expr.Substring.Similar = if (f.similar_pattern) |pattern|
+                .{ .pattern = pattern, .escape = f.similar_escape.? }
+            else
+                null;
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .substring = .{ .string = f.string.?, .from = f.from, .for_ = f.for_, .similar = similar } });
             popFrame(self);
         },
         .arg_item => {

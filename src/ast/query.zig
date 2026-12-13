@@ -22,6 +22,7 @@ const Update = ast.Update;
 const Delete = ast.Delete;
 const Merge = ast.Merge;
 const JsonExpr = ast.JsonExpr;
+const XmlExpr = ast.XmlExpr;
 
 /// A WITH clause.
 pub const With = struct {
@@ -206,6 +207,10 @@ pub const SelectCore = struct {
     where: ?*Expr = null,
     /// GROUP BY items.
     group_by: SmallVector(GroupItem, 2) = .{},
+    /// GROUP BY DISTINCT (PostgreSQL): duplicate
+    /// grouping sets are removed. GROUP BY ALL is
+    /// the default and canonicalizes away.
+    group_by_distinct: bool = false,
     /// HAVING predicate, if present.
     having: ?*Expr = null,
     /// Named window definitions.
@@ -222,6 +227,9 @@ pub const SelectCore = struct {
         span: Span,
         temp: bool = false,
         unlogged: bool = false,
+        /// GLOBAL or LOCAL before TEMP/TEMPORARY
+        /// (PostgreSQL).
+        scope: enum { none, global, local } = .none,
         name: QualifiedName,
     };
 };
@@ -296,6 +304,18 @@ pub const TableExpr = struct {
         /// Boxed: the payload is far larger than
         /// the other table forms.
         json_table: *JsonTable,
+        /// ROWS FROM (f(...), g(...))
+        /// [WITH ORDINALITY] (PostgreSQL).
+        rows_from: RowsFrom,
+        /// XMLTABLE (PostgreSQL). Boxed like
+        /// `json_table`.
+        xml_table: *XmlTable,
+    };
+
+    pub const RowsFrom = struct {
+        calls: []FunctionCall,
+        alias: ?TableAlias = null,
+        with_ordinality: bool = false,
     };
 
     pub const Paren = struct {
@@ -307,6 +327,8 @@ pub const TableExpr = struct {
         /// True for PostgreSQL ONLY (exclude partitions
         /// and inheritance children).
         only: bool = false,
+        /// True for the ONLY (table) spelling.
+        only_paren: bool = false,
         /// True for the inheritance star
         /// (PostgreSQL `table *`).
         star: bool = false,
@@ -349,6 +371,9 @@ pub const TableExpr = struct {
         right: *TableExpr,
         /// ON or USING constraint, if present.
         constraint: ?Constraint,
+        /// The USING (...) AS alias merged-column
+        /// alias (PostgreSQL).
+        using_alias: ?Name = null,
     };
 
     /// Join kind. `NATURAL` is recorded separately on `Join`.
@@ -357,6 +382,28 @@ pub const TableExpr = struct {
     pub const Constraint = union(enum) {
         on: *Expr,
         using: SmallVector(Name, 2),
+    };
+};
+
+/// XMLTABLE: an optional XMLNAMESPACES list, a
+/// row expression, a PASSING operand, and a
+/// COLUMNS list.
+pub const XmlTable = struct {
+    span: Span,
+    namespaces: []XmlExpr.Namespace = &.{},
+    row: *Expr,
+    passing: XmlExpr.Passing,
+    columns: []Column = &.{},
+    alias: ?TableAlias = null,
+
+    pub const Column = struct {
+        name: Name,
+        /// Null for a FOR ORDINALITY column.
+        type_name: ?TypeName = null,
+        ordinality: bool = false,
+        path: ?*Expr = null,
+        default: ?*Expr = null,
+        not_null: bool = false,
     };
 };
 

@@ -29,6 +29,42 @@ pub fn parsePgTypeName(self: anytype) Error!ast.TypeName {
     return try self.parseTypeName(true, .pg_type);
 }
 
+/// Parse a function argument or return type,
+/// which may be an anchored reference:
+/// [schema.]table.column%TYPE. The anchored
+/// form is a syntax error in other type
+/// positions, as in PostgreSQL.
+pub fn parseFunctionTypeName(self: anytype) Error!ast.TypeName {
+    const anchored = blk: {
+        if (self.cur().kind != .word and self.cur().kind != .quoted_ident) break :blk false;
+        var i: usize = 0;
+        var parts: usize = 1;
+        while (self.peek(i + 1).kind == .dot and
+            (self.peek(i + 2).kind == .word or self.peek(i + 2).kind == .quoted_ident))
+        {
+            i += 2;
+            parts += 1;
+        }
+        if (parts < 2 or parts > 3) break :blk false;
+        if (self.peek(i + 1).kind != .percent) break :blk false;
+        break :blk self.peekWordIs(i + 2, "type");
+    };
+    if (!anchored) return try self.parsePgTypeName();
+    var names: SmallVector(Name, 2) = .{};
+    const first = try self.parseName();
+    try names.append(self.arena, first);
+    while (self.eat(.dot)) {
+        try names.append(self.arena, try self.parseName());
+    }
+    _ = try self.expect(.percent, "'%'");
+    const type_tok = self.advance(); // TYPE
+    return .{
+        .span = first.span.join(type_tok.span),
+        .names = names,
+        .anchored = true,
+    };
+}
+
 /// True when the current word starts a multiword
 /// type form and so cannot be an argument name:
 /// DOUBLE PRECISION, TIMESTAMP WITH TIME ZONE,
@@ -137,7 +173,7 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
         // A SETOF argument type, kept as the first
         // type word (f(setof int)).
         const setof_tok = self.advance();
-        var ty = try self.parsePgTypeName();
+        var ty = try self.parseFunctionTypeName();
         var names: SmallVector(Name, 2) = .{};
         try names.append(self.arena, try self.internName(setof_tok.span, setof_tok.text));
         try names.appendSlice(self.arena, ty.names.constItems());
@@ -145,7 +181,7 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
         ty.span = setof_tok.span.join(ty.span);
         arg.type_name = ty;
     } else {
-        arg.type_name = try self.parsePgTypeName();
+        arg.type_name = try self.parseFunctionTypeName();
     }
     if (allow_default and (self.eatKw(.default) or self.eat(.eq))) {
         arg.default = try self.parseExpr();
@@ -157,7 +193,7 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
 /// Parse the RETURNS clause body after RETURNS.
 fn parseFunctionReturns(self: anytype) Error!ast.FunctionReturns {
     if (self.eatWord("setof")) {
-        return .{ .setof = try self.parsePgTypeName() };
+        return .{ .setof = try self.parseFunctionTypeName() };
     }
     if (self.atKw(.table)) {
         _ = self.advance();
@@ -170,7 +206,7 @@ fn parseFunctionReturns(self: anytype) Error!ast.FunctionReturns {
         _ = try self.expect(.rparen, "')'");
         return .{ .table = columns };
     }
-    return .{ .type = try self.parsePgTypeName() };
+    return .{ .type = try self.parseFunctionTypeName() };
 }
 
 /// Parse one RETURNS TABLE column: a name and a
@@ -180,7 +216,7 @@ pub fn parseReturnsTableColumn(self: anytype) Error!ast.FunctionReturns.TableCol
     return .{
         .span = name.span,
         .name = name,
-        .type_name = try self.parsePgTypeName(),
+        .type_name = try self.parseFunctionTypeName(),
     };
 }
 
@@ -2639,8 +2675,20 @@ pub fn parseCreateAggregate(self: anytype, or_replace: bool) Error!Statement {
     return .{ .span = start.span, .kind = .{ .create_aggregate = boxed } };
 }
 
+pub fn parseBoolValue(self: anytype) Error!bool {
+    if (self.eatWord("true") or self.eatWord("yes") or self.eatWord("on")) return true;
+    if (self.eatWord("false") or self.eatWord("no") or self.eatWord("off")) return false;
+    const tok = self.cur();
+    if (tok.kind == .number) {
+        _ = self.advance();
+        return !std.mem.eql(u8, tok.text, "0");
+    }
+    return self.fail(.unexpected_token, "boolean value");
+}
+
 fn parseAggregateOptions(self: anytype) Error!ast.CreateAggregate.Options {
     var options: ast.CreateAggregate.Options = .{};
+    var unknown: SmallVector(ast.CreateAggregate.Options.Unknown, 2) = .{};
     while (!self.at(.rparen)) {
         if (self.eatWord("sfunc")) {
             _ = try self.expect(.eq, "'='");
@@ -2651,17 +2699,18 @@ fn parseAggregateOptions(self: anytype) Error!ast.CreateAggregate.Options {
         } else if (self.eatWord("sspace")) {
             _ = try self.expect(.eq, "'='");
             options.sspace = try self.parseSignedInt();
-        } else if (self.eatWord("finalfunc")) {
+        } else if (self.eatWord("finalfunc_extra")) {
             if (self.eat(.eq)) {
-                options.finalfunc = try self.parsePgQualifiedName();
-            } else if (self.eatWord("extra")) {
-                options.finalfunc_extra = true;
-            } else if (self.eatWord("modify")) {
-                _ = try self.expect(.eq, "'='");
-                options.finalfunc_modify = try self.parseColId();
+                options.finalfunc_extra = try self.parseBoolValue();
             } else {
-                return self.fail(.unexpected_token, "aggregate option");
+                options.finalfunc_extra = true;
             }
+        } else if (self.eatWord("finalfunc_modify")) {
+            _ = try self.expect(.eq, "'='");
+            options.finalfunc_modify = try self.parseColId();
+        } else if (self.eatWord("finalfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.finalfunc = try self.parsePgQualifiedName();
         } else if (self.eatWord("combinefunc")) {
             _ = try self.expect(.eq, "'='");
             options.combinefunc = try self.parsePgQualifiedName();
@@ -2689,17 +2738,18 @@ fn parseAggregateOptions(self: anytype) Error!ast.CreateAggregate.Options {
         } else if (self.eatWord("msspace")) {
             _ = try self.expect(.eq, "'='");
             options.msspace = try self.parseSignedInt();
-        } else if (self.eatWord("mfinalfunc")) {
+        } else if (self.eatWord("mfinalfunc_extra")) {
             if (self.eat(.eq)) {
-                options.mfinalfunc = try self.parsePgQualifiedName();
-            } else if (self.eatWord("extra")) {
-                options.mfinalfunc_extra = true;
-            } else if (self.eatWord("modify")) {
-                _ = try self.expect(.eq, "'='");
-                options.mfinalfunc_modify = try self.parseColId();
+                options.mfinalfunc_extra = try self.parseBoolValue();
             } else {
-                return self.fail(.unexpected_token, "aggregate option");
+                options.mfinalfunc_extra = true;
             }
+        } else if (self.eatWord("mfinalfunc_modify")) {
+            _ = try self.expect(.eq, "'='");
+            options.mfinalfunc_modify = try self.parseColId();
+        } else if (self.eatWord("mfinalfunc")) {
+            _ = try self.expect(.eq, "'='");
+            options.mfinalfunc = try self.parsePgQualifiedName();
         } else if (self.eatWord("minitcond")) {
             _ = try self.expect(.eq, "'='");
             if (!self.atStringLiteral()) {
@@ -2713,12 +2763,27 @@ fn parseAggregateOptions(self: anytype) Error!ast.CreateAggregate.Options {
             _ = try self.expect(.eq, "'='");
             options.parallel = try self.parseColId();
         } else if (self.eatWord("hypothetical")) {
-            options.hypothetical = true;
+            if (self.eat(.eq)) {
+                options.hypothetical = try self.parseBoolValue();
+            } else {
+                options.hypothetical = true;
+            }
         } else {
-            return self.fail(.unexpected_token, "aggregate option");
+            // An unrecognized option is accepted
+            // with a warning in PostgreSQL; the
+            // name and its value are carried for
+            // printing.
+            const name = try self.parseColId();
+            var value: ?[]const u8 = null;
+            if (self.eat(.eq)) {
+                const tok = self.advance();
+                value = try self.dupe(tok.text);
+            }
+            try unknown.append(self.arena, .{ .name = name, .value = value });
         }
         if (!self.eat(.comma)) break;
     }
+    options.unknown = try self.finishList(ast.CreateAggregate.Options.Unknown, 2, &unknown);
     return options;
 }
 

@@ -25,6 +25,7 @@ const model = @import("model.zig");
 const context_mod = @import("context.zig");
 const expr_mod = @import("expr.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 
 const SmallVector = mem.SmallVector;
 const CheckError = context_mod.CheckError;
@@ -443,6 +444,9 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
         },
         .limit_count => {
             if (f.query.limit) |limit| {
+                if (limit.with_ties and f.query.order_by.len == 0) {
+                    try self.fail(limit.span, .constraint_violation, "", "WITH TIES cannot be specified without ORDER BY clause", .{});
+                }
                 if (limit.count) |count| {
                     f.cur_expr = count;
                     f.stage = .limit_count_done;
@@ -792,7 +796,7 @@ const WindowInfo = struct { span: Span, info: ExprInfo };
 const ItemsResult = context_mod.ItemsResult;
 
 pub const CoreFrame = struct {
-    stage: enum { start, from_item, from_done, windows_init, window_item, window_done, items_item, item_expr_done, where_start, where_done, distinct, distinct_on_item, distinct_on_done, group_start, group_done, having_start, having_done, validate } = .start,
+    stage: enum { start, from_item, from_done, windows_init, window_item, window_done, items_item, item_expr_done, item_expand_done, where_start, where_done, distinct, distinct_on_item, distinct_on_done, group_start, group_done, having_start, having_done, validate } = .start,
     core: *const ast.SelectCore,
     query_scope: *Scope,
     scope: *Scope = undefined,
@@ -817,7 +821,7 @@ fn stepCore(self: anytype, f: *CoreFrame) CheckError!void {
     switch (f.stage) {
         .start, .from_item, .from_done => try stepCoreFrom(self, f),
         .windows_init, .window_item, .window_done => try stepCoreWindows(self, f),
-        .items_item, .item_expr_done => try stepCoreItems(self, f),
+        .items_item, .item_expr_done, .item_expand_done => try stepCoreItems(self, f),
         .where_start, .where_done, .distinct, .distinct_on_item, .distinct_on_done => try stepCoreWhere(self, f),
         .group_start, .group_done, .having_start, .having_done, .validate => try stepCoreValidate(self, f),
     }
@@ -941,6 +945,12 @@ fn stepCoreItems(self: anytype, f: *CoreFrame) CheckError!void {
                         try f.items_state.addQualifiedStar(self, aliased.expr.kind.row_star, f.scope, aliased.expr.span);
                         return;
                     }
+                    if (aliased.expr.kind == .expand) {
+                        f.cur_aliased = aliased;
+                        f.stage = .item_expand_done;
+                        try pushFrame(self, .{ .expr = .{ .expr = aliased.expr.kind.expand, .scope = f.scope, .ectx = with_agg } });
+                        return;
+                    }
                     f.cur_aliased = aliased;
                     f.stage = .item_expr_done;
                     try pushFrame(self, .{ .expr = .{ .expr = aliased.expr, .scope = f.scope, .ectx = with_agg } });
@@ -949,6 +959,10 @@ fn stepCoreItems(self: anytype, f: *CoreFrame) CheckError!void {
         },
         .item_expr_done => {
             try f.items_state.recordExpr(self, f.cur_aliased, self.takeInfo());
+            f.stage = .items_item;
+        },
+        .item_expand_done => {
+            try f.items_state.addExpand(self, f.cur_aliased, self.takeInfo());
             f.stage = .items_item;
         },
         else => unreachable,
@@ -1265,6 +1279,14 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     try json_mod.bindJsonTable(self, f.te, f.scope);
                     popFrame(self);
                 },
+                .rows_from => {
+                    try self.bindRowsFrom(f.te, f.scope);
+                    popFrame(self);
+                },
+                .xml_table => {
+                    try xml_mod.bindXmlTable(self, f.te, f.scope);
+                    popFrame(self);
+                },
                 .join => {
                     // Join chains build left-deep
                     // trees of unbounded length; walk
@@ -1354,6 +1376,38 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     .using => |cols| {
                         for (cols.constItems()) |col| {
                             try self.mergeUsingColumn(f.scope, col, f.left_start, f.right_start, right_end);
+                        }
+                        if (j.using_alias) |alias| {
+                            // The alias names the merged
+                            // row: it resolves as a value
+                            // and qualifies the merged
+                            // columns, without entering
+                            // star expansion.
+                            var merged: SmallVector(ColInfo, 4) = .{};
+                            for (cols.constItems()) |col| {
+                                const key = try self.nameKey(col);
+                                for (f.scope.bindings.items()[f.left_start..right_end]) |*b| {
+                                    for (b.cols) |c| {
+                                        if (c.hidden) continue;
+                                        if (!std.mem.eql(u8, c.key, key)) continue;
+                                        var copy = c;
+                                        copy.hidden = true;
+                                        copy.aux = true;
+                                        try merged.append(self.alloc, copy);
+                                    }
+                                }
+                            }
+                            try merged.append(self.alloc, .{
+                                .name = self.nameText(alias),
+                                .key = try self.nameKey(alias),
+                                .class = .other,
+                                .nullable = true,
+                                .aux = true,
+                            });
+                            const merged_cols = try self.finish(ColInfo, 4, &merged);
+                            var binding = self.makeBinding(try self.nameKey(alias), self.nameText(alias), merged_cols, null);
+                            binding.name_span = alias.span;
+                            try f.scope.bindings.append(self.alloc, binding);
                         }
                     },
                 }
@@ -1448,6 +1502,7 @@ pub const ExprFrame = struct {
         array_q_done,
         json_array_q_done,
         passthrough_done,
+        expand_done,
     } = .start,
     expr: *const Expr,
     scope: *Scope,
@@ -1482,7 +1537,7 @@ fn pushChild(self: anytype, f: *ExprFrame, child: *const Expr, stage: @TypeOf(f.
 fn stepExpr(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
         .start => try stepExprStart(self, f),
-        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done, .json_array_q_done => try stepExprDone(self, f),
+        .passthrough_done, .unary_done, .extract_done, .seq_next, .seq_done, .subq_done, .exists_done, .array_q_done, .json_array_q_done, .expand_done => try stepExprDone(self, f),
         .spine_left_done, .spine_passthrough_done, .spine_next, .spine_bin_right_done, .spine_cmp_right_done, .spine_cmp_row_right_done, .spine_distinct_done, .spine_between_lo_done, .spine_between_hi_done, .spine_like_pat_done, .spine_like_esc_done, .spine_sub_next, .spine_sub_done, .spine_quant_right_done, .spine_quant_subq_done, .spine_at_done => try stepExprSpine(self, f),
     }
 }
@@ -1540,6 +1595,7 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     finishExpr(self, info);
                 },
                 .unary => |u| try pushChild(self, f, u.expr, .unary_done),
+                .expand => |base| try pushChild(self, f, base, .expand_done),
                 .case_ => |c| {
                     f.stage = .passthrough_done;
                     try pushFrame(self, .{ .case_ = .{ .expr = f.expr, .c = c, .scope = f.scope, .ectx = f.ectx } });
@@ -1643,6 +1699,12 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     }
                     finishExpr(self, info);
                 },
+                .xml => {
+                    f.info = .{ .class = .any, .nullable = true };
+                    f.seq_i = 0;
+                    f.seq_first = false;
+                    f.stage = .seq_next;
+                },
                 .json => |j| {
                     if (j.kind == .array and j.kind.array.query != null) {
                         f.stage = .json_array_q_done;
@@ -1667,6 +1729,15 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
 fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
     switch (f.stage) {
         .passthrough_done => popFrame(self),
+        .expand_done => {
+            // Select and RETURNING items intercept
+            // expansion before it reaches the
+            // general expression path; anywhere
+            // else PostgreSQL rejects it.
+            _ = self.takeInfo();
+            try self.fail(f.expr.span, .constraint_violation, "", "row expansion via \"*\" is not supported here", .{});
+            finishExpr(self, .{ .class = .any, .nullable = true });
+        },
         .unary_done => {
             var info = self.takeInfo();
             info.clearValue();
@@ -1701,6 +1772,15 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                 .sqrt, .cbrt => {
                     _ = try self.numericOperand(f.expr.span, info);
                     info.class = .real;
+                },
+                .qualified => {
+                    info.class = try self.resolveOperator(f.expr.span, f.expr.kind.unary.qualified.?.*, null, info);
+                },
+                .custom => {
+                    info.class = try self.resolveOperator(f.expr.span, .{
+                        .span = f.expr.span,
+                        .text = f.expr.kind.unary.custom_text,
+                    }, null, info);
                 },
             }
             finishExpr(self, info);
@@ -1970,8 +2050,45 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 // Non-spine forms never reach the spine
                 // stepper; the explicit list keeps the
                 // switch exhaustive over Expr.Kind.
-                .at_time_zone => |a| try pushChild(self, f, a.zone, .spine_at_done),
-                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .json => unreachable,
+                .at_time_zone => |a| {
+                    if (a.zone) |zone| {
+                        try pushChild(self, f, zone, .spine_at_done);
+                    } else {
+                        // AT LOCAL: timestamptz reads
+                        // as timestamp, timestamp as
+                        // timestamptz, time and date
+                        // gain the local zone, and
+                        // timetz keeps its zone type.
+                        if (self.dialect.operator_typing == .strict) {
+                            const left_ok = f.a.class == .datetime or f.a.class == .any or
+                                f.a.is_param or isNullLiteral(f.a) or
+                                (f.a.literal != null and f.a.literal.?.is_string);
+                            if (!left_ok)
+                                try self.fail(curSpine(f).span, .type_mismatch, "", "AT LOCAL operand must be datetime, found {s}", .{className(f.a.class)});
+                        }
+                        const declared = f.a.declared;
+                        const nullable = f.a.nullable;
+                        f.a.reclassify(.datetime);
+                        f.a.nullable = nullable;
+                        f.a.declared = if (std.mem.eql(u8, declared, "timestamptz") or
+                            std.mem.eql(u8, declared, "timestamp with time zone"))
+                            "timestamp"
+                        else if (std.mem.eql(u8, declared, "timestamp") or
+                            std.mem.eql(u8, declared, "timestamp without time zone"))
+                            "timestamptz"
+                        else if (std.mem.eql(u8, declared, "time") or
+                            std.mem.eql(u8, declared, "time without time zone") or
+                            std.mem.eql(u8, declared, "timetz") or
+                            std.mem.eql(u8, declared, "time with time zone"))
+                            "timetz"
+                        else if (std.mem.eql(u8, declared, "date"))
+                            "timestamp"
+                        else
+                            declared;
+                        f.stage = .spine_next;
+                    }
+                },
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .expand, .json, .xml => unreachable,
             }
         },
         .spine_at_done => {
@@ -2133,6 +2250,23 @@ fn intOperandOk(info: ExprInfo) bool {
 /// overlay operand typing and array element joining
 /// under strict typing; SQLite keeps its classes and
 /// the array unchecked note.
+/// The f1..fn fields of an anonymous record
+/// value, from its element infos.
+fn recordFields(self: anytype, infos: []const ExprInfo) CheckError![]const ResultColumn {
+    var fields: SmallVector(ResultColumn, 4) = .{};
+    for (infos, 0..) |ai, i| {
+        try fields.append(self.alloc, .{
+            .name = try std.fmt.allocPrint(self.alloc, "f{d}", .{i + 1}),
+            .class = ai.class,
+            .nullable = ai.nullable,
+            .element_class = ai.element_class,
+            .type_key = ai.type_key,
+            .type_schema_key = ai.type_schema_key,
+        });
+    }
+    return self.finish(ResultColumn, 4, &fields);
+}
+
 fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
     const strict = self.dialect.operator_typing == .strict;
     const infos = f.seq_infos.constItems();
@@ -2142,13 +2276,17 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
         }
     }.get;
     switch (f.expr.kind) {
-        .substring => {
+        .substring => |s| {
             if (strict) {
                 const s0 = at(infos, 0);
                 if (!textOperandOk(s0) and s0.class != .blob and s0.class != .other) {
                     try self.fail(f.expr.span, .type_mismatch, "", "substring source must be text, found {s}", .{className(s0.class)});
                 }
-                if (!intOperandOk(at(infos, 1)) or !intOperandOk(at(infos, 2))) {
+                if (s.similar != null) {
+                    if (!textOperandOk(at(infos, 1)) or !textOperandOk(at(infos, 2))) {
+                        try self.fail(f.expr.span, .type_mismatch, "", "substring SIMILAR pattern and escape must be text", .{});
+                    }
+                } else if (!intOperandOk(at(infos, 1)) or !intOperandOk(at(infos, 2))) {
                     try self.fail(f.expr.span, .type_mismatch, "", "substring bounds must be integer", .{});
                 }
             }
@@ -2225,6 +2363,12 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
             f.info.nullable = false;
         },
         .json => |j| try json_mod.tail(self, f.expr, j, infos, &f.info),
+        .xml => |x| try xml_mod.tail(self, f.expr, x, infos, &f.info),
+        .row => {
+            f.info.reclassify(.other);
+            f.info.record_fields = try recordFields(self, infos);
+            f.info.nullable = false;
+        },
         else => {},
     }
 }
@@ -2293,10 +2437,11 @@ fn seqTotal(expr: *const Expr) usize {
         .overlaps => 4,
         .array => |a| a.elements.len,
         .json => |j| json_mod.childCount(j),
+        .xml => |x| xml_mod.childCount(x),
         // Only sequential-child forms reach here;
         // the explicit list keeps the switch
         // exhaustive over Expr.Kind.
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .is_json => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json => unreachable,
     };
 }
 
@@ -2314,8 +2459,8 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
     return switch (expr.kind) {
         .substring => |s| switch (index) {
             0 => s.string,
-            1 => s.from,
-            else => s.for_,
+            1 => if (s.similar) |sim| sim.pattern else s.from,
+            else => if (s.similar) |sim| sim.escape else s.for_,
         },
         .trim => |t| switch (index) {
             0 => t.source,
@@ -2335,7 +2480,8 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
         .overlaps => overlapsEndpoint(expr, index),
         .array => |a| a.elements.constItems()[index],
         .json => |j| json_mod.childAt(j, index),
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .is_json => unreachable,
+        .xml => |x| xml_mod.childAt(x, index),
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json => unreachable,
     };
 }
 
@@ -2782,7 +2928,7 @@ pub const FuncFrame = struct {
     pg_mode: bool = false,
     /// Special form parsed as a call but absent from
     /// pg_proc: coalesce, greatest, least, nullif.
-    special: enum { none, coalesce, greatest, least, nullif, merge_action } = .none,
+    special: enum { none, coalesce, greatest, least, nullif, merge_action, row } = .none,
     qualifier_failed: bool = false,
     /// Normalized schema qualifier of a qualified
     /// PostgreSQL call; null when unqualified.
@@ -2840,6 +2986,7 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 if (std.mem.eql(u8, f.fn_name, "least")) f.special = .least;
                 if (std.mem.eql(u8, f.fn_name, "nullif")) f.special = .nullif;
                 if (std.mem.eql(u8, f.fn_name, "merge_action")) f.special = .merge_action;
+                if (std.mem.eql(u8, f.fn_name, "row")) f.special = .row;
             }
             f.builtin = if (!f.pg_mode and qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
 
@@ -2933,6 +3080,10 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                     try f.arg_names.append(self.alloc, try self.nameKey(n.name));
                     break :blk n.value;
                 },
+                .variadic => |e| blk: {
+                    try f.arg_names.append(self.alloc, null);
+                    break :blk e;
+                },
             };
             f.stage = .arg_done;
             try pushFrame(self, .{ .expr = .{ .expr = arg_expr, .scope = f.scope, .ectx = f.arg_ectx } });
@@ -3011,6 +3162,11 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             }
             if (f.pg_mode) {
                 try pgFuncTail(self, f);
+                if (std.mem.eql(u8, f.fn_name, "row") and f.qualifier_schema_key == null) {
+                    f.info.class = .other;
+                    f.info.record_fields = try recordFields(self, f.arg_infos.constItems());
+                    f.info.nullable = false;
+                }
             } else if (f.builtin) |b| {
                 try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
                 if (!f.call.star) {
@@ -3125,6 +3281,13 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             f.info.nullable = true;
             return;
         }
+        if (f.special == .row) {
+            // ROW(...) is the anonymous record
+            // constructor, not a catalog function.
+            f.info.class = .other;
+            f.info.nullable = false;
+            return;
+        }
         if (f.special == .nullif) {
             if (arg_count != 2) {
                 try self.fail(f.span, .function_arity, f.name_text, "wrong number of arguments to function {s}: {d}", .{ f.name_text, arg_count });
@@ -3192,15 +3355,17 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         return;
     }
     const wg: ?[]const ExprInfo = if (f.call.within_group != null) f.wg_infos.constItems() else null;
+    const variadic_last = f.call.args.len > 0 and
+        f.call.args.constItems()[f.call.args.len - 1] == .variadic;
     const catalog_match = if (f.qualifier_schema_key == null or f.qualifier_catalog)
-        self.matchPgFunction(f.fn_name, f.arg_infos.constItems(), f.arg_names.constItems(), wg)
+        self.matchPgFunction(f.fn_name, f.arg_infos.constItems(), f.arg_names.constItems(), wg, variadic_last)
     else
         null;
     const name_key = try self.nameKey(f.call.name.parts.constItems()[f.call.name.parts.len - 1]);
     const user_match = if (f.qualifier_catalog or wg != null)
         .none
     else
-        self.matchUserFunction(name_key, f.qualifier_schema_key, f.arg_infos.constItems(), f.arg_names.constItems());
+        self.matchUserFunction(name_key, f.qualifier_schema_key, f.arg_infos.constItems(), f.arg_names.constItems(), variadic_last);
     switch (user_match) {
         .ambiguous => {
             try self.fail(f.call.name.span, .constraint_violation, f.name_text, "function is not unique: {s}", .{f.name_text});

@@ -29,6 +29,15 @@ pub const TypeName = struct {
     params: SmallVector(i64, 2) = .{},
     /// Array dimensions; a null dimension is unsized.
     array_dims: SmallVector(?i64, 1) = .{},
+    /// The name index after which the parameters
+    /// print, for timestamp(3) with time zone.
+    /// Null prints them after every name.
+    params_at: ?usize = null,
+    /// True for an anchored type reference
+    /// (table.column%TYPE, PostgreSQL function
+    /// arguments and returns): names are the
+    /// schema, table, and column parts.
+    anchored: bool = false,
 };
 
 /// SQLite conflict-resolution algorithms.
@@ -1297,6 +1306,8 @@ pub const Update = struct {
     from: SmallVector(TableExpr, 2) = .{},
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// WHERE CURRENT OF cursor (PostgreSQL).
+    current_of: ?Name = null,
     /// RETURNING items.
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
@@ -1312,6 +1323,8 @@ pub const Delete = struct {
     using: SmallVector(TableExpr, 2) = .{},
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// WHERE CURRENT OF cursor (PostgreSQL).
+    current_of: ?Name = null,
     /// RETURNING items.
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
@@ -2324,6 +2337,14 @@ pub const CreateAggregate = struct {
         sortop: ?OperatorName = null,
         parallel: ?Name = null,
         hypothetical: bool = false,
+        /// Unrecognized options, which PostgreSQL
+        /// accepts with a warning.
+        unknown: []Unknown = &.{},
+
+        pub const Unknown = struct {
+            name: Name,
+            value: ?[]const u8 = null,
+        };
     };
 };
 
