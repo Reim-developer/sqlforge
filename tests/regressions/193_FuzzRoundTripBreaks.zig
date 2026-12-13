@@ -15,6 +15,8 @@
 //!   (shard 3).
 //! - SELECT ~ ~ x printed ~~x, one operator run
 //!   (shard 2, index 126300).
+//! - GROUP BY (ROLLUP(id)) printed the bare
+//!   grouping clause (shard 0, index 123696).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -82,4 +84,13 @@ test "stacked symbol unary operators round-trip" {
     try roundTrip("SELECT + +x");
     try roundTrip("SELECT - +x");
     try roundTrip("SELECT |/ |/ x");
+}
+
+test "rollup function call group item round-trips" {
+    try roundTrip(
+        "SELECT id, sum(id) FROM accounts " ++
+            "GROUP BY (ROLLUP(id)), ()",
+    );
+    try roundTrip("SELECT id FROM accounts GROUP BY ROLLUP(id)");
+    try roundTrip("SELECT id FROM accounts GROUP BY (CUBE(id))");
 }

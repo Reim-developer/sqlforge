@@ -716,6 +716,7 @@ pub const GroupFrame = struct {
     stage: enum { start, item, item_done } = .start,
     item: *const ast.GroupItem,
     index: usize = 0,
+    wrap: bool = false,
 };
 
 fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
@@ -723,6 +724,22 @@ fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
         .start => {
             switch (f.item.*) {
                 .expr => |e| {
+                    // A rollup or cube function call
+                    // item parenthesizes: the bare form
+                    // re-parses as the grouping clause.
+                    if (e.kind == .function_call and
+                        e.kind.function_call.name.parts.len == 1)
+                    {
+                        const text = ctx.interner.str(
+                            e.kind.function_call.name.parts.constItems()[0].id,
+                        );
+                        if (std.ascii.eqlIgnoreCase(text, "rollup") or
+                            std.ascii.eqlIgnoreCase(text, "cube"))
+                        {
+                            try w.writeByte('(');
+                            f.wrap = true;
+                        }
+                    }
                     f.stage = .item_done;
                     f.index = std.math.maxInt(usize);
                     try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
@@ -768,6 +785,7 @@ fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
         },
         .item_done => {
             if (f.index == std.math.maxInt(usize)) {
+                if (f.wrap) try w.writeByte(')');
                 popFrame(ctx);
                 return;
             }
