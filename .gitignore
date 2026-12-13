@@ -5,3 +5,4 @@ zig-pkg/
 tests/corpus/sqllogictest/full/
 __pycache__/
 *.pyc
+playground/packages/site/public/api/
