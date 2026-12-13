@@ -63,19 +63,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from corpus_differential import load_divergences  # noqa: E402
 from differential import classify  # noqa: E402
-from pg_differential import is_syntax_reject, leading_keyword  # noqa: E402
+from pg_differential import is_syntax_reject  # noqa: E402
 
 DEFAULT_DSN = "host=/tmp port=55433 user=postgres dbname=postgres"
 SCRATCH_DB = "sqlforge_sqlsmith"
-
-# Statement heads the extended protocol can prepare.
-# Anything else (SQLsmith does not generate utility
-# statements today) falls back to a savepoint execution
-# verdict on a side connection.
-PREPARE_HEADS = {
-    "select", "with", "values", "table",
-    "insert", "update", "delete", "merge",
-}
 
 SCHEMA = [
     "CREATE TABLE t (a integer, b text, c double precision, d bytea,"
@@ -546,9 +537,10 @@ def main() -> int:
     )
     print(
         f"elapsed={elapsed:.1f}s end_to_end={total / max(elapsed, 1e-9):.0f}/s "
-        f"sqlforge_stage={total / max(sqlforge_s / args.workers, 1e-9):.0f}/s "
-        f"oracle_stage={total / max(oracle_s / args.workers, 1e-9):.0f}/s "
-        f"(stage rates are per-worker means scaled to the pool)"
+        f"sqlforge_stage~{total / max(sqlforge_s / args.workers, 1e-9):.0f}/s "
+        f"oracle_stage~{total / max(oracle_s / args.workers, 1e-9):.0f}/s "
+        f"(stage rates aggregate the worker pool; generation "
+        f"and Python overhead make up the remainder)"
     )
     if totals["unclassified"]:
         shown = 0
