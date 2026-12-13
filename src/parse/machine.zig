@@ -119,15 +119,17 @@ pub const TableExprFrame = struct {
     pending_kind: ast.TableExpr.JoinKind = .inner,
     pending_natural: bool = false,
     pending_right: ast.TableExpr = undefined,
+    pending_using_alias: ?Name = null,
 };
 
 pub const TablePrimaryFrame = struct {
-    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, json_table_done, alias_close } = .start,
+    stage: enum { start, subquery_done, inner_done, comma_loop, comma_right_done, comma_constraint_done, fn_done, json_table_done, alias_close, rows_call_done } = .start,
     lateral: bool = false,
     open_span: Span = undefined,
     saved_paren: bool = false,
     inner: ?ast.TableExpr = null,
     pending_right: ast.TableExpr = undefined,
+    rows_calls: SmallVector(ast.FunctionCall, 2) = .{},
 };
 
 pub const WithFrame = struct {
@@ -596,6 +598,13 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             if (self.atKw(.group)) {
                 _ = self.advance();
                 _ = try self.expectKw(.by, "BY");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.distinct)) {
+                        f.core.group_by_distinct = true;
+                    } else {
+                        _ = self.eatKw(.all);
+                    }
+                }
                 f.stage = .group_item_done;
                 try pushFrame(self, .{ .group_item = .{} });
                 return;
@@ -607,6 +616,13 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             if (self.atKw(.group)) {
                 _ = self.advance();
                 _ = try self.expectKw(.by, "BY");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.distinct)) {
+                        f.core.group_by_distinct = true;
+                    } else {
+                        _ = self.eatKw(.all);
+                    }
+                }
                 f.stage = .group_item_done;
                 try pushFrame(self, .{ .group_item = .{} });
                 return;
@@ -781,6 +797,7 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
             for (0..op.span) |_| _ = self.advance();
             f.pending_kind = op.kind;
             f.pending_natural = op.natural;
+            f.pending_using_alias = null;
             f.stage = .right_done;
             try pushFrame(self, .{ .table_primary = .{} });
         },
@@ -801,6 +818,11 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
                 const cols = try self.parseNameList(2);
                 _ = try self.expect(.rparen, "')'");
                 constraint = .{ .using = cols };
+                // USING (...) AS alias names the
+                // merged column (PostgreSQL).
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.as)) {
+                    f.pending_using_alias = try self.parseName();
+                }
             }
             try finishJoin(self, f, constraint);
             f.stage = .loop;
@@ -824,6 +846,7 @@ fn finishJoin(self: anytype, f: *TableExprFrame, constraint: ?ast.TableExpr.Cons
             .natural = f.pending_natural,
             .right = right_ptr,
             .constraint = constraint,
+            .using_alias = f.pending_using_alias,
         } },
     };
 }
@@ -876,6 +899,19 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 popFrame(self);
                 return;
             }
+            // ROWS FROM (f(...), ...) is a
+            // PostgreSQL table form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.atKw(.rows) and self.peekKw(1) == .from)
+            {
+                f.open_span = self.advance().span; // ROWS
+                _ = try self.expectKw(.from, "FROM");
+                _ = try self.expect(.lparen, "'('");
+                f.stage = .rows_call_done;
+                const name = try self.parseFuncName();
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
             // JSON_TABLE is a PostgreSQL table form.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 self.atKw(.json_table) and self.peek(1).kind == .lparen)
@@ -885,6 +921,12 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 return;
             }
             const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
+            // ONLY (table) parenthesized spelling.
+            var only_paren = false;
+            if (only and self.at(.lparen)) {
+                _ = self.advance();
+                only_paren = true;
+            }
             // A table function name is a func_name in
             // PostgreSQL; a table name is a column
             // identifier. The '(' decides. The
@@ -911,7 +953,9 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 try self.parseFuncName()
             else
                 try self.parseQualifiedNameOrString();
-            if (self.at(.lparen)) {
+            if (only_paren) {
+                _ = try self.expect(.rparen, "')'");
+            } else if (self.at(.lparen)) {
                 f.stage = .fn_done;
                 try pushFrame(self, .{ .call = .{ .name = name } });
                 return;
@@ -925,9 +969,9 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             // clause that follows it in PostgreSQL;
             // the bare lateral name rejects here.
             const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
-            const star = pg and self.eat(.star);
+            const star = pg and !only_paren and self.eat(.star);
             const alias = try self.parseOptionalTableAlias();
-            var ref: ast.TableExpr.TableRef = .{ .only = only, .star = star, .name = name, .alias = alias };
+            var ref: ast.TableExpr.TableRef = .{ .only = only, .only_paren = only_paren, .star = star, .name = name, .alias = alias };
             if (pg and self.atKw(.tablesample)) {
                 if (f.lateral)
                     return self.fail(.unexpected_token, "subquery or function after LATERAL");
@@ -956,6 +1000,31 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 .span = call.span,
                 .lateral = f.lateral,
                 .kind = .{ .function = .{ .call = call, .alias = alias, .with_ordinality = with_ordinality } },
+            };
+            popFrame(self);
+        },
+        .rows_call_done => {
+            try f.rows_calls.append(self.arena, self.res_call.?);
+            if (self.eat(.comma)) {
+                const name = try self.parseFuncName();
+                try pushFrame(self, .{ .call = .{ .name = name } });
+                return;
+            }
+            _ = try self.expect(.rparen, "')'");
+            var with_ordinality = false;
+            if (self.eatKw(.with)) {
+                _ = try self.expectKw(.ordinality, "ORDINALITY");
+                with_ordinality = true;
+            }
+            const alias = try self.parseOptionalTableAlias();
+            self.res_table = .{
+                .span = f.open_span,
+                .lateral = f.lateral,
+                .kind = .{ .rows_from = .{
+                    .calls = try self.finishList(ast.FunctionCall, 2, &f.rows_calls),
+                    .alias = alias,
+                    .with_ordinality = with_ordinality,
+                } },
             };
             popFrame(self);
         },

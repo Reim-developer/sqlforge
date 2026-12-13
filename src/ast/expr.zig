@@ -752,4 +752,6 @@ pub const Limit = struct {
     count: ?*Expr,
     /// Offset expression, if present.
     offset: ?*Expr,
+    /// FETCH ... WITH TIES (PostgreSQL).
+    with_ties: bool = false,
 };

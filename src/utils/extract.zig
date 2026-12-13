@@ -342,6 +342,9 @@ fn nameRole(
     if (P == CycleClause and isField(field, "using_name")) return .{ .role = .column_definition };
     if (P == CreateView and isField(field, "columns")) return .{ .role = .column_definition };
     if (P == TableAlias and isField(field, "name")) return .{ .role = .alias_definition };
+    if (P == Join and isField(field, "using_alias")) return .{ .role = .alias_definition };
+    if (P == ast.Update and isField(field, "current_of")) return .{ .role = .cursor_reference };
+    if (P == ast.Delete and isField(field, "current_of")) return .{ .role = .cursor_reference };
     if (P == TableAlias and isField(field, "columns")) return .{ .role = .column_definition };
     if (P == Insert and isField(field, "alias")) return .{ .role = .alias_definition };
     if (P == Insert and isField(field, "columns")) return .{ .role = .column_target };

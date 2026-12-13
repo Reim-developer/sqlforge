@@ -313,15 +313,21 @@ pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!voi
 
 pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
     const only = @TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only);
+    var only_paren = false;
+    if (only and self.at(.lparen)) {
+        _ = self.advance();
+        only_paren = true;
+    }
     const name = try self.parseQualifiedNameOrString();
-    const star = @TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.star);
+    if (only_paren) _ = try self.expect(.rparen, "')'");
+    const star = @TypeOf(self.*).dialect_desc.pg_fragments and !only_paren and self.eat(.star);
     const alias = try self.parseOptionalTableAlias();
     if (alias) |a| {
         if (a.columns.len > 0) {
             return self.fail(.unexpected_token, "alias column list");
         }
     }
-    var ref: ast.TableExpr.TableRef = .{ .only = only, .star = star, .name = name, .alias = alias };
+    var ref: ast.TableExpr.TableRef = .{ .only = only, .only_paren = only_paren, .star = star, .name = name, .alias = alias };
     try self.parseIndexedSuffix(&ref);
     return ref;
 }
@@ -347,7 +353,17 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
         .assignments = assignments,
     };
     if (self.eatKw(.from)) upd.from = try self.parseTableExprList();
-    if (self.eatKw(.where)) upd.where = try self.parseExpr();
+    if (self.eatKw(.where)) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("current") and
+            self.peekKw(1) == .of)
+        {
+            _ = self.advance(); // CURRENT
+            _ = try self.expectKw(.of, "OF");
+            upd.current_of = try self.parseName();
+        } else {
+            upd.where = try self.parseExpr();
+        }
+    }
     if (self.in_trigger_body and self.atKw(.returning)) {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }
@@ -374,7 +390,17 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
     };
     // DELETE USING is a PostgreSQL form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) del.using = try self.parseTableExprList();
-    if (self.eatKw(.where)) del.where = try self.parseExpr();
+    if (self.eatKw(.where)) {
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("current") and
+            self.peekKw(1) == .of)
+        {
+            _ = self.advance(); // CURRENT
+            _ = try self.expectKw(.of, "OF");
+            del.current_of = try self.parseName();
+        } else {
+            del.where = try self.parseExpr();
+        }
+    }
     if (self.in_trigger_body and self.atKw(.returning)) {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }

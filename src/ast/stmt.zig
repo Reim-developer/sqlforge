@@ -1297,6 +1297,8 @@ pub const Update = struct {
     from: SmallVector(TableExpr, 2) = .{},
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// WHERE CURRENT OF cursor (PostgreSQL).
+    current_of: ?Name = null,
     /// RETURNING items.
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
@@ -1312,6 +1314,8 @@ pub const Delete = struct {
     using: SmallVector(TableExpr, 2) = .{},
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// WHERE CURRENT OF cursor (PostgreSQL).
+    current_of: ?Name = null,
     /// RETURNING items.
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},

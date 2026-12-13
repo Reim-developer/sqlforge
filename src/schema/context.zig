@@ -1735,6 +1735,7 @@ pub fn Ctx(comptime InternerT: type) type {
 
         pub const addTableExpr = machine_mod.addTableExpr;
         pub const bindTableFunction = tables_mod.bindTableFunction;
+        pub const bindRowsFrom = tables_mod.bindRowsFrom;
         pub const bindEponymousTvf = tables_mod.bindEponymousTvf;
 
         pub const mergeUsingColumn = tables_mod.mergeUsingColumn;

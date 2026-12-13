@@ -276,6 +276,43 @@ fn isKnownPragma(pragma_name: []const u8) bool {
     return lookupPragma(pragma_name) != null;
 }
 
+/// Bind ROWS FROM (f(...), g(...)) [WITH
+/// ORDINALITY] [AS alias(cols)]: each function
+/// binds as a table function into a scratch
+/// scope, and the merged columns bind under the
+/// alias, with the ordinality column last.
+pub fn bindRowsFrom(self: anytype, table_expr: *const ast.TableExpr, scope: *Scope) CheckError!void {
+    const rf = table_expr.kind.rows_from;
+    var cols: SmallVector(ColInfo, 8) = .{};
+    var unknown = false;
+    for (rf.calls) |*call| {
+        const scratch = try self.newScope(scope.parent);
+        // Lateral references resolve against the
+        // enclosing scope bindings.
+        for (scope.bindings.constItems()) |b| {
+            try scratch.bindings.append(self.alloc, b);
+        }
+        const before = scratch.bindings.len;
+        try self.bindTableFunction(table_expr, call, null, false, scratch);
+        for (scratch.bindings.items()[before..]) |b| {
+            if (b.unknown_columns) unknown = true;
+            for (b.cols) |c| try cols.append(self.alloc, c);
+        }
+    }
+    if (rf.with_ordinality) {
+        try cols.append(self.alloc, .{
+            .name = "ordinality",
+            .key = try self.rawKey("ordinality"),
+            .class = .integer,
+            .nullable = false,
+        });
+    }
+    const merged = try self.finish(ColInfo, 8, &cols);
+    var binding = try self.bindingFromCols(merged, rf.alias, "", "", null);
+    binding.unknown_columns = unknown and rf.alias == null;
+    try scope.bindings.append(self.alloc, binding);
+}
+
 pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: *const ast.FunctionCall, alias: ?ast.TableAlias, with_ordinality: bool, scope: *Scope) CheckError!void {
     const parts = call.name.parts.constItems();
     const display = try self.qualifiedText(call.name);

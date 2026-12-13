@@ -244,7 +244,10 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
         .limit_count => {
             if (f.q.limit) |limit| {
                 if (limit.count) |count| {
-                    try w.writeAll(" LIMIT ");
+                    try w.writeAll(if (limit.with_ties)
+                        " FETCH FIRST "
+                    else
+                        " LIMIT ");
                     f.stage = .limit_offset;
                     try pushFrame(ctx, .{ .expr = .{ .e = count, .ctx_bp = 0 } });
                     return;
@@ -263,6 +266,7 @@ fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
         },
         .limit_offset => {
             f.stage = .close;
+            if (f.q.limit.?.with_ties) try w.writeAll(" ROWS WITH TIES");
             if (f.q.limit.?.offset) |offset| {
                 try w.writeAll(" OFFSET ");
                 try pushFrame(ctx, .{ .expr = .{ .e = offset, .ctx_bp = 0 } });
@@ -548,6 +552,11 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         .from => {
             if (f.core.into) |into| {
                 try w.writeAll(" INTO ");
+                switch (into.scope) {
+                    .none => {},
+                    .global => try w.writeAll("GLOBAL "),
+                    .local => try w.writeAll("LOCAL "),
+                }
                 if (into.temp) try w.writeAll("TEMP ");
                 if (into.unlogged) try w.writeAll("UNLOGGED ");
                 try w.writeAll("TABLE ");
@@ -582,6 +591,7 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         .where_done => {
             if (f.core.group_by.len > 0) {
                 try w.writeAll(" GROUP BY ");
+                if (f.core.group_by_distinct) try w.writeAll("DISTINCT ");
                 f.index = 0;
                 f.stage = .group;
                 return;
@@ -788,7 +798,7 @@ fn stepValues(w: *Writer, ctx: Ctx, f: *ValuesFrame) Writer.Error!void {
 }
 
 pub const TableFrame = struct {
-    stage: enum { start, spine_left, spine_right, spine_right_done, spine_constraint_done, child_done } = .start,
+    stage: enum { start, spine_left, spine_right, spine_right_done, spine_constraint_done, child_done, rows_call, rows_call_done } = .start,
     t: *const ast.TableExpr,
     buf: [64]*const ast.TableExpr = undefined,
     n: usize = 0,
@@ -821,6 +831,11 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                 .json_table => |jt| {
                     f.stage = .child_done;
                     try pushFrame(ctx, .{ .json_table = .{ .t = jt } });
+                },
+                .rows_from => {
+                    try w.writeAll("ROWS FROM (");
+                    f.i = 0;
+                    f.stage = .rows_call;
                 },
                 .paren => |*p| {
                     try w.writeByte('(');
@@ -868,6 +883,23 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
             }
             popFrame(ctx);
         },
+        .rows_call => {
+            const rf = f.t.kind.rows_from;
+            if (f.i >= rf.calls.len) {
+                try w.writeByte(')');
+                if (rf.with_ordinality) try w.writeAll(" WITH ORDINALITY");
+                if (rf.alias) |alias| try printTableAlias(w, ctx, alias);
+                popFrame(ctx);
+                return;
+            }
+            if (f.i > 0) try w.writeAll(", ");
+            f.stage = .rows_call_done;
+            try pushFrame(ctx, .{ .call = .{ .call = &rf.calls[f.i] } });
+        },
+        .rows_call_done => {
+            f.i += 1;
+            f.stage = .rows_call;
+        },
         .spine_left => {
             f.i = f.n;
             f.stage = .spine_right;
@@ -901,7 +933,13 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                         try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
                         return;
                     },
-                    .using => |cols| try printer_core.printParenList(w, ctx, " USING (", cols, printName),
+                    .using => |cols| {
+                        try printer_core.printParenList(w, ctx, " USING (", cols, printName);
+                        if (j.using_alias) |alias| {
+                            try w.writeAll(" AS ");
+                            try printName(w, ctx, alias);
+                        }
+                    },
                 }
             }
             f.stage = .spine_right;

@@ -416,8 +416,12 @@ fn Walker(comptime Visitor: type) type {
                             try self.pushFrame(*TableExpr, Join, void, "right", null, &join.right, join);
                         },
                         3 => {
-                            f.state = spineState(3, 0, idx - 1);
+                            f.state = spineState(3, 4, idx);
                             try self.pushFrame(?Constraint, Join, void, "constraint", null, &join.constraint, join);
+                        },
+                        4 => {
+                            f.state = spineState(3, 0, idx - 1);
+                            try self.pushFrame(?ast.Name, Join, void, "using_alias", null, &join.using_alias, join);
                         },
                         else => unreachable,
                     }

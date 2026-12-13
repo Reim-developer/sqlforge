@@ -577,6 +577,13 @@ fn tableHeights(self: anytype, te: *const ast.TableExpr, q: u32, total_joins: u3
                 h.s = maxU(h.s, inner.s);
                 break;
             },
+            .rows_from => |rf| {
+                for (rf.calls) |*call| {
+                    const arg_w = @TypeOf(self.*).callArgW(call);
+                    h.e = maxU(h.e, arg_w);
+                }
+                break;
+            },
             .json_table => |jt| {
                 h.e = maxU(h.e, jt.context.wheight);
                 h.e = maxU(h.e, jt.path.wheight);

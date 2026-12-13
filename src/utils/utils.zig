@@ -178,6 +178,8 @@ pub const Role = enum {
     role_reference,
     /// A rule name (ENABLE RULE).
     rule_reference,
+    /// A cursor name (WHERE CURRENT OF).
+    cursor_reference,
 
     /// True for roles that introduce a binding.
     pub fn isDefinition(role: Role) bool {

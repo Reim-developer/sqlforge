@@ -443,6 +443,9 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
         },
         .limit_count => {
             if (f.query.limit) |limit| {
+                if (limit.with_ties and f.query.order_by.len == 0) {
+                    try self.fail(limit.span, .constraint_violation, "", "WITH TIES cannot be specified without ORDER BY clause", .{});
+                }
                 if (limit.count) |count| {
                     f.cur_expr = count;
                     f.stage = .limit_count_done;
@@ -1275,6 +1278,10 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     try json_mod.bindJsonTable(self, f.te, f.scope);
                     popFrame(self);
                 },
+                .rows_from => {
+                    try self.bindRowsFrom(f.te, f.scope);
+                    popFrame(self);
+                },
                 .join => {
                     // Join chains build left-deep
                     // trees of unbounded length; walk
@@ -1364,6 +1371,38 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     .using => |cols| {
                         for (cols.constItems()) |col| {
                             try self.mergeUsingColumn(f.scope, col, f.left_start, f.right_start, right_end);
+                        }
+                        if (j.using_alias) |alias| {
+                            // The alias names the merged
+                            // row: it resolves as a value
+                            // and qualifies the merged
+                            // columns, without entering
+                            // star expansion.
+                            var merged: SmallVector(ColInfo, 4) = .{};
+                            for (cols.constItems()) |col| {
+                                const key = try self.nameKey(col);
+                                for (f.scope.bindings.items()[f.left_start..right_end]) |*b| {
+                                    for (b.cols) |c| {
+                                        if (c.hidden) continue;
+                                        if (!std.mem.eql(u8, c.key, key)) continue;
+                                        var copy = c;
+                                        copy.hidden = true;
+                                        copy.aux = true;
+                                        try merged.append(self.alloc, copy);
+                                    }
+                                }
+                            }
+                            try merged.append(self.alloc, .{
+                                .name = self.nameText(alias),
+                                .key = try self.nameKey(alias),
+                                .class = .other,
+                                .nullable = true,
+                                .aux = true,
+                            });
+                            const merged_cols = try self.finish(ColInfo, 4, &merged);
+                            var binding = self.makeBinding(try self.nameKey(alias), self.nameText(alias), merged_cols, null);
+                            binding.name_span = alias.span;
+                            try f.scope.bindings.append(self.alloc, binding);
                         }
                     },
                 }

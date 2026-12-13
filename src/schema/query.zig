@@ -385,6 +385,13 @@ fn collectLockLeaves(self: anytype, scope: *Scope, te: *const ast.TableExpr, lea
                 .kind = .function,
             });
         },
+        .rows_from => |rf| {
+            if (rf.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
+            });
+        },
         .join => |j| {
             try collectLockLeaves(self, scope, j.left, leaves);
             try collectLockLeaves(self, scope, j.right, leaves);
@@ -626,7 +633,7 @@ fn tableReferencesCte(self: anytype, te: *const ast.TableExpr, key: []const u8) 
         },
         .join => |j| return tableReferencesCte(self, j.left, key) or tableReferencesCte(self, j.right, key),
         .paren => |p| return tableReferencesCte(self, p.inner, key),
-        .subquery, .function, .values, .json_table => return false,
+        .subquery, .function, .values, .json_table, .rows_from => return false,
     }
 }
 
