@@ -111,6 +111,7 @@ const Config = struct {
     shards: usize = 0, // 0 means shards = workers
     shard: ?usize = null,
     roundtrip_corpus: bool = false,
+    record_current: bool = false,
 };
 
 const sqlite_corpora = [_][]const u8{ accept_corpus, tcl_corpus, sqlsmith_corpus };
@@ -561,6 +562,7 @@ const Shared = struct {
     seeds: []const []const u8,
     schema: *const sqlforge.schema.Schema,
     results: []ShardResult,
+    io: std.Io,
     next_shard: std.atomic.Value(usize) = .init(0),
     stop: std.atomic.Value(bool) = .init(false),
     backing: std.mem.Allocator,
@@ -591,6 +593,22 @@ fn runShard(shared: *Shared, shard: usize) void {
     for (0..count) |i| {
         if (shared.stop.load(.acquire)) return;
         const input = mutate(random, shared.seeds, &buf);
+        // With --record-current, record the current
+        // input per shard so a panic, which no error
+        // return can report, still names its
+        // reproducing input. Off by default: the
+        // write costs more than the mutation. A panic
+        // in a plain run reproduces by bisecting
+        // --count, then rerunning with the flag.
+        if (config.record_current) {
+            var name_buf: [64]u8 = undefined;
+            if (std.fmt.bufPrint(&name_buf, "mutation-current-{d}.sql", .{shard})) |name| {
+                if (std.Io.Dir.cwd().createFile(shared.io, name, .{})) |file| {
+                    file.writeStreamingAll(shared.io, input) catch {};
+                    file.close(shared.io);
+                } else |_| {}
+            } else |_| {}
+        }
         const ok = exercise(arena.allocator(), config.dialect, shared.schema, input) catch |err| {
             result.failed_index = i;
             result.failed_error = err;
@@ -692,6 +710,8 @@ pub fn main(init: std.process.Init) !void {
             config.shards = @max(1, try std.fmt.parseInt(usize, args.next() orelse return error.MissingValue, 10));
         } else if (std.mem.eql(u8, arg, "--shard")) {
             config.shard = try std.fmt.parseInt(usize, args.next() orelse return error.MissingValue, 10);
+        } else if (std.mem.eql(u8, arg, "--record-current")) {
+            config.record_current = true;
         } else if (std.mem.eql(u8, arg, "--roundtrip-corpus")) {
             config.roundtrip_corpus = true;
         } else {
@@ -727,6 +747,7 @@ pub fn main(init: std.process.Init) !void {
         .seeds = seeds.items,
         .schema = &schema,
         .results = results,
+        .io = init.io,
         .backing = allocator,
     };
     if (config.workers == 1) {

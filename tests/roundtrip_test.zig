@@ -25,8 +25,6 @@ fn expectRoundTrip(source: []const u8, dialect_: sqlforge.Dialect) !void {
     try testing.expectEqual(first.statements.len, second.statements.len);
     for (first.statements, second.statements) |*a, *b| {
         if (!first.eqlStatement(a, &second, b)) {
-            const reprinted = try second.printStatementsAlloc(alloc);
-            defer alloc.free(reprinted);
             std.debug.print("round-trip mismatch\nsource:\n{s}\nprinted:\n{s}\nreprinted:\n{s}\n", .{ source, printed, reprinted });
             return error.RoundTripMismatch;
         }
