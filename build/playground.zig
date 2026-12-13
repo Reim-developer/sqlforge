@@ -1,8 +1,14 @@
 //! The playground WebAssembly module: the library
 //! compiled for wasm32-freestanding behind the thin
 //! entry module in playground/packages/wasm-bridge/zig/.
-//! The artifact is a build product, never committed;
-//! the site build copies it into the site output.
+//! The artifact is a build product, never committed.
+//! The playground-wasm step installs it under
+//! zig-out/bin for the wasm-bridge tests and emits it
+//! to playground/packages/site/src/assets/sqlforge.wasm,
+//! the path the site imports with Vite ?url handling
+//! so the emitted URL carries the configured base
+//! path. Both destinations are build-system owned;
+//! no script copies the module by hand.
 
 const std = @import("std");
 const modules = @import("modules.zig");
@@ -27,4 +33,14 @@ pub fn add(b: *std.Build) void {
     playground_wasm.stack_size = 16 * 1024 * 1024;
     const playground_step = b.step("playground-wasm", "Build the playground WebAssembly module");
     playground_step.dependOn(&b.addInstallArtifact(playground_wasm, .{}).step);
+    // The site asset lives in the source tree, outside
+    // the install prefix, so its destination is stated
+    // relative to the build root. The file is
+    // gitignored; this step is its only producer.
+    const site_asset = b.addUpdateSourceFiles();
+    site_asset.addCopyFileToSource(
+        playground_wasm.getEmittedBin(),
+        "playground/packages/site/src/assets/sqlforge.wasm",
+    );
+    playground_step.dependOn(&site_asset.step);
 }
