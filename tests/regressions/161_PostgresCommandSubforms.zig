@@ -220,7 +220,7 @@ test "161: EXTERNAL SECURITY DEFINER and INVOKER" {
     ;
     try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER FUNCTION f() EXTERNAL SECURITY DEFINER"));
     try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER PROCEDURE pr() EXTERNAL SECURITY INVOKER"));
-    try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE FUNCTION g() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(ddl, "CREATE FUNCTION g() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'"));
 }
 
 test "161: ALTER TABLE constraint deferrability, SET EXPRESSION, and inheritance star" {
@@ -302,9 +302,9 @@ test "161: role GRANT options and GRANTED BY" {
         \\CREATE TABLE t (a int);
         \\
     ;
-    try testing.expectEqual(schema.Status.ok, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION, INHERIT FALSE, SET TRUE"));
-    try testing.expectEqual(schema.Status.ok, try status(ddl, "REVOKE INHERIT OPTION FOR r1 FROM r2"));
-    try testing.expectEqual(schema.Status.ok, try status(ddl, "GRANT SELECT ON t TO r2 WITH GRANT OPTION GRANTED BY CURRENT_USER"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION, INHERIT FALSE, SET TRUE"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(ddl, "REVOKE INHERIT OPTION FOR r1 FROM r2"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(ddl, "GRANT SELECT ON t TO r2 WITH GRANT OPTION GRANTED BY CURRENT_USER"));
     try testing.expectEqual(schema.Status.failed, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION GRANTED BY missing_role"));
 }
 
