@@ -224,8 +224,9 @@ pub fn parseReturnsTableColumn(self: anytype) Error!ast.FunctionReturns.TableCol
 /// its value.
 pub fn decodeAnyString(self: anytype, tok: Token) Error![]const u8 {
     return switch (tok.kind) {
-        .string => try self.decodeString(tok),
+        .string => try self.decodeStringConcat(tok),
         .e_string => try self.decodeEString(tok),
+        .u_string => try self.decodeUString(tok),
         .dollar_string => try self.decodeDollarString(tok),
         else => unreachable,
     };
@@ -235,7 +236,7 @@ pub fn decodeAnyString(self: anytype, tok: Token) Error![]const u8 {
 /// of any quoting form.
 pub fn atStringLiteral(self: anytype) bool {
     return switch (self.cur().kind) {
-        .string, .e_string, .dollar_string => true,
+        .string, .e_string, .u_string, .dollar_string => true,
         else => false,
     };
 }
@@ -305,14 +306,14 @@ pub fn parseSetClauseRest(self: anytype, span: Span) Error!ast.FunctionOptions.S
 pub fn parseSetValue(self: anytype) Error!ast.FunctionOptions.SetClause.SetValue {
     const t = self.cur();
     switch (t.kind) {
-        .string, .e_string, .dollar_string => {
+        .string, .e_string, .u_string, .dollar_string => {
             _ = self.advance();
             return .{ .string = try decodeAnyString(self, t) };
         },
         .number, .minus, .plus => {
             return .{ .number = try parseSignedNumberText(self) };
         },
-        .word, .quoted_ident => {
+        .word, .quoted_ident, .u_ident => {
             // Values include reserved words such as
             // ON and TRUE (SET enable_seqscan = on).
             const name = try self.parseNameLoose();

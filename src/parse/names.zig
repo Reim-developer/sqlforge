@@ -54,7 +54,7 @@ pub fn parseBracketName(self: anytype) Error!Name {
 
 pub fn atNameStart(self: anytype) bool {
     return switch (self.cur().kind) {
-        .quoted_ident => true,
+        .quoted_ident, .u_ident => true,
         // Backtick and bracket identifiers are
         // SQLite forms.
         .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
@@ -144,6 +144,12 @@ fn parseNameImpl(self: anytype, check: NameCheck) Error!Name {
             _ = self.advance();
             return try self.internName(t.span, try self.unescapeQuoted(t, '"'));
         },
+        .u_ident => {
+            _ = self.advance();
+            const text = try self.decodeUIdent(t);
+            if (text.len == 0) return self.failAt(t.span, .expected_identifier, "");
+            return try self.internName(t.span, text);
+        },
         .backtick_ident => {
             if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return self.fail(.expected_identifier, "");
             _ = self.advance();
@@ -208,7 +214,7 @@ pub fn parseNameOrString(self: anytype) Error!Name {
 pub fn peekNameStart(self: anytype, offset: usize) bool {
     const t = self.peek(offset);
     return switch (t.kind) {
-        .quoted_ident => true,
+        .quoted_ident, .u_ident => true,
         .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
             const kw = lexer.classifyKeyword(t.text) orelse return true;
@@ -220,7 +226,7 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
 
 pub fn atLooseNameStart(self: anytype) bool {
     return switch (self.cur().kind) {
-        .word, .quoted_ident => true,
+        .word, .quoted_ident, .u_ident => true,
         .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         else => false,
     };

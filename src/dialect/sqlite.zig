@@ -73,6 +73,7 @@ pub const sqlite: dialect.Desc = .{
     .pg_operator_runs = false,
     .nested_comments = false,
     .bracket_names = true,
+    .pg_identifiers = false,
     .question_params = true,
     .named_params = true,
     .dollar_params = true,

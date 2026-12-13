@@ -121,6 +121,11 @@ pub const Desc = struct {
     /// Raw bracket-quoted identifiers (see
     /// lex.Options.bracket_names).
     bracket_names: bool,
+    /// PostgreSQL identifier rules: names truncate
+    /// to 63 bytes at a character boundary, empty
+    /// quoted identifiers and NUL bytes reject, and
+    /// U& string and identifier forms lex.
+    pg_identifiers: bool,
     /// `?` and `?NNN` parameters.
     question_params: bool,
     /// `:name`, `@name`, and `$name` parameters.

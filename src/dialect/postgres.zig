@@ -313,6 +313,7 @@ pub const postgres: dialect.Desc = .{
     .pg_operator_runs = true,
     .nested_comments = true,
     .bracket_names = false,
+    .pg_identifiers = true,
     .question_params = false,
     .named_params = false,
     .dollar_params = true,

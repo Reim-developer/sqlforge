@@ -2143,7 +2143,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return;
             }
             _ = self.advance();
-            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeStringConcat(t) } });
             popFrame(self);
         },
         .e_string => {
@@ -2151,6 +2151,11 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return self.fail(.expected_expression, "");
             _ = self.advance();
             self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
+            popFrame(self);
+        },
+        .u_string => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeUString(t) } });
             popFrame(self);
         },
         .dollar_string => {
@@ -2241,7 +2246,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
         },
-        .quoted_ident, .backtick_ident, .bracket_ident => {
+        .quoted_ident, .u_ident, .backtick_ident, .bracket_ident => {
             const name = try self.parseName();
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
@@ -3326,7 +3331,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident => {},
                         else => {
                             ok = false;
                             break;
@@ -3361,7 +3366,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 scan: while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident, .bracket_ident, .string, .u_string => {},
                         else => break :scan,
                     }
                     i += 1;

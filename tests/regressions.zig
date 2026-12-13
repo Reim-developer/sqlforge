@@ -176,4 +176,11 @@ comptime {
     _ = @import("regressions/171_PostgresTextSearchTransform.zig");
     _ = @import("regressions/172_PostgresAlterViewTriggerMaterialized.zig");
     _ = @import("regressions/173_PostgresDefaultPrivilegesLargeObject.zig");
+    _ = @import("regressions/194_PostgresDollarParameterJunk.zig");
+    _ = @import("regressions/195_PostgresEmptyQuotedIdentifier.zig");
+    _ = @import("regressions/196_PostgresIdentifierTruncation.zig");
+    _ = @import("regressions/197_PostgresUnicodeEscapeForms.zig");
+    _ = @import("regressions/198_PostgresNulByteRejection.zig");
+    _ = @import("regressions/201_PostgresAdjacentStringConcat.zig");
+    _ = @import("regressions/202_PostgresOperatorLengthBound.zig");
 }

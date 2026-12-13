@@ -15,6 +15,61 @@ pub fn decodeString(self: anytype, tok: Token) Error![]const u8 {
     return self.unescapeQuoted(tok, '\'');
 }
 
+/// True when the gap between two string literals
+/// carries a line break outside a block comment:
+/// PostgreSQL concatenates plain string constants
+/// separated by a newline (a line comment ends in
+/// one; a newline inside a block comment does not
+/// count).
+fn gapHasBreak(source: []const u8, from: usize, to: usize) bool {
+    var i = from;
+    while (i < to) {
+        if (source[i] == '\n' or source[i] == '\r') return true;
+        if (source[i] == '-' and i + 1 < to and source[i + 1] == '-') {
+            // A line comment runs to its break.
+            while (i < to and source[i] != '\n' and source[i] != '\r') i += 1;
+            continue;
+        }
+        if (source[i] == '/' and i + 1 < to and source[i + 1] == '*') {
+            var depth: usize = 1;
+            i += 2;
+            while (i < to and depth > 0) {
+                if (source[i] == '/' and i + 1 < to and source[i + 1] == '*') {
+                    depth += 1;
+                    i += 2;
+                } else if (source[i] == '*' and i + 1 < to and source[i + 1] == '/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Decode a plain string literal plus any following
+/// plain literals PostgreSQL concatenates across a
+/// newline. The caller has advanced past `tok`.
+/// Other quoting forms never concatenate.
+pub fn decodeStringConcat(self: anytype, tok: Token) Error![]const u8 {
+    var value = try decodeString(self, tok);
+    if (!@TypeOf(self.*).dialect_desc.pg_identifiers) return value;
+    var end = tok.span.end();
+    while (self.cur().kind == .string and
+        gapHasBreak(self.source, end, self.cur().span.start))
+    {
+        const next = self.advance();
+        const piece = try decodeString(self, next);
+        value = try std.mem.concat(self.arena, u8, &.{ value, piece });
+        end = next.span.end();
+    }
+    return value;
+}
+
 pub fn decodeEString(self: anytype, tok: Token) Error![]const u8 {
     const raw = tok.text[2 .. tok.text.len - 1];
     var out: std.ArrayList(u8) = .empty;
@@ -53,6 +108,9 @@ pub fn decodeEString(self: anytype, tok: Token) Error![]const u8 {
                     digits += 1;
                 }
                 if (digits == 0) return self.failAt(tok.span, .invalid_escape, "");
+                // A decoded NUL is invalid in every
+                // PostgreSQL encoding.
+                if (value == 0) return self.failAt(tok.span, .invalid_escape, "");
                 try out.append(self.arena, @intCast(value));
             },
             'u', 'U' => {
@@ -65,7 +123,7 @@ pub fn decodeEString(self: anytype, tok: Token) Error![]const u8 {
                     digits += 1;
                 }
                 if (digits != want) return self.failAt(tok.span, .invalid_escape, "");
-                if (value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF))
+                if (value == 0 or value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF))
                     return self.failAt(tok.span, .invalid_escape, "");
                 var buf: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(@intCast(value), &buf) catch
@@ -80,7 +138,7 @@ pub fn decodeEString(self: anytype, tok: Token) Error![]const u8 {
                     i += 1;
                     digits += 1;
                 }
-                if (value > 255) return self.failAt(tok.span, .invalid_escape, "");
+                if (value == 0 or value > 255) return self.failAt(tok.span, .invalid_escape, "");
                 try out.append(self.arena, @intCast(value));
             },
             else => try out.append(self.arena, e),
@@ -107,4 +165,104 @@ pub fn decodeBlob(self: anytype, tok: Token) Error![]const u8 {
             return self.failAt(tok.span, .invalid_blob, "");
     }
     return out;
+}
+
+/// Decode a U&'...' string or U&"..." identifier
+/// body. The caller has advanced past the token; a
+/// following UESCAPE clause is consumed here, the
+/// one point every literal consumer shares. The
+/// escape character defaults to backslash; an escape
+/// is the escape character followed by four hex
+/// digits or by '+' and six hex digits. A doubled
+/// escape character is a literal one. Surrogate
+/// pairs combine; a lone surrogate, code point
+/// zero, and values past U+10FFFF reject, as
+/// PostgreSQL rejects them.
+fn decodeUnicodeEscape(self: anytype, tok: Token, quote: u8) Error![]const u8 {
+    var escape: u8 = '\\';
+    if (self.cur().kind == .word and
+        std.ascii.eqlIgnoreCase(self.cur().text, "uescape"))
+    {
+        _ = self.advance();
+        const esc_tok = self.cur();
+        if (esc_tok.kind != .string)
+            return self.fail(.unexpected_token, "UESCAPE string");
+        _ = self.advance();
+        const esc_text = try self.decodeString(esc_tok);
+        // The escape character is one character that
+        // is not a hex digit, '+', a quote, or
+        // whitespace.
+        if (esc_text.len != 1 or std.ascii.isHex(esc_text[0]) or
+            esc_text[0] == '+' or esc_text[0] == '\'' or
+            esc_text[0] == '"' or std.ascii.isWhitespace(esc_text[0]))
+            return self.failAt(esc_tok.span, .invalid_escape, "");
+        escape = esc_text[0];
+    }
+    const raw = tok.text[3 .. tok.text.len - 1];
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var pending_high: ?u32 = null;
+    while (i < raw.len) {
+        const c = raw[i];
+        if (c == quote and i + 1 < raw.len and raw[i + 1] == quote) {
+            if (pending_high != null) return self.failAt(tok.span, .invalid_escape, "");
+            try out.append(self.arena, quote);
+            i += 2;
+            continue;
+        }
+        if (c != escape) {
+            if (pending_high != null) return self.failAt(tok.span, .invalid_escape, "");
+            try out.append(self.arena, c);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (i < raw.len and raw[i] == escape) {
+            if (pending_high != null) return self.failAt(tok.span, .invalid_escape, "");
+            try out.append(self.arena, escape);
+            i += 1;
+            continue;
+        }
+        var want: usize = 4;
+        if (i < raw.len and raw[i] == '+') {
+            want = 6;
+            i += 1;
+        }
+        if (i + want > raw.len) return self.failAt(tok.span, .invalid_escape, "");
+        var value: u32 = 0;
+        for (raw[i .. i + want]) |h| {
+            if (!std.ascii.isHex(h)) return self.failAt(tok.span, .invalid_escape, "");
+            value = value * 16 + (std.fmt.charToDigit(h, 16) catch unreachable);
+        }
+        i += want;
+        if (value >= 0xD800 and value <= 0xDBFF) {
+            if (pending_high != null) return self.failAt(tok.span, .invalid_escape, "");
+            pending_high = value;
+            continue;
+        }
+        if (value >= 0xDC00 and value <= 0xDFFF) {
+            const high = pending_high orelse
+                return self.failAt(tok.span, .invalid_escape, "");
+            pending_high = null;
+            value = 0x10000 + ((high - 0xD800) << 10) + (value - 0xDC00);
+        } else if (pending_high != null) {
+            return self.failAt(tok.span, .invalid_escape, "");
+        }
+        if (value == 0 or value > 0x10FFFF)
+            return self.failAt(tok.span, .invalid_escape, "");
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(@intCast(value), &buf) catch
+            return self.failAt(tok.span, .invalid_escape, "");
+        try out.appendSlice(self.arena, buf[0..n]);
+    }
+    if (pending_high != null) return self.failAt(tok.span, .invalid_escape, "");
+    return try out.toOwnedSlice(self.arena);
+}
+
+pub fn decodeUString(self: anytype, tok: Token) Error![]const u8 {
+    return decodeUnicodeEscape(self, tok, '\'');
+}
+
+pub fn decodeUIdent(self: anytype, tok: Token) Error![]const u8 {
+    return decodeUnicodeEscape(self, tok, '"');
 }
