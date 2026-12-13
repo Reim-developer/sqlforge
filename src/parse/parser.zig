@@ -260,6 +260,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseIndexedSuffix = dml_mod.parseIndexedSuffix;
         pub const atOnConflict = dml_mod.atOnConflict;
         pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
+        pub const startsAssignmentQuery = dml_mod.startsAssignmentQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
         pub const parseMerge = dml_mod.parseMerge;

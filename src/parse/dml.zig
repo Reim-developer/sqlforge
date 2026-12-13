@@ -229,7 +229,7 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     if (self.atKw(.default)) {
         _ = self.advance();
         value = .default;
-    } else if (self.startsParenthesizedQuery()) {
+    } else if (self.startsAssignmentQuery()) {
         _ = self.advance(); // (
         const q = try self.parseQuery();
         _ = try self.expect(.rparen, "')'");
@@ -289,6 +289,91 @@ pub fn atOnConflict(self: anytype) bool {
 /// an assignment value `= (SELECT ...)`.
 pub fn startsParenthesizedQuery(self: anytype) bool {
     return self.at(.lparen) and self.peekQueryStart(1);
+}
+
+/// True when an assignment value is the query form
+/// `= (SELECT ...)`: a parenthesized query with no
+/// operator tail. With a tail (`= (SELECT 1) OR b`)
+/// the value is a subquery expression, and a doubly
+/// parenthesized query is an expression too; a bare
+/// SELECT is never an assignment value.
+pub fn startsAssignmentQuery(self: anytype) bool {
+    if (!self.startsParenthesizedQuery()) return false;
+    // Scan to the close paren matching the current one.
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        const kind = self.peek(i).kind;
+        if (kind == .eof) return false;
+        if (kind == .lparen) depth += 1;
+        if (kind == .rparen) {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        i += 1;
+    }
+    const next = self.peek(i + 1);
+    switch (next.kind) {
+        .dot,
+        .lbracket,
+        .star,
+        .plus,
+        .minus,
+        .slash,
+        .percent,
+        .caret,
+        .amp,
+        .pipe,
+        .concat,
+        .eq,
+        .ne,
+        .lt,
+        .gt,
+        .le,
+        .ge,
+        .shift_left,
+        .shift_right,
+        .colon_colon,
+        .fat_arrow,
+        .arrow,
+        .arrow_text,
+        .hash_arrow,
+        .hash_arrow_text,
+        .at_gt,
+        .lt_at,
+        .at_at,
+        .tilde_star,
+        .bang_tilde,
+        .bang_tilde_star,
+        .caret_at,
+        .question,
+        .question_pipe,
+        .question_amp,
+        .custom_op,
+        => return false,
+        else => {},
+    }
+    if (lexer.isKeyword(next, .or_) or
+        lexer.isKeyword(next, .and_) or
+        lexer.isKeyword(next, .is) or
+        lexer.isKeyword(next, .isnull) or
+        lexer.isKeyword(next, .notnull) or
+        lexer.isKeyword(next, .not) or
+        lexer.isKeyword(next, .collate) or
+        lexer.isKeyword(next, .between) or
+        lexer.isKeyword(next, .in_) or
+        lexer.isKeyword(next, .like) or
+        lexer.isKeyword(next, .ilike) or
+        lexer.isKeyword(next, .glob) or
+        lexer.isKeyword(next, .regexp) or
+        lexer.isKeyword(next, .match) or
+        lexer.isKeyword(next, .similar) or
+        lexer.isKeyword(next, .operator) or
+        lexer.isKeyword(next, .at))
+    {
+        return false;
+    }
+    return true;
 }
 
 /// Parse the optional INDEXED BY / NOT INDEXED suffix
