@@ -65,6 +65,13 @@ defineProps<{
 }
 .diagnostic-rendered {
   margin: 0;
+  /* The documentation theme frames pre elements in
+     markdown content with a border and padding. The
+     rendered diagnostic sits on the panel surface, so
+     it takes no frame of its own; the padding is the
+     spacing the panel already renders with. */
+  border: none;
+  padding: 0.75rem 1rem;
   overflow-x: auto;
   font-family: var(
     --sl-font-mono,
