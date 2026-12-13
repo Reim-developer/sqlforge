@@ -28,6 +28,16 @@
 //! kinds and spans stay in `diag` (parse) and
 //! `schema` (schema checking), this module consumes
 //! them, and no verdict changes with the rendering.
+//!
+//! The work splits by responsibility: the
+//! message and label catalog is catalog.zig,
+//! source excerpt and windowing computation
+//! is excerpt.zig, gutter, source-row, and
+//! caret-row layout is layout.zig, and
+//! display-width measurement is width.zig.
+//! This file is the public entry: options,
+//! the render functions, and the overall
+//! shape of one diagnostic.
 
 const std = @import("std");
 const span_mod = @import("span");
@@ -36,6 +46,7 @@ const schema_mod = @import("schema");
 const width_mod = @import("width.zig");
 const catalog = @import("catalog.zig");
 const excerpt = @import("excerpt.zig");
+const layout = @import("layout.zig");
 
 /// The display-width helpers the renderer aligns
 /// carets with.
@@ -189,38 +200,6 @@ pub fn displayWidth(text: []const u8, tab_width: usize) usize {
     return col;
 }
 
-// -- layout -----------------------------------------
-
-fn digits(value: u32) usize {
-    var count: usize = 1;
-    var rest = value / 10;
-    while (rest > 0) : (rest /= 10) count += 1;
-    return count;
-}
-
-fn writeSpaces(writer: *std.Io.Writer, count: usize) !void {
-    var remaining = count;
-    const chunk = "                                ";
-    while (remaining > 0) {
-        const take = @min(remaining, chunk.len);
-        try writer.writeAll(chunk[0..take]);
-        remaining -= take;
-    }
-}
-
-/// The gutter before the `|` of a content row: the
-/// line number right-aligned in `gutter` cells, or
-/// blanks for the rows that carry no number.
-fn writeGutter(writer: *std.Io.Writer, gutter: usize, number: ?u32) !void {
-    if (number) |n| {
-        try writeSpaces(writer, gutter - digits(n));
-        try writer.print("{d}", .{n});
-    } else {
-        try writeSpaces(writer, gutter);
-    }
-    try writer.writeAll("  | ");
-}
-
 fn renderCore(
     writer: *std.Io.Writer,
     source: []const u8,
@@ -240,15 +219,15 @@ fn renderCore(
     const first_line = excerpt.lineAt(source, start);
     const last_line = excerpt.lineAt(source, last_pos);
     const total_lines = last_line.number - first_line.number + 1;
-    const gutter = digits(last_line.number);
+    const gutter = layout.digits(last_line.number);
     const head_col = start - first_line.start + 1;
 
     try writer.writeAll("error: ");
     try text.writeMessage(writer);
     try writer.writeByte('\n');
-    try writeSpaces(writer, gutter + 1);
+    try layout.writeSpaces(writer, gutter + 1);
     try writer.print("--> {d}:{d}\n", .{ first_line.number, head_col });
-    try writeSpaces(writer, gutter + 2);
+    try layout.writeSpaces(writer, gutter + 2);
     try writer.writeAll("|\n");
 
     // A span over many lines shows its first lines
@@ -265,7 +244,7 @@ fn renderCore(
             index >= total_lines - show_tail;
         if (shown) {
             const is_last = line.number == last_line.number;
-            try renderLine(
+            try layout.renderLine(
                 writer,
                 source,
                 line,
@@ -278,93 +257,13 @@ fn renderCore(
                 is_last and text.hasLabel(),
             );
         } else if (!elision_written) {
-            try writeGutter(writer, gutter, null);
+            try layout.writeGutter(writer, gutter, null);
             try writer.writeAll("...\n");
             elision_written = true;
         }
         if (line.number == last_line.number) break;
         line = excerpt.finishLine(source, line.next, line.number + 1);
         index += 1;
-    }
-}
-
-fn renderLine(
-    writer: *std.Io.Writer,
-    source: []const u8,
-    line: excerpt.Line,
-    span_start: usize,
-    span_end: usize,
-    gutter: usize,
-    tab_width: usize,
-    max_width: usize,
-    label_text: anytype,
-    show_label: bool,
-) std.Io.Writer.Error!void {
-    const seg_byte_start = @min(@max(span_start, line.start), line.end);
-    const seg_byte_end = @min(@max(span_end, seg_byte_start), line.end);
-    const metrics = excerpt.lineMetrics(source, line, seg_byte_start, seg_byte_end, tab_width);
-    const window = excerpt.lineWindow(source, line, metrics, tab_width, max_width);
-    const cut_left = window.byte_start > line.start;
-    const cut_right = window.byte_end < line.end;
-
-    try writeGutter(writer, gutter, line.number);
-    if (cut_left) try writer.writeAll("...");
-    try writeSourceSlice(writer, source, window, tab_width);
-    if (cut_right) try writer.writeAll("...");
-    try writer.writeByte('\n');
-
-    try writeGutter(writer, gutter, null);
-    const caret_offset = (metrics.seg_start - window.col_start) +
-        @as(usize, if (cut_left) 3 else 0);
-    try writeSpaces(writer, caret_offset);
-    var carets = metrics.seg_end - metrics.seg_start;
-    var truncated = false;
-    if (carets == 0) {
-        carets = 1;
-    } else if (metrics.seg_end > window.col_end) {
-        carets = window.col_end - metrics.seg_start;
-        truncated = true;
-    }
-    var written: usize = 0;
-    while (written < carets) : (written += 1) try writer.writeByte('^');
-    if (truncated) try writer.writeAll("...");
-    if (show_label) {
-        try writer.writeByte(' ');
-        try label_text.writeLabel(writer);
-    }
-    try writer.writeByte('\n');
-}
-
-/// Write the windowed slice of a line with tabs
-/// expanded to their tab stops and sanitized units
-/// replaced. Column tracking starts at the window
-/// start so tab stops match the caret row.
-fn writeSourceSlice(
-    writer: *std.Io.Writer,
-    source: []const u8,
-    window: excerpt.Window,
-    tab_width: usize,
-) !void {
-    var col = window.col_start;
-    var i = window.byte_start;
-    while (i < window.byte_end) {
-        const unit = width_mod.decodeFirst(source[i..window.byte_end]);
-        if (unit.codepoint == '\t') {
-            const spaces = tab_width - col % tab_width;
-            try writeSpaces(writer, spaces);
-            col += spaces;
-        } else if (unit.codepoint) |cp| {
-            if (width_mod.isSanitized(cp)) {
-                try writer.writeAll("\u{fffd}");
-            } else {
-                try writer.writeAll(source[i .. i + unit.len]);
-            }
-            col += unit.width;
-        } else {
-            try writer.writeAll("\u{fffd}");
-            col += 1;
-        }
-        i += unit.len;
     }
 }
 
