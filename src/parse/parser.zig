@@ -412,6 +412,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parsePreparedTransactionId = utility_mod.parsePreparedTransactionId;
         pub const parseCall = utility_mod.parseCall;
         pub const parseDo = utility_mod.parseDo;
+        pub const parseDeclareCursor = utility_mod.parseDeclareCursor;
+        pub const parseFetch = utility_mod.parseFetch;
+        pub const parseCloseCursor = utility_mod.parseCloseCursor;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -703,6 +706,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .start, &stmtStartTransaction },
                     .{ .call, &stmtCall },
                     .{ .do, &stmtDo },
+                    .{ .declare, &stmtDeclareCursor },
+                    .{ .fetch, &stmtFetch },
+                    .{ .move, &stmtFetch },
+                    .{ .close, &stmtCloseCursor },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -816,6 +823,18 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtDo(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseDo, .{self});
+        }
+
+        fn stmtDeclareCursor(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDeclareCursor, .{self});
+        }
+
+        fn stmtFetch(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseFetch, .{self});
+        }
+
+        fn stmtCloseCursor(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCloseCursor, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

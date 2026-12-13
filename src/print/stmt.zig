@@ -3455,6 +3455,49 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             };
             try printFunctionCall(w, ctx, &fn_call);
         },
+        .declare_cursor => |*decl| {
+            try w.writeAll("DECLARE ");
+            try printName(w, ctx, decl.name);
+            if (decl.binary) try w.writeAll(" BINARY");
+            if (decl.insensitive) try w.writeAll(" INSENSITIVE");
+            if (decl.scroll) |scroll| {
+                try w.writeAll(if (scroll) " SCROLL" else " NO SCROLL");
+            }
+            try w.writeAll(" CURSOR");
+            if (decl.hold) |hold| {
+                try w.writeAll(if (hold) " WITH HOLD" else " WITHOUT HOLD");
+            }
+            try w.writeAll(" FOR ");
+            try printQuery(w, ctx, decl.query);
+        },
+        .fetch => |*fetch| {
+            try w.writeAll(if (fetch.move) "MOVE " else "FETCH ");
+            try w.writeAll(enumText(ast.Utility.Fetch.Direction, fetch.direction, .{
+                .next = "NEXT",
+                .prior = "PRIOR",
+                .first = "FIRST",
+                .last = "LAST",
+                .absolute = "ABSOLUTE",
+                .relative = "RELATIVE",
+                .forward = "FORWARD",
+                .backward = "BACKWARD",
+            }));
+            if (fetch.all) {
+                try w.writeAll(" ALL");
+            } else if (fetch.count) |count| {
+                try w.print(" {d}", .{count});
+            }
+            try w.writeAll(" FROM ");
+            try printName(w, ctx, fetch.cursor);
+        },
+        .close_cursor => |cursor| {
+            try w.writeAll("CLOSE ");
+            if (cursor) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
         .do_ => |*do_stmt| {
             try w.writeAll("DO ");
             if (do_stmt.language) |language| {

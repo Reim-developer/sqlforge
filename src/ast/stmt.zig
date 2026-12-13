@@ -2493,6 +2493,50 @@ pub const Utility = struct {
         call: Call,
         /// DO [LANGUAGE language] body.
         do_: Do,
+        /// DECLARE name cursor options CURSOR
+        /// [WITH | WITHOUT HOLD] FOR query.
+        declare_cursor: DeclareCursor,
+        /// FETCH or MOVE direction FROM cursor.
+        fetch: Fetch,
+        /// CLOSE cursor, or CLOSE ALL (null).
+        close_cursor: ?Name,
+    };
+
+    /// DECLARE CURSOR.
+    pub const DeclareCursor = struct {
+        name: Name,
+        binary: bool = false,
+        insensitive: bool = false,
+        /// SCROLL (true) or NO SCROLL (false).
+        scroll: ?bool = null,
+        /// WITH HOLD (true) or WITHOUT HOLD
+        /// (false).
+        hold: ?bool = null,
+        query: *Query,
+    };
+
+    /// FETCH and MOVE.
+    pub const Fetch = struct {
+        /// True for MOVE, false for FETCH.
+        move: bool = false,
+        direction: Direction = .next,
+        /// The row count of ABSOLUTE, RELATIVE,
+        /// FORWARD, BACKWARD, and bare-count forms.
+        count: ?i64 = null,
+        /// True for the ALL count form.
+        all: bool = false,
+        cursor: Name,
+
+        pub const Direction = enum {
+            next,
+            prior,
+            first,
+            last,
+            absolute,
+            relative,
+            forward,
+            backward,
+        };
     };
 
     /// CALL: a procedure name and call arguments

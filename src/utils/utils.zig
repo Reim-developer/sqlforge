@@ -140,6 +140,7 @@ pub const Role = enum {
     policy_reference,
     role_definition,
     notify_channel,
+    cursor_definition,
     /// A SAVEPOINT name being referenced (RELEASE,
     /// ROLLBACK TO).
     savepoint_reference,
@@ -199,6 +200,7 @@ pub const Role = enum {
             .type_definition,
             .sequence_definition,
             .operator_class_definition,
+            .cursor_definition,
             => true,
             else => false,
         };

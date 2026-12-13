@@ -95,8 +95,8 @@ test "158: FETCH WITH TIES and WHERE CURRENT OF" {
 
     try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS WITH TIES"));
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "SELECT a FROM t FETCH FIRST 3 ROWS WITH TIES"));
-    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(setup_ddl, "UPDATE t SET a = 1 WHERE CURRENT OF c"));
-    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(setup_ddl, "DELETE FROM t WHERE CURRENT OF c"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "UPDATE t SET a = 1 WHERE CURRENT OF c"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "DELETE FROM t WHERE CURRENT OF c"));
 }
 
 test "158: SELECT INTO GLOBAL and LOCAL TEMP" {

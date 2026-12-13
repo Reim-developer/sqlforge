@@ -1046,6 +1046,7 @@ pub fn Ctx(comptime InternerT: type) type {
         operators: []const model.Operator = &.{},
         aggregates: []const model.Aggregate = &.{},
         prepared: []const model.Prepared = &.{},
+        cursors: []const model.Cursor = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1170,6 +1171,7 @@ pub fn Ctx(comptime InternerT: type) type {
                 .operators = objs.operators,
                 .aggregates = objs.aggregates,
                 .prepared = objs.prepared,
+                .cursors = objs.cursors,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1840,6 +1842,9 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkSettingName = admin_mod.checkSettingName;
         pub const checkGrant = admin_mod.checkGrant;
         pub const checkUtility = utility_mod.checkUtility;
+        pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
+        pub const checkCursorExists = utility_mod.checkCursorExists;
+        pub const findCursor = utility_mod.findCursor;
         pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------

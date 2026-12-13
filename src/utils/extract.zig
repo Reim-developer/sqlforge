@@ -552,6 +552,9 @@ fn nameRole(
     if (P == AggregateOptions and isField(field, "mfinalfunc_modify")) return .{ .role = .storage_parameter };
     if (P == AggregateOptions and isField(field, "parallel")) return .{ .role = .storage_parameter };
     if (P == Utility.Do and isField(field, "language")) return .{ .role = .language_name };
+    if (P == Utility.DeclareCursor and isField(field, "name")) return .{ .role = .cursor_definition };
+    if (P == Utility.Fetch and isField(field, "cursor")) return .{ .role = .cursor_reference };
+    if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }

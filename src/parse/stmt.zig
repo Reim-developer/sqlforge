@@ -223,6 +223,7 @@ pub fn parseExplain(self: anytype) Error!Statement {
             .query, .insert, .update, .delete, .merge, .execute_stmt, .create_materialized_view, .refresh_materialized_view => true,
             .create_table => |ct| ct.as_query != null or
                 ct.as_execute != null,
+            .utility => |u| u.kind == .declare_cursor,
             else => false,
         };
         if (!explainable) {

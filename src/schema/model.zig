@@ -525,6 +525,15 @@ pub const Prepared = struct {
     result_columns: []const ResultColumn = &.{},
 };
 
+/// One declared cursor (PostgreSQL
+/// `DECLARE CURSOR`), with its result columns.
+pub const Cursor = struct {
+    name: []const u8,
+    key: []const u8,
+    hold: bool = false,
+    result_columns: []const ResultColumn = &.{},
+};
+
 /// Every modeled object of a schema, bundled for
 /// the checker and derivation cores.
 pub const Objects = struct {
@@ -544,6 +553,7 @@ pub const Objects = struct {
     operators: []const Operator = &.{},
     aggregates: []const Aggregate = &.{},
     prepared: []const Prepared = &.{},
+    cursors: []const Cursor = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -591,6 +601,8 @@ pub const Schema = struct {
     /// Modeled prepared statements
     /// (PostgreSQL).
     prepared: []const Prepared = &.{},
+    /// Modeled declared cursors (PostgreSQL).
+    cursors: []const Cursor = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -613,6 +625,7 @@ pub const Schema = struct {
             .operators = self.operators,
             .aggregates = self.aggregates,
             .prepared = self.prepared,
+            .cursors = self.cursors,
         };
     }
 

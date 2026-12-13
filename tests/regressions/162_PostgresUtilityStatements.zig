@@ -144,3 +144,44 @@ test "CALL and DO parse, round-trip, and check" {
     try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "DO $$ BEGIN END $$"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "DO LANGUAGE nosuchlang $$ BEGIN END $$"));
 }
+
+test "DECLARE CURSOR, FETCH, MOVE, and CLOSE" {
+    try roundTrips("DECLARE c CURSOR FOR SELECT a FROM t");
+    try roundTrips("DECLARE c BINARY INSENSITIVE SCROLL CURSOR WITH HOLD FOR SELECT a FROM t");
+    try roundTrips("DECLARE c NO SCROLL CURSOR WITHOUT HOLD FOR TABLE t");
+    try roundTrips("FETCH c");
+    try roundTrips("FETCH NEXT FROM c");
+    try roundTrips("FETCH PRIOR IN c");
+    try roundTrips("FETCH FIRST FROM c");
+    try roundTrips("FETCH LAST FROM c");
+    try roundTrips("FETCH ABSOLUTE 3 FROM c");
+    try roundTrips("FETCH RELATIVE -2 FROM c");
+    try roundTrips("FETCH FORWARD 5 FROM c");
+    try roundTrips("FETCH FORWARD ALL FROM c");
+    try roundTrips("FETCH BACKWARD 2 FROM c");
+    try roundTrips("FETCH ALL FROM c");
+    try roundTrips("FETCH 5 FROM c");
+    try roundTrips("MOVE FORWARD ALL IN c");
+    try roundTrips("CLOSE c");
+    try roundTrips("CLOSE ALL");
+    try roundTrips("EXPLAIN DECLARE c CURSOR FOR SELECT 1");
+    try rejectsPostgres("FETCH ABSOLUTE FROM c");
+    try rejectsPostgres("FETCH ABSOLUTE 1.5 FROM c");
+    try rejectsPostgres("DECLARE c CURSOR FOR INSERT INTO t VALUES (1)");
+    try rejectsSqlite("DECLARE c CURSOR FOR SELECT 1");
+    try rejectsSqlite("FETCH c");
+
+    const ddl = base_ddl ++ "DECLARE c CURSOR FOR SELECT a, b FROM t;";
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "FETCH NEXT FROM c"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "MOVE ALL FROM c"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "CLOSE c"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "UPDATE t SET a = 1 WHERE CURRENT OF c"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "DELETE FROM t WHERE CURRENT OF c"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "FETCH NEXT FROM nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "CLOSE nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "DECLARE c CURSOR FOR SELECT 1"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "DECLARE c CURSOR FOR SELECT nosuch FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "UPDATE t SET a = 1 WHERE CURRENT OF c"));
+    // CLOSE in derivation removes the cursor.
+    try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, ddl ++ " CLOSE c; FETCH c;", schema.postgres));
+}

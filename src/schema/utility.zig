@@ -38,6 +38,18 @@ pub fn checkUtility(
             return &.{};
         },
         .call => |*call| return checkCall(self, stmt, call),
+        .declare_cursor => |*decl| {
+            _ = try checkDeclareCursor(self, decl);
+            return &.{};
+        },
+        .fetch => |*fetch| {
+            const cursor = try checkCursorExists(self, fetch.cursor) orelse return &.{};
+            return if (fetch.move) &.{} else cursor.result_columns;
+        },
+        .close_cursor => |cursor| {
+            if (cursor) |name| _ = try checkCursorExists(self, name);
+            return &.{};
+        },
         .do_ => |*do_stmt| {
             if (do_stmt.language) |language| {
                 const key = try self.nameKey(language);
@@ -153,4 +165,47 @@ fn checkCall(
     try self.fail(call.name.span, .unknown_function, display, "procedure does not exist: {s}", .{display});
     try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
     return &.{};
+}
+
+/// Find a modeled cursor by key.
+pub fn findCursor(self: anytype, key: []const u8) ?*const model.Cursor {
+    for (self.cursors) |*cursor| {
+        if (std.mem.eql(u8, cursor.key, key)) return cursor;
+    }
+    return null;
+}
+
+/// Validate a cursor reference (FETCH, MOVE,
+/// CLOSE, WHERE CURRENT OF).
+pub fn checkCursorExists(
+    self: anytype,
+    name: ast.Name,
+) CheckError!?*const model.Cursor {
+    const key = try self.nameKey(name);
+    const cursor = findCursor(self, key) orelse {
+        try self.fail(name.span, .constraint_violation, self.nameText(name), "cursor does not exist: {s}", .{self.nameText(name)});
+        return null;
+    };
+    return cursor;
+}
+
+/// Check DECLARE CURSOR and return the cursor
+/// record derivation registers. A duplicate name
+/// rejects, as in PostgreSQL.
+pub fn checkDeclareCursor(
+    self: anytype,
+    decl: *const ast.Utility.DeclareCursor,
+) CheckError!?model.Cursor {
+    const key = try self.nameKey(decl.name);
+    if (findCursor(self, key) != null) {
+        try self.fail(decl.name.span, .duplicate_object, self.nameText(decl.name), "cursor already exists: {s}", .{self.nameText(decl.name)});
+        return null;
+    }
+    const outcome = try self.checkQuery(decl.query, null);
+    return .{
+        .name = self.nameText(decl.name),
+        .key = key,
+        .hold = decl.hold orelse false,
+        .result_columns = outcome.cols,
+    };
 }

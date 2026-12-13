@@ -205,6 +205,7 @@ fn deriveInto(
         .operators = outcome.objects.operators,
         .aggregates = outcome.objects.aggregates,
         .prepared = outcome.objects.prepared,
+        .cursors = outcome.objects.cursors,
         .arena = arena,
     };
 }
@@ -346,6 +347,7 @@ pub fn deriveCore(
             .operators = try model.deepCopy(alloc, []const model.Operator, state.operators.constItems()),
             .aggregates = try model.deepCopy(alloc, []const model.Aggregate, state.aggregates.constItems()),
             .prepared = try model.deepCopy(alloc, []const model.Prepared, state.prepared.constItems()),
+            .cursors = try model.deepCopy(alloc, []const model.Cursor, state.cursors.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -371,6 +373,7 @@ const DeriveState = struct {
     operators: mem.SmallVector(model.Operator, 2) = .{},
     aggregates: mem.SmallVector(model.Aggregate, 2) = .{},
     prepared: mem.SmallVector(model.Prepared, 2) = .{},
+    cursors: mem.SmallVector(model.Cursor, 2) = .{},
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL
@@ -468,7 +471,34 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .grant => |grant| try ctx.checkGrant(grant),
         .comment => |comment| try ctx.checkComment(comment),
         .refresh_materialized_view => |v| try ctx.checkRefreshMaterializedView(v),
-        .utility => |utility| _ = try ctx.checkUtility(utility),
+        .utility => |utility| switch (utility.kind) {
+            .declare_cursor => |*decl| {
+                const diags_before = ctx.diags.len;
+                if (try ctx.checkDeclareCursor(decl)) |cursor| {
+                    if (ctx.diags.len == diags_before) {
+                        try state.cursors.append(alloc, cursor);
+                    }
+                }
+            },
+            .close_cursor => |cursor| {
+                const diags_before = ctx.diags.len;
+                _ = try ctx.checkUtility(utility);
+                if (ctx.diags.len != diags_before) return;
+                if (cursor) |name| {
+                    const key = try ctx.nameKey(name);
+                    var kept: mem.SmallVector(model.Cursor, 2) = .{};
+                    for (state.cursors.constItems()) |existing| {
+                        if (!std.mem.eql(u8, existing.key, key)) {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.cursors = kept;
+                } else {
+                    state.cursors = .{};
+                }
+            },
+            else => _ = try ctx.checkUtility(utility),
+        },
         .deallocate => |deallocate| {
             const diags_before = ctx.diags.len;
             if (try ctx.checkDeallocate(deallocate)) |key| {
@@ -1223,6 +1253,7 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.operators = state.operators.constItems();
     ctx.aggregates = state.aggregates.constItems();
     ctx.prepared = state.prepared.constItems();
+    ctx.cursors = state.cursors.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
