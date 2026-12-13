@@ -615,6 +615,7 @@ fn nameRole(
     if (P == ast.DropUserMapping and isField(field, "server")) return .{ .role = .foreign_server_name };
     if ((P == ast.CreateUserMapping or P == ast.AlterUserMapping or P == ast.DropUserMapping) and isField(field, "role") and isVariant(variant, "role")) return .{ .role = .role_reference };
     if (P == ast.ForeignOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateType.BaseOptions.GenericOption and isField(field, "name")) return .{ .role = .storage_parameter };
     if (P == ast.AlterTable.FdwOption and isField(field, "name")) return .{ .role = .storage_parameter };
     if (P == ast.CreateForeignTable and isField(field, "server")) return .{ .role = .foreign_server_name };
     if (P == TableConstraint and isField(field, "kind") and isVariant(variant, "not_null")) return .{ .role = .column_reference };
