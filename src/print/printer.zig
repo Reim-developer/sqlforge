@@ -189,6 +189,15 @@ pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
         try w.writeAll(text);
         return;
     }
+    try printNameQuoted(w, ctx, name);
+}
+
+/// Print an identifier always quoted, for positions
+/// where the bare form would re-parse as a different
+/// construct (a generic base-type option named like
+/// a recognized option, as in "INPUT").
+pub fn printNameQuoted(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+    const text = ctx.interner.str(name.id);
     try w.writeByte('"');
     for (text) |c| {
         if (c == '"') try w.writeByte('"');
@@ -557,7 +566,15 @@ fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: 
             // PostgreSQL type positions, where only
             // multiword-type words continue the name.
             const text = ctx.interner.str(name.id);
-            try w.writeByte(if (isTypeContinuationWord(text)) ' ' else '.');
+            // SETOF type is a multiword form: the
+            // word after SETOF is the element type,
+            // never a qualification.
+            const prev = ctx.interner.str(
+                ty.names.constItems()[i - 1].id,
+            );
+            const space = isTypeContinuationWord(text) or
+                (i == 1 and std.ascii.eqlIgnoreCase(prev, "setof"));
+            try w.writeByte(if (space) ' ' else '.');
         }
         try printTypeNameWord(w, ctx, name, bare_setof);
         if (ty.params_at != null and ty.params_at.? == i + 1) {

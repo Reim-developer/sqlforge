@@ -178,6 +178,7 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
         try names.append(self.arena, try self.internName(setof_tok.span, setof_tok.text));
         try names.appendSlice(self.arena, ty.names.constItems());
         ty.names = names;
+        if (ty.params_at) |at| ty.params_at = at + 1;
         ty.span = setof_tok.span.join(ty.span);
         arg.type_name = ty;
     } else {
