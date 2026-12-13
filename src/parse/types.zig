@@ -203,7 +203,14 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
             continue;
         }
         if (t.kind == .quoted_ident or t.kind == .backtick_ident) {
-            if (mode == .pg_type and names.len > 0 and !after_dot) break;
+            // A quoted word continues a PostgreSQL
+            // type name only after a dot
+            // (pg_catalog."int4"); a space-separated
+            // quoted word ends the name, as in
+            // int "with". SQLite type names are name
+            // sequences and keep the continuation.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                names.len > 0 and !after_dot) break;
             after_dot = false;
             try names.append(self.arena, try self.parseName());
             span = span.join(names.constItems()[names.len - 1].span);

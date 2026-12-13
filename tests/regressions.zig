@@ -200,4 +200,5 @@ comptime {
     _ = @import("regressions/203_PostgresSpecialFormArgumentBound.zig");
     _ = @import("regressions/204_DuplicateLimitOffsetClause.zig");
     _ = @import("regressions/205_EmptyRoleNameRoundTrip.zig");
+    _ = @import("regressions/206_QuotedTypeContinuation.zig");
 }
