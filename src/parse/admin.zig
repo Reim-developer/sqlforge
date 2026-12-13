@@ -46,20 +46,31 @@ pub fn parseSet(self: anytype) Error!Statement {
         if (self.eatKw(.default)) {
             stmt.kind = .{ .session_authorization = null };
         } else {
-            stmt.kind = .{ .session_authorization = try self.parseNonReservedName() };
+            stmt.kind = .{ .session_authorization = try parseRoleNameOrString(self) };
         }
         return boxSet(self, start.span, stmt);
     }
+    var scope_written = false;
     if (self.eatWord("session")) {
         stmt.scope = .session;
+        scope_written = true;
     } else if (self.eatKw(.local)) {
         stmt.scope = .local;
+        scope_written = true;
+    }
+    if (self.atWord("session") and self.peekWordIs(1, "characteristics")) {
+        _ = self.advance();
+        _ = self.advance();
+        _ = try self.expectKw(.as, "AS");
+        _ = try self.expectKw(.transaction, "TRANSACTION");
+        stmt.kind = .{ .session_characteristics = try self.parseTransactionModes() };
+        return boxSet(self, start.span, stmt);
     }
     if (self.eatWord("role")) {
         if (self.eatWord("none")) {
             stmt.kind = .{ .role = null };
         } else {
-            stmt.kind = .{ .role = try self.parseNonReservedName() };
+            stmt.kind = .{ .role = try parseRoleNameOrString(self) };
         }
         return boxSet(self, start.span, stmt);
     }
@@ -69,11 +80,17 @@ pub fn parseSet(self: anytype) Error!Statement {
         if (self.eatKw(.default)) {
             stmt.kind = .{ .session_authorization = null };
         } else {
-            stmt.kind = .{ .session_authorization = try self.parseNonReservedName() };
+            stmt.kind = .{ .session_authorization = try parseRoleNameOrString(self) };
         }
         return boxSet(self, start.span, stmt);
     }
-    if (self.eatWord("constraints")) {
+    if (self.atWord("constraints")) {
+        // SET CONSTRAINTS takes no SESSION or LOCAL
+        // scope in PostgreSQL.
+        if (scope_written) {
+            return self.fail(.unexpected_token, "CONSTRAINTS without scope");
+        }
+        _ = self.advance();
         var constraints: ast.SetStmt.Constraints = .{ .deferred = undefined };
         if (self.eatKw(.all)) {
             constraints.all = true;
@@ -147,6 +164,19 @@ pub fn parseSet(self: anytype) Error!Statement {
     }
     stmt.kind = .{ .parameter = try self.parseSetClauseRest(start.span) };
     return boxSet(self, start.span, stmt);
+}
+
+/// A role name in SET ROLE and SET SESSION
+/// AUTHORIZATION: a non-reserved name or a string
+/// literal, which PostgreSQL also admits. The
+/// string form keeps its span, so the checker
+/// treats it as an exact (quoted) name.
+fn parseRoleNameOrString(self: anytype) Error!Name {
+    if (self.atStringLiteral()) {
+        const tok = self.advance();
+        return self.internName(tok.span, try self.decodeAnyString(tok));
+    }
+    return self.parseNonReservedName();
 }
 
 fn boxSet(self: anytype, span: Span, stmt: ast.SetStmt) Error!Statement {
@@ -276,6 +306,11 @@ pub fn parseShow(self: anytype) Error!Statement {
         _ = self.advance();
         _ = self.advance();
         stmt.kind = .session_authorization;
+    } else if (self.atWord("role") and
+        (self.peek(1).kind == .semicolon or self.peek(1).kind == .eof))
+    {
+        _ = self.advance();
+        stmt.kind = .role;
     } else {
         stmt.kind = .{ .parameter = try self.parsePgQualifiedName() };
     }
@@ -361,6 +396,15 @@ pub fn parseTruncate(self: anytype) Error!Statement {
 /// error, as in PostgreSQL.
 pub fn parsePrepare(self: anytype) Error!Statement {
     const start = try self.expectKw(.prepare, "PREPARE");
+    // PREPARE TRANSACTION 'identifier' is the
+    // two-phase-commit form; PREPARE transaction
+    // AS ... prepares a statement named
+    // transaction.
+    if (self.atKw(.transaction) and self.peek(1).kind == .string) {
+        _ = self.advance();
+        const id = try self.parsePreparedTransactionId();
+        return self.boxUtility(start.span, .{ .prepare_transaction = id });
+    }
     const name = try self.parseColId();
     var param_types: SmallVector(ast.TypeName, 2) = .{};
     if (self.eat(.lparen)) {
@@ -808,7 +852,7 @@ fn parseOperatorClassName(self: anytype) Error!ast.Comment.OperatorClassName {
 }
 
 /// Parse the object kind and name of COMMENT ON.
-fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
+pub fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
     if (self.eatWord("access")) {
         if (!self.eatWord("method")) {
             return self.fail(.unexpected_token, "METHOD");

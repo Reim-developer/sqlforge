@@ -1430,6 +1430,10 @@ pub const Explain = struct {
     analyze: bool = false,
     /// True for EXPLAIN QUERY PLAN.
     query_plan: bool = false,
+    /// True for the EXPLAIN VERBOSE and EXPLAIN
+    /// ANALYZE VERBOSE keyword forms
+    /// (PostgreSQL).
+    verbose: bool = false,
     options: SmallVector(Option, 2) = .{},
     /// The explained statement.
     statement: *Statement,
@@ -1941,6 +1945,7 @@ pub const ShowStmt = struct {
         time_zone,
         transaction_isolation_level,
         session_authorization,
+        role,
     };
 };
 
@@ -2459,6 +2464,250 @@ pub const AlterAggregate = struct {
     },
 };
 
+/// A PostgreSQL utility statement: transaction
+/// control beyond BEGIN, CALL, DO, cursors, COPY,
+/// LOCK, notifications, maintenance, and the
+/// owned-object and foreign-schema forms. Each
+/// variant carries the typed payload its checker
+/// validates; option lists are generic name and
+/// value pairs the checker validates against the
+/// statement's option table, as PostgreSQL
+/// validates them at parse analysis.
+pub const Utility = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// ABORT [WORK | TRANSACTION]
+        /// [AND [NO] CHAIN].
+        abort: struct { chain: bool = false },
+        /// START TRANSACTION [modes].
+        start_transaction: SetStmt.TransactionModes,
+        /// COMMIT PREPARED 'identifier'.
+        commit_prepared: []const u8,
+        /// ROLLBACK PREPARED 'identifier'.
+        rollback_prepared: []const u8,
+        /// PREPARE TRANSACTION 'identifier'.
+        prepare_transaction: []const u8,
+        /// CALL procedure (arguments).
+        call: Call,
+        /// DO [LANGUAGE language] body.
+        do_: Do,
+        /// DECLARE name cursor options CURSOR
+        /// [WITH | WITHOUT HOLD] FOR query.
+        declare_cursor: DeclareCursor,
+        /// FETCH or MOVE direction FROM cursor.
+        fetch: Fetch,
+        /// CLOSE cursor, or CLOSE ALL (null).
+        close_cursor: ?Name,
+        /// COPY table or query TO or FROM an
+        /// endpoint with options.
+        copy: Copy,
+        /// LOCK tables in a lock mode.
+        lock: Lock,
+        /// LISTEN channel.
+        listen: Name,
+        /// NOTIFY channel [, payload].
+        notify: Notify,
+        /// UNLISTEN channel, or UNLISTEN *
+        /// (null).
+        unlisten: ?Name,
+        /// DISCARD target.
+        discard: Discard,
+        /// CHECKPOINT.
+        checkpoint,
+        /// LOAD library.
+        load: []const u8,
+        /// CLUSTER [(options)] [table [USING
+        /// index]].
+        cluster: Cluster,
+        /// REPACK [(options)] [table [USING
+        /// INDEX index]].
+        repack: Cluster,
+        /// WAIT FOR LSN lsn [WITH (options)].
+        wait_for_lsn: Wait,
+        /// SECURITY LABEL [FOR provider] ON
+        /// object IS label.
+        security_label: SecurityLabel,
+        /// REASSIGN OWNED BY roles TO role.
+        reassign_owned: ReassignOwned,
+        /// DROP OWNED BY roles [CASCADE].
+        drop_owned: DropOwned,
+        /// IMPORT FOREIGN SCHEMA remote FROM
+        /// SERVER server INTO local.
+        import_foreign_schema: ImportForeignSchema,
+    };
+
+    /// SECURITY LABEL.
+    pub const SecurityLabel = struct {
+        provider: ?Name = null,
+        target: Comment.Target,
+        label: ?[]const u8,
+    };
+
+    /// REASSIGN OWNED BY.
+    pub const ReassignOwned = struct {
+        from: SmallVector(Grant.Grantee, 2),
+        to: Grant.Grantee,
+    };
+
+    /// DROP OWNED BY.
+    pub const DropOwned = struct {
+        roles: SmallVector(Grant.Grantee, 2),
+        cascade: bool = false,
+    };
+
+    /// IMPORT FOREIGN SCHEMA.
+    pub const ImportForeignSchema = struct {
+        remote: Name,
+        limit: enum { none, limit_to, except } = .none,
+        tables: SmallVector(Name, 2) = .{},
+        server: Name,
+        local: Name,
+        options: SmallVector(Option, 2) = .{},
+    };
+
+    /// LOCK.
+    pub const Lock = struct {
+        tables: SmallVector(TableExpr.TableRef, 2),
+        mode: ?Mode = null,
+        nowait: bool = false,
+
+        pub const Mode = enum {
+            access_share,
+            row_share,
+            row_exclusive,
+            share_update_exclusive,
+            share,
+            share_row_exclusive,
+            exclusive,
+            access_exclusive,
+        };
+    };
+
+    /// NOTIFY.
+    pub const Notify = struct {
+        channel: Name,
+        payload: ?[]const u8 = null,
+    };
+
+    /// The DISCARD target.
+    pub const Discard = enum { all, plans, sequences, temp };
+
+    /// CLUSTER and REPACK share one shape.
+    pub const Cluster = struct {
+        options: SmallVector(Option, 2) = .{},
+        table: ?QualifiedName = null,
+        index: ?Name = null,
+    };
+
+    /// WAIT FOR LSN.
+    pub const Wait = struct {
+        lsn: []const u8,
+        options: SmallVector(Option, 2) = .{},
+    };
+
+    /// One name-value option of a parenthesized
+    /// option list (COPY, VACUUM, ANALYZE, WAIT,
+    /// REPACK, IMPORT FOREIGN SCHEMA).
+    pub const Option = struct {
+        name: Name,
+        value: ?Value = null,
+
+        pub const Value = union(enum) {
+            /// A bare word (true, csv, match).
+            word: []const u8,
+            /// A string literal, unescaped.
+            string: []const u8,
+            /// A numeric literal, with sign.
+            number: []const u8,
+            /// A parenthesized column list.
+            columns: SmallVector(Name, 2),
+            /// The `*` form.
+            star,
+        };
+    };
+
+    /// COPY.
+    pub const Copy = struct {
+        target: Target,
+        direction: enum { to, from },
+        endpoint: Endpoint,
+        options: SmallVector(Option, 2) = .{},
+        /// The COPY FROM row filter.
+        where: ?*Expr = null,
+
+        pub const Target = union(enum) {
+            table: Table,
+            /// COPY (statement) TO.
+            statement: *Statement,
+        };
+
+        pub const Table = struct {
+            name: QualifiedName,
+            columns: SmallVector(Name, 2) = .{},
+        };
+
+        pub const Endpoint = union(enum) {
+            stdin,
+            stdout,
+            file: []const u8,
+            program: []const u8,
+        };
+    };
+
+    /// DECLARE CURSOR.
+    pub const DeclareCursor = struct {
+        name: Name,
+        binary: bool = false,
+        insensitive: bool = false,
+        /// SCROLL (true) or NO SCROLL (false).
+        scroll: ?bool = null,
+        /// WITH HOLD (true) or WITHOUT HOLD
+        /// (false).
+        hold: ?bool = null,
+        query: *Query,
+    };
+
+    /// FETCH and MOVE.
+    pub const Fetch = struct {
+        /// True for MOVE, false for FETCH.
+        move: bool = false,
+        direction: Direction = .next,
+        /// The row count of ABSOLUTE, RELATIVE,
+        /// FORWARD, BACKWARD, and bare-count forms.
+        count: ?i64 = null,
+        /// True for the ALL count form.
+        all: bool = false,
+        cursor: Name,
+
+        pub const Direction = enum {
+            next,
+            prior,
+            first,
+            last,
+            absolute,
+            relative,
+            forward,
+            backward,
+        };
+    };
+
+    /// CALL: a procedure name and call arguments
+    /// in positional, named, and VARIADIC form.
+    pub const Call = struct {
+        name: QualifiedName,
+        args: SmallVector(ast.FunctionCall.Arg, 4) = .{},
+    };
+
+    /// DO: an optional language name and the
+    /// opaque body string, never parsed.
+    pub const Do = struct {
+        language: ?Name = null,
+        body: []const u8,
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -2595,10 +2844,39 @@ pub const Statement = struct {
         create_aggregate: *CreateAggregate,
         /// ALTER AGGREGATE.
         alter_aggregate: *AlterAggregate,
+        /// A PostgreSQL utility statement. Boxed
+        /// like the other PostgreSQL payloads.
+        utility: *Utility,
     };
 
-    pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
-    pub const Analyze = struct { name: ?QualifiedName };
+    /// One table of a VACUUM or ANALYZE table
+    /// list (PostgreSQL).
+    pub const MaintenanceTable = struct {
+        only: bool = false,
+        only_paren: bool = false,
+        star: bool = false,
+        name: QualifiedName,
+        columns: SmallVector(Name, 2) = .{},
+    };
+
+    pub const Vacuum = struct {
+        /// SQLite schema name.
+        schema: ?Name = null,
+        /// SQLite VACUUM INTO expression.
+        into: ?*Expr = null,
+        /// PostgreSQL option list.
+        options: SmallVector(Utility.Option, 2) = .{},
+        /// PostgreSQL table list.
+        tables: SmallVector(MaintenanceTable, 2) = .{},
+    };
+    pub const Analyze = struct {
+        /// SQLite table, index, or schema name.
+        name: ?QualifiedName = null,
+        /// PostgreSQL option list.
+        options: SmallVector(Utility.Option, 2) = .{},
+        /// PostgreSQL table list.
+        tables: SmallVector(MaintenanceTable, 2) = .{},
+    };
     /// REINDEX. The bare form (kind `bare`) is the
     /// SQLite form and the PostgreSQL legacy form;
     /// the remaining kinds and the options are

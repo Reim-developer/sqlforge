@@ -164,4 +164,5 @@ comptime {
     _ = @import("regressions/159_PostgresTypeForms.zig");
     _ = @import("regressions/160_PostgresXmlForms.zig");
     _ = @import("regressions/161_PostgresCommandSubforms.zig");
+    _ = @import("regressions/162_PostgresUtilityStatements.zig");
 }

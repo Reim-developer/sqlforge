@@ -4042,5 +4042,193 @@
  {
   "ddl": "CREATE DOMAIN dom AS int CONSTRAINT ck CHECK (VALUE > 0);",
   "sql": "COMMENT ON CONSTRAINT missing ON DOMAIN dom IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL p(1, 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL p(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL p(x => 1, y => 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL f(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL nosuch(1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CALL p(y => 2)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DO $$ BEGIN END $$"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DO LANGUAGE nosuchlang $$ BEGIN END $$"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DECLARE c CURSOR WITH HOLD FOR SELECT a FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DECLARE c CURSOR FOR SELECT nosuch FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "FETCH NEXT FROM nosuch"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CLOSE nosuch"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t (a) FROM STDIN WHERE a > 1"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY nosuch TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t (nosuch) TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t (a, a) TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY v TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY seq TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t TO STDOUT WHERE a > 1"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t TO STDOUT WITH (FORMAT bogus)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t TO STDOUT WITH (FREEZE)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY t FROM STDIN WITH (HEADER true)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "COPY (SELECT a FROM t) TO STDOUT"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "LOCK t IN SHARE MODE"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "LOCK nosuch"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "LISTEN chan"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "NOTIFY chan, 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "UNLISTEN *"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DISCARD PLANS"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "CLUSTER (BOGUS) t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "REPACK (BOGUS) t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "WAIT FOR LSN '0/1' WITH (NO_THROW true)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "WAIT FOR LSN 'bogus'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "WAIT FOR LSN '0/1' WITH (MODE 'x')"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "ANALYZE (VERBOSE) t (a)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "ANALYZE (FULL) t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "ANALYSE t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "VACUUM (BOGUS)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "VACUUM (PARALLEL -1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "SECURITY LABEL ON TABLE nosuch IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "REASSIGN OWNED BY app_user TO CURRENT_USER"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "REASSIGN OWNED BY nosuch TO app_user"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "DROP OWNED BY PUBLIC"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "IMPORT FOREIGN SCHEMA r FROM SERVER srv INTO nosuchschema"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "SET CONSTRAINTS ALL DEFERRED"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int, b text); CREATE TABLE t2(a int); CREATE INDEX ti ON t(a); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE seq; CREATE ROLE app_user; CREATE PROCEDURE p(x int, INOUT y int DEFAULT 1) LANGUAGE sql AS $$ SELECT 1 $$; CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;",
+  "sql": "EXPLAIN VERBOSE SELECT a FROM t"
  }
 ]

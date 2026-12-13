@@ -506,6 +506,14 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .vacuum => |*v| try printVacuum(w, ctx, v),
         .analyze => |*a| {
             try w.writeAll("ANALYZE");
+            if (a.options.len != 0) {
+                try w.writeByte(' ');
+                try printOptionList(w, ctx, a.options.constItems());
+            }
+            if (a.tables.len != 0) {
+                try w.writeByte(' ');
+                try printMaintenanceTables(w, ctx, a.tables.constItems());
+            }
             try printOptKeywordQualifiedName(w, ctx, " ", a.name);
         },
         .reindex => |*r| try printReindex(w, ctx, r),
@@ -537,6 +545,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_operator => |v| try printAlterOperator(w, ctx, v),
         .create_aggregate => |v| try printCreateAggregate(w, ctx, v),
         .alter_aggregate => |v| try printAlterAggregate(w, ctx, v),
+        .utility => |v| try printUtility(w, ctx, v),
     }
 }
 
@@ -796,6 +805,7 @@ pub fn printShow(w: *Writer, ctx: Ctx, stmt: *const ast.ShowStmt) Writer.Error!v
         .time_zone => try w.writeAll("TIME ZONE"),
         .transaction_isolation_level => try w.writeAll("TRANSACTION ISOLATION LEVEL"),
         .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+        .role => try w.writeAll("ROLE"),
     }
 }
 
@@ -1015,7 +1025,18 @@ fn printGrantFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Grant.Funct
 /// Print COMMENT ON.
 pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error!void {
     try w.writeAll("COMMENT ON ");
-    switch (stmt.target) {
+    try printCommentTarget(w, ctx, stmt.target);
+    try w.writeAll(" IS ");
+    if (stmt.text) |text| {
+        try printStringLiteral(w, text);
+    } else {
+        try w.writeAll("NULL");
+    }
+}
+
+/// Print a COMMENT ON or SECURITY LABEL object.
+pub fn printCommentTarget(w: *Writer, ctx: Ctx, target: ast.Comment.Target) Writer.Error!void {
+    switch (target) {
         .access_method => |name| {
             try w.writeAll("ACCESS METHOD ");
             try printName(w, ctx, name);
@@ -1187,12 +1208,6 @@ pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error
             try w.writeAll("VIEW ");
             try printQualifiedName(w, ctx, name);
         },
-    }
-    try w.writeAll(" IS ");
-    if (stmt.text) |text| {
-        try printStringLiteral(w, text);
-    } else {
-        try w.writeAll("NULL");
     }
 }
 
@@ -3076,6 +3091,7 @@ fn printExplain(w: *Writer, ctx: Ctx, ex: *const ast.Explain) Writer.Error!void 
     try w.writeAll("EXPLAIN");
     if (ex.query_plan) try w.writeAll(" QUERY PLAN");
     if (ex.analyze) try w.writeAll(" ANALYZE");
+    if (ex.verbose) try w.writeAll(" VERBOSE");
     try printOptParenList(w, ctx, " (", ex.options, printExplainOption);
     try w.writeByte(' ');
     try printStatement(w, ctx, ex.statement);
@@ -3100,6 +3116,14 @@ fn printPragma(w: *Writer, ctx: Ctx, p: *const ast.Pragma) Writer.Error!void {
 
 fn printVacuum(w: *Writer, ctx: Ctx, v: *const ast.Statement.Vacuum) Writer.Error!void {
     try w.writeAll("VACUUM");
+    if (v.options.len != 0) {
+        try w.writeByte(' ');
+        try printOptionList(w, ctx, v.options.constItems());
+    }
+    if (v.tables.len != 0) {
+        try w.writeByte(' ');
+        try printMaintenanceTables(w, ctx, v.tables.constItems());
+    }
     if (v.schema) |schema| {
         try w.writeByte(' ');
         try printName(w, ctx, schema);
@@ -3413,4 +3437,348 @@ pub fn printEnableMode(
         .enable_replica = "ENABLE REPLICA",
         .enable_always = "ENABLE ALWAYS",
     }));
+}
+
+/// Print a PostgreSQL utility statement.
+pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error!void {
+    switch (stmt.kind) {
+        .abort => |abort| {
+            try w.writeAll("ABORT");
+            if (abort.chain) try w.writeAll(" AND CHAIN");
+        },
+        .start_transaction => |modes| {
+            try w.writeAll("START TRANSACTION");
+            if (modes.isolation != null or modes.access != null or
+                modes.deferrable != null)
+            {
+                try w.writeByte(' ');
+                try printTransactionModes(w, modes);
+            }
+        },
+        .commit_prepared => |id| {
+            try w.writeAll("COMMIT PREPARED ");
+            try printStringLiteral(w, id);
+        },
+        .rollback_prepared => |id| {
+            try w.writeAll("ROLLBACK PREPARED ");
+            try printStringLiteral(w, id);
+        },
+        .prepare_transaction => |id| {
+            try w.writeAll("PREPARE TRANSACTION ");
+            try printStringLiteral(w, id);
+        },
+        .call => |*call| {
+            try w.writeAll("CALL ");
+            const fn_call: ast.FunctionCall = .{
+                .span = stmt.span,
+                .name = call.name,
+                .args = call.args,
+            };
+            try printFunctionCall(w, ctx, &fn_call);
+        },
+        .declare_cursor => |*decl| {
+            try w.writeAll("DECLARE ");
+            try printName(w, ctx, decl.name);
+            if (decl.binary) try w.writeAll(" BINARY");
+            if (decl.insensitive) try w.writeAll(" INSENSITIVE");
+            if (decl.scroll) |scroll| {
+                try w.writeAll(if (scroll) " SCROLL" else " NO SCROLL");
+            }
+            try w.writeAll(" CURSOR");
+            if (decl.hold) |hold| {
+                try w.writeAll(if (hold) " WITH HOLD" else " WITHOUT HOLD");
+            }
+            try w.writeAll(" FOR ");
+            try printQuery(w, ctx, decl.query);
+        },
+        .fetch => |*fetch| {
+            try w.writeAll(if (fetch.move) "MOVE " else "FETCH ");
+            try w.writeAll(enumText(ast.Utility.Fetch.Direction, fetch.direction, .{
+                .next = "NEXT",
+                .prior = "PRIOR",
+                .first = "FIRST",
+                .last = "LAST",
+                .absolute = "ABSOLUTE",
+                .relative = "RELATIVE",
+                .forward = "FORWARD",
+                .backward = "BACKWARD",
+            }));
+            if (fetch.all) {
+                try w.writeAll(" ALL");
+            } else if (fetch.count) |count| {
+                try w.print(" {d}", .{count});
+            }
+            try w.writeAll(" FROM ");
+            try printName(w, ctx, fetch.cursor);
+        },
+        .close_cursor => |cursor| {
+            try w.writeAll("CLOSE ");
+            if (cursor) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+        .copy => |*copy| {
+            try w.writeAll("COPY ");
+            switch (copy.target) {
+                .table => |*table| {
+                    try printQualifiedName(w, ctx, table.name);
+                    if (table.columns.len != 0) {
+                        try w.writeAll(" (");
+                        var joiner: Joiner = .{ .sep = ", " };
+                        for (table.columns.constItems()) |column| {
+                            try joiner.next(w);
+                            try printName(w, ctx, column);
+                        }
+                        try w.writeByte(')');
+                    }
+                },
+                .statement => |inner| {
+                    try w.writeByte('(');
+                    try printStatement(w, ctx, inner);
+                    try w.writeByte(')');
+                },
+            }
+            try w.writeAll(if (copy.direction == .to) " TO " else " FROM ");
+            switch (copy.endpoint) {
+                .stdin => try w.writeAll("STDIN"),
+                .stdout => try w.writeAll("STDOUT"),
+                .file => |path| try printStringLiteral(w, path),
+                .program => |command| {
+                    try w.writeAll("PROGRAM ");
+                    try printStringLiteral(w, command);
+                },
+            }
+            if (copy.options.len != 0) {
+                try w.writeAll(" WITH ");
+                try printOptionList(w, ctx, copy.options.constItems());
+            }
+            if (copy.where) |where| {
+                try w.writeAll(" WHERE ");
+                try printExpr(w, ctx, where);
+            }
+        },
+        .lock => |*lock| {
+            try w.writeAll("LOCK TABLE ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (lock.tables.constItems()) |*ref| {
+                try joiner.next(w);
+                if (ref.only) {
+                    try w.writeAll("ONLY ");
+                    if (ref.only_paren) try w.writeByte('(');
+                }
+                try printQualifiedName(w, ctx, ref.name);
+                if (ref.only_paren) try w.writeByte(')');
+                if (ref.star) try w.writeAll(" *");
+            }
+            if (lock.mode) |mode| {
+                try w.writeAll(" IN ");
+                try w.writeAll(enumText(ast.Utility.Lock.Mode, mode, .{
+                    .access_share = "ACCESS SHARE",
+                    .row_share = "ROW SHARE",
+                    .row_exclusive = "ROW EXCLUSIVE",
+                    .share_update_exclusive = "SHARE UPDATE EXCLUSIVE",
+                    .share = "SHARE",
+                    .share_row_exclusive = "SHARE ROW EXCLUSIVE",
+                    .exclusive = "EXCLUSIVE",
+                    .access_exclusive = "ACCESS EXCLUSIVE",
+                }));
+                try w.writeAll(" MODE");
+            }
+            if (lock.nowait) try w.writeAll(" NOWAIT");
+        },
+        .listen => |channel| {
+            try w.writeAll("LISTEN ");
+            try printName(w, ctx, channel);
+        },
+        .notify => |*notify| {
+            try w.writeAll("NOTIFY ");
+            try printName(w, ctx, notify.channel);
+            if (notify.payload) |payload| {
+                try w.writeAll(", ");
+                try printStringLiteral(w, payload);
+            }
+        },
+        .unlisten => |channel| {
+            try w.writeAll("UNLISTEN ");
+            if (channel) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeByte('*');
+            }
+        },
+        .discard => |target| {
+            try w.writeAll("DISCARD ");
+            try w.writeAll(enumText(ast.Utility.Discard, target, .{
+                .all = "ALL",
+                .plans = "PLANS",
+                .sequences = "SEQUENCES",
+                .temp = "TEMP",
+            }));
+        },
+        .checkpoint => try w.writeAll("CHECKPOINT"),
+        .load => |library| {
+            try w.writeAll("LOAD ");
+            try printStringLiteral(w, library);
+        },
+        .cluster => |*cluster| try printCluster(w, ctx, "CLUSTER", cluster, false),
+        .repack => |*repack| try printCluster(w, ctx, "REPACK", repack, true),
+        .wait_for_lsn => |*wait| {
+            try w.writeAll("WAIT FOR LSN ");
+            try printStringLiteral(w, wait.lsn);
+            if (wait.options.len != 0) {
+                try w.writeAll(" WITH ");
+                try printOptionList(w, ctx, wait.options.constItems());
+            }
+        },
+        .security_label => |*label| {
+            try w.writeAll("SECURITY LABEL");
+            if (label.provider) |provider| {
+                try w.writeAll(" FOR ");
+                try printName(w, ctx, provider);
+            }
+            try w.writeAll(" ON ");
+            try printCommentTarget(w, ctx, label.target);
+            try w.writeAll(" IS ");
+            if (label.label) |text| {
+                try printStringLiteral(w, text);
+            } else {
+                try w.writeAll("NULL");
+            }
+        },
+        .reassign_owned => |*reassign| {
+            try w.writeAll("REASSIGN OWNED BY ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (reassign.from.constItems()) |*role| {
+                try joiner.next(w);
+                try printGrantee(w, ctx, role);
+            }
+            try w.writeAll(" TO ");
+            try printGrantee(w, ctx, &reassign.to);
+        },
+        .drop_owned => |*drop| {
+            try w.writeAll("DROP OWNED BY ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (drop.roles.constItems()) |*role| {
+                try joiner.next(w);
+                try printGrantee(w, ctx, role);
+            }
+            if (drop.cascade) try w.writeAll(" CASCADE");
+        },
+        .import_foreign_schema => |*import| {
+            try w.writeAll("IMPORT FOREIGN SCHEMA ");
+            try printName(w, ctx, import.remote);
+            if (import.limit != .none) {
+                try w.writeAll(if (import.limit == .limit_to) " LIMIT TO (" else " EXCEPT (");
+                var joiner: Joiner = .{ .sep = ", " };
+                for (import.tables.constItems()) |table| {
+                    try joiner.next(w);
+                    try printName(w, ctx, table);
+                }
+                try w.writeByte(')');
+            }
+            try w.writeAll(" FROM SERVER ");
+            try printName(w, ctx, import.server);
+            try w.writeAll(" INTO ");
+            try printName(w, ctx, import.local);
+            if (import.options.len != 0) {
+                try w.writeAll(" OPTIONS ");
+                try printOptionList(w, ctx, import.options.constItems());
+            }
+        },
+        .do_ => |*do_stmt| {
+            try w.writeAll("DO ");
+            if (do_stmt.language) |language| {
+                try w.writeAll("LANGUAGE ");
+                try printName(w, ctx, language);
+                try w.writeByte(' ');
+            }
+            try printStringLiteral(w, do_stmt.body);
+        },
+    }
+}
+
+/// Print a parenthesized option list.
+pub fn printOptionList(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.Utility.Option,
+) Writer.Error!void {
+    try w.writeByte('(');
+    var joiner: Joiner = .{ .sep = ", " };
+    for (options) |option| {
+        try joiner.next(w);
+        try printName(w, ctx, option.name);
+        if (option.value) |value| {
+            try w.writeByte(' ');
+            switch (value) {
+                .word => |word| try w.writeAll(word),
+                .string => |string| try printStringLiteral(w, string),
+                .number => |number| try w.writeAll(number),
+                .star => try w.writeByte('*'),
+                .columns => |columns| {
+                    try w.writeByte('(');
+                    var inner: Joiner = .{ .sep = ", " };
+                    for (columns.constItems()) |column| {
+                        try inner.next(w);
+                        try printName(w, ctx, column);
+                    }
+                    try w.writeByte(')');
+                },
+            }
+        }
+    }
+    try w.writeByte(')');
+}
+
+/// Print CLUSTER or REPACK.
+fn printCluster(
+    w: *Writer,
+    ctx: Ctx,
+    head: []const u8,
+    cluster: *const ast.Utility.Cluster,
+    index_keyword: bool,
+) Writer.Error!void {
+    try w.writeAll(head);
+    if (cluster.options.len != 0) {
+        try w.writeByte(' ');
+        try printOptionList(w, ctx, cluster.options.constItems());
+    }
+    if (cluster.table) |table| {
+        try w.writeByte(' ');
+        try printQualifiedName(w, ctx, table);
+        if (cluster.index) |index| {
+            try w.writeAll(if (index_keyword) " USING INDEX " else " USING ");
+            try printName(w, ctx, index);
+        }
+    }
+}
+
+/// Print a VACUUM or ANALYZE table list.
+fn printMaintenanceTables(
+    w: *Writer,
+    ctx: Ctx,
+    tables: []const ast.Statement.MaintenanceTable,
+) Writer.Error!void {
+    var joiner: Joiner = .{ .sep = ", " };
+    for (tables) |*table| {
+        try joiner.next(w);
+        if (table.only) {
+            try w.writeAll("ONLY ");
+            if (table.only_paren) try w.writeByte('(');
+        }
+        try printQualifiedName(w, ctx, table.name);
+        if (table.only_paren) try w.writeByte(')');
+        if (table.star) try w.writeAll(" *");
+        if (table.columns.len != 0) {
+            try w.writeAll(" (");
+            var inner: Joiner = .{ .sep = ", " };
+            for (table.columns.constItems()) |column| {
+                try inner.next(w);
+                try printName(w, ctx, column);
+            }
+            try w.writeByte(')');
+        }
+    }
 }

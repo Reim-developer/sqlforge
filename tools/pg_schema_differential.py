@@ -65,7 +65,12 @@ EXECUTE_PREFIXES = (
     "SAVEPOINT", "RELEASE", "EXPLAIN", "PRAGMA",
     "SET", "SHOW", "RESET", "TRUNCATE", "GRANT",
     "REVOKE", "COMMENT", "PREPARE", "EXECUTE",
-    "DEALLOCATE", "REFRESH",
+    "DEALLOCATE", "REFRESH", "CALL", "DO",
+    "DECLARE", "FETCH", "MOVE", "CLOSE", "LOCK",
+    "LISTEN", "NOTIFY", "UNLISTEN", "DISCARD",
+    "CHECKPOINT", "LOAD", "CLUSTER", "REPACK",
+    "WAIT", "SECURITY", "REASSIGN", "IMPORT",
+    "ABORT", "START", "ANALYSE", "COPY",
 )
 
 
@@ -82,7 +87,12 @@ def oracle_verdict(cur, sql: str) -> tuple[bool, str]:
     upper = flatten(body).upper()
     cur.execute("SAVEPOINT sqlforge_case")
     try:
-        if upper.startswith(EXECUTE_PREFIXES):
+        if upper.startswith("COPY"):
+            with cur.copy(body) as copy:
+                if re.search(r"\bTO\s+(STDOUT|STDIN|PROGRAM|')", upper):
+                    for _data in copy:
+                        pass
+        elif upper.startswith(EXECUTE_PREFIXES):
             cur.execute(body)
         elif re.search(r"\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b", upper) or (
             re.search(r"\bSELECT\b.*\bINTO\b", upper)

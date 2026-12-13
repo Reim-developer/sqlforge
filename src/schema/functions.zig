@@ -498,6 +498,34 @@ pub fn matchUserFunction(
     arg_names: []const ?[]const u8,
     variadic_last: bool,
 ) UserFnMatch {
+    return matchRoutine(self, key, schema_key, args, arg_names, variadic_last, false);
+}
+
+/// Match a CALL against modeled procedures. The
+/// outcome mirrors `matchUserFunction` with the
+/// kinds exchanged: `matched` is a procedure and
+/// `procedure` carries the function that matched
+/// instead, which CALL rejects.
+pub fn matchProcedure(
+    self: anytype,
+    key: []const u8,
+    schema_key: ?[]const u8,
+    args: []const ExprInfo,
+    arg_names: []const ?[]const u8,
+    variadic_last: bool,
+) UserFnMatch {
+    return matchRoutine(self, key, schema_key, args, arg_names, variadic_last, true);
+}
+
+fn matchRoutine(
+    self: anytype,
+    key: []const u8,
+    schema_key: ?[]const u8,
+    args: []const ExprInfo,
+    arg_names: []const ?[]const u8,
+    variadic_last: bool,
+    want_procedure: bool,
+) UserFnMatch {
     var best: ?UserFnMatch.Matched = null;
     var ambiguous = false;
     var procedure_match: ?*const model.UserFunction = null;
@@ -511,7 +539,7 @@ pub fn matchUserFunction(
             if (!in_default and candidate.schema_key.len != 0) continue;
         }
         const score = scoreCandidate(self, candidate, args, arg_names, variadic_last) orelse continue;
-        if (candidate.procedure) {
+        if (candidate.procedure != want_procedure) {
             procedure_match = candidate;
             continue;
         }

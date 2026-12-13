@@ -31,6 +31,7 @@ const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
+const utility_mod = @import("utility.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -405,6 +406,34 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseRevoke = admin_mod.parseRevoke;
         pub const parseGrantee = admin_mod.parseGrantee;
         pub const parseComment = admin_mod.parseComment;
+        pub const boxUtility = utility_mod.boxUtility;
+        pub const parseAbort = utility_mod.parseAbort;
+        pub const parseStartTransaction = utility_mod.parseStartTransaction;
+        pub const parsePreparedTransactionId = utility_mod.parsePreparedTransactionId;
+        pub const parseCall = utility_mod.parseCall;
+        pub const parseDo = utility_mod.parseDo;
+        pub const parseDeclareCursor = utility_mod.parseDeclareCursor;
+        pub const parseFetch = utility_mod.parseFetch;
+        pub const parseCloseCursor = utility_mod.parseCloseCursor;
+        pub const parseCopy = utility_mod.parseCopy;
+        pub const parseOptionList = utility_mod.parseOptionList;
+        pub const parseLock = utility_mod.parseLock;
+        pub const parseListen = utility_mod.parseListen;
+        pub const parseNotify = utility_mod.parseNotify;
+        pub const parseUnlisten = utility_mod.parseUnlisten;
+        pub const parseDiscard = utility_mod.parseDiscard;
+        pub const parseCheckpoint = utility_mod.parseCheckpoint;
+        pub const parseLoad = utility_mod.parseLoad;
+        pub const parseCluster = utility_mod.parseCluster;
+        pub const parseRepack = utility_mod.parseRepack;
+        pub const parseWait = utility_mod.parseWait;
+        pub const parseVacuumPg = utility_mod.parseVacuumPg;
+        pub const parseAnalyzePg = utility_mod.parseAnalyzePg;
+        pub const parseSecurityLabel = utility_mod.parseSecurityLabel;
+        pub const parseReassignOwned = utility_mod.parseReassignOwned;
+        pub const parseDropOwned = utility_mod.parseDropOwned;
+        pub const parseImportForeignSchema = utility_mod.parseImportForeignSchema;
+        pub const parseCommentTarget = admin_mod.parseCommentTarget;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -692,6 +721,29 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .revoke, &stmtRevoke },
                     .{ .comment, &stmtComment },
                     .{ .refresh, &stmtRefresh },
+                    .{ .abort, &stmtAbort },
+                    .{ .start, &stmtStartTransaction },
+                    .{ .call, &stmtCall },
+                    .{ .do, &stmtDo },
+                    .{ .declare, &stmtDeclareCursor },
+                    .{ .fetch, &stmtFetch },
+                    .{ .move, &stmtFetch },
+                    .{ .close, &stmtCloseCursor },
+                    .{ .copy, &stmtCopy },
+                    .{ .lock, &stmtLock },
+                    .{ .listen, &stmtListen },
+                    .{ .notify, &stmtNotify },
+                    .{ .unlisten, &stmtUnlisten },
+                    .{ .discard, &stmtDiscard },
+                    .{ .checkpoint, &stmtCheckpoint },
+                    .{ .load, &stmtLoad },
+                    .{ .cluster, &stmtCluster },
+                    .{ .repack, &stmtRepack },
+                    .{ .wait, &stmtWait },
+                    .{ .analyse, &stmtAnalyze },
+                    .{ .security, &stmtSecurityLabel },
+                    .{ .reassign, &stmtReassignOwned },
+                    .{ .import, &stmtImportForeignSchema },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -791,6 +843,90 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             return try @call(.never_inline, @TypeOf(self.*).parseRefreshMaterializedView, .{self});
         }
 
+        fn stmtAbort(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseAbort, .{self});
+        }
+
+        fn stmtStartTransaction(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseStartTransaction, .{self});
+        }
+
+        fn stmtCall(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCall, .{self});
+        }
+
+        fn stmtDo(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDo, .{self});
+        }
+
+        fn stmtDeclareCursor(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDeclareCursor, .{self});
+        }
+
+        fn stmtFetch(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseFetch, .{self});
+        }
+
+        fn stmtCloseCursor(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCloseCursor, .{self});
+        }
+
+        fn stmtCopy(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCopy, .{self});
+        }
+
+        fn stmtLock(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseLock, .{self});
+        }
+
+        fn stmtListen(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseListen, .{self});
+        }
+
+        fn stmtNotify(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseNotify, .{self});
+        }
+
+        fn stmtUnlisten(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseUnlisten, .{self});
+        }
+
+        fn stmtDiscard(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDiscard, .{self});
+        }
+
+        fn stmtCheckpoint(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCheckpoint, .{self});
+        }
+
+        fn stmtLoad(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseLoad, .{self});
+        }
+
+        fn stmtCluster(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCluster, .{self});
+        }
+
+        fn stmtRepack(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseRepack, .{self});
+        }
+
+        fn stmtWait(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseWait, .{self});
+        }
+
+        fn stmtSecurityLabel(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseSecurityLabel, .{self});
+        }
+
+        fn stmtReassignOwned(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseReassignOwned, .{self});
+        }
+
+        fn stmtImportForeignSchema(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseImportForeignSchema, .{self});
+        }
+
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {
             return try self.parseCreate();
         }
@@ -835,10 +971,16 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         fn stmtVacuum(self: *@This(), _: ?ast.With) Error!Statement {
+            if (desc.pg_fragments) {
+                return try @call(.never_inline, @TypeOf(self.*).parseVacuumPg, .{self});
+            }
             return try self.parseVacuum();
         }
 
         fn stmtAnalyze(self: *@This(), _: ?ast.With) Error!Statement {
+            if (desc.pg_fragments) {
+                return try @call(.never_inline, @TypeOf(self.*).parseAnalyzePg, .{self});
+            }
             const start = self.advance();
             var name: ?QualifiedName = null;
             if (self.atNameStart() or self.at(.string)) name = try self.parseQualifiedNameOrString();

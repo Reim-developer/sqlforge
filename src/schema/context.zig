@@ -45,6 +45,7 @@ const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
+const utility_mod = @import("utility.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1045,6 +1046,7 @@ pub fn Ctx(comptime InternerT: type) type {
         operators: []const model.Operator = &.{},
         aggregates: []const model.Aggregate = &.{},
         prepared: []const model.Prepared = &.{},
+        cursors: []const model.Cursor = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1169,6 +1171,7 @@ pub fn Ctx(comptime InternerT: type) type {
                 .operators = objs.operators,
                 .aggregates = objs.aggregates,
                 .prepared = objs.prepared,
+                .cursors = objs.cursors,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1212,7 +1215,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn nameQuoted(self: *Self, name: Name) bool {
             if (name.span.start >= self.source.len) return false;
             const c = self.source[name.span.start];
-            return c == '"' or c == '`' or c == '[';
+            return c == '"' or c == '`' or c == '[' or c == '\'';
         }
 
         /// Match key for an AST name, allocated when
@@ -1838,6 +1841,12 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
         pub const checkGrant = admin_mod.checkGrant;
+        pub const checkUtility = utility_mod.checkUtility;
+        pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
+        pub const checkCursorExists = utility_mod.checkCursorExists;
+        pub const findCursor = utility_mod.findCursor;
+        pub const checkVacuumPg = utility_mod.checkVacuumPg;
+        pub const checkAnalyzePg = utility_mod.checkAnalyzePg;
         pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------
@@ -1951,6 +1960,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const findFunctionIndex = functions_mod.findFunctionIndex;
         pub const checkCreateFunction = functions_mod.checkCreateFunction;
         pub const matchUserFunction = functions_mod.matchUserFunction;
+        pub const matchProcedure = functions_mod.matchProcedure;
         pub const resolveFunctionSignature = functions_mod.resolveFunctionSignature;
         pub const alterFunction = functions_mod.alterFunction;
         pub const userFunctionNameVisible = functions_mod.userFunctionNameVisible;

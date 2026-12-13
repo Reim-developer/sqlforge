@@ -164,6 +164,11 @@ pub fn checkShow(self: anytype, stmt: *const ast.ShowStmt) CheckError![]const Re
             .class = .text,
             .nullable = false,
         }),
+        .role => try cols.append(self.alloc, .{
+            .name = "role",
+            .class = .text,
+            .nullable = false,
+        }),
     }
     return self.finish(ResultColumn, 4, &cols);
 }
