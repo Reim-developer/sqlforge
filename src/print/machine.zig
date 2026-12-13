@@ -809,6 +809,7 @@ pub const TableFrame = struct {
     buf: [64]*const ast.TableExpr = undefined,
     n: usize = 0,
     i: usize = 0,
+    in_paren: bool = false,
 };
 
 const printTableAlias = printer_core.printTableAlias;
@@ -850,7 +851,7 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                 .paren => |*p| {
                     try w.writeByte('(');
                     f.stage = .child_done;
-                    try pushFrame(ctx, .{ .table = .{ .t = p.inner } });
+                    try pushFrame(ctx, .{ .table = .{ .t = p.inner, .in_paren = true } });
                 },
                 .join => {
                     // Collect a join-spine chunk;
@@ -921,15 +922,33 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
             }
             f.i -= 1;
             const j = &f.buf[f.i].kind.join;
-            try w.writeByte(' ');
-            if (j.natural) try w.writeAll("NATURAL ");
-            try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
-                .cross = "CROSS JOIN ",
-                .inner = "JOIN ",
-                .left = "LEFT JOIN ",
-                .right = "RIGHT JOIN ",
-                .full = "FULL JOIN ",
-            }));
+            // A cross join with a join right operand
+            // inside parentheses prints as a comma
+            // join: comma binds looser than JOIN, so
+            // the comma form reparses to the same
+            // right-nested tree, while CROSS JOIN
+            // would regroup into the left-deep spine.
+            // This shape arises from a parenthesized
+            // comma list whose later element is a
+            // join. A parenthesized right operand
+            // would reparse as a paren node instead.
+            // Only the outermost spine join (i == 0)
+            // may take the comma form; an inner one
+            // would swallow the outer joins into its
+            // right operand on reparse.
+            if (f.in_paren and f.i == 0 and j.kind == .cross and !j.natural and j.right.kind == .join) {
+                try w.writeAll(", ");
+            } else {
+                try w.writeByte(' ');
+                if (j.natural) try w.writeAll("NATURAL ");
+                try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
+                    .cross = "CROSS JOIN ",
+                    .inner = "JOIN ",
+                    .left = "LEFT JOIN ",
+                    .right = "RIGHT JOIN ",
+                    .full = "FULL JOIN ",
+                }));
+            }
             f.stage = .spine_right_done;
             try pushFrame(ctx, .{ .table = .{ .t = j.right } });
         },
