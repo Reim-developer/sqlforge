@@ -3809,6 +3809,8 @@ pub const LimitFrame = struct {
     stage: enum { start, loop, first_done, count_done, offset_done } = .start,
     limit: ast.Limit = undefined,
     seen: bool = false,
+    seen_limit: bool = false,
+    seen_offset: bool = false,
     start_span: Span = undefined,
     first: ?*Expr = null,
 };
@@ -3821,11 +3823,18 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
         },
         .loop => {
             // LIMIT and OFFSET in either order, plus
-            // FETCH FIRST.
+            // FETCH FIRST. One limit clause (LIMIT or
+            // FETCH) and one OFFSET clause at most: a
+            // repeat is a syntax error in both
+            // dialects, never an overwrite.
             if (self.atKw(.limit)) {
+                if (f.seen_limit) {
+                    return self.fail(.unexpected_token, "duplicate LIMIT clause");
+                }
                 const start = self.advance();
                 f.start_span = start.span;
                 f.seen = true;
+                f.seen_limit = true;
                 // LIMIT ALL is a PostgreSQL form.
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.all)) {
                     f.limit.count = null;
@@ -3845,19 +3854,31 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
                     popFrame(self);
                     return;
                 }
+                if (f.seen_offset) {
+                    return self.fail(.unexpected_token, "duplicate OFFSET clause");
+                }
                 const start = self.advance();
                 f.start_span = start.span;
                 f.seen = true;
+                f.seen_offset = true;
                 f.stage = .offset_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
             // FETCH FIRST is a dialect hook
-            // (PostgreSQL).
+            // (PostgreSQL). FETCH is the limit clause
+            // in its other spelling, so it cannot
+            // follow LIMIT or another FETCH.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.seen_limit and self.atKw(.fetch))
+            {
+                return self.fail(.unexpected_token, "duplicate LIMIT clause");
+            }
             {
                 var ctx = self.hookCtx();
                 if (try @TypeOf(self.*).Hooks.tryParseFetch(&ctx, &f.limit)) {
                     f.seen = true;
+                    f.seen_limit = true;
                     return;
                 }
             }
@@ -3872,6 +3893,7 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
                 self.eat(.comma))
             {
                 f.limit.offset = f.first;
+                f.seen_offset = true;
                 f.stage = .count_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
