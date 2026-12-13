@@ -25,7 +25,7 @@
     "build:api": "node scripts/generate-api.mjs",
     "build:content": "node scripts/sync-content.mjs",
     "build:og": "node scripts/make-og.mjs",
-    "build:wasm": "node scripts/copy-wasm.mjs",
+    "build:wasm": "cd ../../.. && zig build playground-wasm",
     "dev": "npm run build:wasm && npm run build:api && npm run build:content && astro dev",
     "test": "vitest run",
     "test:browser": "playwright test",
