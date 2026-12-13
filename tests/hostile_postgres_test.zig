@@ -510,7 +510,9 @@ test "hostile pg: checker verdicts from the scale differential" {
     // outer columns.
     var s = try schema.fromDdl(
         testing.allocator,
-        "CREATE TABLE people (id bigint PRIMARY KEY, name text, age int, active boolean);" ++
+        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');" ++
+            "CREATE TABLE people (id bigint PRIMARY KEY, name text, age int, active boolean," ++
+            " score numeric(10, 2), created_at timestamptz, tags text[], meta jsonb);" ++
             "CREATE TABLE posts (id bigint PRIMARY KEY, author_id bigint, views int);",
         schema.postgres,
     );
@@ -543,6 +545,40 @@ test "hostile pg: checker verdicts from the scale differential" {
         .{ .sql = "SELECT id::boolean FROM people", .ok = false },
         .{ .sql = "SELECT age::boolean FROM people", .ok = true },
         .{ .sql = "SELECT 1 FROM people WHERE nullif(NULL, age)", .ok = false },
+        // Scale-differential classes at 2.7M cases:
+        // numeric implicit casts run one way, a
+        // user-typed value matches no catalog
+        // parameter, unknown operands do not pair,
+        // concatenation validates coerced literals,
+        // and count/abs keep integer width.
+        .{ .sql = "SELECT round(age, 2.5) FROM people", .ok = false },
+        .{ .sql = "SELECT round(score, age) FROM people", .ok = true },
+        .{ .sql = "SELECT round(score, id) FROM people", .ok = false },
+        .{ .sql = "SELECT round(round(age), age) FROM people", .ok = false },
+        .{ .sql = "SELECT length(NULL::mood) FROM people", .ok = false },
+        .{ .sql = "SELECT upper(NULL::mood) FROM people", .ok = false },
+        .{ .sql = "SELECT (NULL - 'text') FROM people", .ok = false },
+        .{ .sql = "SELECT (NULL - tags) FROM people", .ok = true },
+        .{ .sql = "SELECT (NULL - name) FROM people", .ok = true },
+        .{ .sql = "SELECT ('text' + created_at) FROM people", .ok = false },
+        .{ .sql = "SELECT ('1 day' + created_at) FROM people", .ok = true },
+        .{ .sql = "SELECT (created_at::date + NULL) FROM people", .ok = false },
+        .{ .sql = "SELECT (created_at::date - NULL) FROM people", .ok = true },
+        .{ .sql = "SELECT (meta || meta) FROM people", .ok = true },
+        .{ .sql = "SELECT ('a' || meta) FROM people", .ok = false },
+        .{ .sql = "SELECT ('{\"a\":1}' || meta) FROM people", .ok = true },
+        .{ .sql = "SELECT ('a' || tags) FROM people", .ok = false },
+        .{ .sql = "SELECT (name || tags) FROM people", .ok = true },
+        .{ .sql = "SELECT (active || name) FROM people", .ok = true },
+        .{ .sql = "SELECT (age || age) FROM people", .ok = false },
+        .{ .sql = "SELECT count(*)::boolean FROM people", .ok = false },
+        .{ .sql = "SELECT abs(id)::boolean FROM people", .ok = false },
+        .{ .sql = "SELECT abs(age)::boolean FROM people", .ok = true },
+        .{ .sql = "SELECT (abs(NULL) % age) FROM people", .ok = false },
+        .{ .sql = "SELECT (score % age) FROM people", .ok = true },
+        .{ .sql = "SELECT (NULL + created_at) FROM people", .ok = true },
+        .{ .sql = "SELECT ((age * (created_at - NULL))::boolean) FROM people", .ok = false },
+        .{ .sql = "SELECT (name || meta) FROM people", .ok = true },
     };
     for (cases) |case| {
         var report = try schema.check(testing.allocator, &s, case.sql, .{});

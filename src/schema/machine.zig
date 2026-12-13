@@ -3409,6 +3409,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
         f.is_aggregate = true;
         f.info.class = .integer;
+        f.info.declared = "bigint";
         f.info.nullable = false;
         return;
     }
@@ -3490,6 +3491,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         f.info.class = m.class;
         f.info.element_class = m.element_class;
         f.info.nullable = m.nullable;
+        f.info.declared = m.declared;
         f.is_aggregate = m.sig.kind == .aggregate or m.sig.kind == .ordered_set or m.sig.kind == .hypothetical;
         f.window_only = m.sig.kind == .window;
         f.pg_over_ok = m.sig.kind == .aggregate or m.sig.kind == .window;

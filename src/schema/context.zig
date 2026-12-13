@@ -497,8 +497,12 @@ pub fn joinClasses(dialect: Dialect, a: TypeClass, b: TypeClass) ?TypeClass {
 }
 
 pub fn numericJoin(a: TypeClass, b: TypeClass) TypeClass {
-    if (a == .numeric or b == .numeric) return .numeric;
+    // Real dominates: PostgreSQL resolves a
+    // numeric/real pair to double precision, the
+    // preferred type of the numeric category, in
+    // operators, CASE, and set operations alike.
     if (a == .real or b == .real) return .real;
+    if (a == .numeric or b == .numeric) return .numeric;
     return .integer;
 }
 

@@ -315,14 +315,32 @@ pub fn argCompat(self: anytype, param: TypeClass, param_element: TypeClass, arg:
     if (stringLiteral(arg)) |text| {
         return literalValidForClass(param, text, param_element);
     }
+    // A user-typed value (enum, composite, range)
+    // has no implicit cast to a catalog type, so it
+    // matches no catalog parameter class: length of
+    // an enum rejects although length(point) exists.
+    // A domain value casts implicitly to its base
+    // type, so it keeps the base class behavior.
+    if (arg.type_key.len > 0) {
+        const ty = self.findTypeIn(arg.type_key, arg.type_schema_key, false);
+        if (ty == null or ty.?.kind != .domain) return false;
+    }
     if (param == .array and arg.class == .array) {
         return elementCompat(param_element, arg.element_class);
     }
     if (arg.class == param) return true;
-    if (arg.class.isNumericFamily() and param.isNumericFamily()) return true;
+    // Numeric implicit casts run one way:
+    // integer to numeric and real, numeric to
+    // real. Numeric or real arguments never match
+    // an integer parameter (round(numeric,
+    // numeric) does not exist), and a real
+    // argument never matches a numeric parameter
+    // (round(double precision, integer) does not
+    // exist).
+    if (arg.class == .integer and param.isNumericFamily()) return true;
+    if (arg.class == .numeric and param == .real) return true;
     if ((param == .money and arg.class.isNumericFamily()) or
         (arg.class == .money and param.isNumericFamily())) return true;
-    _ = self;
     return false;
 }
 

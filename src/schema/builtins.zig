@@ -359,6 +359,10 @@ pub const PgFnMatch = struct {
     class: TypeClass,
     element_class: TypeClass = .any,
     nullable: bool = true,
+    /// Declared result type where the class lattice
+    /// is too coarse for cast rules (count returns
+    /// bigint, which does not cast to boolean).
+    declared: []const u8 = "",
     /// Overload score, comparable with the user
     /// function matcher's score.
     score: i32 = 0,
@@ -451,6 +455,17 @@ pub fn matchPgFunction(
 ) ?PgFnMatch {
     var best: ?PgFnMatch = null;
     var best_score: i32 = -1;
+    // The catalog parameter classes do not split
+    // integer widths. round(numeric, integer) is
+    // the one common signature whose integer
+    // parameter is int4 only: a bigint second
+    // argument (a count result, a bigint column)
+    // does not resolve, while smallint and int do.
+    if (std.mem.eql(u8, name, "round") and args.len == 2 and
+        std.mem.eql(u8, args[1].declared, "bigint"))
+    {
+        return null;
+    }
     for (pg_catalog.lookupFunctions(name)) |*sig| {
         if (wg_args != null) {
             if (sig.kind != .ordered_set and sig.kind != .hypothetical) continue;
@@ -603,7 +618,21 @@ pub fn matchPgFunction(
         } else {
             nullable = false;
         }
-        best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable, .score = score };
+        // Declared result types the class lattice
+        // cannot express, for cast rules: count is
+        // bigint, abs keeps its argument's integer
+        // width, and length is integer.
+        var declared: []const u8 = "";
+        if (std.mem.eql(u8, name, "count")) {
+            declared = "bigint";
+        } else if (std.mem.eql(u8, name, "length")) {
+            declared = "int";
+        } else if (std.mem.eql(u8, name, "abs") and args.len > 0 and
+            class == .integer)
+        {
+            declared = args[0].declared;
+        }
+        best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable, .declared = declared, .score = score };
         best_score = score;
     }
     return best;
