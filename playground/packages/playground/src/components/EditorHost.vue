@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
- * Host element for a CodeMirror editor, with the token
- * colors both editors share. The owning component mounts
- * its editor into the exposed element.
+ * Host element for a Monaco editor. The owning
+ * component mounts its editor into the exposed element;
+ * the composable sizes the host to the content between
+ * its height bounds.
  */
 import { ref } from "vue";
 
@@ -20,34 +21,25 @@ defineExpose({ host });
 </template>
 
 <style scoped>
-.editor-host :deep(.cm-editor) {
+.editor-host {
+  position: relative;
   background: var(--sl-color-bg, #ffffff);
-  color: var(--sl-color-text, #1a1a1a);
 }
-.editor-host :deep(.cm-diagnostic-span) {
+.editor-host:focus-within {
+  outline: 2px solid var(--sl-color-accent, #0b5cad);
+  outline-offset: -2px;
+}
+/* The documentation theme adds flow-spacing margins to
+   block elements in markdown content. Monaco positions
+   its layers absolutely and accounts every pixel, so a
+   margin on a layer shifts the text off the selection
+   band; reset margins inside the editor. */
+.editor-host :deep(.monaco-editor),
+.editor-host :deep(.monaco-editor *) {
+  margin: 0;
+}
+.editor-host :deep(.sqlforge-diagnostic-span) {
   background: var(--sl-color-red-low, rgba(220, 60, 60, 0.3));
   border-bottom: 2px solid var(--sl-color-red, #b3261e);
-}
-.editor-host :deep(.tok-keyword) {
-  color: var(--sl-color-purple, #8250df);
-  font-weight: 600;
-}
-.editor-host :deep(.tok-string) {
-  color: var(--sl-color-green, #1a7f37);
-}
-.editor-host :deep(.tok-number) {
-  color: var(--sl-color-orange, #bc4c00);
-}
-.editor-host :deep(.tok-comment) {
-  color: var(--sl-color-gray-3, #8a8a8a);
-  font-style: italic;
-}
-.editor-host :deep(.tok-operator),
-.editor-host :deep(.tok-punctuation) {
-  color: var(--sl-color-gray-2, #5a5a5a);
-}
-.editor-host :deep(.tok-variableName),
-.editor-host :deep(.tok-propertyName) {
-  color: var(--sl-color-blue, #0b5cad);
 }
 </style>

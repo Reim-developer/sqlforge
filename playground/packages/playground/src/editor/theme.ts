@@ -1,11 +1,12 @@
 /**
- * CodeMirror theme for the playground editors. Editor
- * chrome follows the Starlight theme variables so the
- * editor, its autocomplete popup, and the surrounding
- * page share one palette in both color schemes.
+ * Monaco themes for the playground editors. The palette
+ * is the documentation site's ink navy and sky accent
+ * (packages/site custom.css) in both color schemes, with
+ * the faint selection band of the VS Code themes. The
+ * site marks its scheme with a data-theme attribute on
+ * the document element; the loader follows it.
  */
-import type { Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import type * as Monaco from "monaco-editor";
 
 // The host page loads JetBrains Mono (the documentation
 // site self-hosts it); the system stack remains as the
@@ -13,70 +14,117 @@ import { EditorView } from "@codemirror/view";
 export const MONO_FONT =
   "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace";
 
-export function makeEditorTheme(contentMinHeight: string): Extension {
-  return EditorView.theme({
-    "&": {
-      fontSize: "0.95rem",
-      backgroundColor: "var(--sl-color-bg, #ffffff)",
-      color: "var(--sl-color-text, #1a1a1a)",
-    },
-    ".cm-content": {
-      fontFamily: MONO_FONT,
-      padding: "0.75rem 0",
-      minHeight: contentMinHeight,
-    },
-    ".cm-scroller": {
-      maxHeight: "26rem",
-      overflow: "auto",
-      lineHeight: "1.5",
-    },
-    ".cm-gutters": {
-      backgroundColor: "transparent",
-      borderRight: "1px solid var(--sl-color-gray-6, #e8e8e8)",
-      color: "var(--sl-color-gray-3, #8a8a8a)",
-    },
-    ".cm-activeLine": {
-      backgroundColor:
-        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor:
-        "color-mix(in srgb, var(--sl-color-accent-low, rgba(11, 92, 173, 0.16)) 45%, transparent)",
-    },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-      backgroundColor: "var(--sl-color-accent-low, rgba(11, 92, 173, 0.3))",
-    },
-    "&.cm-focused": {
-      outline: "2px solid var(--sl-color-accent, #0b5cad)",
-      outlineOffset: "-2px",
-    },
-    ".cm-tooltip": {
-      backgroundColor: "var(--sl-color-bg-nav, var(--sl-color-bg, #ffffff))",
-      color: "var(--sl-color-text, #1a1a1a)",
-      border: "1px solid var(--sl-color-gray-5, #d8d8d8)",
-      borderRadius: "0.375rem",
-      boxShadow: "0 4px 16px rgba(0, 0, 0, 0.25)",
-    },
-    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
-      fontFamily: MONO_FONT,
-      fontSize: "0.875rem",
-      maxHeight: "16rem",
-      minWidth: "15rem",
-    },
-    ".cm-tooltip-autocomplete ul li": {
-      padding: "0.3rem 0.55rem",
-    },
-    ".cm-tooltip-autocomplete ul li[aria-selected]": {
-      backgroundColor: "var(--sl-color-accent, #0b5cad)",
-      color: "var(--sl-color-text-invert, #ffffff)",
-    },
-    ".cm-completionDetail": {
-      color: "var(--sl-color-gray-3, #8a8a8a)",
-      fontStyle: "normal",
-    },
-    ".cm-completionMatchedText": {
-      textDecoration: "underline",
-      fontWeight: "600",
-    },
-  });
+export const DARK_THEME = "sqlforge-dark";
+export const LIGHT_THEME = "sqlforge-light";
+
+/** The theme name for the document's current scheme. */
+export function currentThemeName(): string {
+  return document.documentElement.dataset.theme === "light"
+    ? LIGHT_THEME
+    : DARK_THEME;
+}
+
+const darkTheme: Monaco.editor.IStandaloneThemeData = {
+  base: "vs-dark",
+  inherit: true,
+  rules: [
+    { token: "keyword", foreground: "c4b5fd", fontStyle: "bold" },
+    { token: "string", foreground: "6ee7b7" },
+    { token: "number", foreground: "fcd34d" },
+    { token: "comment", foreground: "9db0c4", fontStyle: "italic" },
+    { token: "operator", foreground: "c3d0de" },
+    { token: "delimiter", foreground: "9db0c4" },
+    { token: "identifier", foreground: "e6edf5" },
+    { token: "predefined", foreground: "7dd3fc" },
+  ],
+  colors: {
+    "editor.background": "#0f1724",
+    "editor.foreground": "#e6edf5",
+    "editor.lineHighlightBackground": "#38bdf814",
+    "editor.selectionBackground": "#38bdf840",
+    "editor.inactiveSelectionBackground": "#38bdf826",
+    "editor.selectionHighlightBackground": "#38bdf82e",
+    "editor.wordHighlightBackground": "#38bdf82e",
+    "editor.wordHighlightStrongBackground": "#38bdf84d",
+    "editorCursor.foreground": "#7dd3fc",
+    "editorLineNumber.foreground": "#62768d",
+    "editorLineNumber.activeForeground": "#bae6fd",
+    "editorGutter.background": "#0f1724",
+    "editorIndentGuide.background1": "#223349",
+    "editorIndentGuide.activeBackground1": "#2a3a4f",
+    "editorBracketMatch.background": "#38bdf833",
+    "editorBracketMatch.border": "#38bdf8",
+    "editorWidget.background": "#0b1220",
+    "editorWidget.border": "#223349",
+    "editorSuggestWidget.background": "#0b1220",
+    "editorSuggestWidget.border": "#223349",
+    "editorSuggestWidget.foreground": "#e6edf5",
+    "editorSuggestWidget.selectedBackground": "#0c2d42",
+    "editorSuggestWidget.selectedForeground": "#e6edf5",
+    "editorSuggestWidget.selectedIconForeground": "#7dd3fc",
+    "editorSuggestWidget.highlightForeground": "#7dd3fc",
+    "editorHoverWidget.background": "#0b1220",
+    "editorHoverWidget.border": "#223349",
+    "editor.findMatchBackground": "#38bdf866",
+    "editor.findMatchHighlightBackground": "#38bdf833",
+    "scrollbarSlider.background": "#2a3a4f99",
+    "scrollbarSlider.hoverBackground": "#2a3a4fcc",
+    "scrollbarSlider.activeBackground": "#38bdf899",
+  },
+};
+
+const lightTheme: Monaco.editor.IStandaloneThemeData = {
+  base: "vs",
+  inherit: true,
+  rules: [
+    { token: "keyword", foreground: "6d28d9", fontStyle: "bold" },
+    { token: "string", foreground: "047857" },
+    { token: "number", foreground: "b45309" },
+    { token: "comment", foreground: "71869c", fontStyle: "italic" },
+    { token: "operator", foreground: "45596f" },
+    { token: "delimiter", foreground: "71869c" },
+    { token: "identifier", foreground: "16283f" },
+    { token: "predefined", foreground: "0369a1" },
+  ],
+  colors: {
+    "editor.background": "#fbfcfe",
+    "editor.foreground": "#16283f",
+    "editor.lineHighlightBackground": "#0369a10f",
+    "editor.selectionBackground": "#7dd3fc66",
+    "editor.inactiveSelectionBackground": "#7dd3fc40",
+    "editor.selectionHighlightBackground": "#7dd3fc4d",
+    "editor.wordHighlightBackground": "#7dd3fc4d",
+    "editor.wordHighlightStrongBackground": "#7dd3fc80",
+    "editorCursor.foreground": "#0369a1",
+    "editorLineNumber.foreground": "#71869c",
+    "editorLineNumber.activeForeground": "#0c4a6e",
+    "editorGutter.background": "#fbfcfe",
+    "editorIndentGuide.background1": "#d7e2ee",
+    "editorIndentGuide.activeBackground1": "#c9d6e4",
+    "editorBracketMatch.background": "#7dd3fc4d",
+    "editorBracketMatch.border": "#0369a1",
+    "editorWidget.background": "#ffffff",
+    "editorWidget.border": "#d7e2ee",
+    "editorSuggestWidget.background": "#ffffff",
+    "editorSuggestWidget.border": "#d7e2ee",
+    "editorSuggestWidget.foreground": "#16283f",
+    "editorSuggestWidget.selectedBackground": "#e0f2fe",
+    "editorSuggestWidget.selectedForeground": "#16283f",
+    "editorSuggestWidget.selectedIconForeground": "#0369a1",
+    "editorSuggestWidget.highlightForeground": "#0369a1",
+    "editorHoverWidget.background": "#ffffff",
+    "editorHoverWidget.border": "#d7e2ee",
+    "editor.findMatchBackground": "#7dd3fc99",
+    "editor.findMatchHighlightBackground": "#7dd3fc59",
+    "scrollbarSlider.background": "#c9d6e499",
+    "scrollbarSlider.hoverBackground": "#c9d6e4cc",
+    "scrollbarSlider.activeBackground": "#0369a199",
+  },
+};
+
+/** Register both themes and apply the current scheme. */
+export function defineThemes(api: { editor: typeof Monaco.editor }): void {
+  api.editor.defineTheme(DARK_THEME, darkTheme);
+  api.editor.defineTheme(LIGHT_THEME, lightTheme);
+  api.editor.setTheme(currentThemeName());
 }

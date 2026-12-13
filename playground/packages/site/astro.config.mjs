@@ -2,6 +2,7 @@
 import starlight from "@astrojs/starlight";
 import vue from "@astrojs/vue";
 import { defineConfig } from "astro/config";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -143,7 +144,20 @@ export default defineConfig({
               importer.includes("/packages/playground/")
                 ? playgroundSrc
                 : siteSrc;
-            return join(root, rest);
+            // Source imports omit the extension; the
+            // playground package is consumed from source
+            // so its editor worker, lazy chunks, and
+            // styles build under the site base path.
+            const base = join(root, rest);
+            for (const candidate of [
+              base,
+              `${base}.ts`,
+              `${base}.vue`,
+              join(base, "index.ts"),
+            ]) {
+              if (existsSync(candidate)) return candidate;
+            }
+            return base;
           },
         },
       ],
