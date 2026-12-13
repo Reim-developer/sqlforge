@@ -1536,12 +1536,14 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .event_trigger;
     } else if (self.eatWord("statistics")) {
         drop.kind = .statistics;
+    } else if (self.eatWord("routine")) {
+        drop.kind = .routine;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
     drop.if_exists = try self.eatIfExists();
     switch (drop.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             drop.signatures = try self.parseCommaList(
                 ast.Drop.FunctionSignature,
                 1,
@@ -1960,10 +1962,12 @@ fn parseAlterFunction(
     start: Token,
     procedure: bool,
 ) Error!Statement {
-    _ = self.advance(); // FUNCTION or PROCEDURE
+    const routine = self.atWord("routine");
+    _ = self.advance(); // FUNCTION, PROCEDURE, or ROUTINE
     const af = try self.create(ast.AlterFunction, .{
         .span = start.span,
         .procedure = procedure,
+        .routine = routine,
         .signature = try parseFunctionSignature(self),
         .action = undefined,
     });
@@ -2030,6 +2034,9 @@ pub fn parseAlterObject(self: anytype) Error!Statement {
     }
     if (self.atKw(.procedure)) {
         return try @call(.never_inline, parseAlterFunction, .{ self, start, true });
+    }
+    if (self.atWord("routine")) {
+        return try @call(.never_inline, parseAlterFunction, .{ self, start, false });
     }
     return self.fail(.unexpected_token, "ALTER object");
 }
@@ -2713,6 +2720,9 @@ pub fn parseCreateOperator(self: anytype) Error!Statement {
 /// keyword is current on entry; OPERATOR
 /// follows.
 pub fn parseAlterOperator(self: anytype) Error!Statement {
+    if (self.peekWordIs(2, "class") or self.peekWordIs(2, "family")) {
+        return try @call(.never_inline, @TypeOf(self.*).parseAlterOperatorClass, .{self});
+    }
     const start = try self.expectKw(.alter, "ALTER");
     _ = self.advance(); // OPERATOR
     var stmt: ast.AlterOperator = .{

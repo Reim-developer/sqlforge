@@ -1903,11 +1903,11 @@ fn schemaHasObjects(self: anytype, schema_key: []const u8) bool {
 pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
     const cascade = drop.behavior == .cascade;
     switch (drop.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             for (drop.signatures.constItems()) |signature| {
                 const index = (try self.resolveFunctionSignature(
                     signature,
-                    drop.kind == .procedure,
+                    if (drop.kind == .routine) null else drop.kind == .procedure,
                     drop.if_exists,
                     drop.span,
                 )) orelse continue;

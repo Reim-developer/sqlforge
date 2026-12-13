@@ -1120,6 +1120,7 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("language") or self.atWord("tablespace") or
             self.atKw(.collation) or self.atWord("conversion") or
             self.atWord("database") or self.atWord("statistics") or
+            self.atWord("routine") or
             (self.atWord("event") and self.peekKw(1) == .trigger)))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
@@ -1202,7 +1203,7 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "sequence") or self.peekKw(1) == .type or
             self.peekWordIs(1, "domain") or self.peekKw(1) == .function or
-            self.peekKw(1) == .procedure)
+            self.peekKw(1) == .procedure or self.peekWordIs(1, "routine"))
         {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterObject, .{self});
         }
@@ -1271,6 +1272,12 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "statistics")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterStatistics, .{self});
+        }
+        if (self.peekWordIs(1, "extension")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterExtension, .{self});
+        }
+        if (self.peekWordIs(1, "schema")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterSchema, .{self});
         }
     }
     return try self.parseAlterTable();

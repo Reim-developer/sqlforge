@@ -473,6 +473,14 @@ Implemented forms:
   or expression items `FROM` a table;
   `ALTER STATISTICS` rename, owner,
   `SET SCHEMA`, and `SET STATISTICS`;
+  `ALTER EXTENSION` `UPDATE`, `SET SCHEMA`,
+  and `ADD` or `DROP` member objects;
+  `ALTER OPERATOR CLASS` and `FAMILY`
+  rename, owner, `SET SCHEMA`, and family
+  `ADD` or `DROP` operator and function
+  members; `ALTER ROUTINE` with the
+  `ALTER FUNCTION` action set;
+  `ALTER SCHEMA` rename and owner;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -528,7 +536,7 @@ Implemented forms:
   `DROP TABLESPACE`, `DROP COLLATION`,
   `DROP CONVERSION`, `DROP DATABASE` with
   `WITH (FORCE)`, `DROP EVENT TRIGGER`,
-  `DROP STATISTICS`, and
+  `DROP STATISTICS`, `DROP ROUTINE`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition

@@ -1617,3 +1617,367 @@ pub fn alterStatistics(
     }
     return .{ .index = index, .value = record };
 }
+
+// -- extensions ---------------------------------------
+
+/// The identity string of an extension member
+/// object, and whether it exists. Kinds the
+/// modeled schema does not carry (text search
+/// objects, transforms, casts, operators)
+/// resolve unchecked with a note.
+fn extensionMemberIdentity(
+    self: anytype,
+    member: ast.AlterExtension.Member,
+) CheckError!?[]const u8 {
+    const parts = member.name.parts.constItems();
+    const key = if (parts.len > 0)
+        try self.nameKey(parts[parts.len - 1])
+    else
+        "";
+    const schema_key: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    const display = try self.qualifiedText(member.name);
+    const exists: bool = switch (member.kind) {
+        .access_method => self.accessMethodKind(key) != null,
+        .aggregate => blk: {
+            for (self.aggregates) |aggregate| {
+                if (std.mem.eql(u8, aggregate.key, key)) break :blk true;
+            }
+            break :blk false;
+        },
+        .collation => findCollation(self, schema_key, key) != null or
+            (schema_key.len == 0 and self.dialect.isKnownCollation(key)),
+        .conversion => findConversion(self, schema_key, key) != null,
+        .domain, .type => self.findTypeIn(key, schema_key, parts.len == 1) != null,
+        .event_trigger => findEventTrigger(self, key) != null,
+        .foreign_data_wrapper => self.findForeignDataWrapper(key) != null,
+        .foreign_table, .materialized_view, .sequence, .table, .view => blk: {
+            const table = if (parts.len == 2)
+                self.findTableInSchema(key, try self.nameKey(parts[0]))
+            else
+                self.findTable(key);
+            if (table) |found| {
+                break :blk switch (member.kind) {
+                    .foreign_table => found.is_foreign,
+                    .materialized_view => found.is_materialized_view,
+                    .view => found.is_view and !found.is_materialized_view,
+                    .table => !found.is_view and !found.is_foreign,
+                    else => true,
+                };
+            }
+            if (member.kind == .sequence) {
+                break :blk self.findSequenceIn(key, schema_key, parts.len == 1) != null;
+            }
+            break :blk false;
+        },
+        .function, .procedure, .routine => blk: {
+            for (self.functions) |function| {
+                if (std.mem.eql(u8, function.key, key)) break :blk true;
+            }
+            break :blk false;
+        },
+        .operator_class, .operator_family => blk: {
+            const method_key = try self.nameKey(member.extra.?);
+            break :blk self.findOperatorClass(
+                key,
+                schema_key,
+                method_key,
+                member.kind == .operator_family,
+            ) != null;
+        },
+        .publication => self.findPublication(key) != null,
+        .schema => self.knownSchema(key),
+        .server => self.findForeignServer(key) != null,
+        .statistics => findStatistics(self, schema_key, key) != null,
+        .tablespace => self.tablespaceKnown(key),
+        .cast, .operator, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => blk: {
+            try self.noteUnchecked(member.name.span, "extension member object");
+            break :blk true;
+        },
+    };
+    if (!exists) {
+        try self.fail(member.name.span, .constraint_violation, display, "extension member object does not exist: {s}", .{display});
+        return null;
+    }
+    if (member.kind == .publication or
+        member.kind == .statistics or
+        member.kind == .tablespace)
+    {
+        try self.fail(member.name.span, .constraint_violation, display, "cannot add an object of this type to an extension: {s}", .{display});
+        return null;
+    }
+    return try std.fmt.allocPrint(
+        self.alloc,
+        "{s}:{s}:{s}",
+        .{ @tagName(member.kind), schema_key, key },
+    );
+}
+
+pub fn alterExtension(
+    self: anytype,
+    ae: *const ast.AlterExtension,
+) CheckError!?objects_mod.AlterOutcome(model.Extension) {
+    const key = try self.nameKey(ae.name);
+    const display = self.nameText(ae.name);
+    const index = blk: {
+        for (self.extensions, 0..) |*extension, i| {
+            if (std.mem.eql(u8, extension.key, key)) break :blk i;
+        }
+        break :blk null;
+    } orelse {
+        try self.fail(ae.name.span, .constraint_violation, display, "extension does not exist: {s}", .{display});
+        return null;
+    };
+    var record = self.extensions[index];
+    switch (ae.action) {
+        .update => {
+            // Version availability is a property
+            // of the server installation.
+            try self.noteUnchecked(ae.span, "extension version");
+        },
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+                return null;
+            }
+            if (std.mem.eql(u8, key, "plpgsql")) {
+                try self.fail(ae.span, .constraint_violation, display, "extension does not support SET SCHEMA: {s}", .{display});
+                return null;
+            }
+            try self.noteUnchecked(ae.span, "extension schema placement");
+            record.schema_key = self.relationSchemaKey(target);
+        },
+        .add_member => |member| {
+            const identity = (try extensionMemberIdentity(self, member)) orelse
+                return null;
+            for (record.members) |existing| {
+                if (std.mem.eql(u8, existing, identity)) {
+                    try self.fail(ae.span, .constraint_violation, display, "object is already a member of extension: {s}", .{display});
+                    return null;
+                }
+            }
+            var members: SmallVector([]const u8, 4) = .{};
+            for (record.members) |existing| {
+                try members.append(self.alloc, existing);
+            }
+            try members.append(self.alloc, identity);
+            record.members = try self.finish([]const u8, 4, &members);
+        },
+        .drop_member => |member| {
+            const identity = (try extensionMemberIdentity(self, member)) orelse
+                return null;
+            var members: SmallVector([]const u8, 4) = .{};
+            var found = false;
+            for (record.members) |existing| {
+                if (std.mem.eql(u8, existing, identity)) {
+                    found = true;
+                } else {
+                    try members.append(self.alloc, existing);
+                }
+            }
+            if (!found) {
+                try self.fail(ae.span, .constraint_violation, display, "object is not a member of extension: {s}", .{display});
+                return null;
+            }
+            record.members = try self.finish([]const u8, 4, &members);
+        },
+    }
+    return .{ .index = index, .value = record };
+}
+
+// -- operator classes and families --------------------
+
+/// The strategy bound of an access method for
+/// family members: operator strategies, then
+/// function strategies. PostgreSQL validates
+/// the number against the method.
+fn strategyBound(
+    method_key: []const u8,
+    function: bool,
+) ?i64 {
+    const bounds = [_]struct {
+        method: []const u8,
+        operator: i64,
+        function: i64,
+    }{
+        .{ .method = "btree", .operator = 5, .function = 2 },
+        .{ .method = "hash", .operator = 1, .function = 2 },
+        .{ .method = "gist", .operator = 32, .function = 11 },
+        .{ .method = "gin", .operator = 32, .function = 7 },
+        .{ .method = "spgist", .operator = 32, .function = 7 },
+        .{ .method = "brin", .operator = 32, .function = 4 },
+    };
+    for (bounds) |bound| {
+        if (std.mem.eql(u8, bound.method, method_key)) {
+            return if (function) bound.function else bound.operator;
+        }
+    }
+    return null;
+}
+
+pub fn alterOperatorClass(
+    self: anytype,
+    aoc: *const ast.AlterOperatorClass,
+) CheckError!?objects_mod.AlterOutcome(model.OperatorClass) {
+    const parts = aoc.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const schema_key: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    const method_key = try self.nameKey(aoc.method);
+    const display = try self.qualifiedText(aoc.name);
+    const index = blk: {
+        for (self.opclasses, 0..) |*oc, i| {
+            if (std.mem.eql(u8, oc.key, key) and
+                std.mem.eql(u8, oc.schema_key, schema_key) and
+                std.mem.eql(u8, oc.method_key, method_key) and
+                oc.family == aoc.family)
+            {
+                break :blk i;
+            }
+        }
+        break :blk null;
+    } orelse {
+        try self.fail(aoc.name.span, .constraint_violation, display, "operator {s} does not exist for access method: {s}", .{
+            if (aoc.family) "family" else "class",
+            display,
+        });
+        return null;
+    };
+    var record = self.opclasses[index];
+    switch (aoc.action) {
+        .rename_to => |name| {
+            const new_key = try self.nameKey(name);
+            if (!std.mem.eql(u8, new_key, key) and
+                self.findOperatorClass(new_key, schema_key, method_key, aoc.family) != null)
+            {
+                try self.fail(name.span, .duplicate_object, self.nameText(name), "operator class already exists: {s}", .{self.nameText(name)});
+                return null;
+            }
+            record.name = self.nameText(name);
+            record.key = new_key;
+        },
+        .owner_to => |role| {
+            _ = try self.checkRole(role);
+            record.owner_key = try self.nameKey(role);
+        },
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+                return null;
+            }
+            const target_key = self.relationSchemaKey(target);
+            if (self.findOperatorClass(key, target_key, method_key, aoc.family) != null) {
+                try self.fail(schema.span, .duplicate_object, display, "operator class already exists in schema: {s}", .{display});
+                return null;
+            }
+            record.schema_key = target_key;
+        },
+        .add_member, .drop_member => |member| {
+            const adding = aoc.action == .add_member;
+            const strategy = std.fmt.parseInt(i64, member.strategy, 10) catch 0;
+            if (strategyBound(method_key, member.function)) |bound| {
+                if (strategy < 1 or strategy > bound) {
+                    try self.fail(aoc.span, .constraint_violation, member.strategy, "invalid {s} number, must be between 1 and {d}: {s}", .{
+                        if (member.function) "function" else "operator",
+                        bound,
+                        member.strategy,
+                    });
+                    return null;
+                }
+            }
+            var type_ids: SmallVector([]const u8, 2) = .{};
+            for (member.types.constItems()) |*ty| {
+                const ti = try self.typeNameInfo(ty.*, .column);
+                try type_ids.append(self.alloc, ti.type_id);
+            }
+            var identity_buf: SmallVector(u8, 32) = .{};
+            try identity_buf.appendSlice(
+                self.alloc,
+                if (member.function) "function:" else "operator:",
+            );
+            try identity_buf.appendSlice(self.alloc, member.strategy);
+            for (type_ids.constItems()) |type_id| {
+                try identity_buf.append(self.alloc, ':');
+                try identity_buf.appendSlice(self.alloc, type_id);
+            }
+            const identity = try self.rawKey(identity_buf.constItems());
+            var members: SmallVector([]const u8, 4) = .{};
+            var found = false;
+            for (record.members) |existing| {
+                if (std.mem.eql(u8, existing, identity)) {
+                    found = true;
+                    if (!adding) continue;
+                }
+                try members.append(self.alloc, existing);
+            }
+            if (adding and found) {
+                try self.fail(aoc.span, .duplicate_object, display, "member already exists in operator family: {s}", .{display});
+                return null;
+            }
+            if (!adding and !found) {
+                try self.fail(aoc.span, .constraint_violation, display, "member does not exist in operator family: {s}", .{display});
+                return null;
+            }
+            if (adding) try members.append(self.alloc, identity);
+            record.members = try self.finish([]const u8, 4, &members);
+        },
+    }
+    return .{ .index = index, .value = record };
+}
+
+// -- schemas ------------------------------------------
+
+pub fn alterSchema(
+    self: anytype,
+    as: *const ast.AlterSchema,
+) CheckError!?objects_mod.AlterOutcome(model.UserSchema) {
+    const key = try self.nameKey(as.name);
+    const display = self.nameText(as.name);
+    if (!self.knownSchema(key)) {
+        try self.fail(as.name.span, .unknown_schema, display, "schema does not exist: {s}", .{display});
+        return null;
+    }
+    switch (as.action) {
+        .rename_to => |name| {
+            const new_key = try self.nameKey(name);
+            if (std.mem.startsWith(u8, new_key, "pg_")) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "unacceptable schema name: {s}", .{self.nameText(name)});
+                return null;
+            }
+            if (!std.mem.eql(u8, new_key, key) and
+                self.knownSchema(new_key))
+            {
+                try self.fail(name.span, .duplicate_object, self.nameText(name), "schema already exists: {s}", .{self.nameText(name)});
+                return null;
+            }
+        },
+        .owner_to => |role| _ = try self.checkRole(role),
+    }
+    const index = blk: {
+        for (self.schemas, 0..) |*schema, i| {
+            if (std.mem.eql(u8, schema.key, key)) break :blk i;
+        }
+        break :blk null;
+    } orelse {
+        // A built-in schema: the action
+        // validated, but its rename is not
+        // modeled.
+        try self.noteUnchecked(as.span, "built-in schema alter");
+        return null;
+    };
+    var record = self.schemas[index];
+    switch (as.action) {
+        .rename_to => |name| {
+            record.name = self.nameText(name);
+            record.key = try self.nameKey(name);
+        },
+        .owner_to => |role| record.owner_key = try self.nameKey(role),
+    }
+    return .{ .index = index, .value = record };
+}

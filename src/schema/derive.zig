@@ -349,6 +349,9 @@ pub fn deriveCore(
             .alter_system,
             .alter_event_trigger,
             .alter_statistics,
+            .alter_extension,
+            .alter_operator_class,
+            .alter_schema,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .drop_user_mapping => |v| {
                 const diags_before = ctx.diags.len;
@@ -826,11 +829,11 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             for (drop.signatures.constItems()) |signature| {
                 const index = (try ctx.resolveFunctionSignature(
                     signature,
-                    drop.kind == .procedure,
+                    if (drop.kind == .routine) null else drop.kind == .procedure,
                     true,
                     drop.span,
                 )) orelse continue;
@@ -2460,6 +2463,27 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 if (ctx.diags.len == diags_before) state.statistics.items()[outcome.index] = outcome.value;
             }
         },
+        .alter_extension => |v| {
+            if (try ctx.alterExtension(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.extensions.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_operator_class => |v| {
+            if (try ctx.alterOperatorClass(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.opclasses.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_schema => |v| {
+            if (try ctx.alterSchema(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old_key = state.schemas.items()[outcome.index].key;
+                    state.schemas.items()[outcome.index] = outcome.value;
+                    if (!std.mem.eql(u8, old_key, outcome.value.key)) {
+                        followSchemaRename(alloc, state, old_key, outcome.value.key);
+                    }
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -2624,5 +2648,71 @@ fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cas
             }
         }
         vector.* = kept;
+    }
+}
+
+/// A renamed schema carries its modeled
+/// objects with it: every schema key naming
+/// the old schema follows.
+fn followSchemaRename(
+    alloc: std.mem.Allocator,
+    state: *DeriveState,
+    old_key: []const u8,
+    new_key: []const u8,
+) void {
+    _ = alloc;
+    inline for (.{
+        "tables",     "indexes",    "functions",  "sequences",
+        "types",      "extensions", "opclasses",  "aggregates",
+        "collations", "conversions", "statistics",
+    }) |field| {
+        for (@field(state, field).items()) |*item| {
+            if (std.mem.eql(u8, item.schema_key, old_key)) {
+                item.schema_key = new_key;
+            }
+        }
+    }
+    for (state.tables.items()) |*table| {
+        if (std.mem.eql(u8, table.partition_parent_schema_key, old_key)) {
+            table.partition_parent_schema_key = new_key;
+        }
+        for (@constCast(table.columns)) |*column| {
+            if (std.mem.eql(u8, column.type_schema_key, old_key)) {
+                column.type_schema_key = new_key;
+            }
+            if (std.mem.eql(u8, column.collation_schema_key, old_key)) {
+                column.collation_schema_key = new_key;
+            }
+        }
+    }
+    for (state.triggers.items()) |*trigger| {
+        if (std.mem.eql(u8, trigger.table_schema_key, old_key)) {
+            trigger.table_schema_key = new_key;
+        }
+    }
+    for (state.policies.items()) |*policy| {
+        if (std.mem.eql(u8, policy.table_schema_key, old_key)) {
+            policy.table_schema_key = new_key;
+        }
+    }
+    for (state.rules.items()) |*rule| {
+        if (std.mem.eql(u8, rule.table_schema_key, old_key)) {
+            rule.table_schema_key = new_key;
+        }
+    }
+    for (state.statistics.items()) |*statistics| {
+        if (std.mem.eql(u8, statistics.table_schema_key, old_key)) {
+            statistics.table_schema_key = new_key;
+        }
+    }
+    for (state.event_triggers.items()) |*trigger| {
+        if (std.mem.eql(u8, trigger.function_schema_key, old_key)) {
+            trigger.function_schema_key = new_key;
+        }
+    }
+    for (state.sequences.items()) |*sequence| {
+        if (std.mem.eql(u8, sequence.owned_by_table_schema_key, old_key)) {
+            sequence.owned_by_table_schema_key = new_key;
+        }
     }
 }

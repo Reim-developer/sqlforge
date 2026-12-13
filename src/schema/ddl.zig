@@ -3342,6 +3342,7 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .database,
         .event_trigger,
         .statistics,
+        .routine,
         => {
             _ = try self.checkDropObject(drop);
         },

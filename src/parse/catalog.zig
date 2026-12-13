@@ -828,3 +828,380 @@ pub fn parseAlterStatistics(self: anytype) Error!Statement {
         },
     };
 }
+
+/// Parse one ALTER EXTENSION member object
+/// after ADD or DROP.
+fn parseExtensionMember(
+    self: anytype,
+) Error!ast.AlterExtension.Member {
+    const Member = ast.AlterExtension.Member;
+    var member: Member = .{
+        .kind = undefined,
+        .name = undefined,
+    };
+    if (self.eatWord("access")) {
+        if (!self.eatWord("method"))
+            return self.fail(.unexpected_token, "METHOD");
+        member.kind = .access_method;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("aggregate")) {
+        member.kind = .aggregate;
+        member.name = try self.parsePgQualifiedName();
+        member.types = try parseMemberTypes(self);
+    } else if (self.eatWord("cast")) {
+        member.kind = .cast;
+        _ = try self.expect(.lparen, "'('");
+        try member.types.append(
+            self.arena,
+            try self.parsePgTypeName(),
+        );
+        _ = try self.expectKw(.as, "AS");
+        try member.types.append(
+            self.arena,
+            try self.parsePgTypeName(),
+        );
+        _ = try self.expect(.rparen, "')'");
+        member.name = .{
+            .span = self.cur().span,
+            .parts = .{},
+        };
+        try member.name.parts.append(
+            self.arena,
+            try self.internName(self.cur().span, ""),
+        );
+    } else if (self.eatKw(.collation)) {
+        member.kind = .collation;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("conversion")) {
+        member.kind = .conversion;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("domain")) {
+        member.kind = .domain;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("event")) {
+        if (!self.eatKw(.trigger))
+            return self.fail(.unexpected_token, "TRIGGER");
+        member.kind = .event_trigger;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("foreign")) {
+        if (self.eatKw(.table)) {
+            member.kind = .foreign_table;
+        } else {
+            if (!self.eatWord("data") or !self.eatWord("wrapper"))
+                return self.fail(.unexpected_token, "DATA WRAPPER or TABLE");
+            member.kind = .foreign_data_wrapper;
+        }
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatKw(.function)) {
+        member.kind = .function;
+        member.name = try self.parsePgQualifiedName();
+        member.types = try parseMemberTypes(self);
+    } else if (self.eatWord("materialized")) {
+        _ = try self.expectKw(.view, "VIEW");
+        member.kind = .materialized_view;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("operator")) {
+        if (self.eatWord("class")) {
+            member.kind = .operator_class;
+            member.name = try self.parsePgQualifiedName();
+            if (!self.eatKw(.using))
+                return self.fail(.unexpected_token, "USING");
+            member.extra = try self.parseColId();
+        } else if (self.eatWord("family")) {
+            member.kind = .operator_family;
+            member.name = try self.parsePgQualifiedName();
+            if (!self.eatKw(.using))
+                return self.fail(.unexpected_token, "USING");
+            member.extra = try self.parseColId();
+        } else {
+            member.kind = .operator;
+            const sig = try self.parseOperatorSignature();
+            member.operator = sig.op.text;
+            if (sig.left) |left| {
+                try member.types.append(self.arena, left);
+            }
+            try member.types.append(self.arena, sig.right);
+            member.name = .{
+                .span = sig.op.span,
+                .parts = .{},
+            };
+            try member.name.parts.append(
+                self.arena,
+                try self.internName(sig.op.span, ""),
+            );
+        }
+    } else if (self.eatKw(.procedure)) {
+        member.kind = .procedure;
+        member.name = try self.parsePgQualifiedName();
+        member.types = try parseMemberTypes(self);
+    } else if (self.eatWord("publication")) {
+        member.kind = .publication;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("routine")) {
+        member.kind = .routine;
+        member.name = try self.parsePgQualifiedName();
+        member.types = try parseMemberTypes(self);
+    } else if (self.eatWord("schema")) {
+        member.kind = .schema;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("sequence")) {
+        member.kind = .sequence;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("server")) {
+        member.kind = .server;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("statistics")) {
+        member.kind = .statistics;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatKw(.table)) {
+        member.kind = .table;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("tablespace")) {
+        member.kind = .tablespace;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("text")) {
+        if (!self.eatWord("search"))
+            return self.fail(.unexpected_token, "SEARCH");
+        if (self.eatWord("configuration")) {
+            member.kind = .text_search_configuration;
+        } else if (self.eatWord("dictionary")) {
+            member.kind = .text_search_dictionary;
+        } else if (self.eatWord("parser")) {
+            member.kind = .text_search_parser;
+        } else if (self.eatWord("template")) {
+            member.kind = .text_search_template;
+        } else {
+            return self.fail(.unexpected_token, "text search object kind");
+        }
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatWord("transform")) {
+        member.kind = .transform;
+        if (!self.eatKw(.for_))
+            return self.fail(.unexpected_token, "FOR");
+        try member.types.append(
+            self.arena,
+            try self.parsePgTypeName(),
+        );
+        if (!self.eatWord("language"))
+            return self.fail(.unexpected_token, "LANGUAGE");
+        member.extra = try self.parseColId();
+        member.name = .{
+            .span = self.cur().span,
+            .parts = .{},
+        };
+        try member.name.parts.append(
+            self.arena,
+            try self.internName(self.cur().span, ""),
+        );
+    } else if (self.eatKw(.type)) {
+        member.kind = .type;
+        member.name = try self.parsePgQualifiedName();
+    } else if (self.eatKw(.view)) {
+        member.kind = .view;
+        member.name = try self.parsePgQualifiedName();
+    } else {
+        return self.fail(.unexpected_token, "extension member kind");
+    }
+    return member;
+}
+
+/// Parse a parenthesized type list.
+fn parseMemberTypes(
+    self: anytype,
+) Error!SmallVector(ast.TypeName, 2) {
+    var types: SmallVector(ast.TypeName, 2) = .{};
+    _ = try self.expect(.lparen, "'('");
+    if (!self.at(.rparen)) {
+        while (true) {
+            try types.append(
+                self.arena,
+                try self.parsePgTypeName(),
+            );
+            if (!self.eat(.comma)) break;
+        }
+    }
+    _ = try self.expect(.rparen, "')'");
+    return types;
+}
+
+/// Parse ALTER EXTENSION. The ALTER keyword is
+/// current on entry.
+pub fn parseAlterExtension(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // EXTENSION
+    var stmt: ast.AlterExtension = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .action = undefined,
+    };
+    if (self.eatWord("update")) {
+        if (self.eatKw(.to)) {
+            stmt.action = .{
+                .update = try parseStringValue(self),
+            };
+        } else {
+            stmt.action = .{ .update = null };
+        }
+    } else if (self.eatKw(.set)) {
+        if (!self.eatWord("schema"))
+            return self.fail(.unexpected_token, "SCHEMA");
+        stmt.action = .{
+            .set_schema = try self.parseColId(),
+        };
+    } else if (self.eatWord("add")) {
+        stmt.action = .{
+            .add_member = try parseExtensionMember(self),
+        };
+    } else if (self.eatKw(.drop)) {
+        stmt.action = .{
+            .drop_member = try parseExtensionMember(self),
+        };
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "UPDATE, SET SCHEMA, ADD, or DROP",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_extension = try self.create(
+                ast.AlterExtension,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER OPERATOR CLASS or FAMILY. The
+/// ALTER keyword is current on entry and
+/// OPERATOR is next.
+pub fn parseAlterOperatorClass(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // OPERATOR
+    var stmt: ast.AlterOperatorClass = .{
+        .span = start.span,
+        .name = undefined,
+        .method = undefined,
+        .action = undefined,
+    };
+    if (self.eatWord("class")) {
+        stmt.family = false;
+    } else if (self.eatWord("family")) {
+        stmt.family = true;
+    } else {
+        return self.fail(.unexpected_token, "CLASS or FAMILY");
+    }
+    stmt.name = try self.parsePgQualifiedName();
+    if (!self.eatKw(.using))
+        return self.fail(.unexpected_token, "USING");
+    stmt.method = try self.parseColId();
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatKw(.set)) {
+        if (!self.eatWord("schema"))
+            return self.fail(.unexpected_token, "SCHEMA");
+        stmt.action = .{
+            .set_schema = try self.parseColId(),
+        };
+    } else if (self.eatWord("add")) {
+        stmt.action = .{
+            .add_member = try parseFamilyMember(self, true),
+        };
+    } else if (self.eatKw(.drop)) {
+        stmt.action = .{
+            .drop_member = try parseFamilyMember(self, false),
+        };
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, SET SCHEMA, ADD, or DROP",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_operator_class = try self.create(
+                ast.AlterOperatorClass,
+                stmt,
+            ),
+        },
+    };
+}
+
+fn parseFamilyMember(
+    self: anytype,
+    add: bool,
+) Error!ast.AlterOperatorClass.Member {
+    var member: ast.AlterOperatorClass.Member = .{
+        .strategy = undefined,
+    };
+    if (self.eatWord("operator")) {
+        member.function = false;
+    } else if (self.eatKw(.function)) {
+        member.function = true;
+    } else {
+        return self.fail(.unexpected_token, "OPERATOR or FUNCTION");
+    }
+    member.strategy = try self.parseSignedNumberText();
+    if (add and !member.function) {
+        const sig = try self.parseOperatorSignature();
+        member.operator = sig.op.text;
+        if (sig.left) |left| {
+            try member.types.append(self.arena, left);
+        }
+        try member.types.append(self.arena, sig.right);
+    } else if (add and member.function) {
+        member.name = try self.parsePgQualifiedName();
+        member.types = try parseMemberTypes(self);
+    } else {
+        member.types = try parseMemberTypes(self);
+    }
+    return member;
+}
+
+/// Parse ALTER SCHEMA. The ALTER keyword is
+/// current on entry.
+pub fn parseAlterSchema(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // SCHEMA
+    var stmt: ast.AlterSchema = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else {
+        return self.fail(.unexpected_token, "RENAME TO or OWNER TO");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_schema = try self.create(
+                ast.AlterSchema,
+                stmt,
+            ),
+        },
+    };
+}

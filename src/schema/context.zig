@@ -2039,6 +2039,9 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const findStatistics = catalog_mod.findStatistics;
         pub const checkCreateStatistics = catalog_mod.checkCreateStatistics;
         pub const alterStatistics = catalog_mod.alterStatistics;
+        pub const alterExtension = catalog_mod.alterExtension;
+        pub const alterOperatorClass = catalog_mod.alterOperatorClass;
+        pub const alterSchema = catalog_mod.alterSchema;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

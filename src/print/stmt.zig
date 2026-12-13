@@ -594,6 +594,9 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_event_trigger => |v| try printAlterEventTrigger(w, ctx, v),
         .create_statistics => |v| try printCreateStatistics(w, ctx, v),
         .alter_statistics => |v| try printAlterStatistics(w, ctx, v),
+        .alter_extension => |v| try printAlterExtension(w, ctx, v),
+        .alter_operator_class => |v| try printAlterOperatorClass(w, ctx, v),
+        .alter_schema => |v| try printAlterSchema(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1457,6 +1460,7 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .database = "DATABASE ",
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1483,6 +1487,7 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .database = "DATABASE ",
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -3560,6 +3565,197 @@ fn printAlterStatistics(
     }
 }
 
+fn printMemberTypes(
+    w: *Writer,
+    ctx: Ctx,
+    types: anytype,
+) Writer.Error!void {
+    try w.writeAll("(");
+    for (types.constItems(), 0..) |*ty, i| {
+        if (i > 0) try w.writeAll(", ");
+        try printTypeName(w, ctx, ty);
+    }
+    try w.writeAll(")");
+}
+
+fn printExtensionMember(
+    w: *Writer,
+    ctx: Ctx,
+    member: ast.AlterExtension.Member,
+) Writer.Error!void {
+    const kind_text: []const u8 = switch (member.kind) {
+        .access_method => "ACCESS METHOD ",
+        .aggregate => "AGGREGATE ",
+        .cast => "CAST ",
+        .collation => "COLLATION ",
+        .conversion => "CONVERSION ",
+        .domain => "DOMAIN ",
+        .event_trigger => "EVENT TRIGGER ",
+        .foreign_data_wrapper => "FOREIGN DATA WRAPPER ",
+        .foreign_table => "FOREIGN TABLE ",
+        .function => "FUNCTION ",
+        .materialized_view => "MATERIALIZED VIEW ",
+        .operator => "OPERATOR ",
+        .operator_class => "OPERATOR CLASS ",
+        .operator_family => "OPERATOR FAMILY ",
+        .procedure => "PROCEDURE ",
+        .publication => "PUBLICATION ",
+        .routine => "ROUTINE ",
+        .schema => "SCHEMA ",
+        .sequence => "SEQUENCE ",
+        .server => "SERVER ",
+        .statistics => "STATISTICS ",
+        .table => "TABLE ",
+        .tablespace => "TABLESPACE ",
+        .text_search_configuration => "TEXT SEARCH CONFIGURATION ",
+        .text_search_dictionary => "TEXT SEARCH DICTIONARY ",
+        .text_search_parser => "TEXT SEARCH PARSER ",
+        .text_search_template => "TEXT SEARCH TEMPLATE ",
+        .transform => "TRANSFORM ",
+        .type => "TYPE ",
+        .view => "VIEW ",
+    };
+    try w.writeAll(kind_text);
+    switch (member.kind) {
+        .cast => {
+            try w.writeAll("(");
+            try printTypeName(w, ctx, &member.types.constItems()[0]);
+            try w.writeAll(" AS ");
+            try printTypeName(w, ctx, &member.types.constItems()[1]);
+            try w.writeAll(")");
+        },
+        .transform => {
+            try w.writeAll("FOR ");
+            try printTypeName(w, ctx, &member.types.constItems()[0]);
+            try w.writeAll(" LANGUAGE ");
+            try printName(w, ctx, member.extra.?);
+        },
+        .operator => {
+            try w.writeAll(member.operator);
+            try w.writeAll(" ");
+            try printMemberTypes(w, ctx, member.types);
+        },
+        .aggregate, .function, .procedure, .routine => {
+            try printQualifiedName(w, ctx, member.name);
+            try printMemberTypes(w, ctx, member.types);
+        },
+        .operator_class, .operator_family => {
+            try printQualifiedName(w, ctx, member.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, member.extra.?);
+        },
+        else => try printQualifiedName(w, ctx, member.name),
+    }
+}
+
+fn printAlterExtension(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterExtension,
+) Writer.Error!void {
+    try w.writeAll("ALTER EXTENSION ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .update => |version| {
+            try w.writeAll(" UPDATE");
+            if (version) |text| {
+                try w.writeAll(" TO ");
+                try printStringLiteral(w, text);
+            }
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .add_member => |member| {
+            try w.writeAll(" ADD ");
+            try printExtensionMember(w, ctx, member);
+        },
+        .drop_member => |member| {
+            try w.writeAll(" DROP ");
+            try printExtensionMember(w, ctx, member);
+        },
+    }
+}
+
+fn printAlterOperatorClass(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterOperatorClass,
+) Writer.Error!void {
+    try w.writeAll(if (v.family)
+        "ALTER OPERATOR FAMILY "
+    else
+        "ALTER OPERATOR CLASS ");
+    try printQualifiedName(w, ctx, v.name);
+    try w.writeAll(" USING ");
+    try printName(w, ctx, v.method);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .add_member => |member| {
+            try w.writeAll(" ADD ");
+            try printFamilyMember(w, ctx, member, true);
+        },
+        .drop_member => |member| {
+            try w.writeAll(" DROP ");
+            try printFamilyMember(w, ctx, member, false);
+        },
+    }
+}
+
+fn printFamilyMember(
+    w: *Writer,
+    ctx: Ctx,
+    member: ast.AlterOperatorClass.Member,
+    add: bool,
+) Writer.Error!void {
+    try w.writeAll(if (member.function) "FUNCTION " else "OPERATOR ");
+    try w.writeAll(member.strategy);
+    if (add and !member.function) {
+        try w.writeAll(" ");
+        try w.writeAll(member.operator);
+        try w.writeAll(" ");
+        try printMemberTypes(w, ctx, member.types);
+    } else if (add and member.function) {
+        try w.writeAll(" ");
+        try printQualifiedName(w, ctx, member.name.?);
+        try printMemberTypes(w, ctx, member.types);
+    } else {
+        try w.writeAll(" ");
+        try printMemberTypes(w, ctx, member.types);
+    }
+}
+
+fn printAlterSchema(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterSchema,
+) Writer.Error!void {
+    try w.writeAll("ALTER SCHEMA ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3598,6 +3794,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .database = "DATABASE ",
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3951,7 +4148,9 @@ fn printAlterFunction(
     ctx: Ctx,
     af: *const ast.AlterFunction,
 ) Writer.Error!void {
-    try w.writeAll(if (af.procedure)
+    try w.writeAll(if (af.routine)
+        "ALTER ROUTINE "
+    else if (af.procedure)
         "ALTER PROCEDURE "
     else
         "ALTER FUNCTION ");

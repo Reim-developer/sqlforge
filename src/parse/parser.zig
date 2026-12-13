@@ -454,6 +454,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterEventTrigger = catalog_mod.parseAlterEventTrigger;
         pub const parseCreateStatistics = catalog_mod.parseCreateStatistics;
         pub const parseAlterStatistics = catalog_mod.parseAlterStatistics;
+        pub const parseAlterExtension = catalog_mod.parseAlterExtension;
+        pub const parseAlterOperatorClass = catalog_mod.parseAlterOperatorClass;
+        pub const parseAlterSchema = catalog_mod.parseAlterSchema;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

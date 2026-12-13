@@ -460,6 +460,19 @@ so the checker decides them too:
   table drops its statistics. Event trigger
   function behavior is unchecked, as the
   inventory below states.
+  `ALTER EXTENSION` validates the extension,
+  the target schema, and member object
+  existence and membership; extension
+  version availability and schema-placement
+  support are unchecked, as the inventory
+  below states. `ALTER OPERATOR CLASS` and
+  `FAMILY` validate the class or family for
+  its access method and family member
+  strategy bounds and membership.
+  `ALTER ROUTINE` and `DROP ROUTINE` resolve
+  a function or a procedure. `ALTER SCHEMA`
+  rename carries the modeled objects in the
+  schema with it.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,

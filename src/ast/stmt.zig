@@ -688,6 +688,7 @@ pub const Drop = struct {
         database,
         event_trigger,
         statistics,
+        routine,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -1187,6 +1188,9 @@ pub const AlterFunction = struct {
     span: Span,
     /// True for ALTER PROCEDURE.
     procedure: bool = false,
+    /// True for ALTER ROUTINE, which admits a
+    /// function or a procedure.
+    routine: bool = false,
     signature: Drop.FunctionSignature,
     action: Action,
 
@@ -3034,6 +3038,115 @@ pub const AlterStatistics = struct {
     };
 };
 
+/// ALTER EXTENSION (a PostgreSQL form).
+pub const AlterExtension = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// UPDATE [TO 'version'].
+        update: ?[]const u8,
+        set_schema: Name,
+        add_member: Member,
+        drop_member: Member,
+    };
+
+    /// One ADD/DROP member object.
+    pub const Member = struct {
+        kind: Kind,
+        name: QualifiedName,
+        /// Signature types for aggregate,
+        /// function, procedure, and routine;
+        /// operand types for operator; source
+        /// and target for cast.
+        types: SmallVector(TypeName, 2) = .{},
+        /// Access method for operator class and
+        /// family; language for transform.
+        extra: ?Name = null,
+        /// Operator symbol text, for operator.
+        operator: []const u8 = "",
+
+        pub const Kind = enum {
+            access_method,
+            aggregate,
+            cast,
+            collation,
+            conversion,
+            domain,
+            event_trigger,
+            foreign_data_wrapper,
+            foreign_table,
+            function,
+            materialized_view,
+            operator,
+            operator_class,
+            operator_family,
+            procedure,
+            publication,
+            routine,
+            schema,
+            sequence,
+            server,
+            statistics,
+            table,
+            tablespace,
+            text_search_configuration,
+            text_search_dictionary,
+            text_search_parser,
+            text_search_template,
+            transform,
+            type,
+            view,
+        };
+    };
+};
+
+/// ALTER OPERATOR CLASS / FAMILY (a
+/// PostgreSQL form).
+pub const AlterOperatorClass = struct {
+    span: Span,
+    family: bool = false,
+    name: QualifiedName,
+    method: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        add_member: Member,
+        drop_member: Member,
+    };
+
+    /// One family member: ADD OPERATOR strategy
+    /// op (types), ADD FUNCTION strategy
+    /// name(types), DROP OPERATOR strategy
+    /// (types), DROP FUNCTION strategy (types).
+    pub const Member = struct {
+        function: bool = false,
+        strategy: []const u8,
+        /// Operator symbol text for ADD OPERATOR;
+        /// empty for the DROP forms.
+        operator: []const u8 = "",
+        /// Function name for ADD FUNCTION.
+        name: ?QualifiedName = null,
+        types: SmallVector(TypeName, 2) = .{},
+    };
+};
+
+/// ALTER SCHEMA (a PostgreSQL form).
+pub const AlterSchema = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3475,6 +3588,12 @@ pub const Statement = struct {
         create_statistics: *CreateStatistics,
         /// ALTER STATISTICS.
         alter_statistics: *AlterStatistics,
+        /// ALTER EXTENSION.
+        alter_extension: *AlterExtension,
+        /// ALTER OPERATOR CLASS / FAMILY.
+        alter_operator_class: *AlterOperatorClass,
+        /// ALTER SCHEMA.
+        alter_schema: *AlterSchema,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

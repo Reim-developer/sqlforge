@@ -5589,5 +5589,177 @@
  {
   "ddl": "",
   "sql": "DROP STATISTICS IF EXISTS nosuchstat"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql UPDATE"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql UPDATE TO '1.0'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION nosuchext UPDATE"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER EXTENSION plpgsql SET SCHEMA s1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql SET SCHEMA nosuchschema"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER EXTENSION plpgsql ADD TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int); ALTER EXTENSION plpgsql ADD TABLE t;",
+  "sql": "ALTER EXTENSION plpgsql ADD TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int); ALTER EXTENSION plpgsql ADD TABLE t;",
+  "sql": "ALTER EXTENSION plpgsql DROP TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER EXTENSION plpgsql DROP TABLE t"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql ADD FUNCTION nosuchf()"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree RENAME TO oc2"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING hash RENAME TO oc2"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree; ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int);",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 99 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 2 <= (int, nosuchtype)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD FUNCTION 1 btint4cmp(int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree; ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int);",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree DROP OPERATOR 1 (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree DROP OPERATOR 1 (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree RENAME TO of2"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) RENAME TO rf2"
+ },
+ {
+  "ddl": "CREATE PROCEDURE rp() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "ALTER ROUTINE rp() OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) IMMUTABLE STRICT SECURITY DEFINER PARALLEL SAFE LEAKPROOF COST 10"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SET search_path = public"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) RESET ALL"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) ROWS 10"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SUPPORT nosuchf"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) DEPENDS ON EXTENSION plpgsql"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) DEPENDS ON EXTENSION nosuchext"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER ROUTINE nosuchroutine() RENAME TO x"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "GRANT EXECUTE ON ROUTINE rf(int) TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "COMMENT ON ROUTINE rf(int) IS 'x'"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE PROCEDURE rp() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "DROP ROUTINE rf(int), rp()"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ROUTINE IF EXISTS nosuchroutine()"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE TABLE s1.t (i int);",
+  "sql": "ALTER SCHEMA s1 RENAME TO s2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SCHEMA nosuchschema RENAME TO x"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 RENAME TO pg_bogus"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE SCHEMA s2;",
+  "sql": "ALTER SCHEMA s1 RENAME TO s2"
  }
 ]

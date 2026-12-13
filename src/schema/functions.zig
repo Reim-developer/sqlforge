@@ -569,7 +569,7 @@ fn matchRoutine(
 pub fn resolveFunctionSignature(
     self: anytype,
     signature: ast.Drop.FunctionSignature,
-    procedure: bool,
+    procedure: ?bool,
     if_exists: bool,
     span: Span,
 ) CheckError!?usize {
@@ -597,13 +597,15 @@ pub fn resolveFunctionSignature(
         for (candidates.constItems()) |i| {
             const candidate_identity = try self.identityParams(self.functions[i].params);
             if (!identityEql(candidate_identity, identity.constItems())) continue;
-            if (self.functions[i].procedure != procedure) {
-                try self.fail(span, .constraint_violation, display, "{s} is not a {s}: {s}", .{
-                    display,
-                    if (procedure) "procedure" else "function",
-                    display,
-                });
-                return null;
+            if (procedure) |want| {
+                if (self.functions[i].procedure != want) {
+                    try self.fail(span, .constraint_violation, display, "{s} is not a {s}: {s}", .{
+                        display,
+                        if (want) "procedure" else "function",
+                        display,
+                    });
+                    return null;
+                }
             }
             return i;
         }
@@ -623,13 +625,15 @@ pub fn resolveFunctionSignature(
         return null;
     }
     const i = candidates.constItems()[0];
-    if (self.functions[i].procedure != procedure) {
-        try self.fail(span, .constraint_violation, display, "{s} is not a {s}: {s}", .{
-            display,
-            if (procedure) "procedure" else "function",
-            display,
-        });
-        return null;
+    if (procedure) |want| {
+        if (self.functions[i].procedure != want) {
+            try self.fail(span, .constraint_violation, display, "{s} is not a {s}: {s}", .{
+                display,
+                if (want) "procedure" else "function",
+                display,
+            });
+            return null;
+        }
     }
     return i;
 }
@@ -642,7 +646,7 @@ pub fn alterFunction(
 ) CheckError!?objects_mod.AlterOutcome(model.UserFunction) {
     const index = (try self.resolveFunctionSignature(
         stmt.signature,
-        stmt.procedure,
+        if (stmt.routine) null else stmt.procedure,
         false,
         stmt.span,
     )) orelse return null;
@@ -672,6 +676,14 @@ pub fn alterFunction(
                 } else if (value <= 0) {
                     try self.fail(stmt.span, .constraint_violation, record.name, "ROWS must be positive", .{});
                 }
+            }
+            if (options.options.support) |support| {
+                try self.checkHandlerFunction(
+                    support,
+                    &.{"internal"},
+                    null,
+                    "support function",
+                );
             }
             if (options.options.set_clauses.len > 0 or options.resets.len > 0) {
                 try self.noteUnchecked(stmt.span, "ALTER FUNCTION SET clause");

@@ -624,6 +624,21 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.alterStatistics(v);
             return &.{};
         },
+        .alter_extension => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterExtension(v);
+            return &.{};
+        },
+        .alter_operator_class => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterOperatorClass(v);
+            return &.{};
+        },
+        .alter_schema => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterSchema(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

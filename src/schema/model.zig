@@ -355,6 +355,10 @@ pub const Extension = struct {
     /// Match key of the schema its objects were
     /// installed into; empty for the main schema.
     schema_key: []const u8 = "",
+    /// Member object identities added with
+    /// ALTER EXTENSION ... ADD, as
+    /// "kind:schema:key" strings.
+    members: []const []const u8 = &.{},
 };
 
 /// One sequence (PostgreSQL `CREATE SEQUENCE`, and
@@ -501,6 +505,11 @@ pub const OperatorClass = struct {
     family: bool = false,
     /// True for a DEFAULT operator class.
     is_default: bool = false,
+    /// Family members added with ALTER
+    /// OPERATOR FAMILY ... ADD, as
+    /// "operator:strategy:type,type" or
+    /// "function:strategy:type,type" strings.
+    members: []const []const u8 = &.{},
 };
 
 /// One role (PostgreSQL `CREATE ROLE` / `USER` /
