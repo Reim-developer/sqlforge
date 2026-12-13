@@ -324,12 +324,43 @@ pub const QueryFrame = struct {
     cur_expr: *const Expr = undefined,
     order_has_window: bool = false,
     cur_term: ast.OrderItem = undefined,
+    has_collector: bool = false,
 };
+
+/// Finish a query level: pop its correlation
+/// collector into the outcome and publish it.
+fn finishQuery(self: anytype, f: *QueryFrame) CheckError!void {
+    if (f.has_collector) {
+        const collectors = self.outer_collectors.items();
+        std.debug.assert(collectors.len > 0);
+        const top = collectors[collectors.len - 1];
+        f.outcome.outer_refs = try self.alloc.dupe(
+            context_mod.Resolved,
+            top.refs.constItems(),
+        );
+        self.outer_collectors.len -= 1;
+    }
+    self.res_outcome = f.outcome;
+    popFrame(self);
+}
 
 fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
     switch (f.stage) {
         .start => {
             f.scope = try self.newScope(f.outer);
+            if (f.outer) |outer| {
+                var ids: SmallVector(u32, 8) = .{};
+                var cur: ?*Scope = outer;
+                while (cur) |level| : (cur = level.parent) {
+                    for (level.bindings.constItems()) |binding| {
+                        try ids.append(self.alloc, binding.id);
+                    }
+                }
+                try self.outer_collectors.append(self.alloc, .{
+                    .binding_ids = try self.alloc.dupe(u32, ids.constItems()),
+                });
+                f.has_collector = true;
+            }
             if (f.query.with != null) {
                 f.stage = .cte_item;
                 return;
@@ -470,14 +501,12 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
                 }
             }
             try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
-            self.res_outcome = f.outcome;
-            popFrame(self);
+            try finishQuery(self, f);
         },
         .limit_offset_done => {
             try limitTail(self, f.cur_expr, self.takeInfo(), "OFFSET");
             try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
-            self.res_outcome = f.outcome;
-            popFrame(self);
+            try finishQuery(self, f);
         },
     }
 }
@@ -1850,9 +1879,25 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                 info.element_class = outcome.cols[0].element_class;
                 info.nullable = true;
             }
+            for (outcome.outer_refs) |r| {
+                try info.refs.append(self.alloc, .{
+                    .resolved = r,
+                    .in_agg = f.ectx.in_agg_arg,
+                });
+            }
             finishExpr(self, info);
         },
-        .exists_done => finishExpr(self, .{ .class = .boolean, .nullable = false, .has_subquery = true }),
+        .exists_done => {
+            const outcome = self.takeOutcome();
+            var info: ExprInfo = .{ .class = .boolean, .nullable = false, .has_subquery = true };
+            for (outcome.outer_refs) |r| {
+                try info.refs.append(self.alloc, .{
+                    .resolved = r,
+                    .in_agg = f.ectx.in_agg_arg,
+                });
+            }
+            finishExpr(self, info);
+        },
         .array_q_done => {
             const outcome = self.takeOutcome();
             if (self.dialect.operator_typing != .strict) {
@@ -2354,7 +2399,10 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
                 }
                 if (ai.class == .array) element = ai.element_class;
             }
-            const joined = result orelse .any;
+            // All-NULL arguments resolve to text, as
+            // PostgreSQL resolves the unknown type.
+            const joined = result orelse
+                if (self.dialect.operator_typing == .strict) .text else .any;
             if (joined != .text and joined != .any) {
                 for (literals.constItems()) |lit| {
                     if (!context_mod.literalValidForClass(joined, lit, element)) {
@@ -2850,7 +2898,8 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
                     try pushFrame(self, .{ .expr = .{ .expr = else_expr, .scope = f.scope, .ectx = f.ectx } });
                     return;
                 }
-                f.info.class = f.result_class orelse .any;
+                f.info.class = f.result_class orelse
+                    if (self.dialect.operator_typing == .strict) .text else .any;
                 f.info.element_class = f.result_element;
                 finishExpr(self, f.info);
                 return;
@@ -2882,7 +2931,8 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
             try f.info.mergeRefs(self.alloc, res);
             f.info.nullable = f.info.nullable or res.nullable;
             try joinCaseTracked(self, f, res);
-            f.info.class = f.result_class orelse .any;
+            f.info.class = f.result_class orelse
+                if (self.dialect.operator_typing == .strict) .text else .any;
             f.info.element_class = f.result_element;
             finishExpr(self, f.info);
         },
@@ -3332,7 +3382,10 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             }
             if (ai.class == .array) element = ai.element_class;
         }
-        const joined = result orelse .any;
+        // All-NULL arguments resolve to text, as
+        // PostgreSQL resolves the unknown type.
+        const joined = result orelse
+            if (self.dialect.operator_typing == .strict) .text else .any;
         if (joined != .text and joined != .any) {
             for (literals.constItems()) |lit| {
                 if (!context_mod.literalValidForClass(joined, lit, element)) {

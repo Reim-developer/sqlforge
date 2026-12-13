@@ -497,3 +497,59 @@ test "hostile pg: dollar body of near-miss tags parses" {
     defer parsed.deinit();
     try testing.expect(counting.bytes <= buf.items.len * 8 + 65536);
 }
+
+test "hostile pg: checker verdicts from the scale differential" {
+    // Minimized divergences from the seeded checker
+    // differential against PostgreSQL 19.0 prepare:
+    // a cast parameter keeps its cast class in
+    // boolean and assignment contexts, boolean casts
+    // only to integer and text-family types, the
+    // LIKE family binds above comparison, special
+    // forms require an argument, and a subquery in
+    // a grouped select list may only use grouped
+    // outer columns.
+    var s = try schema.fromDdl(
+        testing.allocator,
+        "CREATE TABLE people (id bigint PRIMARY KEY, name text, age int, active boolean);" ++
+            "CREATE TABLE posts (id bigint PRIMARY KEY, author_id bigint, views int);",
+        schema.postgres,
+    );
+    defer s.deinit();
+    const Case = struct { sql: []const u8, ok: bool };
+    const cases = [_]Case{
+        .{ .sql = "SELECT 1 FROM people WHERE $1::int", .ok = false },
+        .{ .sql = "SELECT 1 FROM people WHERE $1", .ok = true },
+        .{ .sql = "SELECT NOT ($1::int) FROM people", .ok = false },
+        .{ .sql = "SELECT CASE WHEN $1::text THEN 1 END FROM people", .ok = false },
+        .{ .sql = "UPDATE people SET active = $1::int", .ok = false },
+        .{ .sql = "UPDATE people SET age = $1::text", .ok = false },
+        .{ .sql = "UPDATE people SET name = $1::int", .ok = true },
+        .{ .sql = "SELECT true::int FROM people", .ok = true },
+        .{ .sql = "SELECT true::bigint FROM people", .ok = false },
+        .{ .sql = "SELECT true::numeric FROM people", .ok = false },
+        .{ .sql = "SELECT (true <> name LIKE 'a%') FROM people", .ok = true },
+        .{ .sql = "SELECT (true = age IN (1)) FROM people", .ok = true },
+        .{ .sql = "SELECT (true = age BETWEEN 0 AND 2) FROM people", .ok = true },
+        .{ .sql = "SELECT EXISTS (SELECT 1 FROM posts WHERE author_id = people.id) FROM people GROUP BY age", .ok = false },
+        .{ .sql = "SELECT EXISTS (SELECT 1 FROM posts WHERE author_id = people.id) FROM people GROUP BY id", .ok = true },
+        .{ .sql = "SELECT (SELECT max(views) FROM posts WHERE author_id = people.id) FROM people GROUP BY age", .ok = false },
+        .{ .sql = "SELECT 1 FROM people WHERE NULL / age", .ok = false },
+        .{ .sql = "SELECT 1 FROM people WHERE greatest(NULL)", .ok = false },
+        .{ .sql = "UPDATE people SET age = CASE WHEN true THEN NULL ELSE NULL END", .ok = false },
+        .{ .sql = "UPDATE people SET age = NULL", .ok = true },
+    };
+    for (cases) |case| {
+        var report = try schema.check(testing.allocator, &s, case.sql, .{});
+        defer report.deinit();
+        const ok = report.status != .failed;
+        if (ok != case.ok) std.debug.print("verdict mismatch: {s}\n", .{case.sql});
+        try testing.expectEqual(case.ok, ok);
+    }
+    for ([_][]const u8{
+        "SELECT coalesce()",
+        "SELECT greatest()",
+        "SELECT least()",
+        "SELECT xmlconcat()",
+    }) |sql| try expectOutcome(sql, .reject);
+    try expectOutcome("SELECT row()", .accept);
+}

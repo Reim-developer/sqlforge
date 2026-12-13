@@ -713,6 +713,11 @@ pub const ExprInfo = struct {
     /// reclassification.
     pub fn reclassify(self: *ExprInfo, class: TypeClass) void {
         self.class = class;
+        // A computed value of a concrete class is no
+        // longer an untyped parameter: $1::int is an
+        // integer in every context, so boolean and
+        // assignment checks must see it.
+        if (class != .any) self.is_param = false;
         self.clearValue();
     }
 };
@@ -805,6 +810,20 @@ pub const QueryOutcome = struct {
     /// result order where known (ordinal ORDER BY
     /// matching for DISTINCT ON).
     item_keys: []const []const u8 = &.{},
+    /// Columns of outer query levels this query
+    /// references (correlation), for grouping
+    /// validation at the outer level: a subquery in
+    /// a grouped select list may only use grouped
+    /// outer columns.
+    outer_refs: []const Resolved = &.{},
+};
+
+/// Correlation collector for one query level with
+/// an outer scope: resolved references to bindings
+/// that existed before the level started.
+pub const OuterCollector = struct {
+    binding_ids: []const u32,
+    refs: SmallVector(Resolved, 8) = .{},
 };
 
 /// The finished select-items result: result columns,
@@ -1094,6 +1113,9 @@ pub fn Ctx(comptime InternerT: type) type {
         /// append `schema.key` identities (view-body
         /// dependency collection).
         function_ref_collector: ?*SmallVector([]const u8, 4) = null,
+        /// Stack of correlation collectors, one per
+        /// query level checked with an outer scope.
+        outer_collectors: SmallVector(OuterCollector, 4) = .{},
         interner: *const InternerT,
         source: []const u8,
         options: Options,

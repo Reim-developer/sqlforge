@@ -315,7 +315,17 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             } else {
                 const ac = try self.numericOperand(expr.span, a);
                 const rc = try self.numericOperand(expr.span, r);
-                info.class = if (ac == .any or rc == .any) .any else numericJoin(ac, rc);
+                // A NULL literal adapts to the other
+                // operand: NULL / 1 is integer, and a
+                // boolean context rejects it.
+                info.class = if (ac == .any and isNullLiteral(a) and rc != .any)
+                    rc
+                else if (rc == .any and isNullLiteral(r) and ac != .any)
+                    ac
+                else if (ac == .any or rc == .any)
+                    .any
+                else
+                    numericJoin(ac, rc);
                 if (b.op == .div and ac == .integer and rc == .integer) info.class = .integer;
             }
         },

@@ -357,6 +357,19 @@ pub fn castCompatDeclared(self: anytype, src: ExprInfo, target: TypeClass, targe
         if (src_time and !target_time) return false;
         if (src_date and target_time) return false;
     }
+    // Boolean casts only to boolean, integer (not
+    // bigint, smallint, or numeric), and text-family
+    // types in PostgreSQL.
+    if (src.class == .boolean and target_declared.len > 0) {
+        const allowed = [_][]const u8{
+            "boolean",           "int",  "integer",   "text",   "varchar",
+            "character varying", "char", "character", "bpchar", "name",
+        };
+        for (allowed) |name| {
+            if (std.mem.eql(u8, target_declared, name)) return true;
+        }
+        return false;
+    }
     return classCastCompat(src.class, target);
 }
 

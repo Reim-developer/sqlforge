@@ -67,6 +67,39 @@ pub const Outcome = struct {
     }
 };
 
+/// Copy every string a report exposes into its
+/// arena. Checker outcomes borrow name text from
+/// the parse interner, whose lifetime ends before
+/// the report's; without the copy a long result
+/// name reads freed storage.
+fn ownOutcome(
+    arena: *std.heap.ArenaAllocator,
+    outcome: Outcome,
+) CheckError!Report {
+    const a = arena.allocator();
+    const diagnostics = try a.dupe(Diagnostic, outcome.diagnostics);
+    for (diagnostics) |*d| {
+        d.name = try a.dupe(u8, d.name);
+        d.message = try a.dupe(u8, d.message);
+    }
+    const cols = try a.dupe(ResultColumn, outcome.result_columns);
+    for (cols) |*c| {
+        c.name = try a.dupe(u8, c.name);
+        if (c.collation) |v| c.collation = try a.dupe(u8, v);
+        c.type_key = try a.dupe(u8, c.type_key);
+        c.type_schema_key = try a.dupe(u8, c.type_schema_key);
+        if (c.string_literal) |v| c.string_literal = try a.dupe(u8, v);
+    }
+    return .{
+        .status = outcome.status(),
+        .diagnostics = diagnostics,
+        .unchecked = try a.dupe(model.Unchecked, outcome.unchecked),
+        .result_columns = cols,
+        .statement_kind = outcome.statement_kind,
+        .arena = arena,
+    };
+}
+
 /// Check one SQL statement (parsed from `sql`) against
 /// `schema`. Parse failures become a single `parse_error`
 /// diagnostic. The report owns an arena; call `deinit`.
@@ -117,14 +150,7 @@ pub fn check(
         &parsed.statements[0],
         options,
     );
-    return .{
-        .status = outcome.status(),
-        .diagnostics = @constCast(outcome.diagnostics),
-        .unchecked = @constCast(outcome.unchecked),
-        .result_columns = @constCast(outcome.result_columns),
-        .statement_kind = outcome.statement_kind,
-        .arena = arena,
-    };
+    return ownOutcome(arena, outcome);
 }
 
 /// Statement dispatch: route one parsed statement to
@@ -711,14 +737,7 @@ pub fn checkStatement(
         stmt,
         options,
     );
-    return .{
-        .status = outcome.status(),
-        .diagnostics = @constCast(outcome.diagnostics),
-        .unchecked = @constCast(outcome.unchecked),
-        .result_columns = @constCast(outcome.result_columns),
-        .statement_kind = outcome.statement_kind,
-        .arena = arena,
-    };
+    return ownOutcome(arena, outcome);
 }
 
 /// The shared validation core. Generic over the interner
@@ -820,14 +839,7 @@ pub fn checkStatementWithResolutions(
         log,
         alloc,
     );
-    return .{
-        .status = outcome.status(),
-        .diagnostics = @constCast(outcome.diagnostics),
-        .unchecked = @constCast(outcome.unchecked),
-        .result_columns = @constCast(outcome.result_columns),
-        .statement_kind = outcome.statement_kind,
-        .arena = arena,
-    };
+    return ownOutcome(arena, outcome);
 }
 
 const ParsedOne = parse_with.ParsedOwned;
