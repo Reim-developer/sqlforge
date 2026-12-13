@@ -43,3 +43,6 @@ SELECT xmlpi(name foo, 'a', 'b');
 SELECT xmlexists('//a' PASSING '<a/>'::xml);
 SELECT * FROM xmltable('/a' COLUMNS b int);
 SELECT JSON_VALUE('{"a":1}', '$.a' ON EMPTY DEFAULT 0);
+CREATE TABLE ctas_bad AS SELECT 1 WITH NO DATA WITH DATA;
+CREATE TABLE ctas_bad INHERITS (t) AS SELECT 1 AS x;
+CREATE TABLE ctas_bad USING heap;

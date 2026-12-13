@@ -420,9 +420,11 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     const key = target.key;
     const temp_ns = target.temp_ns;
     if (ct.as_query) |query| {
+        try validateCreateTableOptions(self, ct, display);
         return try deriveCreateTableAs(self, ct, query, target);
     }
     if (ct.as_execute) |execute_stmt| {
+        try validateCreateTableOptions(self, ct, display);
         return try deriveCreateTableAsExecute(self, ct, execute_stmt, target);
     }
     if (ct.of_type) |of_type| {

@@ -2357,19 +2357,9 @@ pub fn parseCreateMaterializedView(self: anytype) Error!Statement {
     }
     _ = try self.expectKw(.as, "AS");
     stmt.query = try self.parseQuery();
-    stmt.with_data = try parseWithData(self);
+    stmt.with_data = try self.parseWithDataOpt();
     const boxed = try self.create(ast.CreateMaterializedView, stmt);
     return .{ .span = start.span, .kind = .{ .create_materialized_view = boxed } };
-}
-
-/// Parse the optional WITH [NO] DATA tail.
-fn parseWithData(self: anytype) Error!?bool {
-    if (!self.eatKw(.with)) return null;
-    const no = self.eatWord("no");
-    if (!self.eatWord("data")) {
-        return self.fail(.unexpected_token, "DATA");
-    }
-    return !no;
 }
 
 /// Parse ALTER MATERIALIZED VIEW (PostgreSQL).
@@ -2499,7 +2489,7 @@ pub fn parseRefreshMaterializedView(self: anytype) Error!Statement {
     {
         return self.fail(.unexpected_token, "WITH DATA");
     }
-    stmt.with_data = try parseWithData(self);
+    stmt.with_data = try self.parseWithDataOpt();
     const boxed = try self.create(ast.RefreshMaterializedView, stmt);
     return .{ .span = start.span, .kind = .{ .refresh_materialized_view = boxed } };
 }

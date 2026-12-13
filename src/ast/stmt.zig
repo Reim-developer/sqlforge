@@ -411,6 +411,10 @@ pub const CreateTable = struct {
     /// CREATE TABLE ... AS EXECUTE prepared
     /// statement (PostgreSQL), if present.
     as_execute: ?*ExecuteStmt = null,
+    /// WITH DATA (true) or WITH NO DATA (false)
+    /// after the AS query or EXECUTE form
+    /// (PostgreSQL), when written.
+    with_data: ?bool = null,
     /// CREATE TABLE ... OF type (PostgreSQL typed
     /// table), if present. Boxed: the payload is
     /// far larger than the other table forms.

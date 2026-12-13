@@ -1380,6 +1380,13 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
     }
 }
 
+/// Print the WITH [NO] DATA tail when written.
+fn printWithData(w: *Writer, with_data: ?bool) Writer.Error!void {
+    if (with_data) |data| {
+        try w.writeAll(if (data) " WITH DATA" else " WITH NO DATA");
+    }
+}
+
 /// Print CREATE MATERIALIZED VIEW.
 pub fn printCreateMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.CreateMaterializedView) Writer.Error!void {
     try w.writeAll("CREATE MATERIALIZED VIEW ");
@@ -1393,9 +1400,7 @@ pub fn printCreateMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.Create
     try printOptKeywordName(w, ctx, " TABLESPACE ", stmt.tablespace);
     try w.writeAll(" AS ");
     try printQuery(w, ctx, stmt.query);
-    if (stmt.with_data) |with_data| {
-        try w.writeAll(if (with_data) " WITH DATA" else " WITH NO DATA");
-    }
+    try printWithData(w, stmt.with_data);
 }
 
 /// Print ALTER MATERIALIZED VIEW.
@@ -1451,9 +1456,7 @@ pub fn printRefreshMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.Refre
     try w.writeAll("REFRESH MATERIALIZED VIEW ");
     if (stmt.concurrently) try w.writeAll("CONCURRENTLY ");
     try printQualifiedName(w, ctx, stmt.name);
-    if (stmt.with_data) |with_data| {
-        try w.writeAll(if (with_data) " WITH DATA" else " WITH NO DATA");
-    }
+    try printWithData(w, stmt.with_data);
 }
 
 /// Print CREATE CAST.
@@ -1753,12 +1756,14 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         try printPgTableTail(w, ctx, ct);
         try w.writeAll(" AS ");
         try printExecute(w, ctx, execute_stmt);
+        try printWithData(w, ct.with_data);
         return;
     } else if (ct.as_query) |q| {
         try printOptParenList(w, ctx, " (", ct.as_columns, printName);
         try printPgTableTail(w, ctx, ct);
         try w.writeAll(" AS ");
         try printQuery(w, ctx, q);
+        try printWithData(w, ct.with_data);
         return;
     } else if (ct.columns.len > 0 or ct.constraints.len > 0 or
         ct.like_sources.len > 0 or

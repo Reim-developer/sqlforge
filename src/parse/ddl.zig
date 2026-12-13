@@ -65,14 +65,14 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     // PostgreSQL form.
     if (pg and self.atKw(.partition) and self.peekKw(1) == .of) {
         ct.partition_of = try self.create(ast.PartitionOf, try self.parsePartitionOf());
-        try self.parsePgTableTail(&ct, true);
+        try self.parsePgTableTail(&ct, true, false);
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     // CREATE TABLE name OF type ... is the
     // PostgreSQL typed-table form.
     if (pg and self.atKw(.of)) {
         ct.of_type = try self.create(ast.OfType, try self.parseOfType());
-        try self.parsePgTableTail(&ct, true);
+        try self.parsePgTableTail(&ct, true, false);
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (self.at(.lparen)) {
@@ -106,30 +106,22 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         }
         _ = try self.expect(.rparen, "')'");
         if (pg) {
-            try self.parsePgTableTail(&ct, true);
+            try self.parsePgTableTail(&ct, true, true);
         } else {
             try self.parseTableOptions(&ct);
         }
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (pg) {
-        // No column list: INHERITS, USING, WITH, ON
-        // COMMIT, and TABLESPACE may precede AS, and
-        // a bare AS query may follow directly.
-        try self.parsePgTableTail(&ct, false);
+        // No column list: the CREATE TABLE AS form.
+        // USING, WITH, WITHOUT OIDS, ON COMMIT, and
+        // TABLESPACE may precede AS; INHERITS and
+        // PARTITION BY belong to the parenthesized
+        // element form, and a tail with no AS query
+        // is a syntax error in PostgreSQL.
+        try self.parsePgTableTail(&ct, false, false);
         if (self.eatKw(.as)) {
-            if (self.atKw(.execute)) {
-                const stmt = try self.parseExecute();
-                ct.as_execute = stmt.kind.execute_stmt;
-            } else {
-                ct.as_query = try self.parseQuery();
-            }
-            return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
-        }
-        if (ct.inherits.len > 0 or ct.access_method != null or
-            ct.storage_present or ct.without_oids or
-            ct.on_commit != null or ct.tablespace != null)
-        {
+            try self.parseCreateTableAsSource(&ct);
             return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         return self.fail(.unexpected_token, "'(' or AS");
@@ -141,15 +133,48 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     return self.fail(.unexpected_token, "'(' or AS");
 }
 
+/// Parse the source of CREATE TABLE AS after the AS
+/// keyword: an EXECUTE prepared statement or a
+/// query, then the optional WITH [NO] DATA tail.
+pub fn parseCreateTableAsSource(self: anytype, ct: *ast.CreateTable) Error!void {
+    if (self.atKw(.execute)) {
+        const stmt = try self.parseExecute();
+        ct.as_execute = stmt.kind.execute_stmt;
+    } else {
+        ct.as_query = try self.parseQuery();
+    }
+    ct.with_data = try self.parseWithDataOpt();
+}
+
+/// Parse the optional WITH [NO] DATA tail. A WITH
+/// that does not start the tail is left for the
+/// caller to reject as trailing input.
+pub fn parseWithDataOpt(self: anytype) Error!?bool {
+    if (!self.atKw(.with)) return null;
+    if (self.peekWordIs(1, "data")) {
+        _ = self.advance();
+        _ = self.advance();
+        return true;
+    }
+    if (self.peekWordIs(1, "no") and self.peekWordIs(2, "data")) {
+        _ = self.advance();
+        _ = self.advance();
+        _ = self.advance();
+        return false;
+    }
+    return null;
+}
+
 /// Parse the PostgreSQL CREATE TABLE tail in grammar
 /// order: [INHERITS (...)] [PARTITION BY ...]
 /// [USING method] [WITH (...) | WITHOUT OIDS]
 /// [ON COMMIT ...] [TABLESPACE name]. Each clause
 /// is optional; a clause out of order is left for
 /// the caller to reject as trailing input, matching
-/// the PostgreSQL syntax error.
-pub fn parsePgTableTail(self: anytype, ct: *ast.CreateTable, allow_partition_by: bool) Error!void {
-    if (self.eatWord("inherits")) {
+/// the PostgreSQL syntax error. INHERITS is admitted
+/// only after the parenthesized element list.
+pub fn parsePgTableTail(self: anytype, ct: *ast.CreateTable, allow_partition_by: bool, allow_inherits: bool) Error!void {
+    if (allow_inherits and self.eatWord("inherits")) {
         _ = try self.expect(.lparen, "'('");
         ct.inherits = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
         _ = try self.expect(.rparen, "')'");
@@ -467,16 +492,26 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
         names.append(self.arena, name) catch |err| return err;
         if (!self.eat(.comma)) break;
     }
-    if (ok and self.eat(.rparen) and self.atKw(.as)) {
-        _ = self.advance();
-        ct.as_columns = names;
-        if (self.atKw(.execute)) {
-            const stmt = try self.parseExecute();
-            ct.as_execute = stmt.kind.execute_stmt;
-        } else {
-            ct.as_query = try self.parseQuery();
+    if (ok and self.eat(.rparen)) {
+        // USING, WITH, WITHOUT OIDS, ON COMMIT, and
+        // TABLESPACE may stand between the column
+        // name list and AS. Without AS the list is a
+        // column definition list, so restore and let
+        // the caller parse it as one.
+        const tail_save = self.saveState();
+        const tail_ok = blk: {
+            self.parsePgTableTail(ct, false, false) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                break :blk false;
+            };
+            break :blk true;
+        };
+        if (tail_ok and self.eatKw(.as)) {
+            ct.as_columns = names;
+            try self.parseCreateTableAsSource(ct);
+            return true;
         }
-        return true;
+        _ = tail_save;
     }
     self.restoreState(save);
     return false;

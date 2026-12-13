@@ -287,6 +287,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
         pub const parseTableOptions = ddl_mod.parseTableOptions;
         pub const parsePgTableTail = ddl_mod.parsePgTableTail;
+        pub const parseCreateTableAsSource = ddl_mod.parseCreateTableAsSource;
+        pub const parseWithDataOpt = ddl_mod.parseWithDataOpt;
         pub const parseStorageParam = ddl_mod.parseStorageParam;
         pub const parsePartitionSpec = ddl_mod.parsePartitionSpec;
         pub const parsePartitionKey = ddl_mod.parsePartitionKey;
