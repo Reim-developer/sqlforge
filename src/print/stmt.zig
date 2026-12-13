@@ -2105,7 +2105,27 @@ pub fn printPartitionBoundItem(w: *Writer, ctx: Ctx, item: *const ast.PartitionB
     switch (item.*) {
         .minvalue => try w.writeAll("MINVALUE"),
         .maxvalue => try w.writeAll("MAXVALUE"),
-        .expr => |e| try writeExpr(w, ctx, e, 0),
+        .expr => |e| {
+            // A bare column named minvalue or
+            // maxvalue (written quoted) prints
+            // quoted and parenthesized: the bare
+            // form re-parses as the bound keyword.
+            if (e.kind == .column and e.kind.column.parts.len == 1) {
+                const text = ctx.interner.str(e.kind.column.parts.constItems()[0].id);
+                if (std.ascii.eqlIgnoreCase(text, "minvalue") or
+                    std.ascii.eqlIgnoreCase(text, "maxvalue"))
+                {
+                    try w.writeAll("(\"");
+                    for (text) |c| {
+                        if (c == '"') try w.writeByte('"');
+                        try w.writeByte(c);
+                    }
+                    try w.writeAll("\")");
+                    return;
+                }
+            }
+            try writeExpr(w, ctx, e, 0);
+        },
     }
 }
 

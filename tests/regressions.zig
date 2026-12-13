@@ -183,4 +183,5 @@ comptime {
     _ = @import("regressions/188_EmptyCastTypeName.zig");
     _ = @import("regressions/189_BaseTypeGenericOptions.zig");
     _ = @import("regressions/190_RowStarSelectItemRoundTrip.zig");
+    _ = @import("regressions/191_ParenthesizedPartitionBound.zig");
 }

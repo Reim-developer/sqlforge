@@ -454,6 +454,30 @@ pub fn parsePartitionBound(self: anytype) Error!ast.PartitionBound {
 pub fn parsePartitionBoundItem(self: anytype) Error!ast.PartitionBoundItem {
     if (self.eatWord("minvalue")) return .minvalue;
     if (self.eatWord("maxvalue")) return .maxvalue;
+    // A parenthesized MINVALUE or MAXVALUE is the
+    // bound form in PostgreSQL, not a column
+    // reference: FROM ((MINVALUE)) bounds below
+    // every value.
+    if (self.at(.lparen)) {
+        var opens: usize = 0;
+        while (self.peek(opens).kind == .lparen) opens += 1;
+        const word = self.peek(opens);
+        const is_min = word.kind == .word and
+            std.ascii.eqlIgnoreCase(word.text, "minvalue");
+        const is_max = word.kind == .word and
+            std.ascii.eqlIgnoreCase(word.text, "maxvalue");
+        if (is_min or is_max) {
+            var closes: usize = 0;
+            while (self.peek(opens + 1 + closes).kind == .rparen) closes += 1;
+            const after = self.peek(opens + 1 + closes);
+            if (closes == opens and
+                (after.kind == .comma or after.kind == .rparen))
+            {
+                for (0..opens + 1 + closes) |_| _ = self.advance();
+                return if (is_min) .minvalue else .maxvalue;
+            }
+        }
+    }
     return .{ .expr = try self.parseExpr() };
 }
 
