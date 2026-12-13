@@ -45,6 +45,7 @@ const predkey_mod = @import("predkey.zig");
 const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
+const utility_mod = @import("utility.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1212,7 +1213,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub fn nameQuoted(self: *Self, name: Name) bool {
             if (name.span.start >= self.source.len) return false;
             const c = self.source[name.span.start];
-            return c == '"' or c == '`' or c == '[';
+            return c == '"' or c == '`' or c == '[' or c == '\'';
         }
 
         /// Match key for an AST name, allocated when
@@ -1838,6 +1839,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
         pub const checkGrant = admin_mod.checkGrant;
+        pub const checkUtility = utility_mod.checkUtility;
         pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------

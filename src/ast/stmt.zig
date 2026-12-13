@@ -1430,6 +1430,10 @@ pub const Explain = struct {
     analyze: bool = false,
     /// True for EXPLAIN QUERY PLAN.
     query_plan: bool = false,
+    /// True for the EXPLAIN VERBOSE and EXPLAIN
+    /// ANALYZE VERBOSE keyword forms
+    /// (PostgreSQL).
+    verbose: bool = false,
     options: SmallVector(Option, 2) = .{},
     /// The explained statement.
     statement: *Statement,
@@ -1941,6 +1945,7 @@ pub const ShowStmt = struct {
         time_zone,
         transaction_isolation_level,
         session_authorization,
+        role,
     };
 };
 
@@ -2459,6 +2464,34 @@ pub const AlterAggregate = struct {
     },
 };
 
+/// A PostgreSQL utility statement: transaction
+/// control beyond BEGIN, CALL, DO, cursors, COPY,
+/// LOCK, notifications, maintenance, and the
+/// owned-object and foreign-schema forms. Each
+/// variant carries the typed payload its checker
+/// validates; option lists are generic name and
+/// value pairs the checker validates against the
+/// statement's option table, as PostgreSQL
+/// validates them at parse analysis.
+pub const Utility = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// ABORT [WORK | TRANSACTION]
+        /// [AND [NO] CHAIN].
+        abort: struct { chain: bool = false },
+        /// START TRANSACTION [modes].
+        start_transaction: SetStmt.TransactionModes,
+        /// COMMIT PREPARED 'identifier'.
+        commit_prepared: []const u8,
+        /// ROLLBACK PREPARED 'identifier'.
+        rollback_prepared: []const u8,
+        /// PREPARE TRANSACTION 'identifier'.
+        prepare_transaction: []const u8,
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -2595,6 +2628,9 @@ pub const Statement = struct {
         create_aggregate: *CreateAggregate,
         /// ALTER AGGREGATE.
         alter_aggregate: *AlterAggregate,
+        /// A PostgreSQL utility statement. Boxed
+        /// like the other PostgreSQL payloads.
+        utility: *Utility,
     };
 
     pub const Vacuum = struct { schema: ?Name, into: ?*Expr };

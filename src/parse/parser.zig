@@ -31,6 +31,7 @@ const types_mod = @import("types.zig");
 const stmt_mod = @import("stmt.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
+const utility_mod = @import("utility.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -405,6 +406,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseRevoke = admin_mod.parseRevoke;
         pub const parseGrantee = admin_mod.parseGrantee;
         pub const parseComment = admin_mod.parseComment;
+        pub const boxUtility = utility_mod.boxUtility;
+        pub const parseAbort = utility_mod.parseAbort;
+        pub const parseStartTransaction = utility_mod.parseStartTransaction;
+        pub const parsePreparedTransactionId = utility_mod.parsePreparedTransactionId;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -692,6 +697,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .revoke, &stmtRevoke },
                     .{ .comment, &stmtComment },
                     .{ .refresh, &stmtRefresh },
+                    .{ .abort, &stmtAbort },
+                    .{ .start, &stmtStartTransaction },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -789,6 +796,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtRefresh(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseRefreshMaterializedView, .{self});
+        }
+
+        fn stmtAbort(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseAbort, .{self});
+        }
+
+        fn stmtStartTransaction(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseStartTransaction, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

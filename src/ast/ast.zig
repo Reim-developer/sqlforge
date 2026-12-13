@@ -135,6 +135,7 @@ pub const CreateOperator = stmt_mod.CreateOperator;
 pub const AlterOperator = stmt_mod.AlterOperator;
 pub const CreateAggregate = stmt_mod.CreateAggregate;
 pub const AlterAggregate = stmt_mod.AlterAggregate;
+pub const Utility = stmt_mod.Utility;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;
 pub const Rollback = stmt_mod.Rollback;

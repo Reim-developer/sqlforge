@@ -471,6 +471,10 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             }
             return &.{};
         },
+        .utility => |utility| {
+            self.statement_kind = .other;
+            return self.checkUtility(utility);
+        },
         .begin, .commit, .rollback, .savepoint, .release, .detach => {
             self.statement_kind = .other;
             return &.{};

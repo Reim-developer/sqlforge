@@ -318,6 +318,7 @@ pub fn deriveCore(
             .grant,
             .comment,
             .refresh_materialized_view,
+            .utility,
             => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
@@ -467,6 +468,7 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .grant => |grant| try ctx.checkGrant(grant),
         .comment => |comment| try ctx.checkComment(comment),
         .refresh_materialized_view => |v| try ctx.checkRefreshMaterializedView(v),
+        .utility => |utility| _ = try ctx.checkUtility(utility),
         .deallocate => |deallocate| {
             const diags_before = ctx.diags.len;
             if (try ctx.checkDeallocate(deallocate)) |key| {

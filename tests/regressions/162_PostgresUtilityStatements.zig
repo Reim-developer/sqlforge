@@ -1,0 +1,122 @@
+//! Regression 162: PostgreSQL utility statements
+//! rejected or unchecked.
+//!
+//! Bug: ABORT, START TRANSACTION, COMMIT and
+//! ROLLBACK PREPARED, PREPARE TRANSACTION, CALL,
+//! DO, DECLARE CURSOR, FETCH, MOVE, CLOSE, COPY,
+//! LOCK, LISTEN, NOTIFY, UNLISTEN, DISCARD,
+//! CHECKPOINT, LOAD, CLUSTER, REPACK, WAIT FOR
+//! LSN, the full VACUUM and ANALYZE option forms,
+//! EXPLAIN VERBOSE keyword forms, SECURITY LABEL,
+//! REASSIGN OWNED BY, DROP OWNED BY, and IMPORT
+//! FOREIGN SCHEMA rejected in PostgreSQL mode,
+//! while SET LOCAL CONSTRAINTS and EXPLAIN of a
+//! non-explainable statement were accepted.
+//! Failing behavior: PostgreSQL 19.0 accepts each
+//! form at prepare and rejects the conflicting,
+//! misplaced, and unresolvable variants as noted
+//! per test.
+//! Fix: each form parses, prints, round-trips,
+//! and checks with the decidable verdicts;
+//! surfaces the modeled schema cannot decide are
+//! reported unchecked.
+
+const std = @import("std");
+const sqlforge = @import("sqlforge");
+const schema = sqlforge.schema;
+const testing = std.testing;
+
+fn roundTrips(sql: []const u8) !void {
+    var parsed = try sqlforge.parse(testing.allocator, sql, .postgres);
+    defer parsed.deinit();
+    const printed = try parsed.printStatementsAlloc(testing.allocator);
+    defer testing.allocator.free(printed);
+    var reparsed = try sqlforge.parse(testing.allocator, printed, .postgres);
+    defer reparsed.deinit();
+    try testing.expectEqual(parsed.statements.len, reparsed.statements.len);
+    for (parsed.statements, reparsed.statements) |*a, *b| {
+        try testing.expect(parsed.eqlStatement(a, &reparsed, b));
+    }
+}
+
+fn rejectsPostgres(sql: []const u8) !void {
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(testing.allocator, sql, .postgres),
+    );
+}
+
+fn rejectsSqlite(sql: []const u8) !void {
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(testing.allocator, sql, .sqlite),
+    );
+}
+
+fn status(ddl: []const u8, sql: []const u8) !schema.Status {
+    var s = try schema.fromDdl(testing.allocator, ddl, schema.postgres);
+    defer s.deinit();
+    var report = try schema.check(testing.allocator, &s, sql, .{});
+    defer report.deinit();
+    return report.status;
+}
+
+const base_ddl =
+    \\CREATE TABLE t (a int, b text);
+    \\CREATE TABLE t2 (a int);
+    \\CREATE INDEX ti ON t (a);
+    \\CREATE PROCEDURE p (x int, INOUT y int DEFAULT 1)
+    \\  LANGUAGE sql AS $$ SELECT 1 $$;
+    \\CREATE FUNCTION f (x int) RETURNS int
+    \\  LANGUAGE sql AS $$ SELECT x $$;
+    \\CREATE ROLE app_user;
+    \\CREATE TYPE mood AS ENUM ('a');
+    \\CREATE DOMAIN dom AS int;
+    \\CREATE SEQUENCE seq;
+    \\CREATE VIEW v AS SELECT a FROM t;
+;
+
+test "transaction utility forms parse and round-trip" {
+    try roundTrips("ABORT");
+    try roundTrips("ABORT WORK");
+    try roundTrips("ABORT TRANSACTION AND CHAIN");
+    try roundTrips("ABORT AND NO CHAIN");
+    try roundTrips("START TRANSACTION");
+    try roundTrips("START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY, DEFERRABLE");
+    try roundTrips("START TRANSACTION READ WRITE NOT DEFERRABLE ISOLATION LEVEL READ COMMITTED");
+    try roundTrips("COMMIT PREPARED 'x1'");
+    try roundTrips("ROLLBACK PREPARED 'x1'");
+    try roundTrips("PREPARE TRANSACTION 'x1'");
+    try rejectsPostgres("START WORK");
+    try rejectsPostgres("COMMIT TRANSACTION PREPARED 'x1'");
+    try rejectsPostgres("PREPARE TRANSACTION x1");
+    try rejectsPostgres("COMMIT PREPARED 'x1' AND CHAIN");
+    try rejectsSqlite("ABORT");
+    try rejectsSqlite("START TRANSACTION");
+    try rejectsSqlite("COMMIT PREPARED 'x1'");
+}
+
+test "SET CONSTRAINTS takes no scope" {
+    try roundTrips("SET CONSTRAINTS ALL DEFERRED");
+    try rejectsPostgres("SET LOCAL CONSTRAINTS ALL IMMEDIATE");
+    try rejectsPostgres("SET SESSION CONSTRAINTS ALL DEFERRED");
+    try roundTrips("SET LOCAL SESSION AUTHORIZATION app_user");
+    try roundTrips("SET SESSION ROLE app_user");
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "SET ROLE app_user"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "SET ROLE nosuchrole"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "SET SESSION AUTHORIZATION nosuchrole"));
+}
+
+test "EXPLAIN VERBOSE keyword forms" {
+    try roundTrips("EXPLAIN VERBOSE SELECT 1");
+    try roundTrips("EXPLAIN ANALYZE VERBOSE SELECT 1");
+    try roundTrips("EXPLAIN ANALYZE SELECT 1");
+    try roundTrips("EXPLAIN (VERBOSE) SELECT 1");
+    try rejectsPostgres("EXPLAIN VERBOSE ANALYZE SELECT 1");
+    try rejectsPostgres("EXPLAIN VERBOSE (COSTS false) SELECT 1");
+    try rejectsPostgres("EXPLAIN VACUUM");
+    try rejectsPostgres("EXPLAIN SET work_mem = '1MB'");
+    try rejectsPostgres("EXPLAIN CREATE TABLE x2 (a int)");
+    try roundTrips("EXPLAIN CREATE TABLE x1 AS SELECT 1");
+    try rejectsSqlite("EXPLAIN VERBOSE SELECT 1");
+}

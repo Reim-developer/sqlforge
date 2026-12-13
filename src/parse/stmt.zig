@@ -140,6 +140,14 @@ pub fn parseAndChain(self: anytype) Error!bool {
 
 pub fn parseCommit(self: anytype) Error!Statement {
     const start = self.advance(); // COMMIT or END
+    // COMMIT PREPARED is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        start.kind == .word and self.atWord("prepared"))
+    {
+        _ = self.advance();
+        const id = try self.parsePreparedTransactionId();
+        return self.boxUtility(start.span, .{ .commit_prepared = id });
+    }
     const name = try self.parseTransactionName();
     const chain = try self.parseAndChain();
     return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .name = name, .chain = chain } } };
@@ -147,6 +155,12 @@ pub fn parseCommit(self: anytype) Error!Statement {
 
 pub fn parseRollback(self: anytype) Error!Statement {
     const start = try self.expectKw(.rollback, "ROLLBACK");
+    // ROLLBACK PREPARED is a PostgreSQL form.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("prepared")) {
+        _ = self.advance();
+        const id = try self.parsePreparedTransactionId();
+        return self.boxUtility(start.span, .{ .rollback_prepared = id });
+    }
     var rb: ast.Rollback = .{ .span = start.span };
     rb.name = try self.parseTransactionName();
     if (self.eatKw(.to)) {
@@ -168,9 +182,23 @@ pub fn parseExplain(self: anytype) Error!Statement {
     // ANALYZE is the PostgreSQL option only when a
     // statement follows it; otherwise it is the SQLite
     // ANALYZE statement itself (EXPLAIN ANALYZE [name]).
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.analyze) and self.peekStatementStart(1)) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.analyze) and
+        (self.peekStatementStart(1) or
+            (self.peekKw(1) == .verbose and self.peekStatementStart(2))))
+    {
         _ = self.advance();
         ex.analyze = true;
+    }
+    // EXPLAIN VERBOSE and EXPLAIN ANALYZE VERBOSE
+    // are the PostgreSQL keyword forms; VERBOSE
+    // before ANALYZE or before an option list is a
+    // syntax error, as the inner statement then
+    // starts at ANALYZE or the parenthesis.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.atKw(.verbose) and self.peekStatementStart(1))
+    {
+        _ = self.advance();
+        ex.verbose = true;
     }
     // EXPLAIN option lists are a PostgreSQL form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
@@ -186,6 +214,21 @@ pub fn parseExplain(self: anytype) Error!Statement {
         return self.fail(.unexpected_token, "statement after EXPLAIN");
     }
     const inner = try self.parseStatement();
+    // PostgreSQL explains only query, DML, EXECUTE,
+    // DECLARE CURSOR, CREATE TABLE AS, CREATE
+    // MATERIALIZED VIEW, and REFRESH MATERIALIZED
+    // VIEW statements.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+        const explainable = switch (inner.kind) {
+            .query, .insert, .update, .delete, .merge, .execute_stmt, .create_materialized_view, .refresh_materialized_view => true,
+            .create_table => |ct| ct.as_query != null or
+                ct.as_execute != null,
+            else => false,
+        };
+        if (!explainable) {
+            return self.failAt(inner.span, .unexpected_token, "explainable statement");
+        }
+    }
     ex.statement = try self.create(Statement, inner);
     return .{ .span = start.span, .kind = .{ .explain = ex } };
 }

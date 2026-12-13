@@ -393,6 +393,7 @@ pub const Keyword = enum {
     smallint,
     some,
     statement,
+    start,
     stored,
     strict,
     substring,

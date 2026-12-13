@@ -537,6 +537,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_operator => |v| try printAlterOperator(w, ctx, v),
         .create_aggregate => |v| try printCreateAggregate(w, ctx, v),
         .alter_aggregate => |v| try printAlterAggregate(w, ctx, v),
+        .utility => |v| try printUtility(w, ctx, v),
     }
 }
 
@@ -796,6 +797,7 @@ pub fn printShow(w: *Writer, ctx: Ctx, stmt: *const ast.ShowStmt) Writer.Error!v
         .time_zone => try w.writeAll("TIME ZONE"),
         .transaction_isolation_level => try w.writeAll("TRANSACTION ISOLATION LEVEL"),
         .session_authorization => try w.writeAll("SESSION AUTHORIZATION"),
+        .role => try w.writeAll("ROLE"),
     }
 }
 
@@ -3076,6 +3078,7 @@ fn printExplain(w: *Writer, ctx: Ctx, ex: *const ast.Explain) Writer.Error!void 
     try w.writeAll("EXPLAIN");
     if (ex.query_plan) try w.writeAll(" QUERY PLAN");
     if (ex.analyze) try w.writeAll(" ANALYZE");
+    if (ex.verbose) try w.writeAll(" VERBOSE");
     try printOptParenList(w, ctx, " (", ex.options, printExplainOption);
     try w.writeByte(' ');
     try printStatement(w, ctx, ex.statement);
@@ -3413,4 +3416,36 @@ pub fn printEnableMode(
         .enable_replica = "ENABLE REPLICA",
         .enable_always = "ENABLE ALWAYS",
     }));
+}
+
+/// Print a PostgreSQL utility statement.
+pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error!void {
+    switch (stmt.kind) {
+        .abort => |abort| {
+            try w.writeAll("ABORT");
+            if (abort.chain) try w.writeAll(" AND CHAIN");
+        },
+        .start_transaction => |modes| {
+            try w.writeAll("START TRANSACTION");
+            if (modes.isolation != null or modes.access != null or
+                modes.deferrable != null)
+            {
+                try w.writeByte(' ');
+                try printTransactionModes(w, modes);
+            }
+        },
+        .commit_prepared => |id| {
+            try w.writeAll("COMMIT PREPARED ");
+            try printStringLiteral(w, id);
+        },
+        .rollback_prepared => |id| {
+            try w.writeAll("ROLLBACK PREPARED ");
+            try printStringLiteral(w, id);
+        },
+        .prepare_transaction => |id| {
+            try w.writeAll("PREPARE TRANSACTION ");
+            try printStringLiteral(w, id);
+        },
+    }
+    _ = ctx;
 }
