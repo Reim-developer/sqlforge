@@ -128,3 +128,11 @@ test "155: ALTER FUNCTION CREATE-only options" {
     try roundTrips("CREATE FUNCTION f(int) RETURNS int LANGUAGE sql TRANSFORM FOR TYPE int AS 'select 1'");
 }
 
+test "155: LIMIT comma form is SQLite only" {
+    try rejectsPostgres("SELECT a FROM t LIMIT 1, 2");
+    try rejectsPostgres("SELECT a FROM t LIMIT ALL, 2");
+    try rejectsPostgres("SELECT a FROM t UNION SELECT a FROM t LIMIT 1, 2");
+    try roundTrips("SELECT a FROM t LIMIT 2 OFFSET 1");
+    try roundTripsSqlite("SELECT a FROM t LIMIT 1, 2");
+}
+

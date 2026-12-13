@@ -3474,7 +3474,11 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
         },
         .first_done => {
             f.first = self.res_expr;
-            if (self.eat(.comma)) {
+            // LIMIT offset, count is a SQLite form;
+            // PostgreSQL rejects LIMIT #,#.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+                self.eat(.comma))
+            {
                 f.limit.offset = f.first;
                 f.stage = .count_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
