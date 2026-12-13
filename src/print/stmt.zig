@@ -74,7 +74,19 @@ pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Er
     }
     try w.writeAll(" = ");
     switch (a.value) {
-        .expr => |e| try writeExpr(w, ctx, e, 0),
+        .expr => |e| {
+            // A subquery expression value prints
+            // doubly parenthesized: the single
+            // parenthesis form re-parses as the
+            // assignment query value.
+            if (e.kind == .subquery) {
+                try w.writeByte('(');
+                try writeExpr(w, ctx, e, 0);
+                try w.writeByte(')');
+            } else {
+                try writeExpr(w, ctx, e, 0);
+            }
+        },
         .query => |q| try printParenQuery(w, ctx, q),
         .default => try w.writeAll("DEFAULT"),
     }

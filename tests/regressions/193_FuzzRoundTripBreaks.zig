@@ -32,6 +32,9 @@
 //! - OFFSET before FETCH FIRST printed FETCH
 //!   first, which read FETCH as a select-item
 //!   alias on re-parse (shard 2, index 1180097).
+//! - A doubly parenthesized assignment subquery
+//!   printed singly and re-parsed as the query
+//!   value form (shard 1, index 1186921).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -156,4 +159,15 @@ test "fetch first without from or order by round-trips" {
             "FETCH FIRST 10 ROWS WITH TIES) AS foo",
     );
     try roundTrip("SELECT 1 AS fetch");
+}
+
+test "assignment subquery value forms round-trip" {
+    try roundTrip(
+        "UPDATE update_test SET (b, a) = " ++
+            "((SELECT a + 1, b FROM update_test " ++
+            "WHERE a = 1000)) WHERE a = length",
+    );
+    try roundTrip(
+        "UPDATE t SET (b, a) = (SELECT a, b FROM t)",
+    );
 }
