@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "src/**"
       - "build.zig"
+      - "build/**"
       - ".github/workflows/pages.yml"
       - "tools/api-extract/**"
   workflow_dispatch:
