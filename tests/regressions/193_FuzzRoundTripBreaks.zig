@@ -41,6 +41,9 @@
 //!   (sg[1:CAST(2 AS text)]) lexed the colon and
 //!   word as a SQLite colon parameter and did not
 //!   re-parse (shard 1, index 3242174).
+//! - WITH ... REPLACE in PostgreSQL mode (and
+//!   WITH ... MERGE in SQLite mode) unwrapped a
+//!   missing statement handler and panicked.
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -192,5 +195,25 @@ test "slice bounds starting with a word round-trip" {
     try testing.expectError(
         error.ParseError,
         sqlforge.parse(testing.allocator, "SELECT :nm", .postgres),
+    );
+}
+
+test "with before dialect-only statement rejects" {
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(
+            testing.allocator,
+            "WITH x AS (SELECT 1) REPLACE INTO t VALUES (1)",
+            .postgres,
+        ),
+    );
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(
+            testing.allocator,
+            "WITH x AS (SELECT 1) MERGE INTO t USING s " ++
+                "ON true WHEN MATCHED THEN DELETE",
+            .sqlite,
+        ),
     );
 }
