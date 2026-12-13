@@ -126,6 +126,7 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
   await expect(diagnostic).toBeVisible();
   await expect(diagnostic).toContainText("unexpected_token");
   await expect(diagnostic).toContainText("line 1, column 10");
+  await expect(diagnostic).toContainText("^^^^");
   await expect(page.getByTestId("ast-pane")).toHaveCount(0);
 
   const highlighted = editor.locator(".sqlforge-diagnostic-span");

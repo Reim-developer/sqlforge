@@ -166,4 +166,5 @@ comptime {
     _ = @import("regressions/161_PostgresCommandSubforms.zig");
     _ = @import("regressions/162_PostgresUtilityStatements.zig");
     _ = @import("regressions/163_PostgresReplicationForeignObjects.zig");
+    _ = @import("regressions/164_DiagnosticCaretAlignment.zig");
 }

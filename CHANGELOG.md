@@ -4,6 +4,16 @@
 
 ### Added
 
+- Diagnostic rendering (`sqlforge.diagnostic`): parse
+  and schema diagnostics render as plain text with the
+  message, the span-start position, the source line,
+  and a caret label, aligned by display width with tab
+  expansion, long-line windowing, and multi-line spans.
+  The CLI gains `--format text` (canonical print on
+  stdout, rendered diagnostic on stderr; the JSON
+  document contract is the unchanged default), and the
+  playground shows the same rendered text.
+
 - JSON AST serialization (`sqlforge.json`): a typed
   wire model serialized by `std.json`, with
   `schema_version` 1, versioned success and failure

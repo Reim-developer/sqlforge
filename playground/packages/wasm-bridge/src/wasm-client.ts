@@ -83,7 +83,8 @@ function parseDiagnostic(value: unknown): Diagnostic {
     typeof value.message !== "string" ||
     !isSpan(value.span) ||
     typeof value.line !== "number" ||
-    typeof value.col !== "number"
+    typeof value.col !== "number" ||
+    typeof value.rendered !== "string"
   ) {
     throw new Error("malformed diagnostic from wasm module");
   }
@@ -93,6 +94,7 @@ function parseDiagnostic(value: unknown): Diagnostic {
     span: value.span,
     line: value.line,
     col: value.col,
+    rendered: value.rendered,
   };
 }
 

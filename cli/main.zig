@@ -4,10 +4,11 @@
 //! in its own module.
 //!
 //! Exit codes: 0 on success; 1 when the input does not
-//! parse (the diagnostic document is still written to
-//! stdout as JSON, so one stream carries one document
-//! either way); 2 on usage errors (message and usage
-//! on stderr).
+//! parse (in JSON format the diagnostic document is
+//! still written to stdout, so one stream carries one
+//! document either way; in text format the rendered
+//! diagnostic goes to stderr); 2 on usage errors
+//! (message and usage on stderr).
 
 const std = @import("std");
 const clap = @import("clap");

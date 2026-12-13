@@ -27,6 +27,10 @@ pub const schema = @import("schema");
 pub const utils = @import("utils");
 pub const json = @import("json");
 pub const dialect = @import("dialect");
+/// Human-readable rendering of parse and schema
+/// diagnostics: message, position, source line, and
+/// caret label, as plain text.
+pub const diagnostic = @import("diagnostic");
 pub const walk = ast.walk;
 
 /// The dialect a parse runs in. Selection is explicit

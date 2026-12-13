@@ -132,6 +132,7 @@ export default defineConfig({
             { label: "mem", slug: "reference/api/mem" },
             { label: "span", slug: "reference/api/span" },
             { label: "interner", slug: "reference/api/interner" },
+            { label: "diagnostic", slug: "reference/api/diagnostic" },
           ],
         },
         { label: "Playground", slug: "playground" },

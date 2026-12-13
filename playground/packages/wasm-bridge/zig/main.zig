@@ -26,7 +26,7 @@ var result: std.ArrayList(u8) = .empty;
 /// serialized from `model.oom_result` without allocating.
 /// While `fallback_active` holds, `resultPtr`/`resultLen`
 /// serve this buffer instead of `result`.
-var fallback_buf: [256]u8 = undefined;
+var fallback_buf: [512]u8 = undefined;
 var fallback_len: usize = 0;
 var fallback_active: bool = false;
 
@@ -150,7 +150,16 @@ fn diagnosticModel(
     source: []const u8,
     diag: sqlforge.Diagnostic,
 ) !model.Diagnostic {
-    return json.diagnosticFrom(arena, source, diag);
+    const base = try json.diagnosticFrom(arena, source, diag);
+    const rendered = try sqlforge.diagnostic.renderParseAlloc(arena, source, diag);
+    return .{
+        .kind = base.kind,
+        .message = base.message,
+        .span = base.span,
+        .line = base.line,
+        .col = base.col,
+        .rendered = try json.modelString(arena, rendered),
+    };
 }
 
 /// Emit the fixed out-of-memory document. Serialization

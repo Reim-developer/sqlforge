@@ -32,6 +32,8 @@ export interface Diagnostic {
   readonly span: Span;
   readonly line: number;
   readonly col: number;
+  /** Plain-text rendering against the source: message, position, source line, caret label. */
+  readonly rendered: string;
 }
 
 export const DIAGNOSTIC_KINDS = [

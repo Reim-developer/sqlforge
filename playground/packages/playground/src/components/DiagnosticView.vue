@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
  * The positioned diagnostic of a failed parse: kind,
- * line and column, message, and the source excerpt at
- * the failing span.
+ * line and column, and the plain-text rendering of
+ * the diagnostic against the source, as the library
+ * renders it for the terminal.
  */
 import type { Diagnostic } from "@sqlforge/wasm-bridge";
 
 defineProps<{
   diagnostic: Diagnostic;
-  excerpt: string;
 }>();
 </script>
 
@@ -20,12 +20,7 @@ defineProps<{
         line {{ diagnostic.line }}, column {{ diagnostic.col }}
       </span>
     </p>
-    <p class="diagnostic-message">
-      {{ diagnostic.message }}
-    </p>
-    <p v-if="excerpt !== ''" class="diagnostic-excerpt">
-      At <code>{{ excerpt }}</code>, highlighted in the editor.
-    </p>
+    <pre class="diagnostic-rendered">{{ diagnostic.rendered }}</pre>
   </div>
 </template>
 
@@ -68,16 +63,9 @@ defineProps<{
   font-size: 0.85rem;
   color: var(--sl-color-gray-2, #5a5a5a);
 }
-.diagnostic-message {
+.diagnostic-rendered {
   margin: 0;
-  font-weight: 600;
-}
-.diagnostic-excerpt {
-  margin: 0.4rem 0 0;
-  font-size: 0.9rem;
-  color: var(--sl-color-gray-2, #5a5a5a);
-}
-.diagnostic-excerpt code {
+  overflow-x: auto;
   font-family: var(
     --sl-font-mono,
     "JetBrains Mono Variable",
@@ -89,5 +77,7 @@ defineProps<{
     "Liberation Mono",
     monospace
   );
+  font-size: 0.85rem;
+  line-height: 1.45;
 }
 </style>

@@ -54,7 +54,7 @@ workflow artifacts are build outputs, not releases.
 ## ast
 
 ```sh
-sqlforge ast --type sqlite [file]
+sqlforge ast --type sqlite [--format json|text] [file]
 ```
 
 Parses SQL from `file`, or from stdin when no file is
@@ -98,6 +98,24 @@ One stream carries one document either way, so
 consumers parse stdout unconditionally and branch on
 `ok` and the exit code.
 
+With `--format text`, a successful parse writes the
+canonical print to stdout, and a failed parse writes
+the rendered diagnostic to stderr and exits 1:
+
+```sh
+$ echo "SELECT * FORM people;" | sqlforge ast --type sqlite --format text
+error: unexpected identifier, expected ';' or end of input
+  --> 1:10
+   |
+1  | SELECT * FORM people;
+   |          ^^^^ expected ';' or end of input
+```
+
+The default format is `json`; the JSON document
+contract above is unchanged by the text format. Any
+`--format` value other than `json` or `text` is a
+usage error and exits 2.
+
 Any `--type` value other than `sqlite` fails the
 same way, with an `unsupported` diagnostic naming
 the supported surface:
@@ -112,8 +130,8 @@ $ echo "SELECT 1;" | sqlforge ast --type postgres
 | Code | Meaning |
 | --- | --- |
 | 0 | Success; the AST document is on stdout. |
-| 1 | The input does not parse, or `--type` names an unsupported dialect; the diagnostic document is on stdout. |
-| 2 | Usage error (missing `--type`, unknown flag, unreadable file); message and usage on stderr. |
+| 1 | The input does not parse, or `--type` names an unsupported dialect; the diagnostic document is on stdout in JSON format, the rendered diagnostic on stderr in text format. |
+| 2 | Usage error (missing `--type`, unknown flag, invalid `--format`, unreadable file); message and usage on stderr. |
 
 `sqlforge --help`, `sqlforge ast --help`, and
 `sqlforge --version` print help and version
