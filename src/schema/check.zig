@@ -544,6 +544,31 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkDropUserMapping(v);
             return &.{};
         },
+        .create_access_method => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateAccessMethod(v);
+            return &.{};
+        },
+        .create_language => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateLanguage(v);
+            return &.{};
+        },
+        .alter_language => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterLanguage(v);
+            return &.{};
+        },
+        .create_tablespace => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateTablespace(v);
+            return &.{};
+        },
+        .alter_tablespace => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterTablespace(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

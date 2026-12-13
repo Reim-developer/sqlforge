@@ -211,6 +211,9 @@ fn deriveInto(
         .foreign_data_wrappers = outcome.objects.foreign_data_wrappers,
         .foreign_servers = outcome.objects.foreign_servers,
         .user_mappings = outcome.objects.user_mappings,
+        .access_methods = outcome.objects.access_methods,
+        .languages = outcome.objects.languages,
+        .tablespaces = outcome.objects.tablespaces,
         .arena = arena,
     };
 }
@@ -303,6 +306,9 @@ pub fn deriveCore(
             .create_foreign_data_wrapper,
             .create_server,
             .create_user_mapping,
+            .create_access_method,
+            .create_language,
+            .create_tablespace,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_foreign_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -325,6 +331,8 @@ pub fn deriveCore(
             .alter_foreign_data_wrapper,
             .alter_server,
             .alter_user_mapping,
+            .alter_language,
+            .alter_tablespace,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .drop_user_mapping => |v| {
                 const diags_before = ctx.diags.len;
@@ -389,6 +397,9 @@ pub fn deriveCore(
             .foreign_data_wrappers = try model.deepCopy(alloc, []const model.ForeignDataWrapper, state.foreign_data_wrappers.constItems()),
             .foreign_servers = try model.deepCopy(alloc, []const model.ForeignServer, state.foreign_servers.constItems()),
             .user_mappings = try model.deepCopy(alloc, []const model.UserMapping, state.user_mappings.constItems()),
+            .access_methods = try model.deepCopy(alloc, []const model.AccessMethod, state.access_methods.constItems()),
+            .languages = try model.deepCopy(alloc, []const model.Language, state.languages.constItems()),
+            .tablespaces = try model.deepCopy(alloc, []const model.Tablespace, state.tablespaces.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -411,6 +422,8 @@ const OwnedCounts = struct {
     subscriptions: usize,
     foreign_data_wrappers: usize,
     foreign_servers: usize,
+    languages: usize,
+    tablespaces: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -426,6 +439,8 @@ const OwnedCounts = struct {
             .subscriptions = state.subscriptions.len,
             .foreign_data_wrappers = state.foreign_data_wrappers.len,
             .foreign_servers = state.foreign_servers.len,
+            .languages = state.languages.len,
+            .tablespaces = state.tablespaces.len,
         };
     }
 
@@ -443,6 +458,12 @@ const OwnedCounts = struct {
         for (state.subscriptions.items()[self.subscriptions..]) |*item| item.owner_key = state.current_owner;
         for (state.foreign_data_wrappers.items()[self.foreign_data_wrappers..]) |*item| item.owner_key = state.current_owner;
         for (state.foreign_servers.items()[self.foreign_servers..]) |*item| item.owner_key = state.current_owner;
+        for (state.languages.items()[self.languages..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
+        for (state.tablespaces.items()[self.tablespaces..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
     }
 };
 
@@ -471,6 +492,9 @@ const DeriveState = struct {
     foreign_data_wrappers: mem.SmallVector(model.ForeignDataWrapper, 2) = .{},
     foreign_servers: mem.SmallVector(model.ForeignServer, 2) = .{},
     user_mappings: mem.SmallVector(model.UserMapping, 2) = .{},
+    access_methods: mem.SmallVector(model.AccessMethod, 2) = .{},
+    languages: mem.SmallVector(model.Language, 2) = .{},
+    tablespaces: mem.SmallVector(model.Tablespace, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -1048,6 +1072,80 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .access_method => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                if (cascade) {
+                    var kept_tables: mem.SmallVector(Table, 4) = .{};
+                    for (state.tables.constItems()) |table| {
+                        if (!std.mem.eql(u8, table.access_method_key, key)) {
+                            try kept_tables.append(alloc, table);
+                        }
+                    }
+                    state.tables = kept_tables;
+                    var kept_indexes: mem.SmallVector(model.Index, 2) = .{};
+                    for (state.indexes.constItems()) |idx| {
+                        if (!std.mem.eql(u8, idx.method, key)) {
+                            try kept_indexes.append(alloc, idx);
+                        }
+                    }
+                    state.indexes = kept_indexes;
+                    var kept_opclasses: mem.SmallVector(model.OperatorClass, 2) = .{};
+                    for (state.opclasses.constItems()) |opclass| {
+                        if (!std.mem.eql(u8, opclass.method_key, key)) {
+                            try kept_opclasses.append(alloc, opclass);
+                        }
+                    }
+                    state.opclasses = kept_opclasses;
+                }
+                var kept: mem.SmallVector(model.AccessMethod, 2) = .{};
+                for (state.access_methods.constItems()) |method| {
+                    if (!std.mem.eql(u8, method.key, key)) {
+                        try kept.append(alloc, method);
+                    }
+                }
+                state.access_methods = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .language => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                if (cascade) {
+                    var kept_functions: mem.SmallVector(model.UserFunction, 2) = .{};
+                    for (state.functions.constItems()) |function| {
+                        if (!std.mem.eql(u8, function.language_key, key)) {
+                            try kept_functions.append(alloc, function);
+                        }
+                    }
+                    state.functions = kept_functions;
+                }
+                var kept: mem.SmallVector(model.Language, 2) = .{};
+                for (state.languages.constItems()) |language| {
+                    if (!std.mem.eql(u8, language.key, key)) {
+                        try kept.append(alloc, language);
+                    }
+                }
+                state.languages = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .tablespace => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Tablespace, 2) = .{};
+                for (state.tablespaces.constItems()) |tablespace| {
+                    if (!std.mem.eql(u8, tablespace.key, key)) {
+                        try kept.append(alloc, tablespace);
+                    }
+                }
+                state.tablespaces = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .aggregate => {
             for (drop.aggregates.constItems()) |sig| {
                 const parts = sig.name.parts.constItems();
@@ -1569,6 +1667,9 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.foreign_data_wrappers = state.foreign_data_wrappers.constItems();
     ctx.foreign_servers = state.foreign_servers.constItems();
     ctx.user_mappings = state.user_mappings.constItems();
+    ctx.access_methods = state.access_methods.constItems();
+    ctx.languages = state.languages.constItems();
+    ctx.tablespaces = state.tablespaces.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -1868,6 +1969,34 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_access_method => |v| {
+            if (try ctx.checkCreateAccessMethod(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.access_methods.append(alloc, record);
+                }
+            }
+        },
+        .create_language => |v| {
+            if (try ctx.checkCreateLanguage(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    var kept: mem.SmallVector(model.Language, 2) = .{};
+                    for (state.languages.constItems()) |existing| {
+                        if (!std.mem.eql(u8, existing.key, record.key)) {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.languages = kept;
+                    try state.languages.append(alloc, record);
+                }
+            }
+        },
+        .create_tablespace => |v| {
+            if (try ctx.checkCreateTablespace(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.tablespaces.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -2049,6 +2178,26 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 if (ctx.diags.len == diags_before) state.user_mappings.items()[outcome.index] = outcome.value;
             }
         },
+        .alter_language => |v| {
+            if (try ctx.alterLanguage(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old_key = state.languages.items()[outcome.index].key;
+                    state.languages.items()[outcome.index] = outcome.value;
+                    if (!std.mem.eql(u8, old_key, outcome.value.key)) {
+                        for (state.functions.items()) |*function| {
+                            if (std.mem.eql(u8, function.language_key, old_key)) {
+                                function.language_key = outcome.value.key;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .alter_tablespace => |v| {
+            if (try ctx.alterTablespace(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.tablespaces.items()[outcome.index] = outcome.value;
+            }
+        },
         else => unreachable,
     }
 }
@@ -2159,7 +2308,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -2204,7 +2353,7 @@ fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cas
             }
         }
     }
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {

@@ -1076,7 +1076,7 @@ pub fn checkCreateExtension(self: anytype, ce: *const ast.CreateExtension) Check
 const access_methods = [_][]const u8{ "btree", "hash", "gin", "gist", "spgist", "brin" };
 
 pub fn accessMethodKnown(self: anytype, key: []const u8) bool {
-    _ = self;
+    if (self.accessMethodKind(key) != null) return true;
     for (access_methods) |method| {
         if (std.mem.eql(u8, method, key)) return true;
     }
@@ -1114,7 +1114,7 @@ pub fn checkCreateOperatorClass(self: anytype, coc: *const ast.CreateOperatorCla
     if (coc.elements.len > 0) {
         try self.noteUnchecked(coc.span, "operator class elements");
     }
-    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key };
+    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key, .is_default = coc.default };
 }
 
 pub fn checkCreateOperatorFamily(self: anytype, cof: *const ast.CreateOperatorFamily) CheckError!?model.OperatorClass {
@@ -1731,7 +1731,8 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
 /// Validate ALTER INDEX and return the mutated
 /// record.
 pub fn alterIndex(self: anytype, stmt: *const ast.AlterIndex) CheckError!?AlterOutcome(model.Index) {
-    if (stmt.all_in_tablespace != null) {
+    if (stmt.all_in_tablespace) |tablespace| {
+        try self.checkTablespaceName(tablespace);
         try self.noteUnchecked(stmt.span, "ALTER INDEX ALL IN TABLESPACE");
         return null;
     }
@@ -2108,7 +2109,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2223,6 +2224,100 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                         @tagName(drop.kind),
                         display,
                     });
+                }
+            }
+            return true;
+        },
+        .access_method => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findAccessMethod(key) == null) {
+                    if (self.accessMethodKind(key) != null) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop access method {s} because it is required by the database system", .{display});
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "access method does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    var dependent = false;
+                    for (self.tables) |table| {
+                        if (std.mem.eql(u8, table.access_method_key, key)) dependent = true;
+                    }
+                    for (self.indexes) |idx| {
+                        if (std.mem.eql(u8, idx.method, key)) dependent = true;
+                    }
+                    for (self.opclasses) |opclass| {
+                        if (std.mem.eql(u8, opclass.method_key, key)) dependent = true;
+                    }
+                    if (dependent) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop access method {s} because other objects depend on it", .{display});
+                    }
+                }
+            }
+            return true;
+        },
+        .language => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findLanguage(key) == null) {
+                    if (self.languageKnown(key)) {
+                        if (std.mem.eql(u8, key, "plpgsql") and
+                            self.findExtension("plpgsql") != null)
+                        {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because extension plpgsql requires it", .{display});
+                        } else {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because it is required by the database system", .{display});
+                        }
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "language does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    for (self.functions) |function| {
+                        if (std.mem.eql(u8, function.language_key, key)) {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because other objects depend on it", .{display});
+                            break;
+                        }
+                    }
+                }
+            }
+            return true;
+        },
+        .tablespace => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (!self.tablespaceKnown(key)) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (self.findTablespace(key) == null) {
+                    // A built-in tablespace cannot
+                    // be dropped; it is never
+                    // empty of system relations.
+                    try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                    continue;
+                }
+                for (self.tables) |table| {
+                    if (std.mem.eql(u8, table.tablespace_key, key)) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                        break;
+                    }
+                }
+                for (self.indexes) |idx| {
+                    if (std.mem.eql(u8, idx.tablespace_key, key)) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                        break;
+                    }
                 }
             }
             return true;
@@ -2604,8 +2699,11 @@ pub fn checkAlterMaterializedView(
         },
         .set_access_method => |name| {
             const method_key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.access_methods, method_key)) {
+            const kind = self.accessMethodKind(method_key);
+            if (kind == null) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
+            } else if (kind.? != .index) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "access method is not of type INDEX: {s}", .{self.nameText(name)});
             }
         },
         .depends_on_extension, .no_depends_on_extension => |name| {
@@ -2614,7 +2712,8 @@ pub fn checkAlterMaterializedView(
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "extension does not exist: {s}", .{self.nameText(name)});
             }
         },
-        .set_storage_params, .reset_storage_params, .set_tablespace => {
+        .set_tablespace => |name| try self.checkTablespaceName(name),
+        .set_storage_params, .reset_storage_params => {
             try self.noteUnchecked(stmt.span, "storage parameters");
         },
     }

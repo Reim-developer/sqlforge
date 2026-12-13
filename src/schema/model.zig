@@ -187,6 +187,15 @@ pub const Table = struct {
     /// Foreign-data options of a foreign table
     /// (PostgreSQL OPTIONS (...)).
     foreign_options: []const ForeignOption = &.{},
+    /// Match key of the table access method
+    /// (PostgreSQL USING); empty for the
+    /// default method.
+    access_method_key: []const u8 = "",
+    /// Match key of the tablespace the
+    /// relation lives in (PostgreSQL
+    /// TABLESPACE); empty for the default
+    /// tablespace.
+    tablespace_key: []const u8 = "",
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -296,6 +305,10 @@ pub const Index = struct {
     /// (the owning table's schema); empty for the
     /// main schema.
     schema_key: []const u8 = "",
+    /// Match key of the tablespace the index
+    /// lives in (PostgreSQL TABLESPACE); empty
+    /// for the default tablespace.
+    tablespace_key: []const u8 = "",
 };
 
 /// One modeled trigger: its name, owning table,
@@ -483,6 +496,8 @@ pub const OperatorClass = struct {
     method_key: []const u8 = "",
     /// True for an operator family.
     family: bool = false,
+    /// True for a DEFAULT operator class.
+    is_default: bool = false,
 };
 
 /// One role (PostgreSQL `CREATE ROLE` / `USER` /
@@ -630,6 +645,44 @@ pub const UserMapping = struct {
     options: []const ForeignOption = &.{},
 };
 
+/// One access method (PostgreSQL
+/// `CREATE ACCESS METHOD`). The built-in
+/// methods are catalog constants and are not
+/// listed here.
+pub const AccessMethod = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Access methods carry no owner in
+    /// PostgreSQL; the field keeps the
+    /// owned-object sweeps uniform and stays
+    /// empty.
+    owner_key: []const u8 = "",
+    kind: Kind = .index,
+
+    pub const Kind = enum { index, table };
+};
+
+/// One procedural language (PostgreSQL
+/// `CREATE LANGUAGE`). The built-in languages
+/// are catalog constants and are not listed
+/// here.
+pub const Language = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    trusted: bool = false,
+};
+
+/// One tablespace (PostgreSQL
+/// `CREATE TABLESPACE`). The built-in
+/// tablespaces are catalog constants and are
+/// not listed here.
+pub const Tablespace = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -681,6 +734,9 @@ pub const Objects = struct {
     foreign_data_wrappers: []const ForeignDataWrapper = &.{},
     foreign_servers: []const ForeignServer = &.{},
     user_mappings: []const UserMapping = &.{},
+    access_methods: []const AccessMethod = &.{},
+    languages: []const Language = &.{},
+    tablespaces: []const Tablespace = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -741,6 +797,13 @@ pub const Schema = struct {
     foreign_servers: []const ForeignServer = &.{},
     /// Modeled user mappings (PostgreSQL).
     user_mappings: []const UserMapping = &.{},
+    /// Modeled access methods (PostgreSQL).
+    access_methods: []const AccessMethod = &.{},
+    /// Modeled procedural languages
+    /// (PostgreSQL).
+    languages: []const Language = &.{},
+    /// Modeled tablespaces (PostgreSQL).
+    tablespaces: []const Tablespace = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -769,6 +832,9 @@ pub const Schema = struct {
             .foreign_data_wrappers = self.foreign_data_wrappers,
             .foreign_servers = self.foreign_servers,
             .user_mappings = self.user_mappings,
+            .access_methods = self.access_methods,
+            .languages = self.languages,
+            .tablespaces = self.tablespaces,
         };
     }
 

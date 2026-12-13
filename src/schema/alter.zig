@@ -110,7 +110,13 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
 /// actions PostgreSQL does not support on
 /// foreign tables.
 pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form: bool) CheckError!?Table {
-    if (alter.all_in_tablespace != null) {
+    if (alter.all_in_tablespace) |tablespace| {
+        try self.checkTablespaceName(tablespace);
+        for (alter.actions.constItems()) |action| {
+            if (action == .set_tablespace) {
+                try self.checkTablespaceName(action.set_tablespace);
+            }
+        }
         try self.noteUnchecked(alter.span, "ALTER TABLE ALL IN TABLESPACE");
         return null;
     }
@@ -145,7 +151,7 @@ pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form:
         try self.fail(alter.span, .constraint_violation, table.name, "relation is not a foreign table: {s}", .{table.name});
         return null;
     }
-    var state: AlterState = .{ .name = table.name, .table_key = table.key, .schema_key = table.schema_key, .temp = table.temp, .owner_key = table.owner_key, .foreign_options = table.foreign_options };
+    var state: AlterState = .{ .name = table.name, .table_key = table.key, .schema_key = table.schema_key, .temp = table.temp, .owner_key = table.owner_key, .foreign_options = table.foreign_options, .access_method_key = table.access_method_key, .tablespace_key = table.tablespace_key };
     for (table.columns) |c| try state.columns.append(self.alloc, c);
     for (table.constraints) |c| try state.constraints.append(self.alloc, c);
     for (table.uniques) |set| try state.uniques.append(self.alloc, set);
@@ -289,14 +295,35 @@ pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form:
             .no_inherit => |parent_name| {
                 _ = try self.resolveTable(parent_name);
             },
+            .set_tablespace => |name| {
+                if (table.is_foreign) {
+                    try self.fail(alter.span, .constraint_violation, table.name, "ALTER action cannot be performed on foreign table: {s}", .{table.name});
+                } else {
+                    try self.checkTablespaceName(name);
+                    state.tablespace_key = try self.nameKey(name);
+                }
+            },
+            .set_access_method => |name| {
+                if (table.is_foreign) {
+                    try self.fail(alter.span, .constraint_violation, table.name, "ALTER action cannot be performed on foreign table: {s}", .{table.name});
+                } else {
+                    const method_key = try self.nameKey(name);
+                    const kind = self.accessMethodKind(method_key);
+                    if (kind == null) {
+                        try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
+                    } else if (kind.? != .table) {
+                        try self.fail(name.span, .constraint_violation, self.nameText(name), "access method is not of type TABLE: {s}", .{self.nameText(name)});
+                    } else {
+                        state.access_method_key = method_key;
+                    }
+                }
+            },
             .row_level_security,
             .cluster_on,
             .set_without_cluster,
-            .set_tablespace,
             .set_storage_params,
             .reset_storage_params,
             .set_logged,
-            .set_access_method,
             .replica_identity,
             .rule_state,
             .of_type,
@@ -332,6 +359,8 @@ const AlterState = struct {
     temp: bool = false,
     owner_key: []const u8 = "",
     foreign_options: []const model.ForeignOption = &.{},
+    access_method_key: []const u8 = "",
+    tablespace_key: []const u8 = "",
 };
 
 fn alterAttachPartition(self: anytype, table: *const Table, state: *AlterState, attach: @FieldType(ast.AlterTable.Action, "attach_partition")) CheckError!void {
@@ -1029,5 +1058,7 @@ fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) Ch
         .is_foreign = table.is_foreign,
         .foreign_server_key = table.foreign_server_key,
         .foreign_options = state.foreign_options,
+        .access_method_key = state.access_method_key,
+        .tablespace_key = state.tablespace_key,
     };
 }

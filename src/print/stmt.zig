@@ -576,6 +576,11 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .drop_user_mapping => |v| try printDropUserMapping(w, ctx, v),
         .create_foreign_table => |v| try printCreateForeignTable(w, ctx, v),
         .alter_foreign_table => |*v| try printAlterTableForm(w, ctx, v, true),
+        .create_access_method => |v| try printCreateAccessMethod(w, ctx, v),
+        .create_language => |v| try printCreateLanguage(w, ctx, v),
+        .alter_language => |v| try printAlterLanguage(w, ctx, v),
+        .create_tablespace => |v| try printCreateTablespace(w, ctx, v),
+        .alter_tablespace => |v| try printAlterTablespace(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1431,6 +1436,9 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1449,6 +1457,9 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -3103,6 +3114,121 @@ fn printDropUserMapping(
     try printName(w, ctx, v.server);
 }
 
+fn printCreateAccessMethod(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateAccessMethod,
+) Writer.Error!void {
+    try w.writeAll("CREATE ACCESS METHOD ");
+    try printName(w, ctx, v.name);
+    try w.writeAll(switch (v.kind) {
+        .index => " TYPE INDEX HANDLER ",
+        .table => " TYPE TABLE HANDLER ",
+    });
+    try printQualifiedName(w, ctx, v.handler);
+}
+
+fn printCreateLanguage(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateLanguage,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (v.or_replace) try w.writeAll("OR REPLACE ");
+    if (v.trusted) try w.writeAll("TRUSTED ");
+    if (v.procedural) try w.writeAll("PROCEDURAL ");
+    try w.writeAll("LANGUAGE ");
+    try printName(w, ctx, v.name);
+    if (v.handler) |handler| {
+        try w.writeAll(" HANDLER ");
+        try printQualifiedName(w, ctx, handler);
+    }
+    if (v.inline_handler) |handler| {
+        try w.writeAll(" INLINE ");
+        try printQualifiedName(w, ctx, handler);
+    }
+    if (v.validator) |validator| {
+        try w.writeAll(" VALIDATOR ");
+        try printQualifiedName(w, ctx, validator);
+    }
+}
+
+fn printAlterLanguage(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterLanguage,
+) Writer.Error!void {
+    try w.writeAll("ALTER LANGUAGE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+    }
+}
+
+fn printTablespaceOption(
+    w: *Writer,
+    ctx: Ctx,
+    option: *const ast.TablespaceOption,
+) Writer.Error!void {
+    try printName(w, ctx, option.name);
+    try w.writeAll(" = ");
+    if (option.string) {
+        try printStringLiteral(w, option.value);
+    } else {
+        try w.writeAll(option.value);
+    }
+}
+
+fn printCreateTablespace(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateTablespace,
+) Writer.Error!void {
+    try w.writeAll("CREATE TABLESPACE ");
+    try printName(w, ctx, v.name);
+    if (v.owner) |owner| {
+        try w.writeAll(" OWNER ");
+        try printName(w, ctx, owner);
+    }
+    try w.writeAll(" LOCATION ");
+    try printStringLiteral(w, v.location);
+    if (v.options_present) {
+        try printParenList(w, ctx, " WITH (", v.options, printTablespaceOption);
+    }
+}
+
+fn printAlterTablespace(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterTablespace,
+) Writer.Error!void {
+    try w.writeAll("ALTER TABLESPACE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_options => |options| {
+            try printParenList(w, ctx, " SET (", options, printTablespaceOption);
+        },
+        .reset_options => |names| {
+            try printParenList(w, ctx, " RESET (", names, printName);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3133,6 +3259,9 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");

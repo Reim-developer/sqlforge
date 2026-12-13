@@ -34,6 +34,7 @@ const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
 const replication_mod = @import("replication.zig");
 const foreign_mod = @import("foreign.zig");
+const catalog_mod = @import("catalog.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -436,6 +437,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterUserMapping = foreign_mod.parseAlterUserMapping;
         pub const parseDropUserMapping = foreign_mod.parseDropUserMapping;
         pub const parseCreateForeignTable = foreign_mod.parseCreateForeignTable;
+        pub const parseCreateAccessMethod = catalog_mod.parseCreateAccessMethod;
+        pub const parseCreateLanguage = catalog_mod.parseCreateLanguage;
+        pub const parseAlterLanguage = catalog_mod.parseAlterLanguage;
+        pub const parseCreateTablespace = catalog_mod.parseCreateTablespace;
+        pub const parseAlterTablespace = catalog_mod.parseAlterTablespace;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

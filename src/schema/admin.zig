@@ -537,8 +537,20 @@ fn checkGrantTarget(
         },
         .language => |names| for (names.constItems()) |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+            if (!self.languageKnown(key)) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
+            } else {
+                // GRANT and REVOKE are not
+                // allowed on untrusted
+                // languages.
+                const trusted = if (self.findLanguage(key)) |language|
+                    language.trusted
+                else
+                    std.mem.eql(u8, key, "sql") or
+                        std.mem.eql(u8, key, "plpgsql");
+                if (!trusted) {
+                    try self.fail(name.span, .constraint_violation, self.nameText(name), "language is not trusted: {s}", .{self.nameText(name)});
+                }
             }
         },
         .parameter => |names| for (names.constItems()) |qn| {
@@ -553,7 +565,10 @@ fn checkGrantTarget(
         .foreign_server => |names| for (names.constItems()) |name| {
             _ = try self.checkServerName(name);
         },
-        .database, .tablespace, .large_object => {
+        .tablespace => |names| for (names.constItems()) |name| {
+            try self.checkTablespaceName(name);
+        },
+        .database, .large_object => {
             // Installation objects the modeled
             // schema does not carry.
             try self.noteUnchecked(stmt.span, "installation object");
@@ -765,16 +780,17 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .role => |name| _ = try self.checkRole(name),
         .language => |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+            if (!self.languageKnown(key)) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
             }
         },
         .access_method => |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.access_methods, key)) {
+            if (self.accessMethodKind(key) == null) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
             }
         },
+        .tablespace => |name| try self.checkTablespaceName(name),
         .function => |sig| try checkCommentFunction(self, sig, .function),
         .procedure => |sig| try checkCommentFunction(self, sig, .procedure),
         .routine => |sig| try checkCommentFunction(self, sig, .routine),
@@ -909,7 +925,7 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .server => |name| {
             _ = try self.checkServerName(name);
         },
-        .conversion, .database, .event_trigger, .large_object, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .conversion, .database, .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

@@ -441,6 +441,16 @@ Implemented forms:
   `ALTER FOREIGN TABLE` with the `ALTER TABLE`
   action set PostgreSQL admits there, including
   column and table `OPTIONS` changes;
+  `CREATE ACCESS METHOD` with `TYPE INDEX` or
+  `TYPE TABLE` and `HANDLER`;
+  `CREATE LANGUAGE` and `CREATE OR REPLACE
+  LANGUAGE` with `TRUSTED` and `PROCEDURAL`
+  markers and `HANDLER`, `INLINE`, and
+  `VALIDATOR` clauses; `ALTER LANGUAGE` rename
+  and owner;
+  `CREATE TABLESPACE` with `OWNER`, `LOCATION`,
+  and `WITH` options; `ALTER TABLESPACE`
+  rename, owner, `SET`, and `RESET` options;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -491,7 +501,9 @@ Implemented forms:
   `DROP RULE`, `DROP POLICY`, `DROP ROLE`,
   `DROP USER`, `DROP GROUP`, `DROP PUBLICATION`,
   `DROP SUBSCRIPTION`, `DROP FOREIGN DATA WRAPPER`,
-  `DROP SERVER`, `DROP FOREIGN TABLE`, and
+  `DROP SERVER`, `DROP FOREIGN TABLE`,
+  `DROP ACCESS METHOD`, `DROP LANGUAGE`,
+  `DROP TABLESPACE`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition

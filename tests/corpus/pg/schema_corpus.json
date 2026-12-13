@@ -4590,5 +4590,340 @@
  {
   "ddl": "CREATE TABLE t (a int, b text); CREATE TABLE u (a int); CREATE SCHEMA s1; CREATE TABLE s1.v (a int); CREATE SEQUENCE seq; CREATE VIEW vw AS SELECT a FROM t; CREATE ROLE app_user; CREATE PUBLICATION pub FOR TABLE t; CREATE SUBSCRIPTION sub CONNECTION 'host=h dbname=d' PUBLICATION pub WITH (connect = false); CREATE FUNCTION val(text[], oid) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$; CREATE FOREIGN DATA WRAPPER fdw1 VALIDATOR val OPTIONS (a '1'); CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1 OPTIONS (host 'h'); CREATE USER MAPPING FOR PUBLIC SERVER srv1 OPTIONS (user 'u'); CREATE FOREIGN TABLE ft (a int OPTIONS (x '1'), b text) SERVER srv1 OPTIONS (y '2'); CREATE TABLE pt (a int) PARTITION BY RANGE (a);",
   "sql": "ALTER PUBLICATION pub DROP TABLE t WHERE (a > 0)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD btree TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER heap_tableam_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER nosuchhandler"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler;",
+  "sql": "CREATE TABLE t (i int) USING am1"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "CREATE TABLE t (i int) USING am1"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING heap (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE OPERATOR CLASS oc1 DEFAULT FOR TYPE int USING am1 AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(int, int); CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i int4_ops)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int) USING am1;",
+  "sql": "DROP ACCESS METHOD am1"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int) USING am1;",
+  "sql": "DROP ACCESS METHOD am1 CASCADE"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD am1"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD IF EXISTS am1"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD btree"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int);",
+  "sql": "ALTER TABLE t SET ACCESS METHOD am1"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER TABLE t SET ACCESS METHOD btree"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE OR REPLACE LANGUAGE lang1 HANDLER plpgsql_call_handler INLINE plpgsql_inline_handler VALIDATOR plpgsql_validator"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRUSTED PROCEDURAL LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE lang1 HANDLER nosuchhandler"
+ },
+ {
+  "ddl": "CREATE FUNCTION h() RETURNS int LANGUAGE sql AS 'select 1';",
+  "sql": "CREATE LANGUAGE lang1 HANDLER h"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE sql HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'x'"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end';",
+  "sql": "DROP LANGUAGE lang1"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end';",
+  "sql": "DROP LANGUAGE lang1 CASCADE"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE LANGUAGE lang2 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP LANGUAGE sql"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP LANGUAGE plpgsql"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "COMMENT ON LANGUAGE lang1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-b'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION 'relative/path'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 OWNER nosuchrole LOCATION '/tmp/sqlforge-ts-a'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (seq_page_cost = 1.5, effective_io_concurrency = 10)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (bogus_option = 1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (seq_page_cost = -1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (effective_io_concurrency = 1001)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 RENAME TO ts2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts2",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 SET (random_page_cost = 2)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 SET (bogus = 1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 RESET (seq_page_cost)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\nCREATE TABLE t (i int) TABLESPACE ts1;\n",
+  "sql": "DROP TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLE IF EXISTS t",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "CREATE TABLE t (i int) TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLE IF EXISTS t",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t (i int) TABLESPACE ts1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t (i int) TABLESPACE pg_global"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t (i) TABLESPACE ts1"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CREATE ON TABLESPACE ts1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CREATE ON TABLESPACE pg_default TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON TABLESPACE ts1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TABLESPACE IF EXISTS ts1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER TABLESPACE ts1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE TRUSTED LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT USAGE ON LANGUAGE c TO PUBLIC"
  }
 ]

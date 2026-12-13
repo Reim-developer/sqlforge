@@ -679,6 +679,9 @@ pub const Drop = struct {
         foreign_data_wrapper,
         server,
         foreign_table,
+        access_method,
+        language,
+        tablespace,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -2759,6 +2762,89 @@ pub const CreateForeignTable = struct {
     options_present: bool = false,
 };
 
+/// CREATE ACCESS METHOD (a PostgreSQL form).
+pub const CreateAccessMethod = struct {
+    span: Span,
+    name: Name,
+    /// TYPE INDEX or TYPE TABLE.
+    kind: enum { index, table },
+    /// HANDLER handler_function.
+    handler: QualifiedName,
+};
+
+/// CREATE LANGUAGE (a PostgreSQL form). The
+/// handler-less form installs the language from
+/// the extension of the same name.
+pub const CreateLanguage = struct {
+    span: Span,
+    /// True for CREATE OR REPLACE.
+    or_replace: bool = false,
+    /// True when TRUSTED was written.
+    trusted: bool = false,
+    /// True when PROCEDURAL was written.
+    procedural: bool = false,
+    name: Name,
+    /// HANDLER handler_function, when written.
+    handler: ?QualifiedName = null,
+    /// INLINE inline_function, when written.
+    inline_handler: ?QualifiedName = null,
+    /// VALIDATOR validator_function, when
+    /// written.
+    validator: ?QualifiedName = null,
+};
+
+/// ALTER LANGUAGE (a PostgreSQL form).
+pub const AlterLanguage = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+    };
+};
+
+/// One tablespace option: a name and the value
+/// text as written (a signed numeric literal or
+/// a string literal, decoded).
+pub const TablespaceOption = struct {
+    span: Span,
+    name: Name,
+    value: []const u8,
+    /// True when the value was a string literal.
+    string: bool = false,
+};
+
+/// CREATE TABLESPACE (a PostgreSQL form).
+pub const CreateTablespace = struct {
+    span: Span,
+    name: Name,
+    /// OWNER role, when written.
+    owner: ?Name = null,
+    /// LOCATION 'directory'.
+    location: []const u8,
+    /// WITH (option = value, ...), when written.
+    options: SmallVector(TablespaceOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER TABLESPACE (a PostgreSQL form).
+pub const AlterTablespace = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        /// SET (option = value, ...).
+        set_options: SmallVector(TablespaceOption, 2),
+        /// RESET (option, ...).
+        reset_options: SmallVector(Name, 2),
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3168,6 +3254,16 @@ pub const Statement = struct {
         /// records the foreign form, whose
         /// target must be a foreign table.
         alter_foreign_table: AlterTable,
+        /// CREATE ACCESS METHOD.
+        create_access_method: *CreateAccessMethod,
+        /// CREATE LANGUAGE.
+        create_language: *CreateLanguage,
+        /// ALTER LANGUAGE.
+        alter_language: *AlterLanguage,
+        /// CREATE TABLESPACE.
+        create_tablespace: *CreateTablespace,
+        /// ALTER TABLESPACE.
+        alter_tablespace: *AlterTablespace,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

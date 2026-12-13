@@ -257,7 +257,7 @@ pub fn checkCreateFunction(
     var language_key: []const u8 = "";
     if (options.language) |language| {
         language_key = try self.nameKey(language);
-        var known = false;
+        var known = self.languageKnown(language_key);
         for (languages) |name| {
             if (std.mem.eql(u8, name, language_key)) known = true;
         }

@@ -217,6 +217,9 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .foreign_data_wrappers = model.constCopy([]const model.ForeignDataWrapper, objects.foreign_data_wrappers),
         .foreign_servers = model.constCopy([]const model.ForeignServer, objects.foreign_servers),
         .user_mappings = model.constCopy([]const model.UserMapping, objects.user_mappings),
+        .access_methods = model.constCopy([]const model.AccessMethod, objects.access_methods),
+        .languages = model.constCopy([]const model.Language, objects.languages),
+        .tablespaces = model.constCopy([]const model.Tablespace, objects.tablespaces),
         .arena = null,
     };
 }

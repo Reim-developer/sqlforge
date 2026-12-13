@@ -1516,6 +1516,14 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .publication;
     } else if (self.eatWord("subscription")) {
         drop.kind = .subscription;
+    } else if (self.eatWord("access")) {
+        if (!self.eatWord("method"))
+            return self.fail(.unexpected_token, "METHOD");
+        drop.kind = .access_method;
+    } else if (self.eatWord("language")) {
+        drop.kind = .language;
+    } else if (self.eatWord("tablespace")) {
+        drop.kind = .tablespace;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1550,7 +1558,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             _ = try self.expect(.rparen, "')'");
             drop.cast = .{ .source = source, .target = target };
         },
-        .schema, .extension, .publication, .foreign_data_wrapper, .server => {
+        .schema, .extension, .publication, .foreign_data_wrapper, .server, .access_method, .language => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1563,6 +1571,14 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             // error in PostgreSQL.
             const name = try parseUnqualifiedName(self);
             try drop.names.append(self.arena, name);
+        },
+        .tablespace => {
+            // DROP TABLESPACE names one
+            // tablespace and admits no CASCADE
+            // or RESTRICT behavior.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
+            return .{ .span = start.span, .kind = .{ .drop = drop } };
         },
         .type, .domain => {
             drop.names = try self.parseCommaList(
