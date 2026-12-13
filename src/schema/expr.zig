@@ -539,10 +539,17 @@ pub fn combineDatetimeArithmetic(self: anytype, expr: *const Expr, op: @TypeOf(@
         return true;
     }
     if (op == .sub and a_dt and r_dt) {
-        // date - date is integer; timestamp - timestamp
-        // is interval. The class lattice does not split
-        // datetime subtypes, so the result is any.
-        info.class = .any;
+        // date - date is integer; every other datetime
+        // pair subtracts to interval. An undeclared
+        // side keeps the benefit of the doubt.
+        const a_date = std.mem.eql(u8, a.declared, "date");
+        const r_date = std.mem.eql(u8, r.declared, "date");
+        info.class = if (a_date and r_date)
+            .integer
+        else if (a.declared.len == 0 or r.declared.len == 0)
+            .any
+        else
+            .interval;
         return true;
     }
     if (add_sub and ((a_dt and r.class == .integer) or

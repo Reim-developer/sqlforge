@@ -595,6 +595,9 @@ test "hostile pg: checker verdicts from the scale differential" {
         .{ .sql = "SELECT (meta - 1) FROM people", .ok = true },
         .{ .sql = "SELECT (greatest(meta) - id) FROM people", .ok = false },
         .{ .sql = "SELECT nullif(NULL, NULL) - 1 FROM people", .ok = false },
+        .{ .sql = "SELECT NOT (created_at - created_at) FROM people", .ok = false },
+        .{ .sql = "SELECT NOT (created_at::date - created_at::date) FROM people", .ok = false },
+        .{ .sql = "SELECT (created_at - created_at) + 1 FROM people", .ok = false },
     };
     for (cases) |case| {
         var report = try schema.check(testing.allocator, &s, case.sql, .{});
