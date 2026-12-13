@@ -10,13 +10,17 @@ const sqlforge = @import("sqlforge");
 /// (fuzz inputs may exhaust a test allocator budget, which
 /// is not a parser defect); a round-trip mismatch fails.
 fn exercise(allocator: std.mem.Allocator, source: []const u8) !void {
-    var parsed = sqlforge.parse(allocator, source, .sqlite) catch |err| switch (err) {
+    try exerciseDialect(allocator, source, .sqlite);
+}
+
+fn exerciseDialect(allocator: std.mem.Allocator, source: []const u8, dialect: sqlforge.Dialect) !void {
+    var parsed = sqlforge.parse(allocator, source, dialect) catch |err| switch (err) {
         error.OutOfMemory, error.ParseError, error.NotImplemented => return,
     };
     defer parsed.deinit();
     const printed = parsed.printStatementsAlloc(allocator) catch return;
     defer allocator.free(printed);
-    var reparsed = sqlforge.parse(allocator, printed, .sqlite) catch |err| switch (err) {
+    var reparsed = sqlforge.parse(allocator, printed, dialect) catch |err| switch (err) {
         error.OutOfMemory, error.NotImplemented => return,
         error.ParseError => {
             std.debug.print("round-trip reparse failed\ninput: {s}\nprinted: {s}\n", .{ source, printed });
@@ -24,6 +28,9 @@ fn exercise(allocator: std.mem.Allocator, source: []const u8) !void {
         },
     };
     defer reparsed.deinit();
+    const reprinted = reparsed.printStatementsAlloc(allocator) catch return;
+    defer allocator.free(reprinted);
+    try std.testing.expectEqualStrings(printed, reprinted);
     try std.testing.expectEqual(parsed.statements.len, reparsed.statements.len);
     for (parsed.statements, reparsed.statements) |*a, *b| {
         if (!parsed.eqlStatement(a, &reparsed, b)) {
@@ -266,4 +273,75 @@ test "hostile: operator soup terminates" {
         sqlforge.parseWithDiagnostic(allocator, source.items, .sqlite, &diag),
     );
     try std.testing.expectEqual(sqlforge.diag.Kind.too_deep, diag.kind);
+}
+
+const postgres_seeds = [_][]const u8{
+    "SELECT DISTINCT ON (owner) owner, balance FROM accounts ORDER BY owner, balance DESC;",
+    "INSERT INTO accounts (owner, balance) VALUES ('ada', 10.5) ON CONFLICT (id) DO UPDATE SET balance = excluded.balance RETURNING id;",
+    "SELECT meta -> 'k', meta ->> 'k', tags[1:2], a::numeric(10, 2) FROM t WHERE meta @> '{\"k\": 1}'::jsonb;",
+    "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT * FROM r;",
+    "SELECT sum(balance) FILTER (WHERE balance > 0), rank() OVER (PARTITION BY owner ORDER BY balance) FROM accounts;",
+    "CREATE TABLE t (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tags TEXT[] DEFAULT '{}', meta JSONB);",
+    "SELECT extract(YEAR FROM created_at), substring(owner FROM 1 FOR 3) FROM accounts FETCH FIRST 5 ROWS ONLY;",
+    "UPDATE accounts SET (balance, owner) = (0, 'reset') WHERE id = $1 RETURNING *;",
+    "SELECT CASE WHEN a > 1 THEN 'big' ELSE 'small' END, ARRAY[1, 2, 3], ROW(1, 'x') FROM t;",
+    "DELETE FROM t USING u WHERE t.id = u.id AND t.x IN (SELECT y FROM u);",
+    "SELECT $1::int, $$dollar 'quoted'$$, E'esc\\nape', DATE '2024-01-15' FROM t;",
+    "SELECT a FROM t WHERE a IS DISTINCT FROM b AND c BETWEEN SYMMETRIC 1 AND 5 GROUP BY a HAVING count(*) > 1;",
+};
+
+test "fuzz: seeded postgres mutations of corpus statements" {
+    // Same property as the SQLite mutation test, in
+    // PostgreSQL mode with PostgreSQL seed shapes.
+    // The heavy run is tools/mutation_fuzz.zig under
+    // -Dfuzz-dialect=postgres; this bounded version
+    // keeps the property in the plain test step.
+    var prng = std.Random.DefaultPrng.init(0x7067);
+    const random = prng.random();
+    var buf: [1024]u8 = undefined;
+    var accepted: usize = 0;
+    var rejected: usize = 0;
+    for (0..3000) |_| {
+        const seed = postgres_seeds[random.uintLessThan(usize, postgres_seeds.len)];
+        var len: usize = @min(seed.len, buf.len);
+        @memcpy(buf[0..len], seed[0..len]);
+        const mutations = 1 + random.uintLessThan(usize, 4);
+        for (0..mutations) |_| {
+            switch (random.uintLessThan(u8, 4)) {
+                0 => {
+                    if (len > 0) buf[random.uintLessThan(usize, len)] = random.int(u8);
+                },
+                1 => {
+                    if (len > 1) len = random.uintLessThan(usize, len);
+                },
+                2 => {
+                    if (len < buf.len) {
+                        const at = random.uintLessThan(usize, len + 1);
+                        std.mem.copyBackwards(u8, buf[at + 1 .. len + 1], buf[at..len]);
+                        buf[at] = random.int(u8);
+                        len += 1;
+                    }
+                },
+                else => {
+                    if (len > 1) {
+                        const at = random.uintLessThan(usize, len);
+                        std.mem.copyForwards(u8, buf[at .. len - 1], buf[at + 1 .. len]);
+                        len -= 1;
+                    }
+                },
+            }
+        }
+        var parsed = sqlforge.parse(std.testing.allocator, buf[0..len], .postgres) catch |err| switch (err) {
+            error.OutOfMemory, error.NotImplemented => continue,
+            error.ParseError => {
+                rejected += 1;
+                continue;
+            },
+        };
+        accepted += 1;
+        parsed.deinit();
+        try exerciseDialect(std.testing.allocator, buf[0..len], .postgres);
+    }
+    try std.testing.expect(accepted > 0);
+    try std.testing.expect(rejected > 0);
 }
