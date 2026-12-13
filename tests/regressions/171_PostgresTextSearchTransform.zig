@@ -90,7 +90,7 @@ test "171: text search checker verdicts" {
 }
 
 test "171: transform checker verdicts" {
-    try testing.expectEqual(.ok, try status("", "CREATE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"));
+    try testing.expectEqual(.ok_with_unchecked, try status("", "CREATE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"));
     try testing.expectEqual(.failed, try status("", "CREATE TRANSFORM FOR int LANGUAGE plpgsql (FROM SQL WITH FUNCTION int4recv(internal))"));
     try testing.expectEqual(.failed, try status("", "CREATE TRANSFORM FOR nosuchtype LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"));
     try testing.expectEqual(.ok, try status("", "DROP TRANSFORM IF EXISTS FOR nosuchtype LANGUAGE nosuchlang"));
