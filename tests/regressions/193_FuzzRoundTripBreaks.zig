@@ -44,6 +44,9 @@
 //! - WITH ... REPLACE in PostgreSQL mode (and
 //!   WITH ... MERGE in SQLite mode) unwrapped a
 //!   missing statement handler and panicked.
+//! - An XMLEXISTS PASSING operator form printed
+//!   bare, outside the primary-expression operand
+//!   slot (shard 3, index 3710345).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -216,4 +219,12 @@ test "with before dialect-only statement rejects" {
             .sqlite,
         ),
     );
+}
+
+test "xml passing operator forms round-trip" {
+    try roundTrip(
+        "SELECT XMLEXISTS('//a' PASSING " ++
+            "(CAST('<a/>' AS xml) BETWEEN SYMMETRIC 1 AND 5))",
+    );
+    try roundTrip("SELECT XMLEXISTS('//a' PASSING (x + 1))");
 }
