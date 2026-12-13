@@ -278,11 +278,10 @@ fn parseOptionListMode(
         var option: ast.Utility.Option = .{
             .name = try self.parseNameLoose(),
         };
-        if (require_eq) {
+        const ate_eq = if (require_eq) blk: {
             _ = try self.expect(.eq, "'='");
-        } else {
-            _ = self.eat(.eq);
-        }
+            break :blk true;
+        } else self.eat(.eq);
         if (self.at(.lparen)) {
             _ = self.advance();
             var columns: mem.SmallVector(ast.Name, 2) = .{};
@@ -300,6 +299,11 @@ fn parseOptionListMode(
             option.value = .{ .number = try parseSignedNumberText(self) };
         } else if (self.cur().kind == .word or self.cur().kind == .quoted_ident) {
             option.value = .{ .word = self.advance().text };
+        } else if (ate_eq) {
+            // name = with no value is a syntax
+            // error; the printed form would drop
+            // the equals sign.
+            return self.fail(.expected_expression, "option value");
         }
         try options.append(self.arena, option);
         if (!self.eat(.comma)) break;

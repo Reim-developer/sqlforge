@@ -17,6 +17,8 @@
 //!   (shard 2, index 126300).
 //! - GROUP BY (ROLLUP(id)) printed the bare
 //!   grouping clause (shard 0, index 123696).
+//! - ALTER SUBSCRIPTION ... SKIP (lsn = ) parsed
+//!   with no value (shard 2, index 167339).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -93,4 +95,9 @@ test "rollup function call group item round-trips" {
     );
     try roundTrip("SELECT id FROM accounts GROUP BY ROLLUP(id)");
     try roundTrip("SELECT id FROM accounts GROUP BY (CUBE(id))");
+}
+
+test "option equals requires a value" {
+    try rejects("ALTER SUBSCRIPTION sub1 SKIP (lsn = )");
+    try roundTrip("ALTER SUBSCRIPTION sub1 SKIP (lsn = '0/1')");
 }
