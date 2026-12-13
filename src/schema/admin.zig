@@ -544,7 +544,16 @@ fn checkGrantTarget(
         .parameter => |names| for (names.constItems()) |qn| {
             _ = try checkSettingName(self, qn, false);
         },
-        .database, .foreign_data_wrapper, .foreign_server, .tablespace, .large_object => {
+        .foreign_data_wrapper => |names| for (names.constItems()) |name| {
+            const key = try self.nameKey(name);
+            if (self.findForeignDataWrapper(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "foreign-data wrapper does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .foreign_server => |names| for (names.constItems()) |name| {
+            _ = try self.checkServerName(name);
+        },
+        .database, .tablespace, .large_object => {
             // Installation objects the modeled
             // schema does not carry.
             try self.noteUnchecked(stmt.span, "installation object");
@@ -885,7 +894,16 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "subscription does not exist: {s}", .{self.nameText(name)});
             }
         },
-        .conversion, .database, .event_trigger, .foreign_data_wrapper, .large_object, .server, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .foreign_data_wrapper => |name| {
+            const key = try self.nameKey(name);
+            if (self.findForeignDataWrapper(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "foreign-data wrapper does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .server => |name| {
+            _ = try self.checkServerName(name);
+        },
+        .conversion, .database, .event_trigger, .large_object, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

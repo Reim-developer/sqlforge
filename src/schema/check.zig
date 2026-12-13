@@ -497,6 +497,41 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.alterSubscription(v);
             return &.{};
         },
+        .create_foreign_data_wrapper => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateForeignDataWrapper(v);
+            return &.{};
+        },
+        .alter_foreign_data_wrapper => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterForeignDataWrapper(v);
+            return &.{};
+        },
+        .create_server => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateServer(v);
+            return &.{};
+        },
+        .alter_server => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterServer(v);
+            return &.{};
+        },
+        .create_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateUserMapping(v);
+            return &.{};
+        },
+        .alter_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterUserMapping(v);
+            return &.{};
+        },
+        .drop_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            try self.checkDropUserMapping(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

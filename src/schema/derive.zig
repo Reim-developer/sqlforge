@@ -208,6 +208,9 @@ fn deriveInto(
         .cursors = outcome.objects.cursors,
         .publications = outcome.objects.publications,
         .subscriptions = outcome.objects.subscriptions,
+        .foreign_data_wrappers = outcome.objects.foreign_data_wrappers,
+        .foreign_servers = outcome.objects.foreign_servers,
+        .user_mappings = outcome.objects.user_mappings,
         .arena = arena,
     };
 }
@@ -297,6 +300,9 @@ pub fn deriveCore(
             .create_aggregate,
             .create_publication,
             .create_subscription,
+            .create_foreign_data_wrapper,
+            .create_server,
+            .create_user_mapping,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
@@ -314,7 +320,27 @@ pub fn deriveCore(
             .alter_aggregate,
             .alter_publication,
             .alter_subscription,
+            .alter_foreign_data_wrapper,
+            .alter_server,
+            .alter_user_mapping,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
+            .drop_user_mapping => |v| {
+                const diags_before = ctx.diags.len;
+                try ctx.checkDropUserMapping(v);
+                if (ctx.diags.len == diags_before) {
+                    const role_key = try ctx.userMappingRoleKey(v.role);
+                    const server_key = try ctx.nameKey(v.server);
+                    var kept: mem.SmallVector(model.UserMapping, 2) = .{};
+                    for (state.user_mappings.constItems()) |mapping| {
+                        if (!(std.mem.eql(u8, mapping.role_key, role_key) and
+                            std.mem.eql(u8, mapping.server_key, server_key)))
+                        {
+                            try kept.append(alloc, mapping);
+                        }
+                    }
+                    state.user_mappings = kept;
+                }
+            },
             .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
             .set_stmt,
             .show_stmt,
@@ -358,6 +384,9 @@ pub fn deriveCore(
             .cursors = try model.deepCopy(alloc, []const model.Cursor, state.cursors.constItems()),
             .publications = try model.deepCopy(alloc, []const model.Publication, state.publications.constItems()),
             .subscriptions = try model.deepCopy(alloc, []const model.Subscription, state.subscriptions.constItems()),
+            .foreign_data_wrappers = try model.deepCopy(alloc, []const model.ForeignDataWrapper, state.foreign_data_wrappers.constItems()),
+            .foreign_servers = try model.deepCopy(alloc, []const model.ForeignServer, state.foreign_servers.constItems()),
+            .user_mappings = try model.deepCopy(alloc, []const model.UserMapping, state.user_mappings.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -378,6 +407,8 @@ const OwnedCounts = struct {
     aggregates: usize,
     publications: usize,
     subscriptions: usize,
+    foreign_data_wrappers: usize,
+    foreign_servers: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -391,6 +422,8 @@ const OwnedCounts = struct {
             .aggregates = state.aggregates.len,
             .publications = state.publications.len,
             .subscriptions = state.subscriptions.len,
+            .foreign_data_wrappers = state.foreign_data_wrappers.len,
+            .foreign_servers = state.foreign_servers.len,
         };
     }
 
@@ -406,6 +439,8 @@ const OwnedCounts = struct {
         for (state.aggregates.items()[self.aggregates..]) |*item| item.owner_key = state.current_owner;
         for (state.publications.items()[self.publications..]) |*item| item.owner_key = state.current_owner;
         for (state.subscriptions.items()[self.subscriptions..]) |*item| item.owner_key = state.current_owner;
+        for (state.foreign_data_wrappers.items()[self.foreign_data_wrappers..]) |*item| item.owner_key = state.current_owner;
+        for (state.foreign_servers.items()[self.foreign_servers..]) |*item| item.owner_key = state.current_owner;
     }
 };
 
@@ -431,6 +466,9 @@ const DeriveState = struct {
     cursors: mem.SmallVector(model.Cursor, 2) = .{},
     publications: mem.SmallVector(model.Publication, 2) = .{},
     subscriptions: mem.SmallVector(model.Subscription, 2) = .{},
+    foreign_data_wrappers: mem.SmallVector(model.ForeignDataWrapper, 2) = .{},
+    foreign_servers: mem.SmallVector(model.ForeignServer, 2) = .{},
+    user_mappings: mem.SmallVector(model.UserMapping, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -955,6 +993,50 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .foreign_data_wrapper => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                if (cascade) {
+                    // Servers on the wrapper follow,
+                    // with their own dependents.
+                    var kept_servers: mem.SmallVector(model.ForeignServer, 2) = .{};
+                    for (state.foreign_servers.constItems()) |server| {
+                        if (std.mem.eql(u8, server.fdw_key, key)) {
+                            try removeServerDependents(alloc, state, server.key);
+                        } else {
+                            try kept_servers.append(alloc, server);
+                        }
+                    }
+                    state.foreign_servers = kept_servers;
+                }
+                var kept: mem.SmallVector(model.ForeignDataWrapper, 2) = .{};
+                for (state.foreign_data_wrappers.constItems()) |fdw| {
+                    if (!std.mem.eql(u8, fdw.key, key)) {
+                        try kept.append(alloc, fdw);
+                    }
+                }
+                state.foreign_data_wrappers = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .server => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                if (cascade) {
+                    try removeServerDependents(alloc, state, key);
+                }
+                var kept: mem.SmallVector(model.ForeignServer, 2) = .{};
+                for (state.foreign_servers.constItems()) |server| {
+                    if (!std.mem.eql(u8, server.key, key)) {
+                        try kept.append(alloc, server);
+                    }
+                }
+                state.foreign_servers = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .aggregate => {
             for (drop.aggregates.constItems()) |sig| {
                 const parts = sig.name.parts.constItems();
@@ -970,6 +1052,40 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
             }
         },
     }
+}
+
+/// Remove the modeled dependents of a foreign
+/// server under CASCADE: user mappings,
+/// subscriptions bound to it, and foreign
+/// tables on it.
+fn removeServerDependents(
+    alloc: std.mem.Allocator,
+    state: *DeriveState,
+    server_key: []const u8,
+) DeriveError!void {
+    var kept_mappings: mem.SmallVector(model.UserMapping, 2) = .{};
+    for (state.user_mappings.constItems()) |mapping| {
+        if (!std.mem.eql(u8, mapping.server_key, server_key)) {
+            try kept_mappings.append(alloc, mapping);
+        }
+    }
+    state.user_mappings = kept_mappings;
+    var kept_subscriptions: mem.SmallVector(model.Subscription, 2) = .{};
+    for (state.subscriptions.constItems()) |subscription| {
+        if (!std.mem.eql(u8, subscription.server_key, server_key)) {
+            try kept_subscriptions.append(alloc, subscription);
+        }
+    }
+    state.subscriptions = kept_subscriptions;
+    var kept_tables: mem.SmallVector(Table, 4) = .{};
+    for (state.tables.constItems()) |table| {
+        if (!(table.is_foreign and
+            std.mem.eql(u8, table.foreign_server_key, server_key)))
+        {
+            try kept_tables.append(alloc, table);
+        }
+    }
+    state.tables = kept_tables;
 }
 
 /// Remove one table or view, its indexes,
@@ -1439,6 +1555,9 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.cursors = state.cursors.constItems();
     ctx.publications = state.publications.constItems();
     ctx.subscriptions = state.subscriptions.constItems();
+    ctx.foreign_data_wrappers = state.foreign_data_wrappers.constItems();
+    ctx.foreign_servers = state.foreign_servers.constItems();
+    ctx.user_mappings = state.user_mappings.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -1717,6 +1836,27 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_foreign_data_wrapper => |v| {
+            if (try ctx.checkCreateForeignDataWrapper(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.foreign_data_wrappers.append(alloc, record);
+                }
+            }
+        },
+        .create_server => |v| {
+            if (try ctx.checkCreateServer(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.foreign_servers.append(alloc, record);
+                }
+            }
+        },
+        .create_user_mapping => |v| {
+            if (try ctx.checkCreateUserMapping(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.user_mappings.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -1851,6 +1991,53 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 if (ctx.diags.len == diags_before) state.subscriptions.items()[outcome.index] = outcome.value;
             }
         },
+        .alter_foreign_data_wrapper => |v| {
+            if (try ctx.alterForeignDataWrapper(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old_key = state.foreign_data_wrappers.items()[outcome.index].key;
+                    state.foreign_data_wrappers.items()[outcome.index] = outcome.value;
+                    if (!std.mem.eql(u8, old_key, outcome.value.key)) {
+                        for (state.foreign_servers.items()) |*server| {
+                            if (std.mem.eql(u8, server.fdw_key, old_key)) {
+                                server.fdw_key = outcome.value.key;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .alter_server => |v| {
+            if (try ctx.alterServer(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old_key = state.foreign_servers.items()[outcome.index].key;
+                    state.foreign_servers.items()[outcome.index] = outcome.value;
+                    if (!std.mem.eql(u8, old_key, outcome.value.key)) {
+                        for (state.user_mappings.items()) |*mapping| {
+                            if (std.mem.eql(u8, mapping.server_key, old_key)) {
+                                mapping.server_key = outcome.value.key;
+                            }
+                        }
+                        for (state.subscriptions.items()) |*subscription| {
+                            if (std.mem.eql(u8, subscription.server_key, old_key)) {
+                                subscription.server_key = outcome.value.key;
+                            }
+                        }
+                        for (state.tables.items()) |*table| {
+                            if (table.is_foreign and
+                                std.mem.eql(u8, table.foreign_server_key, old_key))
+                            {
+                                table.foreign_server_key = outcome.value.key;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .alter_user_mapping => |v| {
+            if (try ctx.alterUserMapping(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.user_mappings.items()[outcome.index] = outcome.value;
+            }
+        },
         else => unreachable,
     }
 }
@@ -1961,7 +2148,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -1971,7 +2158,7 @@ fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) 
 }
 
 fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8) DeriveError!void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {

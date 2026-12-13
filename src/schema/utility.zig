@@ -80,9 +80,11 @@ pub fn checkUtility(
             return &.{};
         },
         .import_foreign_schema => |*import| {
-            // Foreign servers are not modeled yet;
-            // the seam is the unchecked note.
-            try self.noteUnchecked(import.server.span, "foreign server");
+            // The server is modeled and must
+            // exist; the remote schema and its
+            // tables are the unchecked part.
+            _ = try self.checkServerName(import.server);
+            try self.noteUnchecked(import.remote.span, "remote schema");
             const local_key = try self.nameKey(import.local);
             if (!self.knownSchema(local_key)) {
                 try self.fail(import.local.span, .unknown_schema, self.nameText(import.local), "no such schema: {s}", .{self.nameText(import.local)});

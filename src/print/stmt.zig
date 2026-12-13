@@ -549,6 +549,13 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_publication => |v| try printAlterPublication(w, ctx, v),
         .create_subscription => |v| try printCreateSubscription(w, ctx, v),
         .alter_subscription => |v| try printAlterSubscription(w, ctx, v),
+        .create_foreign_data_wrapper => |v| try printCreateForeignDataWrapper(w, ctx, v),
+        .alter_foreign_data_wrapper => |v| try printAlterForeignDataWrapper(w, ctx, v),
+        .create_server => |v| try printCreateServer(w, ctx, v),
+        .alter_server => |v| try printAlterServer(w, ctx, v),
+        .create_user_mapping => |v| try printCreateUserMapping(w, ctx, v),
+        .alter_user_mapping => |v| try printAlterUserMapping(w, ctx, v),
+        .drop_user_mapping => |v| try printDropUserMapping(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1401,6 +1408,8 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .group = "GROUP ",
         .publication = "PUBLICATION ",
         .subscription = "SUBSCRIPTION ",
+        .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
+        .server = "SERVER ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1416,6 +1425,8 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .group = "GROUP ",
         .publication = "PUBLICATION ",
         .subscription = "SUBSCRIPTION ",
+        .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
+        .server = "SERVER ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -2872,6 +2883,181 @@ fn printAlterSubscription(
     }
 }
 
+/// Print an OPTIONS (...) list of a
+/// foreign-data object when present.
+fn printForeignOptions(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.ForeignOption,
+    present: bool,
+) Writer.Error!void {
+    if (!present) return;
+    try printParenList(w, ctx, " OPTIONS (", options, printFdwOption);
+}
+
+/// Print one HANDLER, VALIDATOR, or CONNECTION
+/// clause when present.
+fn printForeignFunctionClause(
+    w: *Writer,
+    ctx: Ctx,
+    keyword: []const u8,
+    clause: ?ast.ForeignFunctionClause,
+) Writer.Error!void {
+    const value = clause orelse return;
+    switch (value) {
+        .none => {
+            try w.writeAll(" NO ");
+            try w.writeAll(keyword);
+        },
+        .function => |name| {
+            try w.writeByte(' ');
+            try w.writeAll(keyword);
+            try w.writeByte(' ');
+            try printQualifiedName(w, ctx, name);
+        },
+    }
+}
+
+fn printCreateForeignDataWrapper(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateForeignDataWrapper,
+) Writer.Error!void {
+    try w.writeAll("CREATE FOREIGN DATA WRAPPER ");
+    try printName(w, ctx, v.name);
+    try printForeignFunctionClause(w, ctx, "HANDLER", v.handler);
+    try printForeignFunctionClause(w, ctx, "VALIDATOR", v.validator);
+    try printForeignFunctionClause(w, ctx, "CONNECTION", v.connection);
+    try printForeignOptions(w, ctx, v.options.constItems(), v.options_present);
+}
+
+fn printAlterForeignDataWrapper(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterForeignDataWrapper,
+) Writer.Error!void {
+    try w.writeAll("ALTER FOREIGN DATA WRAPPER ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .clauses => |clauses| {
+            try printForeignFunctionClause(w, ctx, "HANDLER", clauses.handler);
+            try printForeignFunctionClause(w, ctx, "VALIDATOR", clauses.validator);
+            try printForeignFunctionClause(w, ctx, "CONNECTION", clauses.connection);
+            try printForeignOptions(w, ctx, clauses.options.constItems(), clauses.options_present);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+fn printCreateServer(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateServer,
+) Writer.Error!void {
+    try w.writeAll("CREATE SERVER ");
+    if (v.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try printName(w, ctx, v.name);
+    if (v.type_) |type_| {
+        try w.writeAll(" TYPE ");
+        try printStringLiteral(w, type_);
+    }
+    if (v.version) |version| {
+        try w.writeAll(" VERSION ");
+        try printStringLiteral(w, version);
+    }
+    try w.writeAll(" FOREIGN DATA WRAPPER ");
+    try printName(w, ctx, v.fdw);
+    try printForeignOptions(w, ctx, v.options.constItems(), v.options_present);
+}
+
+fn printAlterServer(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterServer,
+) Writer.Error!void {
+    try w.writeAll("ALTER SERVER ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .clauses => |clauses| {
+            if (clauses.version) |version| {
+                try w.writeAll(" VERSION ");
+                try printStringLiteral(w, version);
+            }
+            try printForeignOptions(w, ctx, clauses.options.constItems(), clauses.options_present);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+/// Print the role a user mapping binds.
+fn printUserMappingRole(
+    w: *Writer,
+    ctx: Ctx,
+    role: ast.UserMappingRole,
+) Writer.Error!void {
+    switch (role) {
+        .role => |name| try printName(w, ctx, name),
+        .public => try w.writeAll("PUBLIC"),
+        .current_role => try w.writeAll("CURRENT_ROLE"),
+        .current_user => try w.writeAll("CURRENT_USER"),
+        .session_user => try w.writeAll("SESSION_USER"),
+        .user => try w.writeAll("USER"),
+    }
+}
+
+fn printCreateUserMapping(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateUserMapping,
+) Writer.Error!void {
+    try w.writeAll("CREATE USER MAPPING ");
+    if (v.if_not_exists) try w.writeAll("IF NOT EXISTS ");
+    try w.writeAll("FOR ");
+    try printUserMappingRole(w, ctx, v.role);
+    try w.writeAll(" SERVER ");
+    try printName(w, ctx, v.server);
+    try printForeignOptions(w, ctx, v.options.constItems(), v.options_present);
+}
+
+fn printAlterUserMapping(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterUserMapping,
+) Writer.Error!void {
+    try w.writeAll("ALTER USER MAPPING FOR ");
+    try printUserMappingRole(w, ctx, v.role);
+    try w.writeAll(" SERVER ");
+    try printName(w, ctx, v.server);
+    try printForeignOptions(w, ctx, v.options.constItems(), true);
+}
+
+fn printDropUserMapping(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.DropUserMapping,
+) Writer.Error!void {
+    try w.writeAll("DROP USER MAPPING ");
+    if (v.if_exists) try w.writeAll("IF EXISTS ");
+    try w.writeAll("FOR ");
+    try printUserMappingRole(w, ctx, v.role);
+    try w.writeAll(" SERVER ");
+    try printName(w, ctx, v.server);
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -2899,6 +3085,8 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .group = "GROUP ",
         .publication = "PUBLICATION ",
         .subscription = "SUBSCRIPTION ",
+        .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
+        .server = "SERVER ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3024,6 +3212,7 @@ pub fn printFdwOption(
     option: *const ast.AlterTable.FdwOption,
 ) Writer.Error!void {
     try w.writeAll(enumText(@TypeOf(option.op), option.op, .{
+        .none = "",
         .add = "ADD ",
         .set = "SET ",
         .drop = "DROP ",

@@ -50,7 +50,19 @@ fn rejectsSqlite(sql: []const u8) !void {
 }
 
 fn status(ddl: []const u8, sql: []const u8) !schema.Status {
-    var s = try schema.fromDdl(testing.allocator, ddl, schema.postgres);
+    var derive_report: schema.Report = undefined;
+    var s = schema.fromDdlWithDiagnostic(
+        testing.allocator,
+        ddl,
+        schema.postgres,
+        &derive_report,
+    ) catch |err| {
+        for (derive_report.diagnostics) |diag| {
+            std.debug.print("derive diag: {s}\n", .{diag.message});
+        }
+        derive_report.deinit();
+        return err;
+    };
     defer s.deinit();
     var report = try schema.check(testing.allocator, &s, sql, .{});
     defer report.deinit();
@@ -185,4 +197,93 @@ test "subscription checker verdicts" {
     const noslot_ddl = base_ddl ++
         "CREATE SUBSCRIPTION noslot CONNECTION 'dbname=x' PUBLICATION p WITH (connect = false, slot_name = none);\n";
     try testing.expectEqual(schema.Status.failed, try status(noslot_ddl, "ALTER SUBSCRIPTION noslot ENABLE"));
+}
+
+const foreign_ddl =
+    \\CREATE ROLE app_user;
+    \\CREATE FUNCTION val(text[], oid) RETURNS boolean
+    \\  LANGUAGE sql AS $$ SELECT true $$;
+    \\CREATE FOREIGN DATA WRAPPER fdw1 VALIDATOR val
+    \\  OPTIONS (a '1');
+    \\CREATE SERVER srv1 TYPE 't' VERSION '1'
+    \\  FOREIGN DATA WRAPPER fdw1 OPTIONS (host 'h');
+    \\CREATE USER MAPPING FOR PUBLIC SERVER srv1
+    \\  OPTIONS (user 'u');
+    \\
+;
+
+test "foreign data wrapper, server, and user mapping forms" {
+    try roundTrips("CREATE FOREIGN DATA WRAPPER f");
+    try roundTrips("CREATE FOREIGN DATA WRAPPER f NO HANDLER NO VALIDATOR NO CONNECTION OPTIONS (a '1')");
+    try roundTrips("CREATE FOREIGN DATA WRAPPER f HANDLER h VALIDATOR v CONNECTION c");
+    try roundTrips("ALTER FOREIGN DATA WRAPPER f HANDLER h OPTIONS (ADD a '1', SET b '2', DROP c, d '3')");
+    try roundTrips("ALTER FOREIGN DATA WRAPPER f RENAME TO g");
+    try roundTrips("ALTER FOREIGN DATA WRAPPER f OWNER TO app_user");
+    try roundTrips("DROP FOREIGN DATA WRAPPER f, g CASCADE");
+    try roundTrips("CREATE SERVER s FOREIGN DATA WRAPPER f");
+    try roundTrips("CREATE SERVER IF NOT EXISTS s TYPE 't' VERSION '1' FOREIGN DATA WRAPPER f OPTIONS (host 'h')");
+    try roundTrips("ALTER SERVER s VERSION '2' OPTIONS (SET host 'x')");
+    try roundTrips("ALTER SERVER s RENAME TO s2");
+    try roundTrips("ALTER SERVER s OWNER TO app_user");
+    try roundTrips("DROP SERVER s CASCADE");
+    try roundTrips("CREATE USER MAPPING FOR app_user SERVER s OPTIONS (user 'u')");
+    try roundTrips("CREATE USER MAPPING IF NOT EXISTS FOR PUBLIC SERVER s");
+    try roundTrips("CREATE USER MAPPING FOR CURRENT_ROLE SERVER s");
+    try roundTrips("CREATE USER MAPPING FOR CURRENT_USER SERVER s");
+    try roundTrips("CREATE USER MAPPING FOR SESSION_USER SERVER s");
+    try roundTrips("CREATE USER MAPPING FOR USER SERVER s");
+    try roundTrips("ALTER USER MAPPING FOR PUBLIC SERVER s OPTIONS (ADD password 'p', DROP user)");
+    try roundTrips("DROP USER MAPPING IF EXISTS FOR PUBLIC SERVER s");
+    try rejectsPostgres("ALTER FOREIGN DATA WRAPPER f");
+    try rejectsPostgres("ALTER SERVER s");
+    try rejectsPostgres("CREATE FOREIGN DATA WRAPPER f OPTIONS ()");
+    try rejectsPostgres("CREATE FOREIGN DATA WRAPPER f NO HANDLER NO HANDLER");
+    try rejectsPostgres("CREATE SERVER s OPTIONS (a '1') FOREIGN DATA WRAPPER f");
+    try rejectsSqlite("CREATE FOREIGN DATA WRAPPER f");
+    try rejectsSqlite("CREATE SERVER s FOREIGN DATA WRAPPER f");
+    try rejectsSqlite("CREATE USER MAPPING FOR PUBLIC SERVER s");
+}
+
+test "foreign data wrapper, server, and user mapping verdicts" {
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER fdw1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER f2 OPTIONS (a '1', a '2')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER f2 HANDLER nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER f2 HANDLER val"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER f2 VALIDATOR val"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE FOREIGN DATA WRAPPER f2 VALIDATOR nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER fdw1 OPTIONS (ADD a '2')"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER fdw1 OPTIONS (SET a '2', b '3')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER fdw1 OPTIONS (DROP nosuch)"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER fdw1 OWNER TO app_user"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER fdw1 RENAME TO fdw1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER FOREIGN DATA WRAPPER nosuch NO HANDLER"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "DROP FOREIGN DATA WRAPPER fdw1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "DROP FOREIGN DATA WRAPPER fdw1 CASCADE"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "CREATE SERVER IF NOT EXISTS srv1 FOREIGN DATA WRAPPER nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE SERVER srv2 FOREIGN DATA WRAPPER nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER SERVER srv1 OPTIONS (ADD host 'x')"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "ALTER SERVER srv1 VERSION '2' OPTIONS (SET host 'x')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "DROP SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "DROP SERVER srv1 CASCADE"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE USER MAPPING FOR PUBLIC SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "CREATE USER MAPPING IF NOT EXISTS FOR PUBLIC SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE USER MAPPING FOR nosuchrole SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE USER MAPPING FOR PUBLIC SERVER nosuch"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "CREATE USER MAPPING FOR SESSION_USER SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER USER MAPPING FOR PUBLIC SERVER srv1 OPTIONS (DROP nosuch)"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "ALTER USER MAPPING FOR PUBLIC SERVER srv1 OPTIONS (password 'p')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "ALTER USER MAPPING FOR app_user SERVER srv1 OPTIONS (ADD password 'p')"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "DROP USER MAPPING FOR PUBLIC SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "DROP USER MAPPING FOR app_user SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "DROP USER MAPPING IF EXISTS FOR app_user SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "GRANT USAGE ON FOREIGN DATA WRAPPER fdw1 TO PUBLIC"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "GRANT USAGE ON FOREIGN DATA WRAPPER nosuch TO PUBLIC"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "GRANT USAGE ON FOREIGN SERVER srv1 TO PUBLIC"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "GRANT SELECT ON FOREIGN SERVER srv1 TO PUBLIC"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_ddl, "COMMENT ON FOREIGN DATA WRAPPER fdw1 IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "COMMENT ON SERVER nosuch IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER nosuch INTO public"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv1 INTO public"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE SUBSCRIPTION s2 SERVER nosuch PUBLICATION p WITH (connect = false)"));
 }

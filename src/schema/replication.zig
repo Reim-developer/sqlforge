@@ -1075,14 +1075,3 @@ fn validLsn(text: []const u8) bool {
     return high != 0 or low != 0;
 }
 
-/// Resolve a foreign server name. Foreign
-/// servers join the modeled schema with the
-/// foreign-data object kinds; until then the
-/// name is reported unchecked.
-pub fn checkServerName(
-    self: anytype,
-    server: ast.Name,
-) CheckError![]const u8 {
-    try self.noteUnchecked(server.span, "foreign server");
-    return self.nameKey(server);
-}

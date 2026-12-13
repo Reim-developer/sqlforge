@@ -2157,6 +2157,46 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
             }
             return true;
         },
+        .foreign_data_wrapper, .server => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                const found = if (drop.kind == .foreign_data_wrapper)
+                    self.findForeignDataWrapper(key) != null
+                else
+                    self.findForeignServer(key) != null;
+                if (!found) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{
+                            if (drop.kind == .foreign_data_wrapper)
+                                "foreign-data wrapper"
+                            else
+                                "server",
+                            display,
+                        });
+                    }
+                    continue;
+                }
+                if (drop.behavior != .cascade) {
+                    const blocked = if (drop.kind == .foreign_data_wrapper)
+                        self.fdwHasDependents(key)
+                    else
+                        self.serverHasDependents(key) or
+                            self.serverHasForeignTables(key);
+                    if (blocked) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop {s} because other objects depend on it: {s}", .{
+                            if (drop.kind == .foreign_data_wrapper)
+                                "foreign-data wrapper"
+                            else
+                                "server",
+                            display,
+                        });
+                    }
+                }
+            }
+            return true;
+        },
         .publication, .subscription => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();

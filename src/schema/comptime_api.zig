@@ -214,6 +214,9 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .cursors = model.constCopy([]const model.Cursor, objects.cursors),
         .publications = model.constCopy([]const model.Publication, objects.publications),
         .subscriptions = model.constCopy([]const model.Subscription, objects.subscriptions),
+        .foreign_data_wrappers = model.constCopy([]const model.ForeignDataWrapper, objects.foreign_data_wrappers),
+        .foreign_servers = model.constCopy([]const model.ForeignServer, objects.foreign_servers),
+        .user_mappings = model.constCopy([]const model.UserMapping, objects.user_mappings),
         .arena = null,
     };
 }

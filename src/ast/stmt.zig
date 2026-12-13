@@ -657,6 +657,8 @@ pub const Drop = struct {
         group,
         publication,
         subscription,
+        foreign_data_wrapper,
+        server,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -911,9 +913,11 @@ pub const AlterTable = struct {
         if_exists: bool = false,
     };
 
-    /// One OPTIONS (...) element.
+    /// One OPTIONS (...) element. The bare
+    /// spelling (no ADD, SET, or DROP) is `none`
+    /// and means ADD in an ALTER list.
     pub const FdwOption = struct {
-        op: enum { add, set, drop },
+        op: enum { none, add, set, drop },
         name: Name,
         /// The string value; absent for DROP.
         value: ?[]const u8 = null,
@@ -2590,6 +2594,132 @@ pub const AlterSubscription = struct {
     };
 };
 
+/// One OPTIONS (...) element of a foreign-data
+/// object: the shared shape of the wrapper,
+/// server, user mapping, and foreign table
+/// option lists.
+pub const ForeignOption = AlterTable.FdwOption;
+
+/// A HANDLER, VALIDATOR, or CONNECTION clause
+/// of a foreign data wrapper: a function name,
+/// or the explicit NO form.
+pub const ForeignFunctionClause = union(enum) {
+    none,
+    function: QualifiedName,
+};
+
+/// CREATE FOREIGN DATA WRAPPER (a PostgreSQL
+/// form).
+pub const CreateForeignDataWrapper = struct {
+    span: Span,
+    name: Name,
+    handler: ?ForeignFunctionClause = null,
+    validator: ?ForeignFunctionClause = null,
+    connection: ?ForeignFunctionClause = null,
+    options: SmallVector(ForeignOption, 2) = .{},
+    /// True when OPTIONS (...) was written.
+    options_present: bool = false,
+};
+
+/// ALTER FOREIGN DATA WRAPPER (a PostgreSQL
+/// form).
+pub const AlterForeignDataWrapper = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        clauses: Clauses,
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// The clause list form: any of HANDLER,
+    /// VALIDATOR, CONNECTION, and OPTIONS, in
+    /// that order, at least one present.
+    pub const Clauses = struct {
+        handler: ?ForeignFunctionClause = null,
+        validator: ?ForeignFunctionClause = null,
+        connection: ?ForeignFunctionClause = null,
+        options: SmallVector(ForeignOption, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
+/// CREATE SERVER (a PostgreSQL form).
+pub const CreateServer = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    name: Name,
+    /// TYPE 'server_type', when written.
+    type_: ?[]const u8 = null,
+    /// VERSION 'server_version', when written.
+    version: ?[]const u8 = null,
+    fdw: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER SERVER (a PostgreSQL form).
+pub const AlterServer = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        clauses: Clauses,
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// The clause list form: VERSION and
+    /// OPTIONS, at least one present.
+    pub const Clauses = struct {
+        version: ?[]const u8 = null,
+        options: SmallVector(ForeignOption, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
+/// The role a user mapping binds: a named role,
+/// PUBLIC, or a session role specification.
+pub const UserMappingRole = union(enum) {
+    role: Name,
+    public,
+    current_role,
+    current_user,
+    session_user,
+    user,
+};
+
+/// CREATE USER MAPPING (a PostgreSQL form).
+pub const CreateUserMapping = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    role: UserMappingRole,
+    server: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER USER MAPPING (a PostgreSQL form).
+pub const AlterUserMapping = struct {
+    span: Span,
+    role: UserMappingRole,
+    server: Name,
+    options: SmallVector(ForeignOption, 2),
+};
+
+/// DROP USER MAPPING (a PostgreSQL form). Its
+/// own payload: the mapping is named by role
+/// and server, not by an object name.
+pub const DropUserMapping = struct {
+    span: Span,
+    if_exists: bool = false,
+    role: UserMappingRole,
+    server: Name,
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -2978,6 +3108,20 @@ pub const Statement = struct {
         create_subscription: *CreateSubscription,
         /// ALTER SUBSCRIPTION.
         alter_subscription: *AlterSubscription,
+        /// CREATE FOREIGN DATA WRAPPER.
+        create_foreign_data_wrapper: *CreateForeignDataWrapper,
+        /// ALTER FOREIGN DATA WRAPPER.
+        alter_foreign_data_wrapper: *AlterForeignDataWrapper,
+        /// CREATE SERVER.
+        create_server: *CreateServer,
+        /// ALTER SERVER.
+        alter_server: *AlterServer,
+        /// CREATE USER MAPPING.
+        create_user_mapping: *CreateUserMapping,
+        /// ALTER USER MAPPING.
+        alter_user_mapping: *AlterUserMapping,
+        /// DROP USER MAPPING.
+        drop_user_mapping: *DropUserMapping,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

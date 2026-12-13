@@ -68,6 +68,9 @@ pub const Column = struct {
     /// schema.
     type_key: []const u8 = "",
     type_schema_key: []const u8 = "",
+    /// Foreign-data options of a foreign table
+    /// column (PostgreSQL OPTIONS (...)).
+    foreign_options: []const ForeignOption = &.{},
 };
 
 /// A column identity: a table match key and a column
@@ -175,6 +178,15 @@ pub const Table = struct {
     /// `schema.key` identities, for DROP FUNCTION
     /// dependency checks.
     view_function_keys: []const []const u8 = &.{},
+    /// True for a foreign table (PostgreSQL):
+    /// a relation bound to a foreign server.
+    is_foreign: bool = false,
+    /// Match key of the foreign server, when
+    /// foreign.
+    foreign_server_key: []const u8 = "",
+    /// Foreign-data options of a foreign table
+    /// (PostgreSQL OPTIONS (...)).
+    foreign_options: []const ForeignOption = &.{},
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -577,6 +589,44 @@ pub const Subscription = struct {
     server_key: []const u8 = "",
 };
 
+/// One foreign-data option: a name and its
+/// string value, as modeled on a wrapper,
+/// server, user mapping, foreign table, or
+/// foreign column.
+pub const ForeignOption = struct {
+    name: []const u8,
+    key: []const u8,
+    value: []const u8,
+};
+
+/// One foreign data wrapper (PostgreSQL
+/// `CREATE FOREIGN DATA WRAPPER`).
+pub const ForeignDataWrapper = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    options: []const ForeignOption = &.{},
+};
+
+/// One foreign server (PostgreSQL
+/// `CREATE SERVER`), bound to its wrapper.
+pub const ForeignServer = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    fdw_key: []const u8,
+    options: []const ForeignOption = &.{},
+};
+
+/// One user mapping (PostgreSQL
+/// `CREATE USER MAPPING`). An empty role key
+/// is the PUBLIC mapping.
+pub const UserMapping = struct {
+    role_key: []const u8,
+    server_key: []const u8,
+    options: []const ForeignOption = &.{},
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -625,6 +675,9 @@ pub const Objects = struct {
     cursors: []const Cursor = &.{},
     publications: []const Publication = &.{},
     subscriptions: []const Subscription = &.{},
+    foreign_data_wrappers: []const ForeignDataWrapper = &.{},
+    foreign_servers: []const ForeignServer = &.{},
+    user_mappings: []const UserMapping = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -678,6 +731,13 @@ pub const Schema = struct {
     publications: []const Publication = &.{},
     /// Modeled subscriptions (PostgreSQL).
     subscriptions: []const Subscription = &.{},
+    /// Modeled foreign data wrappers
+    /// (PostgreSQL).
+    foreign_data_wrappers: []const ForeignDataWrapper = &.{},
+    /// Modeled foreign servers (PostgreSQL).
+    foreign_servers: []const ForeignServer = &.{},
+    /// Modeled user mappings (PostgreSQL).
+    user_mappings: []const UserMapping = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -703,6 +763,9 @@ pub const Schema = struct {
             .cursors = self.cursors,
             .publications = self.publications,
             .subscriptions = self.subscriptions,
+            .foreign_data_wrappers = self.foreign_data_wrappers,
+            .foreign_servers = self.foreign_servers,
+            .user_mappings = self.user_mappings,
         };
     }
 

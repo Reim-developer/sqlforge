@@ -3195,6 +3195,8 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .group,
         .publication,
         .subscription,
+        .foreign_data_wrapper,
+        .server,
         => {
             _ = try self.checkDropObject(drop);
         },

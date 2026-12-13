@@ -324,8 +324,12 @@ test "SECURITY LABEL, OWNED BY, and IMPORT FOREIGN SCHEMA" {
     try testing.expectEqual(schema.Status.ok, try status(base_ddl, "REASSIGN OWNED BY app_user TO CURRENT_USER"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "REASSIGN OWNED BY nosuch TO app_user"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "DROP OWNED BY PUBLIC"));
-    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO public"));
-    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO nosuchschema"));
+    const foreign_ddl = base_ddl ++
+        "CREATE FOREIGN DATA WRAPPER fdw1;" ++
+        "CREATE SERVER srv FOREIGN DATA WRAPPER fdw1;";
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO public"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO nosuchschema"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO public"));
 
     // Ownership derivation: objects created under
     // SET ROLE drop with DROP OWNED BY.

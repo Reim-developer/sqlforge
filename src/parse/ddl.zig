@@ -1055,6 +1055,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("rule")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRule, .{ self, false });
             if (self.atWord("policy")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePolicy, .{self});
             if (self.atWord("role")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .role });
+            if (self.atWord("user") and self.peekWordIs(1, "mapping")) return try @call(.never_inline, @TypeOf(self.*).parseCreateUserMapping, .{self});
             if (self.atWord("user")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .user });
             if (self.atWord("group")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .group });
             if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{self});
@@ -1062,6 +1063,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, false });
             if (self.atWord("publication")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePublication, .{self});
             if (self.atWord("subscription")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSubscription, .{self});
+            if (self.atWord("foreign")) return try @call(.never_inline, @TypeOf(self.*).parseCreateForeignDataWrapper, .{self});
+            if (self.atWord("server")) return try @call(.never_inline, @TypeOf(self.*).parseCreateServer, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1102,7 +1105,8 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("rule") or self.atWord("policy") or
             self.atWord("role") or self.atWord("user") or
             self.atWord("group") or self.atWord("publication") or
-            self.atWord("subscription")))
+            self.atWord("subscription") or self.atWord("foreign") or
+            self.atWord("server")))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1197,6 +1201,9 @@ pub fn parseAlter(self: anytype) Error!Statement {
         if (self.peekWordIs(1, "role")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .role });
         }
+        if (self.peekWordIs(1, "user") and self.peekWordIs(2, "mapping")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterUserMapping, .{self});
+        }
         if (self.peekWordIs(1, "user")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .user });
         }
@@ -1217,6 +1224,12 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "subscription")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterSubscription, .{self});
+        }
+        if (self.peekWordIs(1, "foreign")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterForeignDataWrapper, .{self});
+        }
+        if (self.peekWordIs(1, "server")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterServer, .{self});
         }
     }
     return try self.parseAlterTable();
@@ -1840,7 +1853,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                 } else if (self.eatKw(.drop)) {
                     option.op = .drop;
                 } else {
-                    return self.fail(.unexpected_token, "ADD, SET, or DROP");
+                    option.op = .none;
                 }
                 option.name = try self.parseName();
                 if (option.op != .drop) {
