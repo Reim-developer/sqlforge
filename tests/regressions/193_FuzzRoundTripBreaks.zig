@@ -34,7 +34,9 @@
 //!   alias on re-parse (shard 2, index 1180097).
 //! - A doubly parenthesized assignment subquery
 //!   printed singly and re-parsed as the query
-//!   value form (shard 1, index 1186921).
+//!   value form (shard 1, index 1186921), and an
+//!   operator tail after it dangled (shard 2,
+//!   index 1785832).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -169,5 +171,13 @@ test "assignment subquery value forms round-trip" {
     );
     try roundTrip(
         "UPDATE t SET (b, a) = (SELECT a, b FROM t)",
+    );
+}
+
+test "assignment subquery operator tail round-trips" {
+    try roundTrip(
+        "UPDATE update_test SET (b, a) = " ++
+            "((SELECT a, b FROM update_test WHERE b) " ++
+            "= 41 AND c = 'car') WHERE a = 100 AND b = 20",
     );
 }

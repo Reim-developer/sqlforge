@@ -64,6 +64,34 @@ pub fn conflictAlgoText(algo: ast.ConflictAlgo) []const u8 {
     });
 }
 
+/// True when the printed form of `e` starts with a
+/// parenthesized subquery: the leftmost operand
+/// through binary and postfix forms.
+fn startsWithSubquery(e: *const ast.Expr) bool {
+    var cur = e;
+    while (true) {
+        switch (cur.kind) {
+            .subquery => return true,
+            .binary => |b| cur = b.left,
+            .is_distinct_from => |d| cur = d.left,
+            .quantified => |q| cur = q.left,
+            .overlaps => |o| cur = o.left,
+            .is_null => |n| cur = n.expr,
+            .is_truth => |n| cur = n.expr,
+            .between => |b| cur = b.expr,
+            .in_ => |n| cur = n.expr,
+            .like => |l| cur = l.expr,
+            .cast => |c| cur = c.expr,
+            .collate => |c| cur = c.expr,
+            .at_time_zone => |a| cur = a.expr,
+            .is_json => |n| cur = n.expr,
+            .subscript => |sub| cur = sub.base,
+            .field => |fld| cur = fld.base,
+            else => return false,
+        }
+    }
+}
+
 pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Error!void {
     if (a.columns.len == 1) {
         try printInsertTarget(w, ctx, &a.columns.constItems()[0]);
@@ -75,11 +103,13 @@ pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Er
     try w.writeAll(" = ");
     switch (a.value) {
         .expr => |e| {
-            // A subquery expression value prints
-            // doubly parenthesized: the single
-            // parenthesis form re-parses as the
-            // assignment query value.
-            if (e.kind == .subquery) {
+            // An expression value whose printed form
+            // starts with a parenthesized subquery
+            // prints wrapped in parentheses: the
+            // bare form re-parses as the assignment
+            // query value, leaving any operator tail
+            // dangling.
+            if (startsWithSubquery(e)) {
                 try w.writeByte('(');
                 try writeExpr(w, ctx, e, 0);
                 try w.writeByte(')');
