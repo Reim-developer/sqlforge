@@ -180,4 +180,5 @@ comptime {
     _ = @import("regressions/185_UnnamedTriggerCheckerPanic.zig");
     _ = @import("regressions/186_SqliteParenthesizedCompoundArm.zig");
     _ = @import("regressions/187_ParenthesizedCommaJoinRoundTrip.zig");
+    _ = @import("regressions/188_EmptyCastTypeName.zig");
 }

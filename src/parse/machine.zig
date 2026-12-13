@@ -2966,9 +2966,11 @@ fn stepCast(self: anytype, f: *CastFrame) Error!void {
             const expr = self.res_expr.?;
             _ = try self.expectKw(.as, "AS");
             // SQLite permits an empty type name in
-            // CAST; PostgreSQL requires one. Accept
-            // empty to match SQLite.
-            const ty = try self.parseTypeName(false, .type_name);
+            // CAST; PostgreSQL requires one.
+            const ty = try self.parseTypeName(
+                @TypeOf(self.*).dialect_desc.pg_fragments,
+                .type_name,
+            );
             const close = try self.expect(.rparen, "')'");
             self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
             popFrame(self);
