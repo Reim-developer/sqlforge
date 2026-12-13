@@ -53,6 +53,8 @@ test "174: nested join constraints round-trip in PostgreSQL mode" {
     try roundTrips("SELECT * FROM a CROSS JOIN b JOIN c ON true", .postgres);
     try roundTrips("SELECT * FROM a NATURAL JOIN b JOIN c ON true", .postgres);
     try roundTrips("SELECT * FROM (a JOIN b ON true) AS x", .postgres);
+    try roundTrips("SELECT * FROM ((SELECT 1 AS a)) AS q", .postgres);
+    try roundTrips("SELECT * FROM ((VALUES (1))) AS v", .postgres);
     try roundTrips("MERGE INTO a USING b INNER JOIN c ON true ON true WHEN MATCHED THEN DELETE", .postgres);
 }
 
@@ -66,6 +68,8 @@ test "174: PostgreSQL join forms PostgreSQL rejects" {
     try rejects("SELECT * FROM (a)", .postgres);
     try rejects("SELECT * FROM (a, b)", .postgres);
     try rejects("SELECT * FROM (a, b ON true)", .postgres);
+    try rejects("SELECT * FROM ((a))", .postgres);
+    try rejects("SELECT * FROM ((generate_series(1, 3))) AS g", .postgres);
 }
 
 test "174: SQLite join verdicts unchanged" {

@@ -1089,10 +1089,12 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             // A parenthesized comma list of table
             // expressions is a cross-join chain in
             // SQLite. PostgreSQL parentheses hold a
-            // joined table only: a parenthesized single
-            // table or comma list is a syntax error.
+            // joined table or a subquery only: a
+            // parenthesized single table, function, or
+            // comma list is a syntax error.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and
-                f.inner.?.kind != .join and f.inner.?.kind != .paren)
+                f.inner.?.kind != .join and f.inner.?.kind != .paren and
+                f.inner.?.kind != .subquery and f.inner.?.kind != .values)
             {
                 return self.fail(.unexpected_token, "JOIN");
             }
