@@ -27,7 +27,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
 
     // Unit tests live beside each subsystem module.
     const unit_modules = [_]*std.Build.Module{
-        mods.span, mods.mem, mods.interner, mods.diag, mods.lex, mods.ast, mods.dialect, mods.parser, mods.printer, mods.schema, mods.utils, mods.json, mod,
+        mods.span, mods.mem, mods.interner, mods.diag, mods.lex, mods.ast, mods.dialect, mods.parser, mods.printer, mods.schema, mods.utils, mods.json, mods.diagnostic, mod,
     };
     for (unit_modules) |unit_mod| {
         const t = b.addTest(.{ .root_module = unit_mod });
