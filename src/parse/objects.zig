@@ -316,16 +316,19 @@ pub fn parseCreateFunction(
     if (!procedure and self.eatWord("returns")) {
         cf.returns = try parseFunctionReturns(self);
     }
-    try parseFunctionOptions(self, &cf.options);
+    try parseFunctionOptions(self, &cf.options, false);
     return .{ .span = start.span, .kind = .{ .create_function = cf } };
 }
 
 /// Parse the option clauses of CREATE FUNCTION or
 /// PROCEDURE, in any order, until a token that
-/// starts no option.
-fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
+/// starts no option. ALTER FUNCTION and PROCEDURE
+/// admit only the attribute options: LANGUAGE,
+/// the body forms, WINDOW, and TRANSFORM are
+/// CREATE-only and reject under ALTER.
+fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions, alter: bool) Error!void {
     while (true) {
-        if (self.eatWord("language")) {
+        if (!alter and self.eatWord("language")) {
             if (opts.language != null) return optionConflict(self);
             if (atStringLiteral(self)) {
                 const tok = self.advance();
@@ -336,7 +339,7 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
             }
             continue;
         }
-        if (self.atKw(.as)) {
+        if (!alter and self.atKw(.as)) {
             if (opts.body != null) return optionConflict(self);
             _ = self.advance();
             var strings: SmallVector([]const u8, 2) = .{};
@@ -353,7 +356,7 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
             opts.body = .{ .strings = strings };
             continue;
         }
-        if (self.atKw(.begin) and self.peekWordIs(1, "atomic")) {
+        if (!alter and self.atKw(.begin) and self.peekWordIs(1, "atomic")) {
             if (opts.body != null) return optionConflict(self);
             _ = self.advance();
             _ = self.advance();
@@ -370,7 +373,7 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
             opts.body = .{ .atomic = try self.finishList(Statement, 0, &stmts) };
             continue;
         }
-        if (self.eatWord("return")) {
+        if (!alter and self.eatWord("return")) {
             if (opts.body != null) return optionConflict(self);
             opts.body = .{ .return_ = try self.parseExpr() };
             continue;
@@ -467,12 +470,12 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions) Error!void {
             opts.support = try self.parseAnyName();
             continue;
         }
-        if (self.eatKw(.window)) {
+        if (!alter and self.eatKw(.window)) {
             if (opts.window) return optionConflict(self);
             opts.window = true;
             continue;
         }
-        if (self.eatWord("transform")) {
+        if (!alter and self.eatWord("transform")) {
             if (opts.transform.len > 0) return optionConflict(self);
             while (true) {
                 _ = try self.expectKw(.for_, "FOR");
@@ -1853,7 +1856,7 @@ fn parseAlterFunction(
             continue;
         }
         const before = self.pos;
-        try parseFunctionOptions(self, &options.options);
+        try parseFunctionOptions(self, &options.options, true);
         if (self.pos == before) break;
         count += 1;
     }

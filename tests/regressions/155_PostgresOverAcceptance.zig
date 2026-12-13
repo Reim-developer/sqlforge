@@ -110,3 +110,21 @@ test "155: REFRESH MATERIALIZED VIEW option combination" {
     try roundTrips("REFRESH MATERIALIZED VIEW mv WITH DATA");
 }
 
+test "155: ALTER FUNCTION CREATE-only options" {
+    try rejectsPostgres("ALTER FUNCTION f(int) WINDOW");
+    try rejectsPostgres("ALTER PROCEDURE p() WINDOW");
+    try rejectsPostgres("ALTER FUNCTION f(int) LANGUAGE sql");
+    try rejectsPostgres("ALTER PROCEDURE p() LANGUAGE sql");
+    try rejectsPostgres("ALTER FUNCTION f(int) AS 'select 1'");
+    try rejectsPostgres("ALTER FUNCTION f(int) RETURN 1");
+    try rejectsPostgres("ALTER FUNCTION f(int) BEGIN ATOMIC SELECT 1; END");
+    try rejectsPostgres("ALTER FUNCTION f(int) TRANSFORM FOR TYPE int");
+    try rejectsPostgres("ALTER FUNCTION f(int) IMMUTABLE WINDOW");
+    try roundTrips("ALTER FUNCTION f(int) IMMUTABLE");
+    try roundTrips("ALTER FUNCTION f(int) COST 10 PARALLEL SAFE");
+    try roundTrips("ALTER FUNCTION f(int) SUPPORT f");
+    try roundTrips("ALTER FUNCTION f(int) SET search_path = public RESET ALL");
+    try roundTrips("CREATE FUNCTION f(int) RETURNS int LANGUAGE sql WINDOW AS 'select 1'");
+    try roundTrips("CREATE FUNCTION f(int) RETURNS int LANGUAGE sql TRANSFORM FOR TYPE int AS 'select 1'");
+}
+
