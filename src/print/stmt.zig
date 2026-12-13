@@ -587,6 +587,9 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_collation => |v| try printAlterCollation(w, ctx, v),
         .create_conversion => |v| try printCreateConversion(w, ctx, v),
         .alter_conversion => |v| try printAlterConversion(w, ctx, v),
+        .create_database => |v| try printCreateDatabase(w, ctx, v),
+        .alter_database => |v| try printAlterDatabase(w, ctx, v),
+        .alter_system => |v| try printAlterSystem(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1447,6 +1450,7 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .tablespace = "TABLESPACE ",
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
+        .database = "DATABASE ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1470,6 +1474,7 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .tablespace = "TABLESPACE ",
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
+        .database = "DATABASE ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -3332,6 +3337,107 @@ fn printAlterConversion(
     }
 }
 
+fn printDatabaseOption(
+    w: *Writer,
+    ctx: Ctx,
+    opt: ast.DatabaseOption,
+) Writer.Error!void {
+    // CONNECTION LIMIT prints as two words.
+    const text = ctx.interner.str(opt.name.id);
+    if (std.mem.eql(u8, text, "connection_limit")) {
+        try w.writeAll("CONNECTION LIMIT");
+    } else {
+        try printName(w, ctx, opt.name);
+    }
+    if (opt.equals) try w.writeAll(" =");
+    try w.writeAll(" ");
+    switch (opt.value) {
+        .string => |value| try printStringLiteral(w, value),
+        .number => |value| try w.writeAll(value),
+        .name => |name| try printName(w, ctx, name),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+    }
+}
+
+fn printCreateDatabase(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateDatabase,
+) Writer.Error!void {
+    try w.writeAll("CREATE DATABASE ");
+    try printName(w, ctx, v.name);
+    if (v.with_word) try w.writeAll(" WITH");
+    for (v.options.constItems()) |opt| {
+        try w.writeAll(" ");
+        try printDatabaseOption(w, ctx, opt);
+    }
+}
+
+fn printAlterDatabase(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterDatabase,
+) Writer.Error!void {
+    try w.writeAll("ALTER DATABASE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_tablespace => |name| {
+            try w.writeAll(" SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_parameter => |*clause| {
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, clause);
+        },
+        .reset_parameter => |parameter| {
+            try w.writeAll(" RESET ");
+            if (parameter) |qn| {
+                try printQualifiedName(w, ctx, qn);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+        .with_options => |options| {
+            try w.writeAll(" WITH");
+            for (options.constItems()) |opt| {
+                try w.writeAll(" ");
+                try printDatabaseOption(w, ctx, opt);
+            }
+        },
+        .refresh_collation_version => try w.writeAll(" REFRESH COLLATION VERSION"),
+    }
+}
+
+fn printAlterSystem(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterSystem,
+) Writer.Error!void {
+    try w.writeAll("ALTER SYSTEM");
+    switch (v.action) {
+        .set_parameter => |*clause| {
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, clause);
+        },
+        .reset_parameter => |parameter| {
+            try w.writeAll(" RESET ");
+            if (parameter) |qn| {
+                try printQualifiedName(w, ctx, qn);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3367,6 +3473,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .tablespace = "TABLESPACE ",
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
+        .database = "DATABASE ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3394,6 +3501,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
             try printOptKeywordName(w, ctx, " USING ", d.method);
         },
     }
+    if (d.force) try w.writeAll(" WITH (FORCE)");
     try printOptBehavior(w, d.behavior);
 }
 

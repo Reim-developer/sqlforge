@@ -685,12 +685,16 @@ pub const Drop = struct {
         tablespace,
         collation,
         conversion,
+        database,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
     /// True for DROP INDEX CONCURRENTLY
     /// (PostgreSQL).
     concurrently: bool = false,
+    /// True for DROP DATABASE ... WITH (FORCE)
+    /// (PostgreSQL).
+    force: bool = false,
     /// Names being dropped: the name-list kinds
     /// (table, index, view, trigger, type, domain,
     /// schema, sequence, extension, operator class,
@@ -2913,6 +2917,63 @@ pub const AlterConversion = struct {
     };
 };
 
+/// One CREATE DATABASE or ALTER DATABASE WITH
+/// option: `name [=] value`.
+pub const DatabaseOption = struct {
+    span: Span,
+    name: Name,
+    /// True when `=` was written.
+    equals: bool = false,
+    value: Value,
+
+    pub const Value = union(enum) {
+        string: []const u8,
+        /// Signed numeric text as written.
+        number: []const u8,
+        name: Name,
+        boolean: bool,
+    };
+};
+
+/// CREATE DATABASE (a PostgreSQL form).
+pub const CreateDatabase = struct {
+    span: Span,
+    name: Name,
+    /// True when WITH was written.
+    with_word: bool = false,
+    options: SmallVector(DatabaseOption, 4) = .{},
+};
+
+/// ALTER DATABASE (a PostgreSQL form).
+pub const AlterDatabase = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_tablespace: Name,
+        set_parameter: FunctionOptions.SetClause,
+        /// Null is RESET ALL.
+        reset_parameter: ?QualifiedName,
+        with_options: SmallVector(DatabaseOption, 2),
+        refresh_collation_version,
+    };
+};
+
+/// ALTER SYSTEM (a PostgreSQL form).
+pub const AlterSystem = struct {
+    span: Span,
+    action: Action,
+
+    pub const Action = union(enum) {
+        set_parameter: FunctionOptions.SetClause,
+        /// Null is RESET ALL.
+        reset_parameter: ?QualifiedName,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3340,6 +3401,12 @@ pub const Statement = struct {
         create_conversion: *CreateConversion,
         /// ALTER CONVERSION.
         alter_conversion: *AlterConversion,
+        /// CREATE DATABASE.
+        create_database: *CreateDatabase,
+        /// ALTER DATABASE.
+        alter_database: *AlterDatabase,
+        /// ALTER SYSTEM.
+        alter_system: *AlterSystem,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

@@ -589,6 +589,21 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.alterConversion(v);
             return &.{};
         },
+        .create_database => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateDatabase(v);
+            return &.{};
+        },
+        .alter_database => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterDatabase(v);
+            return &.{};
+        },
+        .alter_system => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterSystem(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

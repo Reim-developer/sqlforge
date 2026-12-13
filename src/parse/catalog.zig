@@ -429,3 +429,182 @@ pub fn parseAlterConversion(self: anytype) Error!Statement {
         },
     };
 }
+
+/// Parse one CREATE DATABASE option:
+/// `name [=] value`, where CONNECTION LIMIT is
+/// the two-word name.
+fn parseDatabaseOption(
+    self: anytype,
+) Error!ast.DatabaseOption {
+    var option: ast.DatabaseOption = .{
+        .span = self.cur().span,
+        .name = try self.parseColId(),
+        .value = undefined,
+    };
+    // CONNECTION LIMIT is one option name.
+    const text = self.interner.str(option.name.id);
+    if (std.ascii.eqlIgnoreCase(text, "connection") and
+        self.atWord("limit"))
+    {
+        _ = self.advance();
+        option.name = try self.internName(
+            option.span,
+            "connection_limit",
+        );
+    }
+    option.equals = self.eat(.eq);
+    const t = self.cur();
+    option.value = switch (t.kind) {
+        .string, .e_string, .dollar_string => .{
+            .string = try parseStringValue(self),
+        },
+        .number, .minus, .plus => .{
+            .number = try self.parseSignedNumberText(),
+        },
+        else => blk: {
+            if (self.eatWord("true")) {
+                break :blk .{ .boolean = true };
+            }
+            if (self.eatWord("false")) {
+                break :blk .{ .boolean = false };
+            }
+            break :blk .{
+                .name = try self.parseColId(),
+            };
+        },
+    };
+    return option;
+}
+
+/// Parse CREATE DATABASE. The CREATE keyword
+/// is consumed; DATABASE is current.
+pub fn parseCreateDatabase(self: anytype) Error!Statement {
+    const start = self.advance(); // DATABASE
+    var stmt: ast.CreateDatabase = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+    };
+    stmt.with_word = self.eatKw(.with);
+    while (!self.at(.semicolon) and !self.at(.eof)) {
+        try stmt.options.append(
+            self.arena,
+            try parseDatabaseOption(self),
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_database = try self.create(
+                ast.CreateDatabase,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER DATABASE. The ALTER keyword is
+/// current on entry.
+pub fn parseAlterDatabase(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // DATABASE
+    var stmt: ast.AlterDatabase = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatKw(.set)) {
+        if (self.eatWord("tablespace")) {
+            stmt.action = .{
+                .set_tablespace = try self.parseColId(),
+            };
+        } else {
+            stmt.action = .{
+                .set_parameter = try self.parseSetClauseRest(start.span),
+            };
+        }
+    } else if (self.eatWord("reset")) {
+        if (self.eatKw(.all)) {
+            stmt.action = .{ .reset_parameter = null };
+        } else {
+            stmt.action = .{
+                .reset_parameter = try self.parsePgQualifiedName(),
+            };
+        }
+    } else if (self.eatKw(.with)) {
+        var options: SmallVector(ast.DatabaseOption, 2) = .{};
+        while (!self.at(.semicolon) and !self.at(.eof)) {
+            try options.append(
+                self.arena,
+                try parseDatabaseOption(self),
+            );
+        }
+        stmt.action = .{ .with_options = options };
+    } else if (self.eatWord("refresh")) {
+        if (!self.eatKw(.collation))
+            return self.fail(.unexpected_token, "COLLATION");
+        if (!self.eatWord("version"))
+            return self.fail(.unexpected_token, "VERSION");
+        stmt.action = .refresh_collation_version;
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, SET, RESET, WITH, or REFRESH COLLATION VERSION",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_database = try self.create(
+                ast.AlterDatabase,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER SYSTEM. The ALTER keyword is
+/// current on entry.
+pub fn parseAlterSystem(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // SYSTEM
+    var stmt: ast.AlterSystem = .{
+        .span = start.span,
+        .action = undefined,
+    };
+    if (self.eatKw(.set)) {
+        stmt.action = .{
+            .set_parameter = try self.parseSetClauseRest(start.span),
+        };
+    } else if (self.eatWord("reset")) {
+        if (self.eatKw(.all)) {
+            stmt.action = .{ .reset_parameter = null };
+        } else {
+            stmt.action = .{
+                .reset_parameter = try self.parsePgQualifiedName(),
+            };
+        }
+    } else {
+        return self.fail(.unexpected_token, "SET or RESET");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_system = try self.create(
+                ast.AlterSystem,
+                stmt,
+            ),
+        },
+    };
+}

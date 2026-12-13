@@ -242,7 +242,7 @@ pub fn atStringLiteral(self: anytype) bool {
 
 /// Parse a signed numeric literal as written, for
 /// COST and ROWS values.
-fn parseSignedNumberText(self: anytype) Error![]const u8 {
+pub fn parseSignedNumberText(self: anytype) Error![]const u8 {
     const start = self.cur();
     var sign: []const u8 = "";
     if (self.eat(.minus)) {
@@ -1528,6 +1528,8 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .collation;
     } else if (self.eatWord("conversion")) {
         drop.kind = .conversion;
+    } else if (self.eatWord("database")) {
+        drop.kind = .database;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1575,6 +1577,20 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             // error in PostgreSQL.
             const name = try parseUnqualifiedName(self);
             try drop.names.append(self.arena, name);
+        },
+        .database => {
+            // DROP DATABASE names one database
+            // and admits WITH (FORCE) only.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
+            if (self.eatKw(.with)) {
+                _ = try self.expect(.lparen, "'('");
+                if (!self.eatWord("force"))
+                    return self.fail(.unexpected_token, "FORCE");
+                drop.force = true;
+                _ = try self.expect(.rparen, "')'");
+            }
+            return .{ .span = start.span, .kind = .{ .drop = drop } };
         },
         .tablespace => {
             // DROP TABLESPACE names one

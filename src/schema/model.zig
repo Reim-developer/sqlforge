@@ -714,6 +714,20 @@ pub const Conversion = struct {
     target_encoding: []const u8 = "",
 };
 
+/// One database (PostgreSQL
+/// `CREATE DATABASE`). The preinstalled
+/// databases are catalog constants and are not
+/// listed here.
+pub const Database = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    is_template: bool = false,
+    allow_connections: bool = true,
+    connection_limit: i64 = -1,
+    tablespace_key: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -770,6 +784,7 @@ pub const Objects = struct {
     tablespaces: []const Tablespace = &.{},
     collations: []const Collation = &.{},
     conversions: []const Conversion = &.{},
+    databases: []const Database = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -841,6 +856,8 @@ pub const Schema = struct {
     collations: []const Collation = &.{},
     /// Modeled conversions (PostgreSQL).
     conversions: []const Conversion = &.{},
+    /// Modeled databases (PostgreSQL).
+    databases: []const Database = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -874,6 +891,7 @@ pub const Schema = struct {
             .tablespaces = self.tablespaces,
             .collations = self.collations,
             .conversions = self.conversions,
+            .databases = self.databases,
         };
     }
 

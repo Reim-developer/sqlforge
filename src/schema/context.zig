@@ -1060,6 +1060,7 @@ pub fn Ctx(comptime InternerT: type) type {
         tablespaces: []const model.Tablespace = &.{},
         collations: []const model.Collation = &.{},
         conversions: []const model.Conversion = &.{},
+        databases: []const model.Database = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1195,6 +1196,7 @@ pub fn Ctx(comptime InternerT: type) type {
                 .tablespaces = objs.tablespaces,
                 .collations = objs.collations,
                 .conversions = objs.conversions,
+                .databases = objs.databases,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1863,6 +1865,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkExecute = admin_mod.checkExecute;
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
+        pub const checkSettingChange = admin_mod.checkSettingChange;
         pub const checkGrant = admin_mod.checkGrant;
         pub const checkUtility = utility_mod.checkUtility;
         pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
@@ -2020,6 +2023,11 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const findConversion = catalog_mod.findConversion;
         pub const checkCreateConversion = catalog_mod.checkCreateConversion;
         pub const alterConversion = catalog_mod.alterConversion;
+        pub const findDatabase = catalog_mod.findDatabase;
+        pub const databaseKnown = catalog_mod.databaseKnown;
+        pub const checkCreateDatabase = catalog_mod.checkCreateDatabase;
+        pub const alterDatabase = catalog_mod.alterDatabase;
+        pub const checkAlterSystem = catalog_mod.checkAlterSystem;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

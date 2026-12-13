@@ -398,6 +398,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDropObject = objects_mod.parseDropObject;
         pub const parseSetClauseRest = objects_mod.parseSetClauseRest;
         pub const parseSetValue = objects_mod.parseSetValue;
+        pub const parseSignedNumberText = objects_mod.parseSignedNumberText;
         pub const parseSet = admin_mod.parseSet;
         pub const parseTransactionModes = admin_mod.parseTransactionModes;
         pub const parseTimeZoneValue = admin_mod.parseTimeZoneValue;
@@ -446,6 +447,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterCollation = catalog_mod.parseAlterCollation;
         pub const parseCreateConversion = catalog_mod.parseCreateConversion;
         pub const parseAlterConversion = catalog_mod.parseAlterConversion;
+        pub const parseCreateDatabase = catalog_mod.parseCreateDatabase;
+        pub const parseAlterDatabase = catalog_mod.parseAlterDatabase;
+        pub const parseAlterSystem = catalog_mod.parseAlterSystem;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

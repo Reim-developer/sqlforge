@@ -5145,5 +5145,289 @@
  {
   "ddl": "",
   "sql": "DROP CONVERSION IF EXISTS nosuchconversion"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "CREATE DATABASE db1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 WITH OWNER = postgres CONNECTION LIMIT = 5",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 WITH OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TABLESPACE pg_default CONNECTION LIMIT -1 ALLOW_CONNECTIONS true IS_TEMPLATE false",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 LOCALE_PROVIDER icu ICU_LOCALE 'en' TEMPLATE template0",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 STRATEGY file_copy",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 STRATEGY bogus",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 ENCODING 'BOGUSENC'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 TEMPLATE nosuchdb",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 OWNER nosuchrole",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 TABLESPACE nosuchts",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 CONNECTION LIMIT -2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 BOGUSOPT 1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 RENAME TO db2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)",
+   "DROP DATABASE IF EXISTS db2 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 OWNER TO postgres",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 SET TABLESPACE pg_default",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET search_path = public"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET search_path TO public, pg_catalog"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET statement_timeout FROM CURRENT"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres RESET statement_timeout"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres RESET ALL"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET bogus_guc = 1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET shared_buffers = '128MB'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET myapp.custom = 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE nosuchdb RENAME TO dbx"
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 WITH CONNECTION LIMIT 10",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 WITH IS_TEMPLATE true",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER DATABASE db1 WITH IS_TEMPLATE false",
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 REFRESH COLLATION VERSION",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "DROP DATABASE db1 WITH (FORCE)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE postgres",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE template1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE IF EXISTS nosuchdb",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CONNECT, CREATE, TEMPORARY ON DATABASE postgres TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CONNECT ON DATABASE nosuchdb TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON DATABASE postgres IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON DATABASE nosuchdb IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET statement_timeout = '2s'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET shared_buffers = '64MB'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET bogus_guc = 1",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET myapp.custom = 'x'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET server_version = 'x'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM RESET statement_timeout",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM RESET ALL",
+  "autocommit": true,
+  "cleanup": []
  }
 ]

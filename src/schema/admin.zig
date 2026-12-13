@@ -31,15 +31,33 @@ const ResultColumn = model.ResultColumn;
 /// 19.0 defines, and parameters fixed at server
 /// or connection start reject changes. Returns
 /// the parameter display name.
+/// Which statement changes a configuration
+/// parameter: a session SET, an ALTER DATABASE
+/// or ALTER ROLE default, or ALTER SYSTEM. The
+/// contexts PostgreSQL rejects differ per form.
+pub const SettingChange = enum { session, database, system };
+
 pub fn checkSettingName(
     self: anytype,
     name: ast.QualifiedName,
     change: bool,
 ) CheckError![]const u8 {
+    return checkSettingChange(
+        self,
+        name,
+        if (change) .session else null,
+    );
+}
+
+pub fn checkSettingChange(
+    self: anytype,
+    name: ast.QualifiedName,
+    change: ?SettingChange,
+) CheckError![]const u8 {
     const parts = name.parts.constItems();
     const display = try self.qualifiedText(name);
     if (parts.len > 1) {
-        if (change) {
+        if (change != null) {
             try self.noteUnchecked(name.span, "custom configuration parameter");
         }
         return display;
@@ -49,13 +67,20 @@ pub fn checkSettingName(
         try self.fail(name.span, .constraint_violation, display, "unrecognized configuration parameter: {s}", .{display});
         return display;
     };
-    if (change) {
+    if (change) |mode| {
         switch (setting.context) {
-            .postmaster, .internal => {
-                try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed without restarting the server: {s}", .{display});
+            .internal => {
+                try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed: {s}", .{display});
+            },
+            .postmaster => {
+                if (mode != .system) {
+                    try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed without restarting the server: {s}", .{display});
+                }
             },
             .backend, .superuser_backend => {
-                try self.fail(name.span, .constraint_violation, display, "parameter cannot be set after connection start: {s}", .{display});
+                if (mode == .session) {
+                    try self.fail(name.span, .constraint_violation, display, "parameter cannot be set after connection start: {s}", .{display});
+                }
             },
             .sighup, .superuser, .user => {},
         }
@@ -568,9 +593,13 @@ fn checkGrantTarget(
         .tablespace => |names| for (names.constItems()) |name| {
             try self.checkTablespaceName(name);
         },
-        .database, .large_object => {
-            // Installation objects the modeled
-            // schema does not carry.
+        .database => |names| for (names.constItems()) |name| {
+            const key = try self.nameKey(name);
+            if (!self.databaseKnown(key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "database does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .large_object => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }
@@ -944,7 +973,16 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .server => |name| {
             _ = try self.checkServerName(name);
         },
-        .database, .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .database => |name| {
+            // COMMENT ON a shared object warns
+            // and succeeds when it does not
+            // exist.
+            const key = try self.nameKey(name);
+            if (!self.databaseKnown(key)) {
+                try self.noteUnchecked(stmt.span, "comment on nonexistent database");
+            }
+        },
+        .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

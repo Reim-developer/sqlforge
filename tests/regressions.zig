@@ -170,4 +170,7 @@ comptime {
     _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
     _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
     _ = @import("regressions/166_PostgresCollationConversion.zig");
+    _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
+    _ = @import("regressions/166_PostgresCollationConversion.zig");
+    _ = @import("regressions/167_PostgresDatabaseSystem.zig");
 }

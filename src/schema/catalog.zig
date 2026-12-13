@@ -957,3 +957,293 @@ pub fn alterConversion(
     }
     return .{ .index = index, .value = record };
 }
+
+// -- databases ----------------------------------------
+
+pub fn findDatabase(
+    self: anytype,
+    key: []const u8,
+) ?*const model.Database {
+    for (self.databases) |*database| {
+        if (std.mem.eql(u8, database.key, key)) return database;
+    }
+    return null;
+}
+
+/// True when a database name resolves: modeled
+/// or preinstalled.
+pub fn databaseKnown(self: anytype, key: []const u8) bool {
+    if (findDatabase(self, key) != null) return true;
+    return std.mem.eql(u8, key, "postgres") or
+        std.mem.eql(u8, key, "template0") or
+        std.mem.eql(u8, key, "template1");
+}
+
+fn databaseOptionText(
+    self: anytype,
+    option: ast.DatabaseOption,
+) []const u8 {
+    return switch (option.value) {
+        .string => |text| text,
+        .number => |text| text,
+        .name => |name| self.nameText(name),
+        .boolean => |b| if (b) "true" else "false",
+    };
+}
+
+fn databaseOptionBool(
+    self: anytype,
+    option: ast.DatabaseOption,
+) ?bool {
+    _ = self;
+    return switch (option.value) {
+        .boolean => |b| b,
+        .name => |name| blk: {
+            _ = name;
+            break :blk null;
+        },
+        .string => |text| blk: {
+            if (std.ascii.eqlIgnoreCase(text, "true")) break :blk true;
+            if (std.ascii.eqlIgnoreCase(text, "false")) break :blk false;
+            break :blk null;
+        },
+        .number => null,
+    };
+}
+
+/// Validate CREATE DATABASE options into the
+/// record. Template contents, encoding and
+/// locale compatibility with the template, and
+/// the locale itself are installation
+/// properties reported unchecked.
+pub fn checkCreateDatabase(
+    self: anytype,
+    cd: *const ast.CreateDatabase,
+) CheckError!?model.Database {
+    const key = try self.nameKey(cd.name);
+    const display = self.nameText(cd.name);
+    if (databaseKnown(self, key)) {
+        try self.fail(cd.name.span, .duplicate_object, display, "database already exists: {s}", .{display});
+        return null;
+    }
+    var record: model.Database = .{
+        .name = display,
+        .key = key,
+    };
+    var seen: SmallVector([]const u8, 4) = .{};
+    for (cd.options.constItems()) |option| {
+        const opt_key = try self.nameKey(option.name);
+        for (seen.constItems()) |prior| {
+            if (std.mem.eql(u8, prior, opt_key)) {
+                try self.fail(option.span, .constraint_violation, self.nameText(option.name), "conflicting or redundant options: {s}", .{self.nameText(option.name)});
+                return null;
+            }
+        }
+        try seen.append(self.alloc, opt_key);
+        const text = databaseOptionText(self, option);
+        if (std.mem.eql(u8, opt_key, "owner")) {
+            if (option.value == .name) {
+                _ = try self.checkRole(option.value.name);
+                record.owner_key = try self.nameKey(option.value.name);
+            } else {
+                try self.fail(option.span, .constraint_violation, text, "invalid owner: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "template")) {
+            const template_key = try self.rawKey(text);
+            if (!databaseKnown(self, template_key)) {
+                try self.fail(option.span, .constraint_violation, text, "template database does not exist: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "encoding")) {
+            if (!isServerEncoding(text)) {
+                try self.fail(option.span, .constraint_violation, text, "invalid encoding name: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "tablespace")) {
+            if (option.value == .name) {
+                try self.checkTablespaceName(option.value.name);
+                record.tablespace_key = try self.nameKey(option.value.name);
+            } else {
+                try self.fail(option.span, .constraint_violation, text, "invalid tablespace: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "connection_limit")) {
+            const limit = std.fmt.parseInt(i64, text, 10) catch {
+                try self.fail(option.span, .constraint_violation, text, "invalid connection limit: {s}", .{text});
+                return null;
+            };
+            if (limit < -1) {
+                try self.fail(option.span, .constraint_violation, text, "invalid connection limit: {s}", .{text});
+                return null;
+            }
+            record.connection_limit = limit;
+        } else if (std.mem.eql(u8, opt_key, "allow_connections")) {
+            record.allow_connections = databaseOptionBool(self, option) orelse {
+                try self.fail(option.span, .constraint_violation, text, "invalid boolean value: {s}", .{text});
+                return null;
+            };
+        } else if (std.mem.eql(u8, opt_key, "is_template")) {
+            record.is_template = databaseOptionBool(self, option) orelse {
+                try self.fail(option.span, .constraint_violation, text, "invalid boolean value: {s}", .{text});
+                return null;
+            };
+        } else if (std.mem.eql(u8, opt_key, "locale_provider")) {
+            if (!std.ascii.eqlIgnoreCase(text, "libc") and
+                !std.ascii.eqlIgnoreCase(text, "icu") and
+                !std.ascii.eqlIgnoreCase(text, "builtin"))
+            {
+                try self.fail(option.span, .constraint_violation, text, "invalid locale provider: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "strategy")) {
+            if (!std.ascii.eqlIgnoreCase(text, "wal_log") and
+                !std.ascii.eqlIgnoreCase(text, "file_copy"))
+            {
+                try self.fail(option.span, .constraint_violation, text, "invalid create database strategy: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "locale") or
+            std.mem.eql(u8, opt_key, "lc_collate") or
+            std.mem.eql(u8, opt_key, "lc_ctype") or
+            std.mem.eql(u8, opt_key, "icu_locale") or
+            std.mem.eql(u8, opt_key, "icu_rules") or
+            std.mem.eql(u8, opt_key, "builtin_locale") or
+            std.mem.eql(u8, opt_key, "collation_version"))
+        {
+            // Locale names and their compatibility
+            // with the template are installation
+            // properties.
+        } else {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "option not recognized: {s}", .{self.nameText(option.name)});
+            return null;
+        }
+    }
+    try self.noteUnchecked(cd.span, "database template contents");
+    return record;
+}
+
+pub fn alterDatabase(
+    self: anytype,
+    ad: *const ast.AlterDatabase,
+) CheckError!?objects_mod.AlterOutcome(model.Database) {
+    const key = try self.nameKey(ad.name);
+    const display = self.nameText(ad.name);
+    if (!databaseKnown(self, key)) {
+        try self.fail(ad.name.span, .constraint_violation, display, "database does not exist: {s}", .{display});
+        return null;
+    }
+    // Validate the action for preinstalled and
+    // modeled databases alike.
+    switch (ad.action) {
+        .rename_to => |name| {
+            const new_key = try self.nameKey(name);
+            if (!std.mem.eql(u8, new_key, key) and
+                databaseKnown(self, new_key))
+            {
+                try self.fail(name.span, .duplicate_object, self.nameText(name), "database already exists: {s}", .{self.nameText(name)});
+                return null;
+            }
+        },
+        .owner_to => |role| _ = try self.checkRole(role),
+        .set_tablespace => |name| try self.checkTablespaceName(name),
+        .set_parameter => |clause| {
+            _ = try self.checkSettingChange(clause.name, .database);
+            if (clause.value == .values) {
+                try self.noteUnchecked(ad.span, "configuration parameter value");
+            }
+        },
+        .reset_parameter => |parameter| {
+            if (parameter) |qn| {
+                _ = try self.checkSettingChange(qn, null);
+            }
+        },
+        .with_options => |options| {
+            for (options.constItems()) |option| {
+                const opt_key = try self.nameKey(option.name);
+                const text = databaseOptionText(self, option);
+                if (std.mem.eql(u8, opt_key, "connection_limit")) {
+                    const limit = std.fmt.parseInt(i64, text, 10) catch {
+                        try self.fail(option.span, .constraint_violation, text, "invalid connection limit: {s}", .{text});
+                        return null;
+                    };
+                    if (limit < -1) {
+                        try self.fail(option.span, .constraint_violation, text, "invalid connection limit: {s}", .{text});
+                        return null;
+                    }
+                } else if (std.mem.eql(u8, opt_key, "allow_connections") or
+                    std.mem.eql(u8, opt_key, "is_template"))
+                {
+                    if (databaseOptionBool(self, option) == null) {
+                        try self.fail(option.span, .constraint_violation, text, "invalid boolean value: {s}", .{text});
+                        return null;
+                    }
+                } else {
+                    try self.fail(option.span, .constraint_violation, self.nameText(option.name), "option not recognized: {s}", .{self.nameText(option.name)});
+                    return null;
+                }
+            }
+        },
+        .refresh_collation_version => {},
+    }
+    const index = blk: {
+        for (self.databases, 0..) |*database, i| {
+            if (std.mem.eql(u8, database.key, key)) break :blk i;
+        }
+        break :blk null;
+    } orelse {
+        // A preinstalled database: the action
+        // validated, but its rename or owner
+        // change is not modeled.
+        try self.noteUnchecked(ad.span, "preinstalled database alter");
+        return null;
+    };
+    var record = self.databases[index];
+    switch (ad.action) {
+        .rename_to => |name| {
+            record.name = self.nameText(name);
+            record.key = try self.nameKey(name);
+        },
+        .owner_to => |role| record.owner_key = try self.nameKey(role),
+        .set_tablespace => |name| {
+            record.tablespace_key = try self.nameKey(name);
+        },
+        .with_options => |options| {
+            for (options.constItems()) |option| {
+                const opt_key = try self.nameKey(option.name);
+                if (std.mem.eql(u8, opt_key, "connection_limit")) {
+                    record.connection_limit = std.fmt.parseInt(
+                        i64,
+                        databaseOptionText(self, option),
+                        10,
+                    ) catch -1;
+                } else if (std.mem.eql(u8, opt_key, "allow_connections")) {
+                    record.allow_connections = databaseOptionBool(self, option) orelse true;
+                } else if (std.mem.eql(u8, opt_key, "is_template")) {
+                    record.is_template = databaseOptionBool(self, option) orelse false;
+                }
+            }
+        },
+        .set_parameter, .reset_parameter, .refresh_collation_version => {},
+    }
+    return .{ .index = index, .value = record };
+}
+
+pub fn checkAlterSystem(
+    self: anytype,
+    as: *const ast.AlterSystem,
+) CheckError!void {
+    switch (as.action) {
+        .set_parameter => |clause| {
+            _ = try self.checkSettingChange(clause.name, .system);
+            if (clause.value == .values) {
+                try self.noteUnchecked(as.span, "configuration parameter value");
+            }
+        },
+        .reset_parameter => |parameter| {
+            if (parameter) |qn| {
+                _ = try self.checkSettingChange(qn, null);
+            }
+        },
+    }
+}

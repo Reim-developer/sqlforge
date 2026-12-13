@@ -2109,7 +2109,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2372,6 +2372,31 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                     !drop.if_exists)
                 {
                     try self.fail(qn.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .database => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (!self.databaseKnown(key)) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "database does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (std.mem.eql(u8, key, "postgres")) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop the currently open database: {s}", .{display});
+                    continue;
+                }
+                const is_template = std.mem.eql(u8, key, "template0") or
+                    std.mem.eql(u8, key, "template1") or
+                    (self.findDatabase(key) != null and
+                        self.findDatabase(key).?.is_template);
+                if (is_template) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop a template database: {s}", .{display});
                 }
             }
             return true;
@@ -2655,7 +2680,7 @@ pub fn checkAlterRole(
             }
         },
         .set_parameter => |set_parameter| {
-            _ = try self.checkSettingName(set_parameter.clause.name, false);
+            _ = try self.checkSettingChange(set_parameter.clause.name, .database);
             switch (set_parameter.clause.value) {
                 .values => try self.noteUnchecked(stmt.span, "configuration parameter value"),
                 .default_, .from_current => {},

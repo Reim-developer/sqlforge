@@ -459,6 +459,12 @@ Implemented forms:
   `ALTER CONVERSION` rename, owner, and
   `SET SCHEMA`; schema-qualified `COLLATE`
   names;
+  `CREATE DATABASE` with the `WITH` option
+  list; `ALTER DATABASE` rename, owner,
+  `SET TABLESPACE`, `SET` and `RESET`
+  configuration parameters, `WITH` limits,
+  and `REFRESH COLLATION VERSION`;
+  `ALTER SYSTEM` `SET` and `RESET`;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -512,7 +518,8 @@ Implemented forms:
   `DROP SERVER`, `DROP FOREIGN TABLE`,
   `DROP ACCESS METHOD`, `DROP LANGUAGE`,
   `DROP TABLESPACE`, `DROP COLLATION`,
-  `DROP CONVERSION`, and
+  `DROP CONVERSION`, `DROP DATABASE` with
+  `WITH (FORCE)`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition

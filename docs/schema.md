@@ -436,6 +436,17 @@ so the checker decides them too:
   validity, the collation version, and
   conversion function behavior are unchecked,
   as the inventory below states.
+  `CREATE DATABASE` registers a database
+  after validating the option names, owner,
+  template, encoding, tablespace, connection
+  limit, locale provider, and strategy;
+  `ALTER DATABASE` and `ALTER SYSTEM`
+  validate configuration parameter names
+  against the parameter contexts each form
+  admits, and a template or currently open
+  database cannot drop. Template contents
+  and locale compatibility are unchecked, as
+  the inventory below states.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,
@@ -951,7 +962,9 @@ validated:
   availability of the extension a handler-less
   `CREATE LANGUAGE` installs from; collation
   locale validity and version; conversion
-  function behavior; extension
+  function behavior; database template
+  contents and locale compatibility;
+  extension
   availability, versions, and control-file
   target-schema
   constraints, which are properties of the server
