@@ -1139,7 +1139,8 @@ pub fn isOperatorToken(kind: lexer.Kind) bool {
 /// schema-qualified (pg_catalog.<).
 pub fn parseOperatorName(self: anytype) Error!ast.OperatorName {
     const t = self.cur();
-    if (t.kind == .word and self.peek(1).kind == .dot and
+    if ((t.kind == .word or t.kind == .quoted_ident) and
+        self.peek(1).kind == .dot and
         isOperatorToken(self.peek(2).kind))
     {
         const schema = try self.parseColId();

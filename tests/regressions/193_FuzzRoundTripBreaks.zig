@@ -27,6 +27,8 @@
 //! - UPDATE ... SET f1 =SELECT SELECT ... parsed
 //!   by consuming the first SELECT as the opening
 //!   parenthesis (shard 2, index 358758).
+//! - OPERATOR(ROW.-) printed with a quoted schema
+//!   that did not re-parse (shard 2, index 941347).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -137,4 +139,9 @@ test "assignment subquery requires parentheses" {
     try roundTrip(
         "UPDATE t SET (f1, f2) = (SELECT id, tags FROM accounts)",
     );
+}
+
+test "quoted operator schema round-trips" {
+    try roundTrip("SELECT OPERATOR(ROW.-) a FROM t");
+    try roundTrip("SELECT OPERATOR(pg_catalog.-) a FROM t");
 }
