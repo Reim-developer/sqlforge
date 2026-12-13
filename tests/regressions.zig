@@ -185,4 +185,5 @@ comptime {
     _ = @import("regressions/200_PostgresIndexColumnBound.zig");
     _ = @import("regressions/201_PostgresAdjacentStringConcat.zig");
     _ = @import("regressions/202_PostgresOperatorLengthBound.zig");
+    _ = @import("regressions/203_PostgresSpecialFormArgumentBound.zig");
 }

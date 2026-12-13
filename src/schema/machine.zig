@@ -3160,8 +3160,15 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             // SQLITE_MAX_FUNCTION_ARG (127) caps every
             // function call, known or unknown: SQLite
             // reports the argument count before the
-            // unknown-function verdict.
-            if (self.dialect.max_function_args != null and arg_count > self.dialect.max_function_args.?) {
+            // unknown-function verdict. PostgreSQL caps
+            // plain function calls at 100, but the
+            // COALESCE, GREATEST, LEAST, and ROW special
+            // forms are not plain calls and take more.
+            const special_form = f.pg_mode and switch (f.special) {
+                .coalesce, .greatest, .least, .row => true,
+                else => false,
+            };
+            if (!special_form and self.dialect.max_function_args != null and arg_count > self.dialect.max_function_args.?) {
                 try self.fail(f.span, .function_arity, f.name_text, "too many arguments on function {s}", .{f.name_text});
             }
             if (f.pg_mode) {
