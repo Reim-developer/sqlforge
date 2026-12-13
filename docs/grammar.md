@@ -460,12 +460,38 @@ Implemented forms:
   lists (`FROM f() AS t(a int, b text)`) and
   parenthesized composite field access
   (`(col).field`).
-- Transactions and utilities: `BEGIN` with isolation
-  level, read-only/read-write, and deferrable modes;
-  `COMMIT` and `ROLLBACK` with `AND [NO] CHAIN`;
+- Transactions and utilities: `BEGIN` and
+  `START TRANSACTION` with isolation level,
+  read-only/read-write, and deferrable modes;
+  `COMMIT`, `ROLLBACK`, and `ABORT` with
+  `AND [NO] CHAIN`; `COMMIT PREPARED`,
+  `ROLLBACK PREPARED`, and `PREPARE TRANSACTION`;
   `SAVEPOINT`, `RELEASE`, and `ROLLBACK TO`;
-  `EXPLAIN` with option lists and `EXPLAIN ANALYZE`
-  before a statement; plain `VACUUM` and `ANALYZE`;
+  `EXPLAIN` with option lists and the `EXPLAIN
+  VERBOSE`, `EXPLAIN ANALYZE`, and `EXPLAIN ANALYZE
+  VERBOSE` keyword forms before the statements
+  PostgreSQL admits there; `CALL` with positional,
+  named, and `VARIADIC` arguments; `DO` with the
+  language clause before or after the body;
+  `DECLARE CURSOR` with `BINARY`, `INSENSITIVE`,
+  `SCROLL`, and `HOLD` options, `FETCH` and `MOVE`
+  in every direction form, and `CLOSE`; `COPY` of a
+  table or query `TO` or `FROM` `STDIN`, `STDOUT`, a
+  file, or a `PROGRAM`, with the `WHERE` row filter,
+  the full `WITH` option list, and the legacy option
+  spellings; `LOCK` with `ONLY`, the inheritance
+  star, every lock mode, and `NOWAIT`; `LISTEN`,
+  `NOTIFY`, and `UNLISTEN`; `DISCARD`, `CHECKPOINT`,
+  and `LOAD`; `CLUSTER` with `VERBOSE` forms and
+  `USING` index; `REPACK` with its option list and
+  `USING INDEX`; `WAIT FOR LSN` with options;
+  `VACUUM` with the full option list, keyword option
+  forms, and `ONLY` table lists with column lists;
+  `ANALYZE` and `ANALYSE` with options and table
+  lists; `SECURITY LABEL` over the object kinds
+  PostgreSQL admits; `REASSIGN OWNED BY` and
+  `DROP OWNED BY`; `IMPORT FOREIGN SCHEMA` with
+  `LIMIT TO`, `EXCEPT`, and `OPTIONS`;
   `GRANT` and `REVOKE` for table, sequence, function,
   procedure, routine, schema, database, type, domain,
   language, parameter, tablespace, foreign data

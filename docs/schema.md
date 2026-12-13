@@ -416,10 +416,34 @@ so the checker decides them too:
   reject. `MERGE_ACTION()` is admitted only in a
   `MERGE` `RETURNING` list, including in subqueries.
   `WHERE CURRENT OF` in `UPDATE` and `DELETE`
-  parses and prints; cursor existence is
-  unchecked, as cursors are not modeled, and the
-  construct is reported in the unchecked
-  inventory.
+  resolves against the modeled declared cursors;
+  an undeclared cursor rejects. `DECLARE CURSOR`
+  registers the cursor with its result columns in
+  derivation, `FETCH`, `MOVE`, and `CLOSE` validate
+  existence, and `DISCARD ALL` clears modeled
+  cursors and prepared statements. `CALL` resolves
+  to a modeled procedure and rejects a function
+  match; `DO` validates the language and reports
+  the body unchecked. `COPY` validates the
+  relation, columns, query, and every option for
+  recognition, duplication, and applicability to
+  the direction and format; the encoding name is
+  unchecked. `LOCK`, `CLUSTER`, and `REPACK`
+  validate relations, indexes, and options.
+  `VACUUM` and `ANALYZE` validate options, option
+  combinations, tables, and columns, including the
+  rule that a column list requires the `ANALYZE`
+  option. `WAIT FOR LSN` validates the LSN and its
+  options. `SECURITY LABEL` validates modeled
+  object existence and reports the provider
+  unchecked. `REASSIGN OWNED BY` and
+  `DROP OWNED BY` validate roles; derivation
+  records object ownership under `SET ROLE` and
+  applies reassignment and dropping to modeled
+  objects. `IMPORT FOREIGN SCHEMA` validates the
+  local schema and reports the foreign server
+  unchecked. Prepared-transaction existence and
+  the `LOAD` library are unchecked.
   `SET` assignment targets resolve their root column
   under the plain and indirection duplicate rule (a
   qualified target reads as a column name with a

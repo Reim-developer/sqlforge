@@ -106,15 +106,8 @@ ANALYSIS_42601 = (
     "columns available but",
     "WHERE clause not allowed with COPY TO",
     "cannot specify DELIMITER in BINARY mode",
-    "conflicting or redundant options",
     "positional argument cannot follow named argument",
-    "requires a Boolean value",
     "COPY option",
-    "unrecognized VACUUM option",
-    "unrecognized ANALYZE option",
-    "unrecognized REPACK option",
-    "unrecognized CLUSTER option",
-    "unrecognized WAIT option",
 )
 
 
@@ -371,7 +364,7 @@ class PgOracle:
         status = result.status
         if status == self._pq.ExecStatus.COPY_OUT:
             while True:
-                nbytes, _data = pgconn.get_copy_data()
+                nbytes, _data = pgconn.get_copy_data(False)
                 if nbytes < 0:
                     break
             return True, "ok (copy out)"
@@ -399,7 +392,10 @@ class PgOracle:
     def verdict(self, stmt: str) -> tuple[bool, str]:
         head = leading_keyword(stmt)
         body = stmt.strip().rstrip(";").strip()
-        if head in TXN_HEADS:
+        if head in TXN_HEADS or (
+            head == "prepare"
+            and body.upper().startswith("PREPARE TRANSACTION")
+        ):
             return self._txn_verdict(head, body)
         self._exec("SAVEPOINT sqlforge_pg_case")
         try:
@@ -415,7 +411,7 @@ class PgOracle:
     def _txn_verdict(self, head: str, body: str) -> tuple[bool, str]:
         con = self._psycopg.connect(self.dsn, autocommit=True)
         try:
-            if head in ("commit", "end", "rollback", "abort"):
+            if head in ("commit", "end", "rollback", "abort", "prepare"):
                 con.pgconn.exec_(b"BEGIN")
             result = con.pgconn.exec_(body.encode())
             if result.status in (
