@@ -647,7 +647,7 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                 if (ctx.diags.len == diags_before) {
                     for (drop.roles.constItems()) |*role| {
                         const key = try ownedRoleKey(ctx, role);
-                        try dropOwned(alloc, state, key);
+                        try dropOwned(alloc, state, key, drop.cascade);
                     }
                 }
             },
@@ -2168,7 +2168,42 @@ fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) 
     }
 }
 
-fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8) DeriveError!void {
+fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cascade: bool) DeriveError!void {
+    if (key.len == 0) return;
+    // User mappings for the role are owned by it.
+    {
+        var kept: mem.SmallVector(model.UserMapping, 2) = .{};
+        for (state.user_mappings.constItems()) |mapping| {
+            if (!std.mem.eql(u8, mapping.role_key, key)) {
+                try kept.append(alloc, mapping);
+            }
+        }
+        state.user_mappings = kept;
+    }
+    if (cascade) {
+        // Dependents of owned foreign data
+        // wrappers and servers drop with them.
+        for (state.foreign_data_wrappers.constItems()) |fdw| {
+            if (!std.mem.eql(u8, fdw.owner_key, key)) continue;
+            for (state.foreign_servers.constItems()) |server| {
+                if (std.mem.eql(u8, server.fdw_key, fdw.key)) {
+                    try removeServerDependents(alloc, state, server.key);
+                }
+            }
+            var kept: mem.SmallVector(model.ForeignServer, 2) = .{};
+            for (state.foreign_servers.constItems()) |server| {
+                if (!std.mem.eql(u8, server.fdw_key, fdw.key)) {
+                    try kept.append(alloc, server);
+                }
+            }
+            state.foreign_servers = kept;
+        }
+        for (state.foreign_servers.constItems()) |server| {
+            if (std.mem.eql(u8, server.owner_key, key)) {
+                try removeServerDependents(alloc, state, server.key);
+            }
+        }
+    }
     inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};

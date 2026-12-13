@@ -2104,6 +2104,18 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 if (!self.roleKnown(key) and !drop.if_exists) {
                     try self.fail(qn.span, .constraint_violation, display, "role does not exist: {s}", .{display});
                 }
+                var depends = false;
+                for (self.user_mappings) |mapping| {
+                    if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
+                }
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables" }) |field| {
+                    for (@field(self, field)) |item| {
+                        if (std.mem.eql(u8, item.owner_key, key)) depends = true;
+                    }
+                }
+                if (depends) {
+                    try self.fail(qn.span, .constraint_violation, display, "role cannot be dropped because some objects depend on it: {s}", .{display});
+                }
             }
             try self.noteUnchecked(drop.span, "role ownership");
             return true;

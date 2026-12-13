@@ -354,3 +354,24 @@ test "foreign table verdicts" {
     try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "DROP SERVER srv1 CASCADE"));
     try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE PUBLICATION p FOR TABLE ft"));
 }
+
+const owned_ddl =
+    \\CREATE ROLE owner_role;
+    \\CREATE ROLE other_role;
+    \\CREATE FOREIGN DATA WRAPPER fdw1;
+    \\CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1;
+    \\ALTER SERVER srv1 OWNER TO owner_role;
+    \\CREATE USER MAPPING FOR other_role SERVER srv1;
+    \\CREATE PUBLICATION pub1;
+    \\ALTER PUBLICATION pub1 OWNER TO owner_role;
+    \\
+;
+
+test "owned replication and foreign object verdicts" {
+    try testing.expectEqual(schema.Status.failed, try status(owned_ddl, "DROP OWNED BY owner_role"));
+    try testing.expectEqual(schema.Status.ok, try status(owned_ddl, "DROP OWNED BY owner_role CASCADE"));
+    try testing.expectEqual(schema.Status.ok, try status(owned_ddl, "DROP OWNED BY other_role"));
+    try testing.expectEqual(schema.Status.ok, try status(owned_ddl, "REASSIGN OWNED BY owner_role TO other_role"));
+    try testing.expectEqual(schema.Status.failed, try status(owned_ddl, "DROP ROLE other_role"));
+    try testing.expectEqual(schema.Status.failed, try status(owned_ddl, "DROP ROLE owner_role"));
+}

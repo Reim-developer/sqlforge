@@ -77,6 +77,9 @@ pub fn checkUtility(
             for (drop.roles.constItems()) |*role| {
                 try checkOwnedRole(self, role);
             }
+            if (!drop.cascade) {
+                try checkDropOwnedDependents(self, drop);
+            }
             return &.{};
         },
         .import_foreign_schema => |*import| {
@@ -894,6 +897,61 @@ pub fn checkAnalyzePg(
 ) CheckError![]const ResultColumn {
     try checkMaintenance(self, analyze.options.constItems(), analyze.tables.constItems(), true);
     return &.{};
+}
+
+/// DROP OWNED BY without CASCADE rejects when
+/// an owned foreign server or foreign data
+/// wrapper has dependents owned by other
+/// roles, as PostgreSQL rejects it atomically.
+fn checkDropOwnedDependents(
+    self: anytype,
+    drop: *const ast.Utility.DropOwned,
+) CheckError!void {
+    var keys: mem.SmallVector([]const u8, 2) = .{};
+    for (drop.roles.constItems()) |*role| {
+        switch (role.kind) {
+            .role => |name| try keys.append(self.alloc, try self.nameKey(name)),
+            else => {},
+        }
+    }
+    const owned = struct {
+        fn has(list: []const []const u8, key: []const u8) bool {
+            for (list) |candidate| {
+                if (std.mem.eql(u8, candidate, key)) return true;
+            }
+            return false;
+        }
+    }.has;
+    for (self.foreign_servers) |server| {
+        if (!owned(keys.constItems(), server.owner_key)) continue;
+        var blocked = false;
+        for (self.user_mappings) |mapping| {
+            if (std.mem.eql(u8, mapping.server_key, server.key) and
+                !owned(keys.constItems(), mapping.role_key)) blocked = true;
+        }
+        for (self.subscriptions) |subscription| {
+            if (std.mem.eql(u8, subscription.server_key, server.key) and
+                !owned(keys.constItems(), subscription.owner_key)) blocked = true;
+        }
+        for (self.tables) |table| {
+            if (table.is_foreign and
+                std.mem.eql(u8, table.foreign_server_key, server.key) and
+                !owned(keys.constItems(), table.owner_key)) blocked = true;
+        }
+        if (blocked) {
+            try self.fail(drop.roles.constItems()[0].span, .constraint_violation, server.name, "cannot drop owned objects because other objects depend on server: {s}", .{server.name});
+        }
+    }
+    for (self.foreign_data_wrappers) |fdw| {
+        if (!owned(keys.constItems(), fdw.owner_key)) continue;
+        for (self.foreign_servers) |server| {
+            if (std.mem.eql(u8, server.fdw_key, fdw.key) and
+                !owned(keys.constItems(), server.owner_key))
+            {
+                try self.fail(drop.roles.constItems()[0].span, .constraint_violation, fdw.name, "cannot drop owned objects because other objects depend on foreign data wrapper: {s}", .{fdw.name});
+            }
+        }
+    }
 }
 
 /// Validate one role specification of REASSIGN
