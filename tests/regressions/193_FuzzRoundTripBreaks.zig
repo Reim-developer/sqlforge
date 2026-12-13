@@ -24,6 +24,9 @@
 //!   index 148593).
 //! - LEFT 'xyz' printed "LEFT" 'xyz', which did
 //!   not re-parse (shard 2, index 265274).
+//! - UPDATE ... SET f1 =SELECT SELECT ... parsed
+//!   by consuming the first SELECT as the opening
+//!   parenthesis (shard 2, index 358758).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -122,4 +125,16 @@ test "quoted type name typed literal round-trips" {
     try roundTrip("INSERT INTO itest2 VALUES (LEFT 'xyz')");
     try roundTrip("SELECT \"LEFT\" 'xyz'");
     try roundTrip("SELECT \"a\" FROM t");
+}
+
+test "assignment subquery requires parentheses" {
+    try rejects(
+        "UPDATE t SET f1 =SELECT SELECT " ++
+            "JSON_ARRAYAGG(owner RETURNING BY owner) " ++
+            "FROM accounts",
+    );
+    try roundTrip("UPDATE t SET f1 = (SELECT max(id) FROM accounts)");
+    try roundTrip(
+        "UPDATE t SET (f1, f2) = (SELECT id, tags FROM accounts)",
+    );
 }

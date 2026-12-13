@@ -229,8 +229,8 @@ pub fn parseAssignment(self: anytype) Error!ast.Assignment {
     if (self.atKw(.default)) {
         _ = self.advance();
         value = .default;
-    } else if (self.atSubqueryStart()) {
-        _ = self.advance();
+    } else if (self.startsParenthesizedQuery()) {
+        _ = self.advance(); // (
         const q = try self.parseQuery();
         _ = try self.expect(.rparen, "')'");
         value = .{ .query = q };
