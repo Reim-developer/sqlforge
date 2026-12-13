@@ -50,6 +50,22 @@ test("running the valid preset shows the AST first, then the canonical print", a
     "round-trip: ok",
   );
 
+  // The result pane has no visible head row: the AST
+  // states the outcome. The outcome stays announced
+  // through the visually hidden live status.
+  await expect(
+    page.getByRole("heading", { name: "Result", exact: true }),
+  ).toHaveCount(0);
+  const status = page.getByTestId("result-status");
+  await expect(status).toHaveText("1 statement(s) parsed");
+  await expect(status).toHaveAttribute("aria-live", "polite");
+  const statusBox = await status.boundingBox();
+  expect(statusBox).not.toBeNull();
+  if (statusBox !== null) {
+    expect(statusBox.width).toBeLessThanOrEqual(1);
+    expect(statusBox.height).toBeLessThanOrEqual(1);
+  }
+
   // The AST block precedes the canonical print block.
   const astBox = await ast.boundingBox();
   const printBox = await print.boundingBox();
@@ -128,6 +144,24 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
   await expect(diagnostic).toContainText("line 1, column 10");
   await expect(diagnostic).toContainText("^^^^");
   await expect(page.getByTestId("ast-pane")).toHaveCount(0);
+
+  // No visible "Result / syntax error" head row above
+  // the diagnostic panel; the outcome is announced
+  // through the visually hidden live status instead.
+  await expect(
+    page.getByRole("heading", { name: "Result", exact: true }),
+  ).toHaveCount(0);
+  const status = page.getByTestId("result-status");
+  await expect(status).toHaveText(
+    "Syntax error: unexpected_token at line 1, column 10",
+  );
+  await expect(status).toHaveAttribute("aria-live", "polite");
+  const statusBox = await status.boundingBox();
+  expect(statusBox).not.toBeNull();
+  if (statusBox !== null) {
+    expect(statusBox.width).toBeLessThanOrEqual(1);
+    expect(statusBox.height).toBeLessThanOrEqual(1);
+  }
 
   // The rendered diagnostic sits on the panel surface:
   // no frame of its own. The documentation theme frames
