@@ -219,6 +219,12 @@ fn parseCycleMark(self: anytype) Error!*Expr {
             if (try self.tryParseTypedLiteral()) |e| return e;
             return self.fail(.expected_expression, "literal");
         },
+        .quoted_ident => {
+            // A typed literal whose type name prints
+            // quoted, as in "INNER" '(1,1)'.
+            if (try self.tryParseTypedLiteral()) |e| return e;
+            return self.fail(.expected_expression, "literal");
+        },
         else => return self.fail(.expected_expression, "literal"),
     }
 }

@@ -50,6 +50,9 @@
 //! - SET SESSION SESSION TO x printed the
 //!   parameter name bare as the scope starter
 //!   (shard 0, index 4446281).
+//! - A CYCLE mark typed literal with a quoted
+//!   type name did not re-parse (shard 3, index
+//!   4977494).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -235,4 +238,15 @@ test "xml passing operator forms round-trip" {
 test "set parameter named like a starter round-trips" {
     try roundTrip("SET SESSION SESSION TO regress_range_parted_user");
     try roundTrip("SET LOCAL role = x");
+}
+
+test "cycle mark quoted typed literal round-trips" {
+    try roundTrip(
+        "WITH RECURSIVE search_graph (f, t, label) AS " ++
+            "(SELECT * FROM graph AS g UNION ALL " ++
+            "SELECT g.* FROM graph AS g, search_graph AS sg " ++
+            "WHERE g.f = sg.t) CYCLE f, t SET is_cycle " ++
+            "TO INNER '(1,1)' DEFAULT point '(0,0)' " ++
+            "USING path SELECT * FROM search_graph",
+    );
 }
