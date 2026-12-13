@@ -95,14 +95,15 @@ pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) W
     try printOrderNulls(w, col.order, col.nulls);
 }
 
-pub fn printFkAction(w: *Writer, action: ast.ForeignKey.Action) Writer.Error!void {
-    try w.writeAll(enumText(ast.ForeignKey.Action, action, .{
+pub fn printFkAction(w: *Writer, ctx: Ctx, action: ast.ForeignKey.Action) Writer.Error!void {
+    try w.writeAll(enumText(ast.ForeignKey.Action.Kind, action.kind, .{
         .cascade = "CASCADE",
         .restrict = "RESTRICT",
         .set_null = "SET NULL",
         .set_default = "SET DEFAULT",
         .no_action = "NO ACTION",
     }));
+    try printOptParenList(w, ctx, " (", action.columns, printName);
 }
 
 pub fn printForeignKey(w: *Writer, ctx: Ctx, fk: *const ast.ForeignKey) Writer.Error!void {
@@ -110,11 +111,11 @@ pub fn printForeignKey(w: *Writer, ctx: Ctx, fk: *const ast.ForeignKey) Writer.E
     try printOptParenList(w, ctx, " (", fk.columns, printName);
     if (fk.on_delete) |action| {
         try w.writeAll(" ON DELETE ");
-        try printFkAction(w, action);
+        try printFkAction(w, ctx, action);
     }
     if (fk.on_update) |action| {
         try w.writeAll(" ON UPDATE ");
-        try printFkAction(w, action);
+        try printFkAction(w, ctx, action);
     }
     if (fk.match) |m| {
         try w.writeAll(enumText(@TypeOf(m), m, .{
@@ -156,6 +157,27 @@ pub fn printConstraintIndexTail(
     try printOptKeywordName(w, ctx, " USING INDEX TABLESPACE ", tablespace);
 }
 
+/// Print the WITH / USING INDEX TABLESPACE tail
+/// of a column PRIMARY KEY or UNIQUE constraint.
+fn printColumnIndexTail(
+    w: *Writer,
+    ctx: Ctx,
+    storage_params: anytype,
+    storage_present: bool,
+    tablespace: ?ast.Name,
+) Writer.Error!void {
+    var no_include: mem.SmallVector(ast.Name, 2) = .{};
+    try printConstraintIndexTail(
+        w,
+        ctx,
+        no_include,
+        storage_params,
+        storage_present,
+        tablespace,
+    );
+    _ = &no_include;
+}
+
 pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstraint, is_first: bool) Writer.Error!void {
     if (c.name) |name| {
         try w.writeAll("CONSTRAINT ");
@@ -170,6 +192,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
             }
             try printOptOnConflict(w, pk.conflict);
             if (pk.autoincrement) try w.writeAll(" AUTOINCREMENT");
+            try printColumnIndexTail(w, ctx, pk.storage_params, pk.storage_present, pk.tablespace);
         },
         .not_null => |nn| {
             try w.writeAll("NOT NULL");
@@ -180,8 +203,12 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
             try w.writeAll("UNIQUE");
             try printNullsDistinct(w, uq.nulls_not_distinct);
             try printOptOnConflict(w, uq.conflict);
+            try printColumnIndexTail(w, ctx, uq.storage_params, uq.storage_present, uq.tablespace);
         },
-        .check => |e| try printKeywordParenExpr(w, ctx, "CHECK (", e),
+        .check => |chk| {
+            try printKeywordParenExpr(w, ctx, "CHECK (", chk.expr);
+            if (chk.no_inherit) try w.writeAll(" NO INHERIT");
+        },
         .default => |e| {
             // Column defaults re-parse only as a literal, a
             // signed number literal, or a parenthesized expression.
@@ -2375,7 +2402,10 @@ fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.Domain
     switch (c.kind) {
         .not_null => try w.writeAll("NOT NULL"),
         .null_ => try w.writeAll("NULL"),
-        .check => |e| try printKeywordParenExpr(w, ctx, "CHECK (", e),
+        .check => |chk| {
+            try printKeywordParenExpr(w, ctx, "CHECK (", chk.expr);
+            if (chk.no_inherit) try w.writeAll(" NO INHERIT");
+        },
         .default => |e| {
             try w.writeAll("DEFAULT ");
             try writeExpr(w, ctx, e, 0);

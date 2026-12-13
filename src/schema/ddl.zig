@@ -212,6 +212,28 @@ fn keySetEql(a: []const []const u8, b: []const []const u8) bool {
 /// types must be comparable with the target types.
 pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local: []const Column, span: Span, self_table: ?*const Table) CheckError!void {
     const immediate = self.dialect.fk_validation == .immediate;
+    if (immediate) {
+        // A SET NULL or SET DEFAULT column list is
+        // admitted only for ON DELETE, and each
+        // named column must be part of the key.
+        if (fk.on_update) |action| {
+            if (action.columns.len > 0) {
+                try self.fail(span, .constraint_violation, "", "a column list with SET NULL or SET DEFAULT is only supported for ON DELETE actions", .{});
+            }
+        }
+        if (fk.on_delete) |action| {
+            for (action.columns.constItems()) |col_name| {
+                const ckey = try self.nameKey(col_name);
+                var part = false;
+                for (local) |lc| {
+                    if (std.mem.eql(u8, lc.key, ckey)) part = true;
+                }
+                if (!part) {
+                    try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "column referenced in ON DELETE SET action must be part of foreign key: {s}", .{self.nameText(col_name)});
+                }
+            }
+        }
+    }
     const local_count = local.len;
     const parts = fk.table.parts.constItems();
     const key = try self.nameKey(parts[parts.len - 1]);
@@ -550,6 +572,31 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .partition_strategy = strategy,
         .partition_key_cols = partition_key_cols,
     };
+}
+
+/// Validate the index options of a PRIMARY KEY,
+/// UNIQUE, or EXCLUDE constraint: the storage
+/// parameter names PostgreSQL admits on the
+/// constraint index and the tablespace name.
+pub fn validateIndexOptions(self: anytype, params: anytype, tablespace: ?ast.Name) CheckError!void {
+    if (self.dialect.object_namespace != .postgres) return;
+    const known_params = [_][]const u8{ "fillfactor", "deduplicate_items" };
+    for (params.constItems()) |param| {
+        const name = try std.ascii.allocLowerString(self.alloc, try self.qualifiedText(param.name));
+        var known = false;
+        for (known_params) |k| {
+            if (std.mem.eql(u8, name, k)) known = true;
+        }
+        if (!known) {
+            try self.fail(param.span, .constraint_violation, name, "unrecognized parameter: {s}", .{name});
+        }
+    }
+    if (tablespace) |ts| {
+        const name = try std.ascii.allocLowerString(self.alloc, self.nameText(ts));
+        if (!std.mem.eql(u8, name, "pg_default") and !std.mem.eql(u8, name, "pg_global")) {
+            try self.fail(ts.span, .constraint_violation, name, "tablespace does not exist: {s}", .{name});
+        }
+    }
 }
 
 /// Validate CREATE TABLE options PostgreSQL decides
@@ -1302,7 +1349,7 @@ fn collectCreateTableDeps(self: anytype, ct: *const ast.CreateTable, provisional
     for (ct.columns.constItems()) |def| {
         for (def.constraints.constItems()) |constraint| {
             switch (constraint.kind) {
-                .check => |e| try checks.append(self.alloc, e.span.slice(self.source)),
+                .check => |chk| try checks.append(self.alloc, chk.expr.span.slice(self.source)),
                 .references => |fk| try self.collectFkRefs(fk_refs, fk, provisional),
                 else => {},
             }
@@ -1328,14 +1375,17 @@ fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const 
     }
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
-            .primary_key, .empty => {},
+            .primary_key => |k| try self.validateIndexOptions(k.storage_params, k.tablespace),
+            .empty => {},
             .exclude => |ex| {
+                try self.validateIndexOptions(ex.storage_params, ex.tablespace);
                 for (ex.elements.constItems()) |element| {
                     try self.checkIndexedColumn(element.column, scope);
                 }
                 try self.noteUnchecked(constraint.span, "EXCLUDE constraint");
             },
             .unique => |k| {
+                try self.validateIndexOptions(k.storage_params, k.tablespace);
                 var set: SmallVector([]const u8, 4) = .{};
                 var all_columns = true;
                 for (k.columns.constItems()) |indexed| {
@@ -1567,10 +1617,12 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index_in: u
     } else .{ .name = self.nameText(def.name), .key = def_key, .class = .any, .nullable = true };
     for (def.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
-            .check => |e| {
-                const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
-                try self.checkBooleanOperand(e.span, info, "CHECK");
+            .check => |chk| {
+                const info = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+                try self.checkBooleanOperand(chk.expr.span, info, "CHECK");
             },
+            .primary_key => |pk| try self.validateIndexOptions(pk.storage_params, pk.tablespace),
+            .unique => |uq| try self.validateIndexOptions(uq.storage_params, uq.tablespace),
             .default => |e| {
                 const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
                 if (self.dialect.default_type_checked) {

@@ -464,3 +464,8 @@ CREATE OR REPLACE VIEW view_opts_sb WITH (security_barrier) AS SELECT a FROM t;
 CREATE SCHEMA schema_grant CREATE TABLE schema_grant.tt (a int) GRANT SELECT ON schema_grant.tt TO PUBLIC;
 CREATE SCHEMA schema_grant_all GRANT SELECT ON ALL TABLES IN SCHEMA schema_grant_all TO PUBLIC;
 CREATE SCHEMA IF NOT EXISTS AUTHORIZATION CURRENT_USER;
+CREATE TABLE col_check_no_inherit (a int CHECK (a > 0) NO INHERIT);
+CREATE TABLE col_pk_tablespace (a int PRIMARY KEY USING INDEX TABLESPACE pg_default);
+CREATE TABLE col_unique_options (a int UNIQUE WITH (fillfactor = 70) USING INDEX TABLESPACE pg_default);
+CREATE TABLE fk_set_null_cols (x int, y int, FOREIGN KEY (x, y) REFERENCES posts (id, user_id) ON DELETE SET NULL (x));
+CREATE TABLE fk_set_default_cols (x int REFERENCES posts (id) ON DELETE SET DEFAULT (x));

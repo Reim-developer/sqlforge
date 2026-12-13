@@ -80,18 +80,66 @@ pub fn parseIndexedColumnList(self: anytype) Error!SmallVector(ast.IndexedColumn
 }
 
 pub fn parseFkAction(self: anytype) Error!ast.ForeignKey.Action {
-    if (self.eatKw(.cascade)) return .cascade;
-    if (self.eatKw(.restrict)) return .restrict;
+    if (self.eatKw(.cascade)) return .{ .kind = .cascade };
+    if (self.eatKw(.restrict)) return .{ .kind = .restrict };
     if (self.eatKw(.set)) {
-        if (self.eatKw(.null)) return .set_null;
-        if (self.eatKw(.default)) return .set_default;
-        return self.fail(.unexpected_token, "NULL or DEFAULT");
+        var action: ast.ForeignKey.Action = .{ .kind = undefined };
+        if (self.eatKw(.null)) {
+            action.kind = .set_null;
+        } else if (self.eatKw(.default)) {
+            action.kind = .set_default;
+        } else {
+            return self.fail(.unexpected_token, "NULL or DEFAULT");
+        }
+        // SET NULL (columns) and SET DEFAULT
+        // (columns) are PostgreSQL forms. The
+        // grammar admits the list on ON UPDATE
+        // too; PostgreSQL rejects that semantically
+        // and the checker reports the verdict.
+        if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
+            action.columns = try self.parseNameList(2);
+            _ = try self.expect(.rparen, "')'");
+        }
+        return action;
     }
     if (self.eatKw(.no)) {
         _ = try self.expectKw(.action, "ACTION");
-        return .no_action;
+        return .{ .kind = .no_action };
     }
     return self.fail(.unexpected_token, "foreign key action");
+}
+
+/// Parse the optional NO INHERIT attribute after
+/// a CHECK constraint (PostgreSQL).
+pub fn parseNoInheritOpt(self: anytype) bool {
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return false;
+    if (self.atKw(.no) and self.peekWordIs(1, "inherit")) {
+        _ = self.advance();
+        _ = self.advance();
+        return true;
+    }
+    return false;
+}
+
+/// Parse the index-option tail of a column
+/// PRIMARY KEY or UNIQUE constraint:
+/// [WITH (...)] [USING INDEX TABLESPACE name].
+/// INCLUDE is not part of the column form.
+pub fn parseColumnIndexTail(
+    self: anytype,
+    storage_params: *SmallVector(ast.StorageParam, 4),
+    storage_present: *bool,
+    tablespace: *?Name,
+) Error!void {
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return;
+    var no_include: SmallVector(Name, 2) = .{};
+    if (self.atKw(.include)) return;
+    try self.parseConstraintIndexTail(
+        &no_include,
+        storage_params,
+        storage_present,
+        tablespace,
+    );
 }
 
 pub fn parseForeignKeyRest(self: anytype, start_span: Span) Error!ast.ForeignKey {
@@ -291,6 +339,11 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
                     return self.fail(.unexpected_token, "conflict algorithm");
             }
             if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.autoincrement)) pk.autoincrement = true;
+            try self.parseColumnIndexTail(
+                &pk.storage_params,
+                &pk.storage_present,
+                &pk.tablespace,
+            );
             c.kind = .{ .primary_key = pk };
         },
         .not => {
@@ -334,6 +387,11 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
                 uq.conflict = try self.parseConflictAlgo() orelse
                     return self.fail(.unexpected_token, "conflict algorithm");
             }
+            try self.parseColumnIndexTail(
+                &uq.storage_params,
+                &uq.storage_present,
+                &uq.tablespace,
+            );
             c.kind = .{ .unique = uq };
         },
         .check => {
@@ -341,7 +399,10 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            c.kind = .{ .check = e };
+            c.kind = .{ .check = .{
+                .expr = e,
+                .no_inherit = self.parseNoInheritOpt(),
+            } };
         },
         .default => {
             _ = self.advance();

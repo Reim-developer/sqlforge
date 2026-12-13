@@ -585,6 +585,7 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
     }
     switch (constraint.kind) {
         .primary_key => |k| {
+            try self.validateIndexOptions(k.storage_params, k.tablespace);
             var pk_exists = false;
             for (state.columns.constItems()) |c| {
                 if (c.primary_key) pk_exists = true;
@@ -631,6 +632,7 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
             });
         },
         .unique => |k| {
+            try self.validateIndexOptions(k.storage_params, k.tablespace);
             var set: SmallVector([]const u8, 4) = .{};
             for (k.columns.constItems()) |indexed| {
                 try self.checkIndexedColumn(indexed, scope);

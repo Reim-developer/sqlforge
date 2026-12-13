@@ -49,3 +49,5 @@ CREATE TABLE ctas_bad USING heap;
 CREATE RECURSIVE VIEW view_opts_rec (a) WITH (security_barrier) AS SELECT 1 AS a;
 CREATE SCHEMA schema_revoke REVOKE SELECT ON TABLE t FROM PUBLIC;
 CREATE SCHEMA schema_role_grant GRANT r1 TO r2;
+CREATE TABLE col_pk_include (a int PRIMARY KEY INCLUDE (a));
+CREATE TABLE fk_cascade_cols (x int, FOREIGN KEY (x) REFERENCES posts (id) ON DELETE CASCADE (x));

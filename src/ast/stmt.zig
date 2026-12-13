@@ -76,7 +76,16 @@ pub const ForeignKey = struct {
     match: ?enum { full, partial, simple } = null,
     deferrable: ?Deferrable = null,
 
-    pub const Action = enum { cascade, restrict, set_null, set_default, no_action };
+    /// One ON DELETE or ON UPDATE action. The
+    /// column list is the PostgreSQL SET NULL
+    /// (columns) or SET DEFAULT (columns) form,
+    /// which PostgreSQL admits only for ON DELETE.
+    pub const Action = struct {
+        kind: Kind,
+        columns: SmallVector(Name, 2) = .{},
+
+        pub const Kind = enum { cascade, restrict, set_null, set_default, no_action };
+    };
     pub const Deferrable = struct { initially_deferred: bool };
 };
 
@@ -129,7 +138,7 @@ pub const ColumnConstraint = struct {
         not_null: NotNull,
         null_,
         unique: Unique,
-        check: *Expr,
+        check: Check,
         default: *Expr,
         references: ForeignKey,
         collate: Name,
@@ -153,6 +162,20 @@ pub const ColumnConstraint = struct {
         order: ?enum { asc, desc } = null,
         conflict: ?ConflictAlgo = null,
         autoincrement: bool = false,
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
+    };
+
+    /// A CHECK constraint. `no_inherit` is the
+    /// PostgreSQL NO INHERIT attribute.
+    pub const Check = struct {
+        expr: *Expr,
+        no_inherit: bool = false,
     };
     pub const NotNull = struct { conflict: ?ConflictAlgo = null };
     pub const Unique = struct {
@@ -160,6 +183,13 @@ pub const ColumnConstraint = struct {
         /// NULLS NOT DISTINCT (true) or NULLS
         /// DISTINCT (false), PostgreSQL.
         nulls_not_distinct: ?bool = null,
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
     };
     pub const Generated = union(enum) {
         stored: *Expr,
@@ -1681,7 +1711,7 @@ pub const CreateDomain = struct {
         pub const Kind = union(enum) {
             not_null,
             null_,
-            check: *Expr,
+            check: ColumnConstraint.Check,
             default: *Expr,
             collate: Name,
             deferrable: ColumnConstraint.Deferrable,

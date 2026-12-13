@@ -139,3 +139,42 @@ test "161: CREATE SCHEMA embedded GRANT and AUTHORIZATION" {
     try testing.expectEqual(schema.Status.ok, report.status);
     try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, "CREATE SCHEMA s GRANT SELECT ON TABLE nosuch TO PUBLIC;", schema.postgres));
 }
+
+test "161: column CHECK NO INHERIT and index options" {
+    try roundTrips("CREATE TABLE t (a int CHECK (a > 0) NO INHERIT)");
+    try roundTrips("CREATE TABLE t (a int CONSTRAINT c CHECK (a > 0) NO INHERIT NOT NULL)");
+    try roundTrips("ALTER TABLE t ADD COLUMN z int CHECK (z > 0) NO INHERIT");
+    try roundTrips("CREATE DOMAIN dom AS int CHECK (VALUE > 0) NO INHERIT");
+    try roundTrips("ALTER DOMAIN dom ADD CONSTRAINT c CHECK (VALUE > 1) NO INHERIT");
+    try roundTrips("CREATE TABLE t (a int PRIMARY KEY USING INDEX TABLESPACE pg_default)");
+    try roundTrips("CREATE TABLE t (a int UNIQUE USING INDEX TABLESPACE pg_default)");
+    try roundTrips("CREATE TABLE t (a int PRIMARY KEY WITH (fillfactor = 70) USING INDEX TABLESPACE pg_default DEFERRABLE)");
+    try roundTrips("CREATE TABLE t (a int UNIQUE NULLS NOT DISTINCT WITH (fillfactor = 70) USING INDEX TABLESPACE pg_default)");
+    try rejectsPostgres("CREATE TABLE t (a int CHECK (a > 0) NO INHERIT NO INHERIT)");
+    try rejectsPostgres("CREATE TABLE t (a int PRIMARY KEY INCLUDE (a))");
+    try rejectsSqlite("CREATE TABLE t (a int CHECK (a > 0) NO INHERIT)");
+    try rejectsSqlite("CREATE TABLE t (a int PRIMARY KEY USING INDEX TABLESPACE pg_default)");
+
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE TABLE x (a int CHECK (a > 0) NO INHERIT)"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE DOMAIN dom AS int CHECK (VALUE > 0) NO INHERIT"));
+    try testing.expectEqual(schema.Status.ok, try status("CREATE DOMAIN dom AS int;", "ALTER DOMAIN dom ADD CONSTRAINT c CHECK (VALUE > 1) NO INHERIT"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (a int PRIMARY KEY USING INDEX TABLESPACE nosuchts)"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (a int UNIQUE WITH (nosuchparam = 1))"));
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE TABLE x (a int UNIQUE WITH (deduplicate_items = false))"));
+}
+
+test "161: foreign key action column lists" {
+    try roundTrips("CREATE TABLE t (x int, y int, FOREIGN KEY (x, y) REFERENCES p (b, c) ON DELETE SET NULL (x))");
+    try roundTrips("CREATE TABLE t (x int, y int, FOREIGN KEY (x, y) REFERENCES p (b, c) ON DELETE SET DEFAULT (y))");
+    try roundTrips("CREATE TABLE t (x int REFERENCES p (a) ON DELETE SET NULL (x))");
+    try roundTrips("CREATE TABLE t (x int, y int, FOREIGN KEY (x, y) REFERENCES p (b, c) ON DELETE SET NULL (x, x))");
+    try roundTrips("ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a, b) REFERENCES p (b, c) ON DELETE SET NULL (a)");
+    try rejectsPostgres("CREATE TABLE t (x int, y int, FOREIGN KEY (x, y) REFERENCES p (b, c) ON DELETE CASCADE (x))");
+    try rejectsPostgres("CREATE TABLE t (x int, y int, FOREIGN KEY (x, y) REFERENCES p (b, c) ON DELETE SET NULL ())");
+    try rejectsSqlite("CREATE TABLE t (x int REFERENCES p (a) ON DELETE SET NULL (x))");
+
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE TABLE x (u int, v int, FOREIGN KEY (u, v) REFERENCES p (b, c) ON DELETE SET NULL (u))"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (u int, v int, FOREIGN KEY (u, v) REFERENCES p (b, c) ON UPDATE SET NULL (u))"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (u int, v int, w int, FOREIGN KEY (u, v) REFERENCES p (b, c) ON DELETE SET NULL (w))"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (u int REFERENCES p (a) ON UPDATE SET DEFAULT (u))"));
+}

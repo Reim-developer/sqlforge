@@ -266,6 +266,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atOpclassStart = constraints_mod.atOpclassStart;
         pub const parseIndexedColumnList = constraints_mod.parseIndexedColumnList;
         pub const parseFkAction = constraints_mod.parseFkAction;
+        pub const parseNoInheritOpt = constraints_mod.parseNoInheritOpt;
+        pub const parseColumnIndexTail = constraints_mod.parseColumnIndexTail;
         pub const parseForeignKeyRest = constraints_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = constraints_mod.parseColumnConstraint;
         pub const parseDeferrableInitially = constraints_mod.parseDeferrableInitially;

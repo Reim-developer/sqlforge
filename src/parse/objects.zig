@@ -1017,7 +1017,10 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            kind = .{ .check = e };
+            kind = .{ .check = .{
+                .expr = e,
+                .no_inherit = self.parseNoInheritOpt(),
+            } };
         } else if (self.eatKw(.default)) {
             // The domain default is a b_expr: it
             // binds tighter than AND and OR.
@@ -1823,7 +1826,10 @@ fn parseAlterDomain(self: anytype, start: Token) Error!Statement {
             add.constraint = .{
                 .span = span,
                 .name = cname,
-                .kind = .{ .check = e },
+                .kind = .{ .check = .{
+                    .expr = e,
+                    .no_inherit = self.parseNoInheritOpt(),
+                } },
             };
         } else if (self.atKw(.not) and self.peekKw(1) == .null) {
             _ = self.advance();

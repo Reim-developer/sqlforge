@@ -982,7 +982,12 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
         switch (constraint.kind) {
             .not_null => record.not_null = true,
             .null_ => record.not_null = false,
-            .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+            .check => |chk| {
+                if (chk.no_inherit) {
+                    try self.fail(constraint.span, .constraint_violation, display, "check constraints for domains cannot be marked NO INHERIT", .{});
+                }
+                try checkDomainConstraintExpr(self, chk.expr, base);
+            },
             .default => |expr| {
                 record.has_default = true;
                 const scope = try self.newScope(null);
@@ -1619,7 +1624,7 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
                 ty.constraint_keys = try self.finish([]const u8, 2, &keys);
             }
             switch (add.constraint.kind) {
-                .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+                .check => |chk| try checkDomainConstraintExpr(self, chk.expr, base),
                 .not_null => ty.not_null = true,
                 .null_ => ty.not_null = false,
                 .default => ty.has_default = true,
