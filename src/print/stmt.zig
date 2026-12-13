@@ -2662,6 +2662,7 @@ fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error
         return;
     }
     try printQualifiedName(w, ctx, at.name);
+    if (at.star) try w.writeAll(" *");
     try w.writeByte(' ');
     try printCommaList(w, ctx, at.actions, ", ", printAlterAction);
 }
@@ -3232,6 +3233,11 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                     try w.writeAll(" DROP EXPRESSION");
                     if (drop.if_exists) try w.writeAll(" IF EXISTS");
                 },
+                .set_expression => |e| {
+                    try w.writeAll(" SET EXPRESSION AS (");
+                    try writeExpr(w, ctx, e, 0);
+                    try w.writeByte(')');
+                },
                 .fdw_options => |options| {
                     try printParenList(w, ctx, " OPTIONS (", options, printFdwOption);
                 },
@@ -3271,6 +3277,19 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
             try printName(w, ctx, rc.from);
             try w.writeAll(" TO ");
             try printName(w, ctx, rc.to);
+        },
+        .alter_constraint => |*ac| {
+            try w.writeAll("ALTER CONSTRAINT ");
+            try printName(w, ctx, ac.name);
+            if (ac.deferrable) |d| {
+                try w.writeAll(if (d) " DEFERRABLE" else " NOT DEFERRABLE");
+            }
+            if (ac.initially) |initially| {
+                try w.writeAll(switch (initially) {
+                    .deferred => " INITIALLY DEFERRED",
+                    .immediate => " INITIALLY IMMEDIATE",
+                });
+            }
         },
         .owner_to => |name| {
             try w.writeAll("OWNER TO ");

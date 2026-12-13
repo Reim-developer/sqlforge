@@ -729,6 +729,10 @@ pub const AlterTable = struct {
     if_exists: bool,
     /// True when ONLY preceded the table name.
     only: bool = false,
+    /// True when the inheritance star followed
+    /// the table name (PostgreSQL): the action
+    /// applies to the table and its descendants.
+    star: bool = false,
     /// ALL IN TABLESPACE name (PostgreSQL); the
     /// table name is then absent (empty parts).
     all_in_tablespace: ?Name = null,
@@ -755,6 +759,9 @@ pub const AlterTable = struct {
         /// RENAME CONSTRAINT from TO to
         /// (PostgreSQL).
         rename_constraint: RenameConstraint,
+        /// ALTER CONSTRAINT name deferrability
+        /// (PostgreSQL).
+        alter_constraint: AlterConstraint,
         /// OWNER TO role (PostgreSQL).
         owner_to: Name,
         /// SET SCHEMA name (PostgreSQL).
@@ -797,6 +804,18 @@ pub const AlterTable = struct {
 
     /// RENAME CONSTRAINT from TO to.
     pub const RenameConstraint = struct { from: Name, to: Name };
+
+    /// ALTER CONSTRAINT name with DEFERRABLE,
+    /// NOT DEFERRABLE, INITIALLY DEFERRED, or
+    /// INITIALLY IMMEDIATE attributes. A repeated
+    /// identical attribute collapses; conflicting
+    /// attributes are a parse error, as in
+    /// PostgreSQL.
+    pub const AlterConstraint = struct {
+        name: Name,
+        deferrable: ?bool = null,
+        initially: ?enum { deferred, immediate } = null,
+    };
 
     /// A REPLICA IDENTITY specification.
     pub const ReplicaIdentity = union(enum) {
@@ -877,6 +896,9 @@ pub const AlterTable = struct {
         /// DROP EXPRESSION [IF EXISTS]
         /// (PostgreSQL).
         drop_expression: DropExpression,
+        /// SET EXPRESSION AS (expr) on a
+        /// generated column (PostgreSQL).
+        set_expression: *Expr,
         /// OPTIONS (...) foreign-data-wrapper
         /// options (PostgreSQL).
         fdw_options: SmallVector(FdwOption, 2),

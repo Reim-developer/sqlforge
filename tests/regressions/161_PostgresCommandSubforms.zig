@@ -222,3 +222,38 @@ test "161: EXTERNAL SECURITY DEFINER and INVOKER" {
     try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER PROCEDURE pr() EXTERNAL SECURITY INVOKER"));
     try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE FUNCTION g() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'"));
 }
+
+test "161: ALTER TABLE constraint deferrability, SET EXPRESSION, and inheritance star" {
+    try roundTrips("ALTER TABLE t ALTER CONSTRAINT fk DEFERRABLE");
+    try roundTrips("ALTER TABLE t ALTER CONSTRAINT fk NOT DEFERRABLE");
+    try roundTrips("ALTER TABLE t ALTER CONSTRAINT fk INITIALLY DEFERRED");
+    try roundTrips("ALTER TABLE t ALTER CONSTRAINT fk INITIALLY IMMEDIATE");
+    try roundTrips("ALTER TABLE t ALTER CONSTRAINT fk DEFERRABLE INITIALLY DEFERRED, ADD COLUMN c int");
+    try roundTrips("ALTER TABLE t ALTER COLUMN b SET EXPRESSION AS (a + 2)");
+    try roundTrips("ALTER TABLE t ALTER b SET EXPRESSION AS (a + 2)");
+    try roundTrips("ALTER TABLE t * ADD COLUMN c int");
+    try roundTrips("ALTER TABLE t* ADD COLUMN c int");
+    try roundTrips("ALTER TABLE IF EXISTS t * ADD COLUMN c int");
+    try roundTrips("ALTER TABLE ONLY (t) ADD COLUMN c int");
+    try rejectsPostgres("ALTER TABLE t ALTER CONSTRAINT fk DEFERRABLE NOT DEFERRABLE");
+    try rejectsPostgres("ALTER TABLE t ALTER CONSTRAINT fk INITIALLY DEFERRED INITIALLY IMMEDIATE");
+    try rejectsPostgres("ALTER TABLE t ALTER CONSTRAINT fk NOT DEFERRABLE INITIALLY DEFERRED");
+    try rejectsPostgres("ALTER TABLE t ALTER COLUMN b SET EXPRESSION AS a + 2");
+    try rejectsPostgres("ALTER TABLE ONLY t * ADD COLUMN c int");
+
+    const ddl =
+        \\CREATE TABLE parent (id int PRIMARY KEY);
+        \\CREATE TABLE child (a int, b int GENERATED ALWAYS AS (a + 1) STORED,
+        \\    CONSTRAINT child_fk FOREIGN KEY (a) REFERENCES parent (id),
+        \\    CONSTRAINT child_check CHECK (a > 0));
+        \\
+    ;
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER TABLE child ALTER CONSTRAINT child_fk DEFERRABLE INITIALLY DEFERRED"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER CONSTRAINT child_check DEFERRABLE"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER CONSTRAINT missing DEFERRABLE"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER TABLE child ALTER COLUMN b SET EXPRESSION AS (a + 2)"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER COLUMN a SET EXPRESSION AS (1)"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER COLUMN b SET EXPRESSION AS (b + 1)"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER COLUMN b SET EXPRESSION AS (random())"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER TABLE child * ADD COLUMN c int"));
+}

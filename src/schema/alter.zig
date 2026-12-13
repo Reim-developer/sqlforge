@@ -172,6 +172,22 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                     try self.fail(rename.from.span, .constraint_violation, self.nameText(rename.from), "constraint does not exist: {s}", .{self.nameText(rename.from)});
                 }
             },
+            .alter_constraint => |ac| {
+                const ckey = try self.nameKey(ac.name);
+                var found: ?*model.Constraint = null;
+                for (state.constraints.items()) |*c| {
+                    if (std.mem.eql(u8, c.key, ckey)) found = c;
+                }
+                if (found == null) {
+                    try self.fail(ac.name.span, .constraint_violation, self.nameText(ac.name), "constraint does not exist: {s}", .{self.nameText(ac.name)});
+                } else if (found.?.kind != .foreign_key) {
+                    try self.fail(ac.name.span, .constraint_violation, self.nameText(ac.name), "constraint is not a foreign key constraint: {s}", .{self.nameText(ac.name)});
+                } else if (ac.deferrable) |d| {
+                    found.?.deferrable = d;
+                } else if (ac.initially == .deferred) {
+                    found.?.deferrable = true;
+                }
+            },
             .owner_to => |role| {
                 _ = try self.checkRole(role);
             },
@@ -554,6 +570,39 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
         .drop_expression => {
             state.columns.items()[index.?].generated = false;
             state.columns.items()[index.?].generated_kind = .none;
+        },
+        .set_expression => |e| {
+            const col = state.columns.constItems()[index.?];
+            if (col.generated_kind != .stored and col.generated_kind != .virtual) {
+                try self.fail(alter_col.name.span, .constraint_violation, col.name, "column is not a generated column: {s}", .{col.name});
+            } else {
+                const scope = try self.scopeFromColumns(state.name, state.table_key, state.columns.constItems());
+                const info = try self.checkDdlExpr(e, scope, .{
+                    .allow_column_refs = true,
+                    .what = "generation expression",
+                });
+                try self.checkDeterministic(e, "generation expression");
+                for (info.refs.constItems()) |ref| {
+                    const ref_index = ref.resolved.col_index;
+                    if (ref_index < state.columns.constItems().len and
+                        state.columns.constItems()[ref_index].generated)
+                    {
+                        try self.fail(e.span, .constraint_violation, col.name, "cannot use generated column in generation expression: {s}", .{col.name});
+                        break;
+                    }
+                }
+                if (self.dialect.default_type_checked) {
+                    try self.checkAssignable(e.span, &.{
+                        .name = col.name,
+                        .key = col.key,
+                        .class = col.class,
+                        .nullable = col.nullable,
+                        .element_class = col.element_class,
+                        .type_key = col.type_key,
+                        .type_schema_key = col.type_schema_key,
+                    }, info, false);
+                }
+            }
         },
         .set_identity => |set_id| {
             const col = state.columns.constItems()[index.?];

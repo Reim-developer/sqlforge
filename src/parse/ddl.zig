@@ -1379,7 +1379,20 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
             } },
         };
     }
-    const name = try self.parseQualifiedNameOrString();
+    var name: QualifiedName = undefined;
+    if (only and self.eat(.lparen)) {
+        // ALTER TABLE ONLY (name) is the
+        // parenthesized spelling of ONLY name.
+        name = try self.parseQualifiedNameOrString();
+        _ = try self.expect(.rparen, "')'");
+    } else {
+        name = try self.parseQualifiedNameOrString();
+    }
+    // The inheritance star follows the name and
+    // cannot combine with ONLY.
+    var star = false;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and !only)
+        star = self.eat(.star);
     // ATTACH PARTITION and DETACH PARTITION cannot
     // combine with other actions in PostgreSQL.
     var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
@@ -1396,6 +1409,7 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
             .span = start.span,
             .if_exists = if_exists,
             .only = only,
+            .star = star,
             .name = name,
             .actions = actions,
         } },
@@ -1637,6 +1651,9 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     }
     // ALTER COLUMN actions are PostgreSQL forms.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.alter)) {
+        if (self.eatKw(.constraint)) {
+            return .{ .alter_constraint = try self.parseAlterConstraint() };
+        }
         _ = self.eatKw(.column);
         const cname = try self.parseName();
         if (self.eatKw(.add)) {
@@ -1722,6 +1739,13 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
         }
         if (self.eatKw(.set)) {
+            if (self.eatWord("expression")) {
+                _ = try self.expectKw(.as, "AS");
+                _ = try self.expect(.lparen, "'('");
+                const expr = try self.parseExpr();
+                _ = try self.expect(.rparen, "')'");
+                return .{ .alter_column = .{ .name = cname, .action = .{ .set_expression = expr } } };
+            }
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
                 const ty = try self.parseTypeName(true, .cast_operator);
@@ -1831,6 +1855,49 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         return self.fail(.unexpected_token, "SET, DROP, or TYPE");
     }
     return self.fail(.unexpected_token, "ADD, DROP, RENAME, or ALTER");
+}
+
+/// Parse ALTER CONSTRAINT name followed by
+/// DEFERRABLE, NOT DEFERRABLE, INITIALLY
+/// DEFERRED, or INITIALLY IMMEDIATE attributes.
+/// A repeated identical attribute is accepted;
+/// conflicting attributes reject, matching
+/// PostgreSQL.
+pub fn parseAlterConstraint(self: anytype) Error!ast.AlterTable.AlterConstraint {
+    var result: ast.AlterTable.AlterConstraint = .{
+        .name = try self.parseName(),
+    };
+    var seen = false;
+    while (true) {
+        if (self.eatWord("deferrable")) {
+            if (result.deferrable == false)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.deferrable = true;
+        } else if (self.atKw(.not) and self.peekWordIs(1, "deferrable")) {
+            _ = self.advance();
+            _ = self.advance();
+            if (result.deferrable == true)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.deferrable = false;
+        } else if (self.eatWord("initially")) {
+            const initially: @FieldType(ast.AlterTable.AlterConstraint, "initially") =
+                if (self.eatWord("deferred"))
+                    .deferred
+                else if (self.eatWord("immediate"))
+                    .immediate
+                else
+                    return self.fail(.unexpected_token, "DEFERRED or IMMEDIATE");
+            if (result.initially != null and result.initially != initially)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.initially = initially;
+        } else break;
+        seen = true;
+    }
+    if (!seen)
+        return self.fail(.unexpected_token, "DEFERRABLE or INITIALLY");
+    if (result.deferrable == false and result.initially == .deferred)
+        return self.fail(.unexpected_token, "INITIALLY DEFERRED must be DEFERRABLE");
+    return result;
 }
 
 // -- transactions and misc statements -----------------------------------
