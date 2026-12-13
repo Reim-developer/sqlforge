@@ -3089,6 +3089,7 @@ pub fn printTriggerEvent(w: *Writer, ctx: Ctx, event: *const ast.CreateTrigger.E
     switch (event.*) {
         .insert => try w.writeAll("INSERT"),
         .delete => try w.writeAll("DELETE"),
+        .truncate => try w.writeAll("TRUNCATE"),
         .update => |cols| {
             try w.writeAll("UPDATE");
             try printOptKeywordList(w, ctx, " OF ", cols, printName);

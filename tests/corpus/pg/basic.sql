@@ -469,3 +469,5 @@ CREATE TABLE col_pk_tablespace (a int PRIMARY KEY USING INDEX TABLESPACE pg_defa
 CREATE TABLE col_unique_options (a int UNIQUE WITH (fillfactor = 70) USING INDEX TABLESPACE pg_default);
 CREATE TABLE fk_set_null_cols (x int, y int, FOREIGN KEY (x, y) REFERENCES posts (id, user_id) ON DELETE SET NULL (x));
 CREATE TABLE fk_set_default_cols (x int REFERENCES posts (id) ON DELETE SET DEFAULT (x));
+CREATE TRIGGER trigger_truncate AFTER TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION check_owner();
+CREATE TRIGGER trigger_insert_truncate BEFORE INSERT OR TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION check_owner();

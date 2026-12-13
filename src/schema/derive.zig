@@ -434,6 +434,7 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
                         .insert => trg.on_insert = true,
                         .update => trg.on_update = true,
                         .delete => trg.on_delete = true,
+                        .truncate => {},
                     }
                 }
                 try state.triggers.append(alloc, trg);

@@ -178,3 +178,27 @@ test "161: foreign key action column lists" {
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (u int, v int, w int, FOREIGN KEY (u, v) REFERENCES p (b, c) ON DELETE SET NULL (w))"));
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE x (u int REFERENCES p (a) ON UPDATE SET DEFAULT (u))"));
 }
+
+test "161: CREATE TRIGGER TRUNCATE" {
+    try roundTrips("CREATE TRIGGER trg AFTER TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION f()");
+    try roundTrips("CREATE TRIGGER trg BEFORE TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION f()");
+    try roundTrips("CREATE TRIGGER trg AFTER TRUNCATE ON t EXECUTE FUNCTION f()");
+    try roundTrips("CREATE TRIGGER trg AFTER INSERT OR TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION f()");
+    try roundTrips("CREATE TRIGGER trg AFTER UPDATE OF a OR TRUNCATE ON t FOR EACH STATEMENT WHEN (true) EXECUTE FUNCTION f()");
+    try rejectsPostgres("CREATE TRIGGER trg AFTER TRUNCATE OR TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION f()");
+    try rejectsPostgres("CREATE TRIGGER trg AFTER INSERT OR INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()");
+    try rejectsPostgres("CREATE TRIGGER trg INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()");
+    try rejectsSqlite("CREATE TRIGGER trg AFTER TRUNCATE ON t BEGIN SELECT 1; END");
+    try rejectsSqlite("CREATE TRIGGER trg AFTER INSERT OR DELETE ON t BEGIN SELECT 1; END");
+
+    const ddl =
+        \\CREATE TABLE t (a int);
+        \\CREATE VIEW v AS SELECT a FROM t;
+        \\CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+        \\
+    ;
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION tf()"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON t FOR EACH ROW EXECUTE FUNCTION tf()"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON t REFERENCING OLD TABLE AS o FOR EACH STATEMENT EXECUTE FUNCTION tf()"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON v FOR EACH STATEMENT EXECUTE FUNCTION tf()"));
+}

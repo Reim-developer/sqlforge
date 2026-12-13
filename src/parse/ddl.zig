@@ -759,29 +759,38 @@ pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Sta
             ct.timing = .instead_of;
         },
         .insert, .update, .delete => {
+            // The omitted timing is a SQLite form.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF");
             ct.timing = .before;
         },
         else => return self.fail(.unexpected_token, "BEFORE, AFTER, INSTEAD OF, or trigger event"),
     }
     var events: SmallVector(ast.CreateTrigger.Event, 2) = .{};
     while (true) {
-        switch (self.curKw() orelse return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE")) {
-            .insert => {
-                _ = self.advance();
-                try events.append(self.arena, .insert);
-            },
-            .delete => {
-                _ = self.advance();
-                try events.append(self.arena, .delete);
-            },
-            .update => {
-                _ = self.advance();
+        const event: ast.CreateTrigger.Event = blk: {
+            if (self.eatKw(.insert)) break :blk .insert;
+            if (self.eatKw(.delete)) break :blk .delete;
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.eatWord("truncate")) break :blk .truncate;
+            if (self.eatKw(.update)) {
                 var cols: SmallVector(Name, 2) = .{};
                 if (self.eatKw(.of)) cols = try self.parseNameListOrString(2);
-                try events.append(self.arena, .{ .update = cols });
-            },
-            else => return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE"),
+                break :blk .{ .update = cols };
+            }
+            return self.fail(.unexpected_token, "INSERT, UPDATE, DELETE, or TRUNCATE");
+        };
+        // PostgreSQL rejects a repeated event with
+        // a syntax-class error.
+        for (events.constItems()) |earlier| {
+            if (std.meta.activeTag(earlier) == std.meta.activeTag(event)) {
+                return self.fail(.unexpected_token, "trigger event");
+            }
         }
+        try events.append(self.arena, event);
+        // The OR event list is a PostgreSQL form;
+        // SQLite admits one event.
+        if (!@TypeOf(self.*).dialect_desc.pg_fragments) break;
         if (!self.eatKw(.or_)) break;
     }
     ct.events = events;

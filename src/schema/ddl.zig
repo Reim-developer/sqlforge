@@ -2890,11 +2890,24 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         var has_insert = false;
         var has_update = false;
         var has_delete = false;
+        var has_truncate = false;
         for (ct.events.constItems()) |event| {
             switch (event) {
                 .insert => has_insert = true,
                 .update => has_update = true,
                 .delete => has_delete = true,
+                .truncate => has_truncate = true,
+            }
+        }
+        if (has_truncate and self.dialect.object_namespace == .postgres) {
+            if (ct.for_each != null and ct.for_each.? == .row) {
+                try self.fail(ct.span, .constraint_violation, table.name, "TRUNCATE FOR EACH ROW triggers are not supported", .{});
+            }
+            if (ct.referencing.len > 0) {
+                try self.fail(ct.span, .constraint_violation, table.name, "TRUNCATE triggers with transition tables are not supported", .{});
+            }
+            if (table.is_view) {
+                try self.fail(ct.span, .constraint_violation, table.name, "views cannot have TRUNCATE triggers: {s}", .{table.name});
             }
         }
         var seen_old = false;

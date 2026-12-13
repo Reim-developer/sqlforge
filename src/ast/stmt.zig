@@ -600,6 +600,9 @@ pub const CreateTrigger = struct {
         insert,
         update: SmallVector(Name, 2),
         delete,
+        /// TRUNCATE (PostgreSQL, statement-level
+        /// only).
+        truncate,
     };
 
     /// One REFERENCING element: OLD or NEW, TABLE
