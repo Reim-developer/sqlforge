@@ -1,5 +1,8 @@
+<!-- assets/card.png is a byte-identical copy of the site
+     Open Graph card at playground/packages/site/public/og.png;
+     update both together. -->
 <p align="center">
-  <img src="assets/icon.png" width="128" height="128" alt="sqlforge logo">
+  <img src="assets/card.png" alt="sqlforge - SQL parser library for Zig">
 </p>
 
 # sqlforge
