@@ -19,6 +19,9 @@
 //!   grouping clause (shard 0, index 123696).
 //! - ALTER SUBSCRIPTION ... SKIP (lsn = ) parsed
 //!   with no value (shard 2, index 167339).
+//! - +(a / 2) printed +a / 2, regrouping at the
+//!   shared unary/multiplicative level (shard 1,
+//!   index 148593).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -100,4 +103,15 @@ test "rollup function call group item round-trips" {
 test "option equals requires a value" {
     try rejects("ALTER SUBSCRIPTION sub1 SKIP (lsn = )");
     try roundTrip("ALTER SUBSCRIPTION sub1 SKIP (lsn = '0/1')");
+}
+
+test "unary operand at shared level round-trips" {
+    try roundTrip("SELECT +(a / 2)");
+    try roundTrip("SELECT +a / 2");
+    try roundTrip("SELECT -(a * 2)");
+    try roundTrip("SELECT ~(a * 2)");
+    try roundTrip(
+        "CREATE TABLE prt1_m (a int, b int, c int) " ++
+            "PARTITION BY RANGE (a, +(a(b) / 2))",
+    );
 }

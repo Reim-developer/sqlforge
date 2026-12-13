@@ -1529,10 +1529,26 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 // long unary chains printed deeper
                 // than the parser accepts and broke
                 // the round-trip invariant.
+                // The operand floor is one above the
+                // parser floor for a non-unary
+                // operand: an operator at exactly
+                // the floor binds outside the unary
+                // on re-parse (+a / 2 is (+a) / 2 in
+                // PostgreSQL, where unary plus and
+                // division share a level). A unary
+                // operand keeps the floor itself so
+                // chains stay unparenthesized. The
+                // bit-not and root operators parse
+                // their operand at the unary floor,
+                // not the minus floor.
                 const operand_bp: u8 = if (u.op == .not_)
                     25
+                else if (u.expr.kind == .unary)
+                    dialect_mod.unaryMinusBpForMode(ctx.mode)
+                else if (u.op == .neg or u.op == .pos)
+                    dialect_mod.unaryMinusBpForMode(ctx.mode) + 1
                 else
-                    dialect_mod.unaryMinusBpForMode(ctx.mode);
+                    ast.bp.unary_operand + 1;
                 // A symbol unary operator before a
                 // symbol or custom unary operand
                 // would merge into one operator run
