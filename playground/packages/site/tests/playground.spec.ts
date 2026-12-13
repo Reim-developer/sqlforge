@@ -129,6 +129,23 @@ test("running the syntax-error preset shows the diagnostic and highlights the sp
   await expect(diagnostic).toContainText("^^^^");
   await expect(page.getByTestId("ast-pane")).toHaveCount(0);
 
+  // The rendered diagnostic sits on the panel surface:
+  // no frame of its own. The documentation theme frames
+  // pre elements in markdown content, and that border
+  // must not leak into the result panel.
+  const renderedBorder = await diagnostic
+    .locator("pre.diagnostic-rendered")
+    .evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [
+        style.borderTopWidth,
+        style.borderRightWidth,
+        style.borderBottomWidth,
+        style.borderLeftWidth,
+      ];
+    });
+  expect(renderedBorder).toEqual(["0px", "0px", "0px", "0px"]);
+
   const highlighted = editor.locator(".sqlforge-diagnostic-span");
   await expect(highlighted).toBeVisible();
   await expect(highlighted).toContainText("FORM");
