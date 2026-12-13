@@ -88,7 +88,7 @@ pub fn looksLikeFunctionCall(self: anytype) bool {
     while (true) {
         const t = self.peek(i);
         switch (t.kind) {
-            .word, .quoted_ident, .backtick_ident => {},
+            .word, .quoted_ident, .u_ident, .backtick_ident => {},
             else => return false,
         }
         i += 1;
@@ -119,14 +119,15 @@ pub fn tryParseTypedLiteral(self: anytype) Error!?*Expr {
         return null;
     }
     const t = self.cur();
-    if (t.kind != .string and t.kind != .e_string and t.kind != .dollar_string) {
+    if (t.kind != .string and t.kind != .e_string and t.kind != .u_string and t.kind != .dollar_string) {
         self.restoreState(save);
         return null;
     }
     _ = self.advance();
     const value = switch (t.kind) {
-        .string => try self.decodeString(t),
+        .string => try self.decodeStringConcat(t),
         .e_string => try self.decodeEString(t),
+        .u_string => try self.decodeUString(t),
         else => try self.decodeDollarString(t),
     };
     return try self.makeExpr(ty.span.join(t.span), .{ .typed_literal = .{ .type_name = ty, .value = value } });

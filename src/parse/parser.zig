@@ -356,6 +356,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const decodeString = literals_mod.decodeString;
         pub const decodeEString = literals_mod.decodeEString;
         pub const decodeDollarString = literals_mod.decodeDollarString;
+        pub const decodeUString = literals_mod.decodeUString;
+        pub const decodeUIdent = literals_mod.decodeUIdent;
+        pub const decodeStringConcat = literals_mod.decodeStringConcat;
         pub const decodeBlob = literals_mod.decodeBlob;
         pub const parsePragma = stmt_mod.parsePragma;
         pub const parseExplainOption = stmt_mod.parseExplainOption;
@@ -498,8 +501,26 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         /// Build a Name by interning its decoded text.
+        /// PostgreSQL truncates every identifier to
+        /// 63 bytes (NAMEDATALEN - 1) without splitting
+        /// a multibyte character, quoted and unquoted
+        /// alike, so two names differing only past the
+        /// bound are the same name. Truncation happens
+        /// here, the one name-construction point, so
+        /// resolution, duplicate detection, result
+        /// column names, and printing all agree.
         pub fn internName(self: *@This(), span: Span, text: []const u8) Error!Name {
-            return .{ .span = span, .id = try self.interner.intern(text) };
+            var name_text = text;
+            if (dialect_desc.pg_identifiers and name_text.len > 63) {
+                var cut: usize = 63;
+                // Back off to a character boundary:
+                // a continuation byte at the cut means
+                // the character starting before it
+                // would be split.
+                while (cut > 0 and name_text[cut] & 0xC0 == 0x80) cut -= 1;
+                name_text = name_text[0..cut];
+            }
+            return .{ .span = span, .id = try self.interner.intern(name_text) };
         }
 
         // -- token helpers -------------------------------------------------

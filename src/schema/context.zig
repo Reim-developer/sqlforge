@@ -497,8 +497,12 @@ pub fn joinClasses(dialect: Dialect, a: TypeClass, b: TypeClass) ?TypeClass {
 }
 
 pub fn numericJoin(a: TypeClass, b: TypeClass) TypeClass {
-    if (a == .numeric or b == .numeric) return .numeric;
+    // Real dominates: PostgreSQL resolves a
+    // numeric/real pair to double precision, the
+    // preferred type of the numeric category, in
+    // operators, CASE, and set operations alike.
     if (a == .real or b == .real) return .real;
+    if (a == .numeric or b == .numeric) return .numeric;
     return .integer;
 }
 
@@ -713,6 +717,11 @@ pub const ExprInfo = struct {
     /// reclassification.
     pub fn reclassify(self: *ExprInfo, class: TypeClass) void {
         self.class = class;
+        // A computed value of a concrete class is no
+        // longer an untyped parameter: $1::int is an
+        // integer in every context, so boolean and
+        // assignment checks must see it.
+        if (class != .any) self.is_param = false;
         self.clearValue();
     }
 };
@@ -805,6 +814,20 @@ pub const QueryOutcome = struct {
     /// result order where known (ordinal ORDER BY
     /// matching for DISTINCT ON).
     item_keys: []const []const u8 = &.{},
+    /// Columns of outer query levels this query
+    /// references (correlation), for grouping
+    /// validation at the outer level: a subquery in
+    /// a grouped select list may only use grouped
+    /// outer columns.
+    outer_refs: []const Resolved = &.{},
+};
+
+/// Correlation collector for one query level with
+/// an outer scope: resolved references to bindings
+/// that existed before the level started.
+pub const OuterCollector = struct {
+    binding_ids: []const u32,
+    refs: SmallVector(Resolved, 8) = .{},
 };
 
 /// The finished select-items result: result columns,
@@ -913,6 +936,7 @@ pub const ItemsState = struct {
             .collation = info.collation,
             .collation_span = info.collation_span,
             .element_class = info.element_class,
+            .declared = info.declared,
             .type_key = info.type_key,
             .type_schema_key = info.type_schema_key,
             .string_literal = if (info.literal) |lit| if (lit.is_string) lit.text else null else null,
@@ -1094,6 +1118,9 @@ pub fn Ctx(comptime InternerT: type) type {
         /// append `schema.key` identities (view-body
         /// dependency collection).
         function_ref_collector: ?*SmallVector([]const u8, 4) = null,
+        /// Stack of correlation collectors, one per
+        /// query level checked with an outer scope.
+        outer_collectors: SmallVector(OuterCollector, 4) = .{},
         interner: *const InternerT,
         source: []const u8,
         options: Options,

@@ -196,11 +196,12 @@ fn parseCycleMark(self: anytype) Error!*Expr {
             _ = self.advance();
             return try self.makeExpr(t.span, .{ .literal = .{ .number = try self.dupe(t.text) } });
         },
-        .string, .e_string, .dollar_string => {
+        .string, .e_string, .u_string, .dollar_string => {
             _ = self.advance();
             const value = switch (t.kind) {
-                .string => try self.decodeString(t),
+                .string => try self.decodeStringConcat(t),
                 .e_string => try self.decodeEString(t),
+                .u_string => try self.decodeUString(t),
                 else => try self.decodeDollarString(t),
             };
             return try self.makeExpr(t.span, .{ .literal = .{ .string = value } });

@@ -148,7 +148,7 @@ pub const ParsedQuery = struct {
     pub fn printStatementsAlloc(self: *const ParsedQuery, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements);
+        printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements) catch return error.OutOfMemory;
         return try aw.toOwnedSlice();
     }
 };

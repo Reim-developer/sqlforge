@@ -55,6 +55,52 @@ const TypeClass = model.TypeClass;
 const mergedInfo = expr_mod.mergedInfo;
 const combineBinary = expr_mod.combineBinary;
 
+/// Widening rank of a declared type within its
+/// family: integers rank 1-3, datetimes 11-14.
+/// Zero for types with no ranked family.
+fn declaredRank(declared: []const u8) u8 {
+    const ranks = [_]struct { name: []const u8, rank: u8 }{
+        .{ .name = "smallint", .rank = 1 },
+        .{ .name = "int", .rank = 2 },
+        .{ .name = "integer", .rank = 2 },
+        .{ .name = "bigint", .rank = 3 },
+        .{ .name = "date", .rank = 11 },
+        .{ .name = "time", .rank = 12 },
+        .{ .name = "timestamp", .rank = 13 },
+        .{ .name = "timestamp without time zone", .rank = 13 },
+        .{ .name = "timestamptz", .rank = 14 },
+        .{ .name = "timestamp with time zone", .rank = 14 },
+    };
+    for (ranks) |entry| {
+        if (std.mem.eql(u8, declared, entry.name)) return entry.rank;
+    }
+    return 0;
+}
+
+/// Fold one branch's declared type into a join
+/// accumulator: agreement or widening within one
+/// ranked family survives, anything else clears it.
+fn joinDeclared(declared: *[]const u8, rank: *u8, mixed: *bool, next: []const u8) void {
+    if (next.len == 0 or mixed.*) return;
+    const next_rank = declaredRank(next);
+    if (declared.len == 0) {
+        declared.* = next;
+        rank.* = next_rank;
+    } else if (std.mem.eql(u8, declared.*, next)) {
+        // Agreeing declared type.
+    } else if (next_rank != 0 and rank.* != 0 and
+        (next_rank < 10) == (rank.* < 10))
+    {
+        if (next_rank > rank.*) {
+            declared.* = next;
+            rank.* = next_rank;
+        }
+    } else {
+        mixed.* = true;
+        declared.* = "";
+    }
+}
+
 pub const Frame = union(enum) {
     query: QueryFrame,
     body: BodyFrame,
@@ -324,12 +370,44 @@ pub const QueryFrame = struct {
     cur_expr: *const Expr = undefined,
     order_has_window: bool = false,
     cur_term: ast.OrderItem = undefined,
+    has_collector: bool = false,
 };
+
+/// Finish a query level: pop its correlation
+/// collector into the outcome and publish it.
+fn finishQuery(self: anytype, f: *QueryFrame) CheckError!void {
+    if (f.has_collector) {
+        const collectors = self.outer_collectors.items();
+        std.debug.assert(collectors.len > 0);
+        const top = collectors[collectors.len - 1];
+        f.outcome.outer_refs = try mem.finishSlice(
+            self.alloc,
+            context_mod.Resolved,
+            top.refs.constItems(),
+        );
+        self.outer_collectors.len -= 1;
+    }
+    self.res_outcome = f.outcome;
+    popFrame(self);
+}
 
 fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
     switch (f.stage) {
         .start => {
             f.scope = try self.newScope(f.outer);
+            if (f.outer) |outer| {
+                var ids: SmallVector(u32, 8) = .{};
+                var cur: ?*Scope = outer;
+                while (cur) |level| : (cur = level.parent) {
+                    for (level.bindings.constItems()) |binding| {
+                        try ids.append(self.alloc, binding.id);
+                    }
+                }
+                try self.outer_collectors.append(self.alloc, .{
+                    .binding_ids = try mem.finishSlice(self.alloc, u32, ids.constItems()),
+                });
+                f.has_collector = true;
+            }
             if (f.query.with != null) {
                 f.stage = .cte_item;
                 return;
@@ -470,14 +548,12 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
                 }
             }
             try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
-            self.res_outcome = f.outcome;
-            popFrame(self);
+            try finishQuery(self, f);
         },
         .limit_offset_done => {
             try limitTail(self, f.cur_expr, self.takeInfo(), "OFFSET");
             try self.validateLocking(f.query, f.scope, f.outcome, f.order_has_window);
-            self.res_outcome = f.outcome;
-            popFrame(self);
+            try finishQuery(self, f);
         },
     }
 }
@@ -746,6 +822,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                         .key = try self.nameKey(col),
                         .class = src.class,
                         .nullable = src.nullable,
+                        .declared = src.declared,
                         .element_class = src.element_class,
                     });
                 }
@@ -756,6 +833,7 @@ fn stepCte(self: anytype, f: *CteFrame) CheckError!void {
                         .key = try self.rawKey(rc.name),
                         .class = rc.class,
                         .nullable = rc.nullable,
+                        .declared = rc.declared,
                         .element_class = rc.element_class,
                     });
                 }
@@ -1848,11 +1926,28 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
             if (outcome.cols.len > 0) {
                 info.class = outcome.cols[0].class;
                 info.element_class = outcome.cols[0].element_class;
+                info.declared = outcome.cols[0].declared;
                 info.nullable = true;
+            }
+            for (outcome.outer_refs) |r| {
+                try info.refs.append(self.alloc, .{
+                    .resolved = r,
+                    .in_agg = f.ectx.in_agg_arg,
+                });
             }
             finishExpr(self, info);
         },
-        .exists_done => finishExpr(self, .{ .class = .boolean, .nullable = false, .has_subquery = true }),
+        .exists_done => {
+            const outcome = self.takeOutcome();
+            var info: ExprInfo = .{ .class = .boolean, .nullable = false, .has_subquery = true };
+            for (outcome.outer_refs) |r| {
+                try info.refs.append(self.alloc, .{
+                    .resolved = r,
+                    .in_agg = f.ectx.in_agg_arg,
+                });
+            }
+            finishExpr(self, info);
+        },
         .array_q_done => {
             const outcome = self.takeOutcome();
             if (self.dialect.operator_typing != .strict) {
@@ -2363,7 +2458,10 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
                 }
                 if (ai.class == .array) element = ai.element_class;
             }
-            const joined = result orelse .any;
+            // All-NULL arguments resolve to text, as
+            // PostgreSQL resolves the unknown type.
+            const joined: TypeClass = result orelse
+                if (self.dialect.operator_typing == .strict) .text else .any;
             if (joined != .text and joined != .any) {
                 for (literals.constItems()) |lit| {
                     if (!context_mod.literalValidForClass(joined, lit, element)) {
@@ -2830,6 +2928,9 @@ pub const CaseFrame = struct {
     operand: ?ExprInfo = null,
     result_class: ?TypeClass = null,
     result_element: TypeClass = .any,
+    result_declared: []const u8 = "",
+    result_declared_rank: u8 = 0,
+    result_declared_mixed: bool = false,
     literals: SmallVector([]const u8, 4) = .{},
     index: usize = 0,
 };
@@ -2859,8 +2960,10 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
                     try pushFrame(self, .{ .expr = .{ .expr = else_expr, .scope = f.scope, .ectx = f.ectx } });
                     return;
                 }
-                f.info.class = f.result_class orelse .any;
+                f.info.class = f.result_class orelse
+                    if (self.dialect.operator_typing == .strict) .text else .any;
                 f.info.element_class = f.result_element;
+                f.info.declared = f.result_declared;
                 finishExpr(self, f.info);
                 return;
             }
@@ -2891,8 +2994,10 @@ fn stepCase(self: anytype, f: *CaseFrame) CheckError!void {
             try f.info.mergeRefs(self.alloc, res);
             f.info.nullable = f.info.nullable or res.nullable;
             try joinCaseTracked(self, f, res);
-            f.info.class = f.result_class orelse .any;
+            f.info.class = f.result_class orelse
+                if (self.dialect.operator_typing == .strict) .text else .any;
             f.info.element_class = f.result_element;
+            f.info.declared = f.result_declared;
             finishExpr(self, f.info);
         },
     }
@@ -2907,6 +3012,7 @@ fn joinCaseTracked(self: anytype, f: *CaseFrame, res: ExprInfo) CheckError!void 
         try f.literals.append(self.alloc, res.literal.?.text);
     }
     if (res.class == .array) f.result_element = res.element_class;
+    joinDeclared(&f.result_declared, &f.result_declared_rank, &f.result_declared_mixed, res.declared);
     if (f.result_class) |cur| {
         f.result_class = try self.checkJoinPair(f.expr.span, cur, null, res);
     } else {
@@ -3169,8 +3275,15 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             // SQLITE_MAX_FUNCTION_ARG (127) caps every
             // function call, known or unknown: SQLite
             // reports the argument count before the
-            // unknown-function verdict.
-            if (self.dialect.max_function_args != null and arg_count > self.dialect.max_function_args.?) {
+            // unknown-function verdict. PostgreSQL caps
+            // plain function calls at 100, but the
+            // COALESCE, GREATEST, LEAST, and ROW special
+            // forms are not plain calls and take more.
+            const special_form = f.pg_mode and switch (f.special) {
+                .coalesce, .greatest, .least, .row => true,
+                else => false,
+            };
+            if (!special_form and self.dialect.max_function_args != null and arg_count > self.dialect.max_function_args.?) {
                 try self.fail(f.span, .function_arity, f.name_text, "too many arguments on function {s}", .{f.name_text});
             }
             if (f.pg_mode) {
@@ -3309,7 +3422,12 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             const a = f.arg_infos.constItems()[0];
             const b = f.arg_infos.constItems()[1];
             try self.checkComparison(f.span, a, b);
-            f.info.class = a.class;
+            // nullif(NULL, NULL) resolves the unknown
+            // type to text, as the other joins do.
+            const all_null = isNullLiteral(a) and isNullLiteral(b) and
+                self.dialect.operator_typing == .strict;
+            f.info.class = if (all_null) .text else if (isNullLiteral(a)) b.class else a.class;
+            f.info.declared = if (all_null) "text" else if (isNullLiteral(a)) b.declared else a.declared;
             f.info.element_class = a.element_class;
             f.info.nullable = true;
             return;
@@ -3321,9 +3439,19 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         var element: TypeClass = .any;
         var literals: SmallVector([]const u8, 4) = .{};
         var all_nullable = true;
+        // The joined declared type survives when the
+        // arguments agree on it, or widen within one
+        // ranked family (smallint < integer < bigint,
+        // date < timestamp < timestamptz): operator
+        // rules key on it, so greatest(created_at)
+        // must stay timestamptz, not bare datetime.
+        var declared: []const u8 = "";
+        var declared_rank: u8 = 0;
+        var declared_mixed = false;
         for (f.arg_infos.constItems()) |ai| {
             if (!ai.nullable) all_nullable = false;
             if (isNullLiteral(ai)) continue;
+            joinDeclared(&declared, &declared_rank, &declared_mixed, ai.declared);
             if (ai.literal != null and ai.literal.?.is_string) {
                 try literals.append(self.alloc, ai.literal.?.text);
             }
@@ -3334,7 +3462,10 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             }
             if (ai.class == .array) element = ai.element_class;
         }
-        const joined = result orelse .any;
+        // All-NULL arguments resolve to text, as
+        // PostgreSQL resolves the unknown type.
+        const joined: TypeClass = result orelse
+            if (self.dialect.operator_typing == .strict) .text else .any;
         if (joined != .text and joined != .any) {
             for (literals.constItems()) |lit| {
                 if (!context_mod.literalValidForClass(joined, lit, element)) {
@@ -3344,6 +3475,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         }
         f.info.class = joined;
         f.info.element_class = element;
+        f.info.declared = declared;
         f.info.nullable = all_nullable;
         return;
     }
@@ -3357,6 +3489,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
         f.is_aggregate = true;
         f.info.class = .integer;
+        f.info.declared = "bigint";
         f.info.nullable = false;
         return;
     }
@@ -3438,6 +3571,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         f.info.class = m.class;
         f.info.element_class = m.element_class;
         f.info.nullable = m.nullable;
+        f.info.declared = m.declared;
         f.is_aggregate = m.sig.kind == .aggregate or m.sig.kind == .ordered_set or m.sig.kind == .hypothetical;
         f.window_only = m.sig.kind == .window;
         f.pg_over_ok = m.sig.kind == .aggregate or m.sig.kind == .window;

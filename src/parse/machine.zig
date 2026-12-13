@@ -812,21 +812,39 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
             f.pending_natural = op.natural;
             f.pending_using_alias = null;
             f.stage = .right_done;
-            try pushFrame(self, .{ .table_primary = .{} });
+            // PostgreSQL joined_table is right-recursive:
+            // in "a JOIN b JOIN c ON x ON y" the first ON
+            // binds the inner join and the second ON the
+            // outer join, so the right operand is a full
+            // table expression. SQLite joins are
+            // left-associative with the constraint after
+            // each right primary, and SQLite rejects the
+            // nested-ON form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                try pushFrame(self, .{ .table_expr = .{} });
+            } else {
+                try pushFrame(self, .{ .table_primary = .{} });
+            }
         },
         .right_done => {
             f.pending_right = self.res_table.?;
-            // A NATURAL join with ON or USING is a
-            // semantic error in SQLite, not a syntax
-            // error: the constraint is parsed and
-            // stored.
-            if (self.eatKw(.on)) {
+            // A PostgreSQL CROSS or NATURAL join takes no
+            // ON or USING constraint; a following ON
+            // belongs to an enclosing join (or is a
+            // syntax error at the table-list level). In
+            // SQLite a NATURAL join with ON or USING is a
+            // semantic error, not a syntax error: the
+            // constraint is parsed and stored.
+            const pg_no_constraint =
+                @TypeOf(self.*).dialect_desc.pg_fragments and
+                (f.pending_natural or f.pending_kind == .cross);
+            if (!pg_no_constraint and self.eatKw(.on)) {
                 f.stage = .constraint_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
             var constraint: ?ast.TableExpr.Constraint = null;
-            if (self.eatKw(.using)) {
+            if (!pg_no_constraint and self.eatKw(.using)) {
                 _ = try self.expect(.lparen, "'('");
                 const cols = try self.parseNameList(2);
                 _ = try self.expect(.rparen, "')'");
@@ -836,6 +854,15 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.as)) {
                     f.pending_using_alias = try self.parseName();
                 }
+            }
+            // A PostgreSQL join other than CROSS or
+            // NATURAL requires an ON or USING
+            // constraint; a bare join is a syntax
+            // error. SQLite accepts the bare form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                !pg_no_constraint and constraint == null)
+            {
+                return self.fail(.unexpected_token, "ON or USING");
             }
             try finishJoin(self, f, constraint);
             f.stage = .loop;
@@ -1068,8 +1095,20 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
         },
         .comma_loop => {
             // A parenthesized comma list of table
-            // expressions is a cross-join chain.
-            if (self.eat(.comma)) {
+            // expressions is a cross-join chain in
+            // SQLite. PostgreSQL parentheses hold a
+            // joined table or a subquery only: a
+            // parenthesized single table, function, or
+            // comma list is a syntax error.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.inner.?.kind != .join and f.inner.?.kind != .paren and
+                f.inner.?.kind != .subquery and f.inner.?.kind != .values)
+            {
+                return self.fail(.unexpected_token, "JOIN");
+            }
+            if (!@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.eat(.comma))
+            {
                 f.stage = .comma_right_done;
                 try pushFrame(self, .{ .table_expr = .{} });
                 return;
@@ -1427,7 +1466,15 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     if (form_kw) |fk| {
         switch (fk) {
             .between => {
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                // PostgreSQL binds BETWEEN, IN, and the
+                // LIKE family above comparison
+                // operators; SQLite binds them at the
+                // comparison level.
+                const form_bp = if (@TypeOf(self.*).dialect_desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // BETWEEN
                 // BETWEEN SYMMETRIC and BETWEEN
@@ -1455,7 +1502,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 return;
             },
             .in_ => {
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                const form_bp = if (@TypeOf(self.*).dialect_desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // IN
                 f.pending_negated = negated;
@@ -1474,7 +1525,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
                 if ((is_pg_op and !desc.pg_fragments) or
                     (is_sqlite_op and !desc.sqlite_fragments)) return bpFinish(self, f);
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                const form_bp = if (desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 // ILIKE and SIMILAR are PostgreSQL
                 // operators; SQLite reads them as
                 // identifiers. When no operand follows,
@@ -1511,7 +1566,13 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                     else => unreachable,
                 };
                 f.stage = .like_pattern;
-                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
+                // The pattern is a b_expr: it stops
+                // before comparison operators, which
+                // then apply to the LIKE result.
+                try pushFrame(self, .{ .bp = .{ .min_bp = if (desc.pg_fragments)
+                    ast.bp.relational
+                else
+                    ast.bp.above_comparison } });
                 return;
             },
             else => {},
@@ -2151,7 +2212,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return;
             }
             _ = self.advance();
-            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeStringConcat(t) } });
             popFrame(self);
         },
         .e_string => {
@@ -2159,6 +2220,11 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return self.fail(.expected_expression, "");
             _ = self.advance();
             self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
+            popFrame(self);
+        },
+        .u_string => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeUString(t) } });
             popFrame(self);
         },
         .dollar_string => {
@@ -2249,7 +2315,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
         },
-        .quoted_ident, .backtick_ident, .bracket_ident => {
+        .quoted_ident, .u_ident, .backtick_ident, .bracket_ident => {
             // A quoted type name before a string is
             // a typed literal in PostgreSQL
             // ("LEFT" 'xyz'); the printer quotes
@@ -2690,6 +2756,23 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 !self.at(.rparen))
             {
                 return self.fail(.unexpected_token, "')'");
+            }
+            // PostgreSQL special forms with a
+            // required argument list reject the
+            // empty call as a syntax error.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.name.parts.len == 1 and self.at(.rparen))
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                const required = [_][]const u8{
+                    "coalesce",  "greatest", "least",
+                    "xmlconcat", "grouping", "nullif",
+                };
+                for (required) |name| {
+                    if (std.ascii.eqlIgnoreCase(called, name)) {
+                        return self.fail(.unexpected_token, "expression");
+                    }
+                }
             }
             if (self.eat(.star)) {
                 f.call.star = true;
@@ -3349,7 +3432,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident => {},
                         else => {
                             ok = false;
                             break;
@@ -3384,7 +3467,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 scan: while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident, .bracket_ident, .string, .u_string => {},
                         else => break :scan,
                     }
                     i += 1;

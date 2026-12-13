@@ -299,7 +299,36 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             info.class = .boolean;
         },
         .add, .sub, .mul, .div, .mod => {
-            if (strict and (a.class == .money or r.class == .money)) {
+            // Two unknown operands do not resolve:
+            // NULL, a string literal, and a parameter
+            // are all unknown-typed, and PostgreSQL
+            // rejects every pairing except two
+            // parameters, which take the preferred
+            // numeric type. A typed operand resolves
+            // the unknown side instead.
+            const a_unknown = isNullLiteral(a) or isStringLiteral(a) or a.is_param;
+            const r_unknown = isNullLiteral(r) or isStringLiteral(r) or r.is_param;
+            if (strict and a_unknown and r_unknown and
+                !(a.is_param and r.is_param))
+            {
+                try self.fail(expr.span, .type_mismatch, "", "operator is not unique: unknown and unknown", .{});
+            }
+            if (strict and b.op == .sub and
+                ((a.class == .json and
+                    (r.class == .text or
+                        // jsonb - integer deletes an array
+                        // element; there is no bigint form.
+                        (r.class == .integer and
+                            !std.mem.eql(u8, r.declared, "bigint")) or
+                        r.class == .array or operandAdaptable(r))) or
+                    (isNullLiteral(a) and
+                        ((r.class == .text and !isStringLiteral(r)) or
+                            r.class == .array))))
+            {
+                // jsonb key/index deletion; an unknown
+                // left operand adapts to jsonb.
+                info.class = .json;
+            } else if (strict and (a.class == .money or r.class == .money)) {
                 const ok = ((b.op == .add or b.op == .sub) and a.class == .money and r.class == .money) or
                     (b.op == .mul and ((a.class == .money and r.class.isNumericFamily()) or
                         (r.class == .money and a.class.isNumericFamily()))) or
@@ -315,8 +344,38 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             } else {
                 const ac = try self.numericOperand(expr.span, a);
                 const rc = try self.numericOperand(expr.span, r);
-                info.class = if (ac == .any or rc == .any) .any else numericJoin(ac, rc);
+                // PostgreSQL has no real modulo
+                // operator: float8 % integer and
+                // integer % unknown resolved to
+                // float8 both reject.
+                if (strict and b.op == .mod and
+                    (ac == .real or rc == .real))
+                {
+                    try self.fail(expr.span, .type_mismatch, "", "no modulo operator for real operands", .{});
+                }
+                // A NULL literal adapts to the other
+                // operand: NULL / 1 is integer, and a
+                // boolean context rejects it.
+                info.class = if (ac == .any and isNullLiteral(a) and rc != .any)
+                    rc
+                else if (rc == .any and isNullLiteral(r) and ac != .any)
+                    ac
+                else if (ac == .any or rc == .any)
+                    .any
+                else
+                    numericJoin(ac, rc);
                 if (b.op == .div and ac == .integer and rc == .integer) info.class = .integer;
+                if (info.class == .integer) {
+                    // bigint/smallint identity survives
+                    // arithmetic for cast rules.
+                    for ([_]ExprInfo{ a, r }) |side| {
+                        if (std.mem.eql(u8, side.declared, "bigint") or
+                            std.mem.eql(u8, side.declared, "smallint"))
+                        {
+                            info.declared = side.declared;
+                        }
+                    }
+                }
             }
         },
         .pow => {
@@ -338,20 +397,69 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
         },
         .concat => {
             if (strict) {
-                // Concatenation needs a text, array, or
-                // adaptable side; integer || integer has
-                // no operator.
-                const a_ok = a.class == .text or a.class == .array or operandAdaptable(a);
-                const r_ok = r.class == .text or r.class == .array or operandAdaptable(r);
-                if (!a_ok and !r_ok) {
-                    try self.fail(expr.span, .type_mismatch, "", "no concatenation operator for {s} and {s}", .{
-                        className(a.class), className(r.class),
-                    });
+                // JSON concatenation: both sides json,
+                // with an unknown literal coerced to
+                // json and validated. boolean || jsonb
+                // has no operator.
+                if (a.class == .json or r.class == .json) {
+                    // A typed text side makes it text
+                    // concatenation; an unknown literal
+                    // coerces to json instead.
+                    var text_result = false;
+                    for ([_]ExprInfo{ a, r }) |side| {
+                        if (side.class == .json or isNullLiteral(side) or
+                            side.is_param or side.class == .any) continue;
+                        if (isStringLiteral(side)) {
+                            if (!context_mod.literalValidForClass(.json, side.literal.?.text, .any)) {
+                                try self.fail(expr.span, .invalid_literal, side.literal.?.text, "invalid input syntax for json: \"{s}\"", .{side.literal.?.text});
+                            }
+                            continue;
+                        }
+                        if (side.class == .text) {
+                            text_result = true;
+                            continue;
+                        }
+                        try self.fail(expr.span, .type_mismatch, "", "no concatenation operator for {s} and {s}", .{
+                            className(a.class), className(r.class),
+                        });
+                    }
+                    info.class = if (text_result) .text else .json;
+                    return info;
                 }
                 if (a.class == .array or r.class == .array) {
+                    const other = if (a.class == .array) r else a;
+                    const elem = if (a.class == .array) a.element_class else r.element_class;
+                    // An unknown literal coerces to the
+                    // array type itself, not to an
+                    // element: 'a' || text[] is a
+                    // malformed array literal.
+                    if (isStringLiteral(other)) {
+                        if (!context_mod.literalValidForClass(.array, other.literal.?.text, elem)) {
+                            try self.fail(expr.span, .invalid_literal, other.literal.?.text, "malformed array literal: \"{s}\"", .{other.literal.?.text});
+                        }
+                    } else if (other.class != .array and other.class != elem and
+                        !isNullLiteral(other) and !other.is_param and
+                        other.class != .any)
+                    {
+                        try self.fail(expr.span, .type_mismatch, "", "no concatenation operator for {s} and {s}", .{
+                            className(a.class), className(r.class),
+                        });
+                    }
                     info.class = .array;
                     info.element_class = if (a.class == .array) a.element_class else r.element_class;
                     return info;
+                }
+                // Text concatenation needs a text or
+                // unknown side: integer || integer and
+                // boolean || boolean have no operator,
+                // while boolean || text resolves
+                // through the anyelement form.
+                const a_texty = a.class == .text or operandAdaptable(a);
+                const r_texty = r.class == .text or operandAdaptable(r);
+                if (!a_texty and !r_texty) {
+                    try self.fail(expr.span, .type_mismatch, "", "no concatenation operator for {s} and {s}", .{
+                        className(a.class), className(r.class),
+                    });
                 }
             }
             info.class = .text;
@@ -431,19 +539,33 @@ pub fn combineDatetimeArithmetic(self: anytype, expr: *const Expr, op: @TypeOf(@
         return true;
     }
     if (op == .sub and a_dt and r_dt) {
-        // date - date is integer; timestamp - timestamp
-        // is interval. The class lattice does not split
-        // datetime subtypes, so the result is any.
-        info.class = .any;
+        // date - date is integer; every other datetime
+        // pair subtracts to interval. An undeclared
+        // side keeps the benefit of the doubt.
+        const a_date = std.mem.eql(u8, a.declared, "date");
+        const r_date = std.mem.eql(u8, r.declared, "date");
+        info.class = if (a_date and r_date)
+            .integer
+        else if (a.declared.len == 0 or r.declared.len == 0)
+            .any
+        else
+            .interval;
         return true;
     }
     if (add_sub and ((a_dt and r.class == .integer) or
         (r_dt and a.class == .integer and op == .add)))
     {
-        // date +/- integer; timestamp + integer has no
-        // operator, but the lattice does not split them.
-        info.class = .datetime;
-        return true;
+        // date +/- integer only; timestamp and
+        // timestamptz have no integer operator. An
+        // undeclared datetime result keeps the
+        // benefit of the doubt.
+        const dt = if (a_dt) a else r;
+        if (dt.declared.len == 0 or
+            std.mem.eql(u8, dt.declared, "date"))
+        {
+            info.class = .datetime;
+            return true;
+        }
     }
     if ((op == .mul or op == .div) and
         ((a_iv and r.class.isNumericFamily()) or
@@ -452,9 +574,63 @@ pub fn combineDatetimeArithmetic(self: anytype, expr: *const Expr, op: @TypeOf(@
         info.class = .interval;
         return true;
     }
-    if (operandAdaptable(a) or operandAdaptable(r)) {
-        // A literal or parameter adapts to the typed
-        // side: date + '1 day', interval + $1.
+    if (add_sub and (isNullLiteral(a) or isNullLiteral(r))) {
+        // An unknown NULL beside a date under
+        // addition is ambiguous between the integer
+        // and interval operators. Beside a
+        // timestamp it resolves to interval, and
+        // subtraction resolves it to the datetime
+        // type itself: date - unknown is integer,
+        // timestamptz - unknown is interval.
+        if (a_iv or r_iv) {
+            info.class = .interval;
+            return true;
+        }
+        const dt = if (a_dt) a else r;
+        const is_date = std.mem.eql(u8, dt.declared, "date");
+        if (op == .add) {
+            if (is_date) {
+                try self.fail(expr.span, .type_mismatch, "", "operator is not unique: date and unknown", .{});
+                info.class = .any;
+                return true;
+            }
+            info.class = .datetime;
+            info.declared = dt.declared;
+            return true;
+        }
+        info.class = if (is_date) .integer else .interval;
+        return true;
+    }
+    if (add_sub and (operandAdaptable(a) or operandAdaptable(r))) {
+        // An unknown operand beside a date under
+        // addition is ambiguous between the integer
+        // and interval operators. Otherwise a
+        // literal or parameter adapts to the typed
+        // side, and a string literal is validated
+        // against the type it coerces to: interval
+        // beside a datetime under addition and
+        // beside an interval, datetime beside a
+        // datetime under subtraction.
+        const dt = if (a_dt) a else r;
+        if (op == .add and (a_dt or r_dt) and
+            std.mem.eql(u8, dt.declared, "date"))
+        {
+            try self.fail(expr.span, .type_mismatch, "", "operator is not unique: date and unknown", .{});
+            info.class = .any;
+            return true;
+        }
+        for ([_]ExprInfo{ a, r }) |side| {
+            if (!isStringLiteral(side)) continue;
+            const target: TypeClass = if (a_dt or r_dt)
+                (if (op == .sub) .datetime else .interval)
+            else
+                .interval;
+            if (!context_mod.literalValidForClass(target, side.literal.?.text, .any)) {
+                try self.fail(expr.span, .invalid_literal, side.literal.?.text, "invalid input syntax for {s}: \"{s}\"", .{
+                    className(target), side.literal.?.text,
+                });
+            }
+        }
         info.class = if (a_dt or r_dt) .datetime else .interval;
         return true;
     }

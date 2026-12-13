@@ -379,6 +379,9 @@ pub const Dialect = struct {
     max_join_tables: ?u32,
     /// Most arguments in one function call.
     max_function_args: ?u32,
+    /// Most columns in one index, INCLUDE columns
+    /// counted; null for no modeled bound.
+    max_index_columns: ?u32,
     /// Schema qualifiers that name modeled relations, in
     /// match-key form.
     known_schemas: []const []const u8,
@@ -676,6 +679,7 @@ pub const sqlite: Dialect = .{
     .max_from_terms = 200,
     .max_join_tables = 64,
     .max_function_args = 127,
+    .max_index_columns = null,
     .known_schemas = &.{ main_schema_name, temp_schema_name },
     .main_schema = main_schema_name,
     .temp_schema = temp_schema_name,
@@ -769,6 +773,7 @@ pub const postgres: Dialect = .{
     .max_from_terms = null,
     .max_join_tables = null,
     .max_function_args = 100,
+    .max_index_columns = 32,
     .known_schemas = &.{ "public", "pg_temp" },
     .main_schema = "public",
     .temp_schema = "pg_temp",

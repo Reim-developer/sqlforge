@@ -119,6 +119,12 @@ pub const Options = struct {
     /// closing bracket (SQLite). Without it, [ is a
     /// bracket token (subscripts, array literals).
     bracket_names: bool = true,
+    /// PostgreSQL identifier rules: empty quoted
+    /// identifiers reject, NUL bytes reject in any
+    /// position, $n parameters are strict (no $0,
+    /// no trailing identifier junk, no $name), and
+    /// U& string and identifier forms lex.
+    pg_identifiers: bool = false,
 
     /// Lexing switches from a dialect descriptor
     /// (the dialect seam's `Desc`). The lexer does
@@ -131,6 +137,7 @@ pub const Options = struct {
             .pg_operator_runs = desc.pg_operator_runs,
             .nested_comments = desc.nested_comments,
             .bracket_names = desc.bracket_names,
+            .pg_identifiers = desc.pg_identifiers,
         };
     }
 };
@@ -373,7 +380,13 @@ const Lexer = struct {
     }
 
     fn lexQuoted(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, quote: u8, err_kind: errors.Kind) !void {
-        const start = self.cursor.startToken();
+        try self.lexQuotedFrom(alloc, self.cursor.startToken(), kind, quote, err_kind);
+    }
+
+    /// Lex a quoted body; the cursor sits on the
+    /// opening quote and `start` is the token start
+    /// (before a U& prefix, when present).
+    fn lexQuotedFrom(self: *Lexer, alloc: std.mem.Allocator, start: usize, kind: Kind, quote: u8, err_kind: errors.Kind) !void {
         try self.cursor.bump(1);
         while (true) {
             const c = self.cursor.peek(0) orelse {
@@ -386,6 +399,17 @@ const Lexer = struct {
                     continue;
                 }
                 try self.cursor.bump(1);
+                // PostgreSQL rejects a zero-length
+                // delimited identifier ("" and
+                // U&""); the empty string literal
+                // stays valid.
+                if (self.options.pg_identifiers and
+                    (kind == .quoted_ident or kind == .u_ident) and
+                    self.cursor.position() - start == (if (kind == .u_ident) @as(usize, 4) else @as(usize, 2)))
+                {
+                    try self.fail(alloc, .expected_identifier, start, self.cursor.position());
+                    return;
+                }
                 try self.emit(alloc, kind, start, self.cursor.position());
                 return;
             }
@@ -495,9 +519,35 @@ const Lexer = struct {
         // $1 positional parameter
         if (self.cursor.peek(0)) |c| {
             if (std.ascii.isDigit(c)) {
+                var value: u64 = 0;
                 while (self.cursor.peek(0)) |d| {
                     if (!std.ascii.isDigit(d)) break;
+                    // Saturate past the PostgreSQL
+                    // parameter bound; the exact
+                    // value no longer matters.
+                    if (value <= 2147483647) value = value * 10 + (d - '0');
                     try self.cursor.bump(1);
+                }
+                if (self.options.pg_identifiers) {
+                    // PostgreSQL: $0 names no
+                    // parameter, numbers past
+                    // INT_MAX are too large, and an
+                    // identifier character directly
+                    // after the number is trailing
+                    // junk, not an alias.
+                    if (value == 0 or value > 2147483647) {
+                        try self.fail(alloc, .invalid_parameter, start, self.cursor.position());
+                        return;
+                    }
+                    if (self.cursor.peek(0)) |junk| {
+                        if (isIdentStart(junk)) {
+                            var end = self.cursor.position();
+                            while (end < self.cursor.source.len and isIdentCont(self.cursor.source[end])) end += 1;
+                            try self.cursor.advanceTo(end);
+                            try self.fail(alloc, .invalid_parameter, start, end);
+                            return;
+                        }
+                    }
                 }
                 try self.emit(alloc, .dollar_param, start, self.cursor.position());
                 return;
@@ -526,6 +576,14 @@ const Lexer = struct {
             return;
         }
         if (i >= self.cursor.source.len or self.cursor.source[i] != '$') {
+            // PostgreSQL has no $name parameter: a
+            // dollar sign that opens neither a
+            // positional parameter nor a quoted
+            // string is a syntax error at the $.
+            if (self.options.pg_identifiers) {
+                try self.fail(alloc, .invalid_character, start, start + 1);
+                return;
+            }
             // No closing $: a SQLite-style named parameter $name
             // when an identifier follows, otherwise invalid.
             if (i > self.cursor.position()) {
@@ -538,18 +596,15 @@ const Lexer = struct {
         }
         const tag = self.cursor.source[start .. i + 1]; // includes both $ delimiters
         try self.cursor.advanceTo(i + 1);
-        while (true) {
-            if (self.cursor.atEnd()) {
-                try self.fail(alloc, .unterminated_dollar_string, start, self.cursor.source.len);
-                return;
-            }
-            if (self.cursor.peek(0) == '$' and std.mem.startsWith(u8, self.cursor.rest(), tag)) {
-                try self.cursor.bump(tag.len);
-                try self.emit(alloc, .dollar_string, start, self.cursor.position());
-                return;
-            }
-            try self.cursor.bump(1);
-        }
+        // Search for the closing delimiter directly:
+        // a body full of near-miss tag prefixes must
+        // not cost a tag-length comparison per byte.
+        const close = std.mem.indexOfPos(u8, self.cursor.source, self.cursor.position(), tag) orelse {
+            try self.fail(alloc, .unterminated_dollar_string, start, self.cursor.source.len);
+            return;
+        };
+        try self.cursor.advanceTo(close + tag.len);
+        try self.emit(alloc, .dollar_string, start, self.cursor.position());
     }
 
     fn lexNumber(self: *Lexer, alloc: std.mem.Allocator) !void {
@@ -703,19 +758,19 @@ const Lexer = struct {
             return;
         }
         var i = self.cursor.position();
-        // A '?' continues a run only as its first
-        // character (the ?| and ?& operators); elsewhere
-        // it starts a parameter, as in a=?. Operator
-        // runs are maximal munch in PostgreSQL, so -@x
-        // is the single operator -@ applied to x, not
-        // negation of the absolute value. A run stops
-        // before a comment start (-- or /*), so ~--1
-        // lexes as ~ and a comment, not a chained operator.
+        // Operator runs are maximal munch in PostgreSQL,
+        // so -@x is the single operator -@ applied to x,
+        // not negation of the absolute value, and '?'
+        // is an ordinary operator character inside a
+        // run: @?, @@?, and =? are single operators,
+        // never an operator followed by a parameter. A
+        // run stops before a comment start (-- or /*),
+        // so ~--1 lexes as ~ and a comment, not a
+        // chained operator.
         while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
             !(i > start and i + 1 < self.cursor.source.len and
                 ((self.cursor.source[i] == '-' and self.cursor.source[i + 1] == '-') or
-                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*'))) and
-            !(self.cursor.source[i] == '?' and i > start)) i += 1;
+                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*')))) i += 1;
         // PostgreSQL rule: a multi-character operator ending in '+' or
         // '-' is only one operator when it also contains one of
         // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.
@@ -731,6 +786,14 @@ const Lexer = struct {
             i -= 1;
         }
         const text = self.cursor.source[start..i];
+        // PostgreSQL operator names cap at 63 bytes
+        // (NAMEDATALEN - 1); longer runs reject as
+        // operator too long rather than truncating.
+        if (self.options.pg_identifiers and text.len > 63) {
+            try self.cursor.advanceTo(i);
+            try self.fail(alloc, .invalid_character, start, i);
+            return;
+        }
         const kind: Kind = op_kind: {
             const map = std.StaticStringMap(Kind).initComptime(.{
                 .{ "+", .plus },
@@ -816,7 +879,14 @@ const Lexer = struct {
             '?' => {
                 // ?| and ?& are single operators; a bare ? is a
                 // parameter placeholder or the key-exists operator.
-                if (self.cursor.peek(1) == '|' or self.cursor.peek(1) == '&') {
+                // In PostgreSQL a '?' followed by an operator
+                // character starts a maximal-munch operator run
+                // (??, ?@, ...), as in any other position.
+                if (self.cursor.peek(1) == '|' or self.cursor.peek(1) == '&' or
+                    (self.options.pg_operator_runs and
+                        self.cursor.peek(1) != null and
+                        isOpChar(self.cursor.peek(1).?)))
+                {
                     try self.lexOperator(alloc);
                 } else {
                     try self.emit(alloc, .question, start, start + 1);
@@ -889,6 +959,25 @@ const Lexer = struct {
                 if (std.ascii.isDigit(c)) {
                     try self.lexNumber(alloc);
                 } else if (isIdentStart(c)) {
+                    // U&'...' and U&"..." Unicode
+                    // escape forms (PostgreSQL). The
+                    // prefix is exactly U& with the
+                    // quote adjacent.
+                    if (self.options.pg_identifiers and (c == 'u' or c == 'U') and
+                        self.cursor.peek(1) == '&' and
+                        (self.cursor.peek(2) == '\'' or self.cursor.peek(2) == '"'))
+                    {
+                        const quote = self.cursor.peek(2).?;
+                        try self.cursor.bump(2);
+                        try self.lexQuotedFrom(
+                            alloc,
+                            start,
+                            if (quote == '\'') .u_string else .u_ident,
+                            quote,
+                            if (quote == '\'') .unterminated_string else .unterminated_quoted_ident,
+                        );
+                        return;
+                    }
                     if (self.prefixedLiteral(c)) |kind| {
                         try self.cursor.bump(1);
                         switch (kind) {
@@ -920,6 +1009,51 @@ pub fn lex(allocator: std.mem.Allocator, source: []const u8) !Result {
 
 /// Lex with dialect-dependent switches.
 pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options: Options) !Result {
+    // PostgreSQL rejects a NUL byte in any position
+    // (identifier, literal, comment, or bare): text
+    // values cannot contain it in any encoding. The
+    // scan is one memchr pass; the diagnostic points
+    // at the first NUL.
+    if (options.pg_identifiers) {
+        if (std.mem.indexOfScalar(u8, source, 0)) |nul| {
+            const tokens = try allocator.alloc(Token, 2);
+            errdefer allocator.free(tokens);
+            tokens[0] = .{
+                .kind = .invalid,
+                .span = .{ .start = @intCast(nul), .len = 1 },
+                .text = source[nul .. nul + 1],
+            };
+            tokens[1] = .{
+                .kind = .eof,
+                .span = .{ .start = @intCast(source.len), .len = 0 },
+                .text = "",
+            };
+            var starts: mem.SmallVector(u32, 16) = .{};
+            errdefer starts.deinit(allocator);
+            try starts.append(allocator, 0);
+            var i: usize = 0;
+            while (i < nul) {
+                const len = span_mod.linebreak.breakLenAt(source, i);
+                if (len > 0 and i + len <= nul) {
+                    try starts.append(allocator, @intCast(i + len));
+                    i += len;
+                } else {
+                    i += 1;
+                }
+            }
+            const line_starts = try mem.finishSlice(allocator, u32, starts.constItems());
+            starts.deinit(allocator);
+            return .{
+                .tokens = tokens,
+                .diag = .{
+                    .span = .{ .start = @intCast(nul), .len = 1 },
+                    .kind = .invalid_character,
+                },
+                .line_starts = line_starts,
+                .trivia = &.{},
+            };
+        }
+    }
     var lexer: Lexer = .{ .cursor = .{ .source = source, .alloc = allocator }, .options = options };
     errdefer lexer.tokens.deinit(allocator);
     errdefer lexer.comments.deinit(allocator);
@@ -963,6 +1097,7 @@ const pg_options: Options = .{
     .pg_operator_runs = true,
     .nested_comments = true,
     .bracket_names = false,
+    .pg_identifiers = true,
 };
 
 fn kindsOf(source: []const u8) ![]Kind {

@@ -56,6 +56,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
     const attack_suites = [_]struct { step: []const u8, path: []const u8, desc: []const u8 }{
         .{ .step = "test-hostile", .path = "tests/hostile_structure_test.zig", .desc = "Run the hostile-structure suite" },
         .{ .step = "test-bounds", .path = "tests/resource_bounds_test.zig", .desc = "Run the resource-bounds suite" },
+        .{ .step = "test-hostile-postgres", .path = "tests/hostile_postgres_test.zig", .desc = "Run the hostile PostgreSQL suite" },
     };
     for (attack_suites) |suite| {
         const run = addTestRun(b, target, optimize, mod, suite.path);

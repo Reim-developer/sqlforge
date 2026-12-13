@@ -94,7 +94,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (schema_ddl_path) |ddl_path| {
-        return schemaCheck(init, alloc, ddl_path, source, mode orelse .sqlite);
+        return schemaCheck(init, alloc, ddl_path, source, mode orelse .sqlite, batch);
     }
     const dialect_mode = mode orelse {
         std.debug.print("--dialect is required (sqlite or postgres)\n", .{});
@@ -146,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
 ///   DIAG <kind> <message> (one per diagnostic)
 ///   UNCHECKED <construct> (one per unchecked construct)
 /// Exit 0 when the verdict is OK, 1 otherwise.
-fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []const u8, source: []const u8, mode: sqlforge.Dialect) !void {
+fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []const u8, source: []const u8, mode: sqlforge.Dialect, batch: bool) !void {
     var out_buf: [8192]u8 = undefined;
     var out = std.Io.File.stdout().writer(init.io, &out_buf);
     const w = &out.interface;
@@ -175,6 +175,23 @@ fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []con
     };
     defer derived.deinit();
     derive_report.deinit();
+
+    if (batch) {
+        // One verdict line per statement, in input
+        // order. Callers shard the input, so memory
+        // stays bounded by the shard size.
+        var chunks = std.mem.splitSequence(u8, source, "\n--#\n");
+        while (chunks.next()) |chunk| {
+            const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            var chunk_report = try schema.check(alloc, &derived, trimmed, .{});
+            const ok = chunk_report.status != .failed;
+            chunk_report.deinit();
+            try w.writeAll(if (ok) "OK\n" else "REJECT\n");
+        }
+        try w.flush();
+        return;
+    }
 
     var report = try schema.check(alloc, &derived, source, .{});
     defer report.deinit();

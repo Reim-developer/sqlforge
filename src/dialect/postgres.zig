@@ -321,21 +321,30 @@ pub const postgres: dialect.Desc = .{
     .pg_operator_runs = true,
     .nested_comments = true,
     .bracket_names = false,
+    .pg_identifiers = true,
     .question_params = false,
     .named_params = false,
     .dollar_params = true,
     .select_into = true,
     .dml_cte = true,
     .concat_bp = 45,
+    .relational_bp = ast.bp.comparison,
     .json_arrow_bp = 45,
     .unary_minus_bp = 70,
     .pow_right_assoc = false,
     .extra_token_ops = &pg_token_ops,
-    // PostgreSQL has no SQLITE_MAX_EXPR_DEPTH-style
-    // accumulating check; the seam carries the same
-    // numeric bound with plain tree-depth accounting
-    // until the PostgreSQL round calibrates it.
-    .max_expr_depth = 1000,
+    // PostgreSQL has no grammar-level expression
+    // depth bound; its parser rejects only through
+    // the stack-depth resource limit (default
+    // max_stack_depth), which accepts several
+    // thousand nested calls, operators, and CASE
+    // forms. The bound here is a resource guard
+    // calibrated above those default-stack
+    // acceptances, with plain tree-depth
+    // accounting; traversal stack use is constant
+    // in depth, so the guard bounds memory, not
+    // call stack.
+    .max_expr_depth = 8192,
     .height_mode = .plain,
     .bare_compound_arms = false,
     // Keyword tables: the PostgreSQL name classes

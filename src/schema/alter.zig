@@ -777,6 +777,10 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
     }
     switch (constraint.kind) {
         .primary_key => |k| {
+            if (self.dialect.max_index_columns) |cap| {
+                if (k.columns.len + k.include.len > cap)
+                    try self.fail(constraint.span, .too_many_columns, state.name, "cannot use more than {d} columns in an index", .{cap});
+            }
             try self.validateIndexOptions(k.storage_params, k.tablespace);
             var pk_exists = false;
             for (state.columns.constItems()) |c| {
@@ -824,6 +828,10 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
             });
         },
         .unique => |k| {
+            if (self.dialect.max_index_columns) |cap| {
+                if (k.columns.len + k.include.len > cap)
+                    try self.fail(constraint.span, .too_many_columns, state.name, "cannot use more than {d} columns in an index", .{cap});
+            }
             try self.validateIndexOptions(k.storage_params, k.tablespace);
             var set: SmallVector([]const u8, 4) = .{};
             for (k.columns.constItems()) |indexed| {

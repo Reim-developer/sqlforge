@@ -121,11 +121,15 @@ pub const Parsed = struct {
         try printer.printStatement(writer, .{ .interner = &self.interner, .mode = self.dialect }, stmt);
     }
 
-    /// Print all statements of this parse into a new string.
+    /// Print all statements of this parse into a new
+    /// string. Allocation failure is
+    /// error.OutOfMemory: the allocating writer and
+    /// the printer frame stack are the only failure
+    /// sources, and both are allocation.
     pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect, .alloc = allocator }, self.statements);
+        printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect, .alloc = allocator }, self.statements) catch return error.OutOfMemory;
         return try aw.toOwnedSlice();
     }
 
@@ -139,13 +143,13 @@ pub const Parsed = struct {
     pub fn printStatementsAllocWithComments(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
-        try printer.printStatements(&aw.writer, .{
+        printer.printStatements(&aw.writer, .{
             .interner = &self.interner,
             .mode = self.dialect,
             .alloc = allocator,
             .comments = self.comments,
             .line_starts = self.line_starts,
-        }, self.statements);
+        }, self.statements) catch return error.OutOfMemory;
         return try aw.toOwnedSlice();
     }
 
@@ -288,7 +292,7 @@ pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, dialec
 pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, dialect_: Dialect, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
-    try printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_, .alloc = allocator }, stmts);
+    printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_, .alloc = allocator }, stmts) catch return error.OutOfMemory;
     return try aw.toOwnedSlice();
 }
 

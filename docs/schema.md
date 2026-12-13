@@ -686,8 +686,9 @@ so the checker decides them too:
   collations, and subscripts take the inner name, and
   other expressions are `?column?`.
 - Resource bounds mirror PostgreSQL: at most 1600 table
-  columns, 1664 result columns, and 100 function
-  arguments.
+  columns, 1664 result columns, 100 function
+  arguments, and 32 index columns with `INCLUDE`
+  columns counted.
 
 Diagnostic kinds that only a prepare-time-typing dialect
 produces (`type_mismatch`, `ungrouped_column`,

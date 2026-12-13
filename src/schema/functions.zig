@@ -452,7 +452,15 @@ fn scoreCandidate(
             if (seen[index]) return null;
             seen[index] = true;
             const param = params[index];
-            if (!self.argCompat(param.class, param.element_class, arg)) return null;
+            // A value of the parameter's own user
+            // type matches exactly; argCompat only
+            // models catalog parameter classes.
+            const same_user_type = arg.type_key.len > 0 and
+                param.type_id.len > arg.type_key.len and
+                std.mem.endsWith(u8, param.type_id, arg.type_key) and
+                param.type_id[param.type_id.len - arg.type_key.len - 1] == '.';
+            if (!same_user_type and
+                !self.argCompat(param.class, param.element_class, arg)) return null;
             // A user-typed parameter rejects a
             // string literal outside its type, as
             // the catalog matcher cannot decide.

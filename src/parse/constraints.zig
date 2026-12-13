@@ -507,7 +507,7 @@ pub fn parseDefaultExpr(self: anytype) Error!*Expr {
         .plus, .minus => {
             const sign = self.advance();
             const signed_ok = switch (self.cur().kind) {
-                .number, .string, .blob, .e_string, .dollar_string, .bit_string => true,
+                .number, .string, .blob, .e_string, .u_string, .dollar_string, .bit_string => true,
                 .word => self.atKw(.null) or self.atKw(.current_date) or
                     self.atKw(.current_time) or self.atKw(.current_timestamp) or
                     self.atKw(.current_user) or self.atKw(.session_user),
@@ -518,7 +518,7 @@ pub fn parseDefaultExpr(self: anytype) Error!*Expr {
             const op: ast.UnaryOp = if (sign.kind == .minus) .neg else .pos;
             return try self.makeExpr(sign.span.join(num.span), .{ .unary = .{ .op = op, .expr = num } });
         },
-        .number, .string, .blob, .e_string, .dollar_string, .bit_string => {
+        .number, .string, .blob, .e_string, .u_string, .dollar_string, .bit_string => {
             return try self.parsePrimary();
         },
         .quoted_ident => {
