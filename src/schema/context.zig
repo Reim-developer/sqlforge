@@ -1883,6 +1883,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// null when the statement is skipped (existing table
         /// with IF NOT EXISTS) or rejected as a duplicate.
         pub const deriveCreateTable = ddl_mod.deriveCreateTable;
+        pub const deriveCreateTableForm = ddl_mod.deriveCreateTableForm;
 
         pub const columnFromDefPass1 = ddl_mod.columnFromDefPass1;
 
@@ -1917,6 +1918,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// keeps it). Returns null when the table is missing
         /// and IF EXISTS applies.
         pub const applyAlter = alter_mod.applyAlter;
+        pub const applyAlterForm = alter_mod.applyAlterForm;
         pub const dropColumnBlocked = alter_mod.dropColumnBlocked;
 
         // -- PostgreSQL object kinds (objects.zig) ----------------------
@@ -1987,6 +1989,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const serverHasForeignTables = foreign_mod.serverHasForeignTables;
         pub const checkForeignOptionsCreate = foreign_mod.checkForeignOptionsCreate;
         pub const applyForeignOptions = foreign_mod.applyForeignOptions;
+        pub const deriveCreateForeignTable = foreign_mod.deriveCreateForeignTable;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

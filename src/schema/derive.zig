@@ -305,8 +305,10 @@ pub fn deriveCore(
             .create_user_mapping,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
+            .create_foreign_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
             .alter_table => try deriveAlter(alloc, &ctx, &state, stmt),
+            .alter_foreign_table => try deriveAlter(alloc, &ctx, &state, stmt),
             .alter_index,
             .alter_sequence,
             .alter_type,
@@ -502,6 +504,15 @@ fn deriveCreateRelation(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveSt
         .create_materialized_view => |cmv| {
             if (try ctx.checkCreateMaterializedView(cmv)) |table| {
                 try state.tables.append(alloc, table);
+            }
+        },
+        .create_foreign_table => |cft| {
+            const diags_before = ctx.diags.len;
+            if (try ctx.deriveCreateForeignTable(cft)) |table| {
+                try state.tables.append(alloc, table);
+                if (ctx.diags.len == diags_before) {
+                    try registerImplicitSequences(alloc, ctx, state, table);
+                }
             }
         },
         else => unreachable,
@@ -727,7 +738,7 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
-        .table, .view => {
+        .table, .view, .foreign_table => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try ctx.nameKey(parts[parts.len - 1]);
@@ -1349,7 +1360,7 @@ fn removeSchemaContents(alloc: std.mem.Allocator, state: *DeriveState, schema_ke
 /// remap dependent indexes, triggers, and refs.
 fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
     switch (stmt.kind) {
-        .alter_table => |*alter| {
+        .alter_table, .alter_foreign_table => |*alter| {
             const parts = alter.name.parts.constItems();
             const key = try ctx.nameKey(parts[parts.len - 1]);
             const old_table = if (parts.len == 2)
@@ -1359,7 +1370,7 @@ fn deriveAlter(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
             const old_schema_key = if (old_table) |t| t.schema_key else "";
             const old_temp = if (old_table) |t| t.temp else false;
             const diags_before = ctx.diags.len;
-            if (try ctx.applyAlter(alter)) |mutated| {
+            if (try ctx.applyAlterForm(alter, stmt.kind == .alter_foreign_table)) |mutated| {
                 if (ctx.diags.len == diags_before) {
                     for (alter.actions.constItems()) |action| {
                         switch (action) {

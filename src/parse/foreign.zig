@@ -419,3 +419,86 @@ pub fn parseDropUserMapping(
         },
     };
 }
+
+/// Parse CREATE FOREIGN TABLE. The CREATE
+/// keyword is consumed; FOREIGN is current and
+/// TABLE follows.
+pub fn parseCreateForeignTable(
+    self: anytype,
+) Error!Statement {
+    const start = self.advance(); // FOREIGN
+    _ = self.advance(); // TABLE
+    var table: ast.CreateTable = .{
+        .span = start.span,
+        .temp = false,
+        .if_not_exists = try self.eatIfNotExists(),
+        .name = try self.parseQualifiedNameOrString(),
+    };
+    if (self.atKw(.partition) and self.peekKw(1) == .of) {
+        table.partition_of = try self.create(
+            ast.PartitionOf,
+            try self.parsePartitionOf(),
+        );
+    } else {
+        _ = try self.expect(.lparen, "'('");
+        if (!self.at(.rparen)) {
+            while (true) {
+                if (self.atKw(.like)) {
+                    try table.like_sources.append(
+                        self.arena,
+                        try self.parseLikeSource(),
+                    );
+                } else if (self.atTableConstraintStart()) {
+                    try table.constraints.append(
+                        self.arena,
+                        try self.parseTableConstraint(),
+                    );
+                    while (self.atTableConstraintStart()) {
+                        try table.constraints.append(
+                            self.arena,
+                            try self.parseTableConstraint(),
+                        );
+                    }
+                } else {
+                    try table.columns.append(
+                        self.arena,
+                        try self.parseColumnDef(),
+                    );
+                }
+                if (!self.eat(.comma)) break;
+            }
+        }
+        _ = try self.expect(.rparen, "')'");
+        if (self.eatWord("inherits")) {
+            _ = try self.expect(.lparen, "'('");
+            table.inherits = try self.parseCommaList(
+                ast.QualifiedName,
+                2,
+                @TypeOf(self.*).parseQualifiedName,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+    }
+    if (!self.eatWord("server"))
+        return self.fail(.unexpected_token, "SERVER");
+    var stmt: ast.CreateForeignTable = .{
+        .span = start.span,
+        .table = table,
+        .server = try self.parseColId(),
+    };
+    try parseOptForeignOptions(
+        self,
+        false,
+        &stmt.options,
+        &stmt.options_present,
+    );
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_foreign_table = try self.create(
+                ast.CreateForeignTable,
+                stmt,
+            ),
+        },
+    };
+}

@@ -216,7 +216,7 @@ pub const PartitionStrategy = enum { none, range, list, hash };
 
 /// One named table constraint.
 /// The kind of a named table constraint.
-pub const ConstraintKind = enum { primary_key, unique, check, foreign_key };
+pub const ConstraintKind = enum { primary_key, unique, check, foreign_key, not_null };
 
 pub const Constraint = struct {
     name: []const u8,
@@ -225,6 +225,9 @@ pub const Constraint = struct {
     /// Column match keys, for key constraints.
     columns: []const []const u8 = &.{},
     deferrable: bool = false,
+    /// False for a NOT ENFORCED check
+    /// constraint (PostgreSQL).
+    enforced: bool = true,
 };
 
 /// One simple bound extracted from a partial-index or

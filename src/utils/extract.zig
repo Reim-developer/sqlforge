@@ -294,7 +294,7 @@ pub fn walkStatement(
 /// kind field, read from the parent at runtime.
 fn dropRole(drop: *const Drop) Role {
     return switch (drop.kind) {
-        .table, .view => .table_reference,
+        .table, .view, .foreign_table => .table_reference,
         .index => .index_reference,
         .trigger => .trigger_reference,
         .function, .procedure, .aggregate => .function_reference,
@@ -605,6 +605,8 @@ fn nameRole(
     if ((P == ast.CreateUserMapping or P == ast.AlterUserMapping or P == ast.DropUserMapping) and isField(field, "role") and isVariant(variant, "role")) return .{ .role = .role_reference };
     if (P == ast.ForeignOption and isField(field, "name")) return .{ .role = .storage_parameter };
     if (P == ast.AlterTable.FdwOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateForeignTable and isField(field, "server")) return .{ .role = .foreign_server_name };
+    if (P == TableConstraint and isField(field, "kind") and isVariant(variant, "not_null")) return .{ .role = .column_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }

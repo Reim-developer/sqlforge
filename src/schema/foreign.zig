@@ -555,3 +555,24 @@ pub fn serverHasForeignTables(
 comptime {
     _ = pg_catalog;
 }
+
+/// CREATE FOREIGN TABLE: validate the server
+/// and table options, then derive the relation
+/// through the shared CREATE TABLE derivation.
+/// The remote table definition is not checked;
+/// the handler resolves it at execution time.
+pub fn deriveCreateForeignTable(
+    self: anytype,
+    stmt: *const ast.CreateForeignTable,
+) CheckError!?model.Table {
+    const server_key = try self.checkServerName(stmt.server);
+    const options = try self.checkForeignOptionsCreate(
+        stmt.options.constItems(),
+    );
+    var table = (try self.deriveCreateTableForm(&stmt.table, true)) orelse
+        return null;
+    table.foreign_server_key = server_key;
+    table.foreign_options = options;
+    try self.noteUnchecked(stmt.span, "remote table");
+    return table;
+}

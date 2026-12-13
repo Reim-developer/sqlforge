@@ -2319,7 +2319,7 @@ pub fn checkCreatePolicy(
 ) CheckError!?model.Policy {
     const table = try self.resolveTable(stmt.table) orelse return null;
     const display = try self.qualifiedText(stmt.table);
-    if (table.is_view or table.is_materialized_view or table.is_sequence) {
+    if (table.is_view or table.is_materialized_view or table.is_sequence or table.is_foreign) {
         try self.fail(stmt.table.span, .constraint_violation, display, "relation is not a table: {s}", .{display});
         return null;
     }

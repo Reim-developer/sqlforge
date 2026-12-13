@@ -176,8 +176,16 @@ pub const ColumnConstraint = struct {
     pub const Check = struct {
         expr: *Expr,
         no_inherit: bool = false,
+        /// ENFORCED (true) or NOT ENFORCED
+        /// (false), PostgreSQL; absent when
+        /// neither was written.
+        enforced: ?bool = null,
     };
-    pub const NotNull = struct { conflict: ?ConflictAlgo = null };
+    pub const NotNull = struct {
+        conflict: ?ConflictAlgo = null,
+        /// NO INHERIT (PostgreSQL).
+        no_inherit: bool = false,
+    };
     pub const Unique = struct {
         conflict: ?ConflictAlgo = null,
         /// NULLS NOT DISTINCT (true) or NULLS
@@ -209,6 +217,11 @@ pub const ColumnDef = struct {
     name: Name,
     type_name: ?TypeName,
     constraints: SmallVector(ColumnConstraint, 2) = .{},
+    /// Foreign-data OPTIONS (...) after the
+    /// type (PostgreSQL foreign table columns;
+    /// the checker rejects them elsewhere).
+    foreign_options: SmallVector(ForeignOption, 2) = .{},
+    foreign_options_present: bool = false,
 };
 
 /// One table-level constraint.
@@ -224,6 +237,10 @@ pub const TableConstraint = struct {
     not_valid: bool = false,
     /// True for NO INHERIT (PostgreSQL).
     no_inherit: bool = false,
+    /// ENFORCED (true) or NOT ENFORCED
+    /// (false), PostgreSQL; absent when
+    /// neither was written.
+    enforced: ?bool = null,
 
     pub const Kind = union(enum) {
         primary_key: Key,
@@ -231,6 +248,8 @@ pub const TableConstraint = struct {
         check: Check,
         foreign_key: ForeignKeyConstraint,
         exclude: Exclude,
+        /// NOT NULL column (PostgreSQL).
+        not_null: Name,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -659,6 +678,7 @@ pub const Drop = struct {
         subscription,
         foreign_data_wrapper,
         server,
+        foreign_table,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -804,6 +824,11 @@ pub const AlterTable = struct {
         of_type: QualifiedName,
         /// NOT OF (PostgreSQL).
         not_of,
+        /// OPTIONS (...) foreign-data options
+        /// (PostgreSQL foreign tables).
+        fdw_options: SmallVector(FdwOption, 2),
+        /// SET WITHOUT OIDS (PostgreSQL).
+        set_without_oids,
     };
 
     /// RENAME CONSTRAINT from TO to.
@@ -2720,6 +2745,21 @@ pub const DropUserMapping = struct {
     server: Name,
 };
 
+
+/// CREATE FOREIGN TABLE (a PostgreSQL form).
+/// The relation definition reuses the CREATE
+/// TABLE payload: column definitions (with
+/// foreign OPTIONS), table constraints, LIKE
+/// sources, INHERITS parents, and the PARTITION
+/// OF form.
+pub const CreateForeignTable = struct {
+    span: Span,
+    table: CreateTable,
+    server: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3122,6 +3162,13 @@ pub const Statement = struct {
         alter_user_mapping: *AlterUserMapping,
         /// DROP USER MAPPING.
         drop_user_mapping: *DropUserMapping,
+        /// CREATE FOREIGN TABLE.
+        create_foreign_table: *CreateForeignTable,
+        /// ALTER FOREIGN TABLE. The payload is
+        /// the ALTER TABLE shape; the variant
+        /// records the foreign form, whose
+        /// target must be a foreign table.
+        alter_foreign_table: AlterTable,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

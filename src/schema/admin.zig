@@ -728,6 +728,12 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 .sequence => if (!table.is_sequence) {
                     try self.fail(qn.span, .constraint_violation, display, "relation is not a sequence: {s}", .{display});
                 },
+                .foreign_table => if (!table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a foreign table: {s}", .{display});
+                },
+                .table => if (table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a table: {s}", .{display});
+                },
                 else => {},
             }
         },

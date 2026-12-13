@@ -287,3 +287,70 @@ test "foreign data wrapper, server, and user mapping verdicts" {
     try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv1 INTO public"));
     try testing.expectEqual(schema.Status.failed, try status(foreign_ddl, "CREATE SUBSCRIPTION s2 SERVER nosuch PUBLICATION p WITH (connect = false)"));
 }
+
+const foreign_table_ddl =
+    \\CREATE ROLE app_user;
+    \\CREATE FOREIGN DATA WRAPPER fdw1;
+    \\CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1;
+    \\CREATE FOREIGN TABLE ft (a int OPTIONS (x '1'), b text)
+    \\  SERVER srv1 OPTIONS (y '2');
+    \\CREATE TABLE t (a int);
+    \\CREATE TABLE pt (a int) PARTITION BY RANGE (a);
+    \\
+;
+
+test "foreign table forms round-trip" {
+    try roundTrips("CREATE FOREIGN TABLE ft (a int OPTIONS (x '1') NOT NULL, b text) SERVER srv1 OPTIONS (y '2')");
+    try roundTrips("CREATE FOREIGN TABLE IF NOT EXISTS s.ft () SERVER srv1");
+    try roundTrips("CREATE FOREIGN TABLE ftp PARTITION OF pt (a WITH OPTIONS NOT NULL) FOR VALUES FROM (1) TO (2) SERVER srv1");
+    try roundTrips("CREATE FOREIGN TABLE ftp PARTITION OF pt DEFAULT SERVER srv1 OPTIONS (y '2')");
+    try roundTrips("CREATE FOREIGN TABLE ft (LIKE t INCLUDING DEFAULTS) INHERITS (t) SERVER srv1");
+    try roundTrips("ALTER FOREIGN TABLE IF EXISTS ft ADD COLUMN c int OPTIONS (z '3'), DROP COLUMN b");
+    try roundTrips("ALTER FOREIGN TABLE ft ALTER COLUMN a TYPE bigint, ALTER COLUMN a SET DEFAULT 1, ALTER COLUMN a DROP NOT NULL");
+    try roundTrips("ALTER FOREIGN TABLE ft ALTER COLUMN a OPTIONS (ADD w '4', SET x '9', DROP x)");
+    try roundTrips("ALTER FOREIGN TABLE ft OPTIONS (ADD w '4'), RENAME TO ft2");
+    try roundTrips("ALTER FOREIGN TABLE ft OWNER TO app_user");
+    try roundTrips("ALTER FOREIGN TABLE ft SET SCHEMA s1");
+    try roundTrips("DROP FOREIGN TABLE IF EXISTS ft, s.ft2 CASCADE");
+    try roundTrips("CREATE TABLE t (a int, NOT NULL a)");
+    try roundTrips("CREATE TABLE t (a int CONSTRAINT c CHECK (a > 0) NO INHERIT NOT ENFORCED)");
+    try rejectsPostgres("CREATE FOREIGN TABLE ft (a int NOT NULL OPTIONS (x '1')) SERVER srv1");
+    try rejectsPostgres("ALTER FOREIGN TABLE ft ATTACH PARTITION ftp FOR VALUES FROM (1) TO (2)");
+    try rejectsSqlite("CREATE FOREIGN TABLE ft (a int) SERVER srv1");
+    try rejectsSqlite("ALTER FOREIGN TABLE ft ADD COLUMN c int");
+    try rejectsSqlite("DROP FOREIGN TABLE ft");
+}
+
+test "foreign table verdicts" {
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft2 (a int OPTIONS (x '1')) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft (a int) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft2 (a int) SERVER nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft2 (a int PRIMARY KEY) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft2 (a int, UNIQUE (a)) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ft2 (a int REFERENCES t (a)) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE TABLE t2 (a int OPTIONS (x '1'))"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ftp PARTITION OF pt FOR VALUES FROM (1) TO (2) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ftp PARTITION OF pt FOR VALUES IN (1) SERVER srv1"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE FOREIGN TABLE ftp PARTITION OF t FOR VALUES FROM (1) TO (2) SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft ADD COLUMN c int OPTIONS (z '3')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER TABLE t ADD COLUMN c int OPTIONS (z '3')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER FOREIGN TABLE t ADD COLUMN c int"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft OPTIONS (ADD w '4')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft OPTIONS (DROP nosuch)"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft ALTER COLUMN a OPTIONS (SET x '9')"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft ALTER COLUMN a OPTIONS (DROP nosuch)"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft ADD CONSTRAINT c PRIMARY KEY (a)"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "ALTER FOREIGN TABLE ft ADD CONSTRAINT c CHECK (a > 0) NOT ENFORCED"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "ALTER TABLE ft ENABLE ROW LEVEL SECURITY"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE INDEX i ON ft (a)"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE POLICY p ON ft"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "COMMENT ON TABLE ft IS 'x'"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "COMMENT ON FOREIGN TABLE ft IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "COMMENT ON FOREIGN TABLE t IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "DROP TABLE ft"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "DROP FOREIGN TABLE t"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "DROP FOREIGN TABLE ft"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "DROP SERVER srv1"));
+    try testing.expectEqual(schema.Status.ok, try status(foreign_table_ddl, "DROP SERVER srv1 CASCADE"));
+    try testing.expectEqual(schema.Status.failed, try status(foreign_table_ddl, "CREATE PUBLICATION p FOR TABLE ft"));
+}

@@ -347,6 +347,18 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.applyAlter(alter);
             return &.{};
         },
+        .create_foreign_table => |cft| {
+            self.statement_kind = .ddl;
+            if (try self.deriveCreateForeignTable(cft)) |table| {
+                return self.tableResultColumns(table);
+            }
+            return &.{};
+        },
+        .alter_foreign_table => |*alter| {
+            self.statement_kind = .ddl;
+            _ = try self.applyAlterForm(alter, true);
+            return &.{};
+        },
         .alter_index => |ai| {
             self.statement_kind = .ddl;
             _ = try self.alterIndex(ai);

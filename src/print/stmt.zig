@@ -196,6 +196,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
         },
         .not_null => |nn| {
             try w.writeAll("NOT NULL");
+            if (nn.no_inherit) try w.writeAll(" NO INHERIT");
             try printOptOnConflict(w, nn.conflict);
         },
         .null_ => try w.writeAll("NULL"),
@@ -208,6 +209,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
         .check => |chk| {
             try printKeywordParenExpr(w, ctx, "CHECK (", chk.expr);
             if (chk.no_inherit) try w.writeAll(" NO INHERIT");
+            try printEnforced(w, chk.enforced);
         },
         .default => |e| {
             // Column defaults re-parse only as a literal, a
@@ -342,6 +344,9 @@ pub fn printColumnDef(w: *Writer, ctx: Ctx, def: *const ast.ColumnDef) Writer.Er
         try w.writeByte(' ');
         try printTypeName(w, ctx, ty);
     }
+    if (def.foreign_options_present) {
+        try printParenList(w, ctx, " OPTIONS (", def.foreign_options, printFdwOption);
+    }
     for (def.constraints.constItems(), 0..) |*c, i| {
         try w.writeByte(' ');
         try printColumnConstraint(w, ctx, c, i == 0);
@@ -417,6 +422,10 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
                 try printKeywordParenExpr(w, ctx, " WHERE (", where);
             }
         },
+        .not_null => |name| {
+            try w.writeAll("NOT NULL ");
+            try printName(w, ctx, name);
+        },
         .empty => {},
     }
     if (c.deferrable) |d| {
@@ -431,6 +440,15 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
     }
     if (c.not_valid) try w.writeAll(" NOT VALID");
     if (c.no_inherit) try w.writeAll(" NO INHERIT");
+    try printEnforced(w, c.enforced);
+}
+
+/// Print an ENFORCED or NOT ENFORCED
+/// constraint attribute when written.
+fn printEnforced(w: *Writer, enforced: ?bool) Writer.Error!void {
+    if (enforced) |value| {
+        try w.writeAll(if (value) " ENFORCED" else " NOT ENFORCED");
+    }
 }
 
 /// Print one EXCLUDE element.
@@ -556,6 +574,8 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_user_mapping => |v| try printCreateUserMapping(w, ctx, v),
         .alter_user_mapping => |v| try printAlterUserMapping(w, ctx, v),
         .drop_user_mapping => |v| try printDropUserMapping(w, ctx, v),
+        .create_foreign_table => |v| try printCreateForeignTable(w, ctx, v),
+        .alter_foreign_table => |*v| try printAlterTableForm(w, ctx, v, true),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1410,6 +1430,7 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .subscription = "SUBSCRIPTION ",
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
+        .foreign_table = "FOREIGN TABLE ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1427,6 +1448,7 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .subscription = "SUBSCRIPTION ",
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
+        .foreign_table = "FOREIGN TABLE ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -1794,9 +1816,25 @@ pub fn printAlterAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.AlterAggregate
 }
 
 fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Error!void {
+    return printCreateTableForm(w, ctx, ct, false);
+}
+
+fn printCreateForeignTable(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateForeignTable,
+) Writer.Error!void {
+    try printCreateTableForm(w, ctx, &v.table, true);
+    try w.writeAll(" SERVER ");
+    try printName(w, ctx, v.server);
+    try printForeignOptions(w, ctx, v.options.constItems(), v.options_present);
+}
+
+fn printCreateTableForm(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable, foreign: bool) Writer.Error!void {
     try w.writeAll("CREATE ");
     if (ct.temp) try w.writeAll("TEMP ");
     if (ct.unlogged) try w.writeAll("UNLOGGED ");
+    if (foreign) try w.writeAll("FOREIGN ");
     try w.writeAll("TABLE ");
     if (ct.if_not_exists) try w.writeAll("IF NOT EXISTS ");
     try printQualifiedName(w, ctx, ct.name);
@@ -1918,7 +1956,13 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         }
         return;
     }
-    try printPgTableTail(w, ctx, ct);
+    if (foreign) {
+        if (ct.inherits.len > 0) {
+            try printParenList(w, ctx, " INHERITS (", ct.inherits, printQualifiedName);
+        }
+    } else {
+        try printPgTableTail(w, ctx, ct);
+    }
 }
 
 fn printOnCommit(w: *Writer, oc: @FieldType(ast.CreateTable, "on_commit")) Writer.Error!void {
@@ -2471,6 +2515,7 @@ fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.Domain
         .check => |chk| {
             try printKeywordParenExpr(w, ctx, "CHECK (", chk.expr);
             if (chk.no_inherit) try w.writeAll(" NO INHERIT");
+            try printEnforced(w, chk.enforced);
         },
         .default => |e| {
             try w.writeAll("DEFAULT ");
@@ -3087,6 +3132,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .subscription = "SUBSCRIPTION ",
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
+        .foreign_table = "FOREIGN TABLE ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3118,7 +3164,11 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
 }
 
 fn printAlterTable(w: *Writer, ctx: Ctx, at: *const ast.AlterTable) Writer.Error!void {
-    try w.writeAll("ALTER TABLE ");
+    return printAlterTableForm(w, ctx, at, false);
+}
+
+fn printAlterTableForm(w: *Writer, ctx: Ctx, at: *const ast.AlterTable, foreign: bool) Writer.Error!void {
+    try w.writeAll(if (foreign) "ALTER FOREIGN TABLE " else "ALTER TABLE ");
     if (at.if_exists) try w.writeAll("IF EXISTS ");
     if (at.only) try w.writeAll("ONLY ");
     if (at.all_in_tablespace) |ts| {
@@ -3847,6 +3897,10 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
             try printQualifiedName(w, ctx, name);
         },
         .not_of => try w.writeAll("NOT OF"),
+        .fdw_options => |options| {
+            try printParenList(w, ctx, "OPTIONS (", options, printFdwOption);
+        },
+        .set_without_oids => try w.writeAll("SET WITHOUT OIDS"),
     }
 }
 

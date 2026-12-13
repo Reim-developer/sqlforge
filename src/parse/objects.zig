@@ -1495,11 +1495,15 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         return try self.parseDropUserMapping(start.span);
     } else if (self.atWord("foreign")) {
         _ = self.advance();
-        if (!self.eatWord("data"))
-            return self.fail(.unexpected_token, "DATA WRAPPER or TABLE");
-        if (!self.eatWord("wrapper"))
-            return self.fail(.unexpected_token, "WRAPPER");
-        drop.kind = .foreign_data_wrapper;
+        if (self.eatKw(.table)) {
+            drop.kind = .foreign_table;
+        } else {
+            if (!self.eatWord("data"))
+                return self.fail(.unexpected_token, "DATA WRAPPER or TABLE");
+            if (!self.eatWord("wrapper"))
+                return self.fail(.unexpected_token, "WRAPPER");
+            drop.kind = .foreign_data_wrapper;
+        }
     } else if (self.eatWord("server")) {
         drop.kind = .server;
     } else if (self.eatWord("role")) {
@@ -1567,7 +1571,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view => {
+        .sequence, .materialized_view, .foreign_table => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,

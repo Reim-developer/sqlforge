@@ -270,6 +270,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseIndexedColumnList = constraints_mod.parseIndexedColumnList;
         pub const parseFkAction = constraints_mod.parseFkAction;
         pub const parseNoInheritOpt = constraints_mod.parseNoInheritOpt;
+        pub const parseEnforcedOpt = constraints_mod.parseEnforcedOpt;
         pub const parseColumnIndexTail = constraints_mod.parseColumnIndexTail;
         pub const parseForeignKeyRest = constraints_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = constraints_mod.parseColumnConstraint;
@@ -312,6 +313,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDrop = ddl_mod.parseDrop;
         pub const parseAlter = ddl_mod.parseAlter;
         pub const parseAlterTable = ddl_mod.parseAlterTable;
+        pub const parseAlterForeignTable = ddl_mod.parseAlterForeignTable;
         pub const parseAlterIndex = ddl_mod.parseAlterIndex;
         pub const parseRoleName = ddl_mod.parseRoleName;
         pub const parseAlterEnable = ddl_mod.parseAlterEnable;
@@ -433,6 +435,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCreateUserMapping = foreign_mod.parseCreateUserMapping;
         pub const parseAlterUserMapping = foreign_mod.parseAlterUserMapping;
         pub const parseDropUserMapping = foreign_mod.parseDropUserMapping;
+        pub const parseCreateForeignTable = foreign_mod.parseCreateForeignTable;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

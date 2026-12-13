@@ -150,6 +150,7 @@ pub const UserMappingRole = stmt_mod.UserMappingRole;
 pub const CreateUserMapping = stmt_mod.CreateUserMapping;
 pub const AlterUserMapping = stmt_mod.AlterUserMapping;
 pub const DropUserMapping = stmt_mod.DropUserMapping;
+pub const CreateForeignTable = stmt_mod.CreateForeignTable;
 pub const Utility = stmt_mod.Utility;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;

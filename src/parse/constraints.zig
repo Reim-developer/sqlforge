@@ -121,6 +121,19 @@ pub fn parseNoInheritOpt(self: anytype) bool {
     return false;
 }
 
+/// Parse an optional ENFORCED or NOT ENFORCED
+/// constraint attribute (PostgreSQL).
+pub fn parseEnforcedOpt(self: anytype) ?bool {
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return null;
+    if (self.eatWord("enforced")) return true;
+    if (self.atKw(.not) and self.peekWordIs(1, "enforced")) {
+        _ = self.advance();
+        _ = self.advance();
+        return false;
+    }
+    return null;
+}
+
 /// Parse the index-option tail of a column
 /// PRIMARY KEY or UNIQUE constraint:
 /// [WITH (...)] [USING INDEX TABLESPACE name].
@@ -310,6 +323,12 @@ pub fn parseConstraintAttributes(self: anytype, c: *ast.TableConstraint) Error!v
             c.no_inherit = true;
             continue;
         }
+        if (c.enforced == null) {
+            if (self.parseEnforcedOpt()) |enforced| {
+                c.enforced = enforced;
+                continue;
+            }
+        }
         break;
     }
 }
@@ -361,6 +380,7 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
                 _ = self.advance();
                 _ = try self.expectKw(.null, "NULL");
                 var nn: ast.ColumnConstraint.NotNull = .{};
+                nn.no_inherit = self.parseNoInheritOpt();
                 if (self.eatKw(.on)) {
                     _ = try self.expectKw(.conflict, "CONFLICT");
                     nn.conflict = try self.parseConflictAlgo() orelse
@@ -409,10 +429,12 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            c.kind = .{ .check = .{
+            var check: ast.ColumnConstraint.Check = .{
                 .expr = e,
                 .no_inherit = self.parseNoInheritOpt(),
-            } };
+            };
+            check.enforced = self.parseEnforcedOpt();
+            c.kind = .{ .check = check };
         },
         .default => {
             _ = self.advance();
@@ -731,6 +753,16 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
     var def: ast.ColumnDef = .{ .span = name.span, .name = name, .type_name = null };
     const ty = try self.parseTypeName(false, .column_def);
     if (ty.names.len > 0) def.type_name = ty;
+    // Foreign-data OPTIONS follow the type,
+    // before COLLATE and the column constraints
+    // (PostgreSQL). The checker admits them on
+    // foreign tables only.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.atWord("options"))
+    {
+        def.foreign_options_present = true;
+        def.foreign_options = try self.parseForeignOptions(false);
+    }
     var constraints: SmallVector(ast.ColumnConstraint, 2) = .{};
     // The GENERATED form precedes other column
     // constraints in SQLite; the AS short form is an
@@ -865,6 +897,8 @@ pub fn atTableConstraintStart(self: anytype) bool {
         .unique => self.peek(1).kind == .lparen or
             self.peekKw(1) == .nulls or self.peekKw(1) == .using,
         .check => self.peek(1).kind == .lparen,
+        .not => @TypeOf(self.*).dialect_desc.pg_fragments and
+            self.peekKw(1) == .null,
         .exclude => @TypeOf(self.*).dialect_desc.pg_fragments and
             (self.peekKw(1) == .using or self.peek(1).kind == .lparen),
         // CONSTRAINT is reserved and cannot start a
@@ -990,6 +1024,12 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
                 _ = try self.expect(.rparen, "')'");
             }
             c.kind = .{ .exclude = ex };
+        },
+        .not => {
+            if (!pg) return self.fail(.unexpected_token, "table constraint");
+            _ = self.advance();
+            _ = try self.expectKw(.null, "NULL");
+            c.kind = .{ .not_null = try self.parseNameOrString() };
         },
         else => return self.fail(.unexpected_token, "table constraint"),
     }

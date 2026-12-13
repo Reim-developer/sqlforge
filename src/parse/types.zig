@@ -184,6 +184,12 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                 if (!continues) break;
             }
             if (names.len > 0 and self.atWord("array")) break;
+            // Column OPTIONS (foreign tables) follow
+            // the type; OPTIONS is not a type word
+            // there.
+            if (mode == .column_def and names.len > 0 and
+                !was_after_dot and self.atWord("options") and
+                self.peek(1).kind == .lparen) break;
             _ = self.advance();
             try names.append(self.arena, try self.internName(t.span, t.text));
             last_text = t.text;

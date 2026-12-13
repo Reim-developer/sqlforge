@@ -324,7 +324,7 @@ fn resolvePublicationTable(
     const table = try self.resolveTable(entry.name) orelse return null;
     const display = try self.qualifiedText(entry.name);
     if (table.is_view or table.is_materialized_view or
-        table.is_sequence or table.virtual)
+        table.is_sequence or table.virtual or table.is_foreign)
     {
         try self.fail(entry.name.span, .constraint_violation, display, "cannot add relation to publication: {s}", .{display});
         return null;
