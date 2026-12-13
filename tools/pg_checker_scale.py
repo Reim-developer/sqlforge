@@ -231,21 +231,27 @@ def oracle_verdicts(psql, dsn, statements):
         # ON CONFLICT DO UPDATE inference is a
         # planning verdict in PostgreSQL, deferred
         # past PREPARE; the checker mirrors planning
-        # there, so those statements EXPLAIN instead.
+        # there, so those statements also EXPLAIN.
+        # Only the inference verdict (SQLSTATE
+        # 42P10) counts from EXPLAIN: planning also
+        # constant-folds, and a fold error such as
+        # (false::text)::numeric is an execution
+        # verdict PREPARE accepts, not a checker
+        # rejection.
         "CREATE FUNCTION verdict(q text) RETURNS boolean "
         "LANGUAGE plpgsql AS $f$ BEGIN "
-        "IF q ~* 'on conflict.*do update' THEN "
-        # PREPARE first: parameter-gap and type
-        # verdicts EXPLAIN would lose.
         "EXECUTE 'PREPARE qq AS ' || q; "
         "EXECUTE 'DEALLOCATE qq'; "
+        "IF q ~* 'on conflict.*do update' THEN "
+        "BEGIN "
         # EXPLAIN takes no parameters: typed
         # parameters become typed NULLs.
         "EXECUTE 'EXPLAIN ' || regexp_replace(q, "
         "'\\$[0-9]+::([a-z]+)', 'NULL::\\1', 'g'); "
-        "ELSE "
-        "EXECUTE 'PREPARE qq AS ' || q; "
-        "EXECUTE 'DEALLOCATE qq'; "
+        "EXCEPTION WHEN invalid_column_reference THEN "
+        "RETURN false; "
+        "WHEN OTHERS THEN NULL; "
+        "END; "
         "END IF; "
         "RETURN true; "
         "EXCEPTION WHEN OTHERS THEN RETURN false; END $f$;\n"
