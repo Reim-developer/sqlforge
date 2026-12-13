@@ -1216,10 +1216,16 @@ pub fn parseCreateSequence(self: anytype, temp: bool, unlogged: bool) Error!Stat
     });
     cs.if_not_exists = try self.eatIfNotExists();
     cs.name = try self.parsePgQualifiedName();
-    if (self.eatKw(.as)) {
-        cs.data_type = try self.parsePgTypeName();
-    }
-    while (try self.parseSequenceOption(&cs.options)) {
+    // AS type may appear before, between, or after
+    // the sequence options; a second AS type is a
+    // conflicting option, as in PostgreSQL.
+    while (true) {
+        if (self.eatKw(.as)) {
+            if (cs.data_type != null) return optionConflict(self);
+            cs.data_type = try self.parsePgTypeName();
+            continue;
+        }
+        if (!try self.parseSequenceOption(&cs.options)) break;
         if (cs.options.sequence_name != null) {
             // SEQUENCE NAME is an identity option,
             // not a CREATE SEQUENCE option;
@@ -1640,11 +1646,17 @@ fn parseAlterSequence(self: anytype, start: Token) Error!Statement {
     var options: ast.AlterSequence.Options = .{
         .options = .{ .span = self.cur().span },
     };
-    if (self.eatKw(.as)) {
-        options.data_type = try self.parsePgTypeName();
-    }
+    // AS type may appear before, between, or after
+    // the sequence options; a second AS type is a
+    // conflicting option, as in PostgreSQL.
     var count: usize = 0;
-    while (try self.parseSequenceOption(&options.options)) {
+    while (true) {
+        if (self.eatKw(.as)) {
+            if (options.data_type != null) return optionConflict(self);
+            options.data_type = try self.parsePgTypeName();
+            continue;
+        }
+        if (!try self.parseSequenceOption(&options.options)) break;
         if (options.options.sequence_name != null) {
             return self.fail(.unexpected_token, "sequence option");
         }

@@ -477,3 +477,5 @@ ALTER FUNCTION external_security_fn() EXTERNAL SECURITY INVOKER;
 ALTER TABLE posts ALTER CONSTRAINT posts_user_id_fkey DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE posts * ADD COLUMN star_col int;
 ALTER TABLE ONLY (posts) DROP COLUMN star_col;
+CREATE SEQUENCE sequence_trailing_type START 5 AS bigint;
+ALTER SEQUENCE sequence_trailing_type RESTART AS smallint;

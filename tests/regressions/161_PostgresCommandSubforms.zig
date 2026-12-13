@@ -257,3 +257,19 @@ test "161: ALTER TABLE constraint deferrability, SET EXPRESSION, and inheritance
     try testing.expectEqual(schema.Status.failed, try status(ddl, "ALTER TABLE child ALTER COLUMN b SET EXPRESSION AS (random())"));
     try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER TABLE child * ADD COLUMN c int"));
 }
+
+test "161: sequence AS type in any option position" {
+    try roundTrips("CREATE SEQUENCE seq START 5 AS bigint");
+    try roundTrips("CREATE SEQUENCE seq AS bigint START 5");
+    try roundTrips("CREATE SEQUENCE seq START WITH 5 INCREMENT BY 2 AS smallint CACHE 10 CYCLE");
+    try roundTrips("ALTER SEQUENCE seq RESTART AS smallint");
+    try roundTrips("ALTER SEQUENCE seq START 10 AS bigint RESTART");
+    try roundTrips("ALTER SEQUENCE seq AS bigint");
+    try rejectsPostgres("CREATE SEQUENCE seq AS bigint AS smallint");
+    try rejectsPostgres("CREATE SEQUENCE seq START 5 AS bigint AS smallint");
+    try rejectsPostgres("ALTER SEQUENCE seq AS bigint RESTART AS smallint");
+
+    const ddl = "CREATE SEQUENCE seq;\n";
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER SEQUENCE seq RESTART AS smallint"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE SEQUENCE seq2 START 5 AS bigint"));
+}
