@@ -376,7 +376,15 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
             // reports them. A genuinely parenthesized
             // arm is a syntax error.
             if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
-                if (f.left.?.kind == .paren and self.setOpPrec() != null) {
+                // A parenthesized body is a compound
+                // arm when a set operation follows it
+                // (left arm) or when this frame is the
+                // right side of one (min_prec > 0);
+                // SQLite rejects both. The paren form
+                // is only the whole subquery body.
+                if (f.left.?.kind == .paren and
+                    (f.min_prec > 0 or self.setOpPrec() != null))
+                {
                     return self.fail(.unexpected_token, "SELECT");
                 }
                 if (f.left.?.kind != .paren and
