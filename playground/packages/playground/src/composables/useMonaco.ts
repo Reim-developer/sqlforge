@@ -5,12 +5,20 @@
  * language, highlight a diagnostic span, and dispose on
  * unmount. Monaco loads lazily, so calls made before it
  * arrives are queued and applied in order once the
- * editor exists; the owning component never waits.
+ * editor exists; the owning component never waits. The
+ * queued document and the ready flag drive the loading
+ * skeleton the host shows in the editor's box.
  */
 import type * as Monaco from "monaco-editor";
 import type { DialectId, Span } from "@sqlforge/wasm-bridge";
-import { onBeforeUnmount } from "vue";
+import { onBeforeUnmount, ref, type Ref } from "vue";
 import { languageId } from "@/editor/completion";
+import {
+  EDITOR_FONT_SIZE,
+  EDITOR_LINE_HEIGHT,
+  EDITOR_PADDING_BOTTOM,
+  EDITOR_PADDING_TOP,
+} from "@/editor/geometry";
 import { loadMonaco, type MonacoApi } from "@/editor/monaco";
 import { MONO_FONT, currentThemeName } from "@/editor/theme";
 
@@ -27,12 +35,18 @@ export interface MonacoOptions {
   /** Host height bounds in pixels; content sizes between. */
   readonly minHeight: number;
   readonly maxHeight: number;
+  /** Content height between the bounds, in pixels. */
+  readonly onSize: (height: number) => void;
   readonly onDocChanged?: (text: string) => void;
   readonly onRunRequest?: () => void;
   readonly onCursorChanged?: (status: CursorStatus) => void;
 }
 
 export interface MonacoHandle {
+  /** Created and laid out; the skeleton may fade. */
+  readonly ready: Readonly<Ref<boolean>>;
+  /** Latest document, queued or live, for the skeleton. */
+  readonly queuedDoc: Readonly<Ref<string>>;
   mount: (host: HTMLElement, doc: string, dialectId: DialectId) => void;
   /** Replace the whole document, keeping the undo stack. */
   setDoc: (text: string) => void;
@@ -45,8 +59,9 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
   let api: MonacoApi | null = null;
   let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
   let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
-  let host: HTMLElement | null = null;
   let destroyed = false;
+  const ready = ref(false);
+  const queuedDoc = ref("");
   // Latest queued state, applied when the editor mounts.
   let pendingDoc: string | null = null;
   let pendingDialect: DialectId | null = null;
@@ -54,6 +69,7 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
   let diagnosticQueued = false;
 
   function applyDoc(text: string): void {
+    queuedDoc.value = text;
     if (api === null || editor === null) {
       pendingDoc = text;
       return;
@@ -122,13 +138,13 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
   }
 
   function sizeHost(): void {
-    if (editor === null || host === null) return;
+    if (editor === null) return;
     const content = editor.getContentHeight();
     const height = Math.min(
       Math.max(content, options.minHeight),
       options.maxHeight,
     );
-    host.style.height = `${String(height)}px`;
+    options.onSize(height);
   }
 
   async function create(
@@ -139,15 +155,13 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
     const loaded = await loadMonaco();
     if (destroyed) return;
     api = loaded;
-    host = element;
-    element.style.height = `${String(options.minHeight)}px`;
     editor = loaded.editor.create(element, {
       value: pendingDoc ?? doc,
       language: languageId(pendingDialect ?? dialectId),
       theme: currentThemeName(),
       fontFamily: MONO_FONT,
-      fontSize: 15,
-      lineHeight: 23,
+      fontSize: EDITOR_FONT_SIZE,
+      lineHeight: EDITOR_LINE_HEIGHT,
       readOnly: options.readOnly,
       domReadOnly: options.readOnly,
       ariaLabel: options.ariaLabel,
@@ -171,7 +185,7 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
       wordBasedSuggestions: "off",
       snippetSuggestions: "none",
       suggest: { showKeywords: true, preview: false },
-      padding: { top: 12, bottom: 12 },
+      padding: { top: EDITOR_PADDING_TOP, bottom: EDITOR_PADDING_BOTTOM },
       scrollbar: { alwaysConsumeMouseWheel: false },
     });
     decorations = editor.createDecorationsCollection();
@@ -215,21 +229,34 @@ export function useMonaco(options: MonacoOptions): MonacoHandle {
       applyDiagnostic(pendingDiagnostic);
       pendingDiagnostic = null;
     }
+
+    // Reveal only after the first layout at the final
+    // height: the host keeps the editor transparent
+    // under the skeleton until ready flips, so the
+    // unstyled editor base never shows.
+    editor.layout();
+    globalThis.requestAnimationFrame(() => {
+      if (!destroyed) ready.value = true;
+    });
   }
 
   function destroy(): void {
     destroyed = true;
+    ready.value = false;
     editor?.dispose();
     editor = null;
     decorations = null;
-    host = null;
   }
 
   onBeforeUnmount(destroy);
 
   return {
+    ready,
+    queuedDoc,
     mount(element, doc, dialectId) {
       destroyed = false;
+      ready.value = false;
+      queuedDoc.value = pendingDoc ?? doc;
       void create(element, doc, dialectId);
     },
     setDoc: applyDoc,
