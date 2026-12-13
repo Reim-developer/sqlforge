@@ -80,6 +80,7 @@ pub const sqlite: dialect.Desc = .{
     .select_into = false,
     .dml_cte = false,
     .concat_bp = ast.bp.concat,
+    .relational_bp = ast.bp.relational,
     .json_arrow_bp = ast.bp.concat,
     .unary_minus_bp = ast.bp.unary_operand,
     .pow_right_assoc = true,

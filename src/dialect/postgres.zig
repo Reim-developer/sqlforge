@@ -320,6 +320,7 @@ pub const postgres: dialect.Desc = .{
     .select_into = true,
     .dml_cte = true,
     .concat_bp = 45,
+    .relational_bp = ast.bp.comparison,
     .json_arrow_bp = 45,
     .unary_minus_bp = 70,
     .pow_right_assoc = false,

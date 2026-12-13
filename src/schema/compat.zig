@@ -357,6 +357,16 @@ pub fn castCompatDeclared(self: anytype, src: ExprInfo, target: TypeClass, targe
         if (src_time and !target_time) return false;
         if (src_date and target_time) return false;
     }
+    // Only integer (not bigint or smallint) casts
+    // to boolean among the numeric types.
+    if (target_declared.len > 0 and
+        std.mem.eql(u8, target_declared, "boolean") and
+        src.class == .integer and src.declared.len > 0 and
+        !std.mem.eql(u8, src.declared, "int") and
+        !std.mem.eql(u8, src.declared, "integer"))
+    {
+        return false;
+    }
     // Boolean casts only to boolean, integer (not
     // bigint, smallint, or numeric), and text-family
     // types in PostgreSQL.
@@ -416,7 +426,7 @@ fn classCastCompat(src: TypeClass, target: TypeClass) bool {
         .real, .numeric => target == .json or target == .money,
         .datetime, .interval => target == .json,
         .json => target.isNumericFamily() or target == .boolean or
-            target == .datetime or target == .interval or target == .json,
+            target == .json,
         .uuid => target == .blob,
         .blob => target == .integer or target == .uuid,
         .array, .other, .money => false,

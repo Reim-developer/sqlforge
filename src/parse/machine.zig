@@ -1519,7 +1519,13 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                     else => unreachable,
                 };
                 f.stage = .like_pattern;
-                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
+                // The pattern is a b_expr: it stops
+                // before comparison operators, which
+                // then apply to the LIKE result.
+                try pushFrame(self, .{ .bp = .{ .min_bp = if (desc.pg_fragments)
+                    ast.bp.relational
+                else
+                    ast.bp.above_comparison } });
                 return;
             },
             else => {},

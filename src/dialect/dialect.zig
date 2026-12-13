@@ -141,6 +141,11 @@ pub const Desc = struct {
     /// binds it with the multiplicative operators;
     /// PostgreSQL binds it with the other operators.
     concat_bp: u8,
+    /// Binding power of `<`, `<=`, `>`, `>=`. SQLite
+    /// binds them above equality; PostgreSQL binds
+    /// every comparison operator at one level, below
+    /// BETWEEN, IN, and the LIKE family.
+    relational_bp: u8,
     /// Binding power of `->` and `->>`.
     json_arrow_bp: u8,
     /// Binding power of unary minus/plus operands.
@@ -258,6 +263,7 @@ pub const Desc = struct {
     pub fn bindingPower(self: Desc, op: ast.BinaryOp) u8 {
         return switch (std.meta.activeTag(op)) {
             .concat => self.concat_bp,
+            .lt, .le, .gt, .ge => self.relational_bp,
             .json_arrow, .json_arrow_text => self.json_arrow_bp,
             else => op.bindingPower(),
         };

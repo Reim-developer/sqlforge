@@ -537,6 +537,12 @@ test "hostile pg: checker verdicts from the scale differential" {
         .{ .sql = "SELECT 1 FROM people WHERE greatest(NULL)", .ok = false },
         .{ .sql = "UPDATE people SET age = CASE WHEN true THEN NULL ELSE NULL END", .ok = false },
         .{ .sql = "UPDATE people SET age = NULL", .ok = true },
+        .{ .sql = "SELECT (name LIKE 'a%' < true) FROM people", .ok = true },
+        .{ .sql = "SELECT (true > age IN (1)) FROM people", .ok = true },
+        .{ .sql = "SELECT (NULL + NULL) FROM people", .ok = false },
+        .{ .sql = "SELECT id::boolean FROM people", .ok = false },
+        .{ .sql = "SELECT age::boolean FROM people", .ok = true },
+        .{ .sql = "SELECT 1 FROM people WHERE nullif(NULL, age)", .ok = false },
     };
     for (cases) |case| {
         var report = try schema.check(testing.allocator, &s, case.sql, .{});

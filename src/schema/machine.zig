@@ -334,7 +334,8 @@ fn finishQuery(self: anytype, f: *QueryFrame) CheckError!void {
         const collectors = self.outer_collectors.items();
         std.debug.assert(collectors.len > 0);
         const top = collectors[collectors.len - 1];
-        f.outcome.outer_refs = try self.alloc.dupe(
+        f.outcome.outer_refs = try mem.finishSlice(
+            self.alloc,
             context_mod.Resolved,
             top.refs.constItems(),
         );
@@ -357,7 +358,7 @@ fn stepQuery(self: anytype, f: *QueryFrame) CheckError!void {
                     }
                 }
                 try self.outer_collectors.append(self.alloc, .{
-                    .binding_ids = try self.alloc.dupe(u32, ids.constItems()),
+                    .binding_ids = try mem.finishSlice(self.alloc, u32, ids.constItems()),
                 });
                 f.has_collector = true;
             }
@@ -3357,7 +3358,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             const a = f.arg_infos.constItems()[0];
             const b = f.arg_infos.constItems()[1];
             try self.checkComparison(f.span, a, b);
-            f.info.class = a.class;
+            f.info.class = if (isNullLiteral(a)) b.class else a.class;
             f.info.element_class = a.element_class;
             f.info.nullable = true;
             return;

@@ -299,6 +299,9 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             info.class = .boolean;
         },
         .add, .sub, .mul, .div, .mod => {
+            if (strict and isNullLiteral(a) and isNullLiteral(r)) {
+                try self.fail(expr.span, .type_mismatch, "", "operator is not unique: unknown and unknown", .{});
+            }
             if (strict and (a.class == .money or r.class == .money)) {
                 const ok = ((b.op == .add or b.op == .sub) and a.class == .money and r.class == .money) or
                     (b.op == .mul and ((a.class == .money and r.class.isNumericFamily()) or
