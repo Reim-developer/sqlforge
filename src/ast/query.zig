@@ -22,6 +22,7 @@ const Update = ast.Update;
 const Delete = ast.Delete;
 const Merge = ast.Merge;
 const JsonExpr = ast.JsonExpr;
+const XmlExpr = ast.XmlExpr;
 
 /// A WITH clause.
 pub const With = struct {
@@ -306,6 +307,9 @@ pub const TableExpr = struct {
         /// ROWS FROM (f(...), g(...))
         /// [WITH ORDINALITY] (PostgreSQL).
         rows_from: RowsFrom,
+        /// XMLTABLE (PostgreSQL). Boxed like
+        /// `json_table`.
+        xml_table: *XmlTable,
     };
 
     pub const RowsFrom = struct {
@@ -378,6 +382,28 @@ pub const TableExpr = struct {
     pub const Constraint = union(enum) {
         on: *Expr,
         using: SmallVector(Name, 2),
+    };
+};
+
+/// XMLTABLE: an optional XMLNAMESPACES list, a
+/// row expression, a PASSING operand, and a
+/// COLUMNS list.
+pub const XmlTable = struct {
+    span: Span,
+    namespaces: []XmlExpr.Namespace = &.{},
+    row: *Expr,
+    passing: XmlExpr.Passing,
+    columns: []Column = &.{},
+    alias: ?TableAlias = null,
+
+    pub const Column = struct {
+        name: Name,
+        /// Null for a FOR ORDINALITY column.
+        type_name: ?TypeName = null,
+        ordinality: bool = false,
+        path: ?*Expr = null,
+        default: ?*Expr = null,
+        not_null: bool = false,
     };
 };
 

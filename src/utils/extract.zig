@@ -71,6 +71,8 @@ const CycleClause = ast.CycleClause;
 const TableSample = ast.TableSample;
 const JsonExpr = ast.JsonExpr;
 const JsonTable = ast.JsonTable;
+const XmlExpr = ast.XmlExpr;
+const XmlTable = ast.XmlTable;
 const InsertTarget = ast.InsertTarget;
 const OfType = ast.OfType;
 
@@ -358,6 +360,11 @@ fn nameRole(
     if (P == JsonTable.Exists and isField(field, "name")) return .{ .role = .column_definition };
     if (P == JsonTable.Nested and isField(field, "path_name")) return .{ .role = .alias_definition };
     if (P == JsonTable.Nested and isField(field, "columns") and isVariant(variant, "ordinality")) return .{ .role = .column_definition };
+    if (P == XmlExpr.Element and isField(field, "name")) return .{ .role = .alias_definition };
+    if (P == XmlExpr.Pi and isField(field, "name")) return .{ .role = .alias_definition };
+    if (P == XmlExpr.NamedOpt and isField(field, "name")) return .{ .role = .alias_definition };
+    if (P == XmlExpr.Namespace and isField(field, "alias")) return .{ .role = .alias_definition };
+    if (P == XmlTable.Column and isField(field, "name")) return .{ .role = .column_definition };
     if (P == CreateTrigger.Referencing and isField(field, "name")) return .{ .role = .alias_definition };
     if (P == MergeInsertAction and isField(field, "columns")) return .{ .role = .column_target };
     if (P == Assignment and isField(field, "columns")) return .{ .role = .column_target };

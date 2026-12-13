@@ -152,6 +152,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             child.see(o.right, &h);
         },
         .json => |j| h = maxU(h, jsonChildHeight(j)),
+        .xml => |x| h = maxU(h, xmlChildHeight(x)),
         .is_json => |n| child.see(n.expr, &h),
     }
     h += 1;
@@ -298,6 +299,10 @@ fn kindHeights(kind: Expr.Kind) Heights {
             const h: u32 = jsonChildHeight(j) + 1;
             break :blk .{ .h = h, .w = h };
         },
+        .xml => |x| blk: {
+            const h: u32 = xmlChildHeight(x) + 1;
+            break :blk .{ .h = h, .w = h };
+        },
         .is_json => |n| plus1(n.expr),
     };
 }
@@ -370,6 +375,35 @@ fn jsonChildHeight(j: *const ast.JsonExpr) u32 {
             for (q.passing) |passing| see.expr(passing.value, &h);
             see.behavior(q.on_empty, &h);
             see.behavior(q.on_error, &h);
+        },
+    }
+    return h;
+}
+
+/// The tallest child height inside an XML form.
+fn xmlChildHeight(x: *const ast.XmlExpr) u32 {
+    var h: u32 = 0;
+    const see = struct {
+        fn expr(e: *const Expr, acc: *u32) void {
+            acc.* = maxU(acc.*, e.depth);
+        }
+    };
+    switch (x.kind) {
+        .element => |e| {
+            for (e.attributes) |attr| see.expr(attr.value, &h);
+            for (e.content) |content| see.expr(content, &h);
+        },
+        .forest => |items| for (items) |item| see.expr(item.value, &h),
+        .pi => |p| if (p.content) |content| see.expr(content, &h),
+        .root => |r| {
+            see.expr(r.xml, &h);
+            if (r.version == .expr) see.expr(r.version.expr, &h);
+        },
+        .parse => |p| see.expr(p.expr, &h),
+        .serialize => |s| see.expr(s.expr, &h),
+        .exists => |e| {
+            see.expr(e.path, &h);
+            see.expr(e.passing.expr, &h);
         },
     }
     return h;

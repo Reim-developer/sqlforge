@@ -25,6 +25,7 @@ const model = @import("model.zig");
 const context_mod = @import("context.zig");
 const expr_mod = @import("expr.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 
 const SmallVector = mem.SmallVector;
 const CheckError = context_mod.CheckError;
@@ -1282,6 +1283,10 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                     try self.bindRowsFrom(f.te, f.scope);
                     popFrame(self);
                 },
+                .xml_table => {
+                    try xml_mod.bindXmlTable(self, f.te, f.scope);
+                    popFrame(self);
+                },
                 .join => {
                     // Join chains build left-deep
                     // trees of unbounded length; walk
@@ -1694,6 +1699,12 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     }
                     finishExpr(self, info);
                 },
+                .xml => {
+                    f.info = .{ .class = .any, .nullable = true };
+                    f.seq_i = 0;
+                    f.seq_first = false;
+                    f.stage = .seq_next;
+                },
                 .json => |j| {
                     if (j.kind == .array and j.kind.array.query != null) {
                         f.stage = .json_array_q_done;
@@ -2077,7 +2088,7 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                         f.stage = .spine_next;
                     }
                 },
-                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .expand, .json => unreachable,
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .expand, .json, .xml => unreachable,
             }
         },
         .spine_at_done => {
@@ -2352,6 +2363,7 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
             f.info.nullable = false;
         },
         .json => |j| try json_mod.tail(self, f.expr, j, infos, &f.info),
+        .xml => |x| try xml_mod.tail(self, f.expr, x, infos, &f.info),
         .row => {
             f.info.reclassify(.other);
             f.info.record_fields = try recordFields(self, infos);
@@ -2425,6 +2437,7 @@ fn seqTotal(expr: *const Expr) usize {
         .overlaps => 4,
         .array => |a| a.elements.len,
         .json => |j| json_mod.childCount(j),
+        .xml => |x| xml_mod.childCount(x),
         // Only sequential-child forms reach here;
         // the explicit list keeps the switch
         // exhaustive over Expr.Kind.
@@ -2467,6 +2480,7 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
         .overlaps => overlapsEndpoint(expr, index),
         .array => |a| a.elements.constItems()[index],
         .json => |j| json_mod.childAt(j, index),
+        .xml => |x| xml_mod.childAt(x, index),
         .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json => unreachable,
     };
 }

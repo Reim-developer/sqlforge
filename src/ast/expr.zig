@@ -336,6 +336,9 @@ pub const Expr = struct {
         json: *JsonExpr,
         /// `IS [NOT] JSON` predicate (PostgreSQL).
         is_json: IsJson,
+        /// XML special forms (PostgreSQL). Boxed
+        /// like `json`.
+        xml: *XmlExpr,
     };
 
     /// Payload of `unary`.
@@ -461,6 +464,101 @@ pub const IsJson = struct {
     negated: bool,
     kind: ?enum { value, object, array, scalar } = null,
     unique: ?JsonExpr.Unique = null,
+};
+
+/// An XML special form (PostgreSQL):
+/// XMLELEMENT, XMLFOREST, XMLPI, XMLROOT,
+/// XMLPARSE, XMLSERIALIZE, and XMLEXISTS.
+/// XMLCONCAT and XMLAGG are ordinary function
+/// and aggregate calls in the catalog.
+pub const XmlExpr = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        element: Element,
+        forest: []NamedOpt,
+        pi: Pi,
+        root: Root,
+        parse: Parse,
+        serialize: Serialize,
+        exists: Exists,
+    };
+
+    /// A value with its AS name, as in
+    /// XMLATTRIBUTES(value AS name).
+    pub const Named = struct {
+        value: *Expr,
+        name: Name,
+    };
+
+    /// A value with an optional AS name, as in
+    /// XMLFOREST(value [AS name]). An unnamed
+    /// value must be a column reference.
+    pub const NamedOpt = struct {
+        value: *Expr,
+        name: ?Name = null,
+    };
+
+    pub const Element = struct {
+        name: Name,
+        attributes: []NamedOpt = &.{},
+        content: []*Expr = &.{},
+    };
+
+    pub const Pi = struct {
+        name: Name,
+        content: ?*Expr = null,
+    };
+
+    pub const Root = struct {
+        xml: *Expr,
+        version: Version,
+        standalone: ?Standalone = null,
+
+        pub const Standalone = enum { yes, no, no_value };
+
+        pub const Version = union(enum) {
+            expr: *Expr,
+            no_value,
+        };
+    };
+
+    pub const Parse = struct {
+        document: bool,
+        expr: *Expr,
+    };
+
+    pub const Serialize = struct {
+        document: bool,
+        expr: *Expr,
+        type_name: TypeName,
+    };
+
+    pub const Exists = struct {
+        path: *Expr,
+        passing: Passing,
+    };
+
+    /// A PASSING clause operand. The operand is
+    /// a primary expression in PostgreSQL: a
+    /// cast or operator form needs parentheses.
+    pub const Passing = struct {
+        by: By = .none,
+        expr: *Expr,
+
+        pub const By = enum { none, value, ref };
+    };
+
+    /// One XMLNAMESPACES entry.
+    pub const Namespace = struct {
+        uri: ?*Expr = null,
+        alias: ?Name = null,
+        /// True for the DEFAULT entry, which
+        /// PostgreSQL parses and then rejects
+        /// as not supported.
+        is_default: bool = false,
+    };
 };
 
 /// A SQL/JSON special form (PostgreSQL):

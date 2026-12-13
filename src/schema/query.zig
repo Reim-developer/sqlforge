@@ -170,6 +170,15 @@ fn pgResultName(self: anytype, expr: *const ast.Expr) []const u8 {
             .value => "json_value",
             .query => "json_query",
         },
+        .xml => |x| return switch (x.kind) {
+            .element => "xmlelement",
+            .forest => "xmlforest",
+            .pi => "xmlpi",
+            .root => "xmlroot",
+            .parse => "xmlparse",
+            .serialize => "xmlserialize",
+            .exists => "xmlexists",
+        },
         else => return "?column?",
     }
 }
@@ -387,6 +396,13 @@ fn collectLockLeaves(self: anytype, scope: *Scope, te: *const ast.TableExpr, lea
         },
         .rows_from => |rf| {
             if (rf.alias) |alias| try leaves.append(self.alloc, .{
+                .key = try self.nameKey(alias.name),
+                .display = self.nameText(alias.name),
+                .kind = .function,
+            });
+        },
+        .xml_table => |xt| {
+            if (xt.alias) |alias| try leaves.append(self.alloc, .{
                 .key = try self.nameKey(alias.name),
                 .display = self.nameText(alias.name),
                 .kind = .function,
@@ -633,7 +649,7 @@ fn tableReferencesCte(self: anytype, te: *const ast.TableExpr, key: []const u8) 
         },
         .join => |j| return tableReferencesCte(self, j.left, key) or tableReferencesCte(self, j.right, key),
         .paren => |p| return tableReferencesCte(self, p.inner, key),
-        .subquery, .function, .values, .json_table, .rows_from => return false,
+        .subquery, .function, .values, .json_table, .rows_from, .xml_table => return false,
     }
 }
 

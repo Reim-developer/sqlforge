@@ -111,13 +111,13 @@ test "146: SQL/JSON constructors parse, print, and check" {
 }
 
 test "146: SQL/JSON query functions parse, print, and check" {
-    try roundTrips("SELECT JSON_EXISTS(j, '$.a' PASSING 1 AS v RETURNING boolean ON ERROR UNKNOWN) FROM t");
-    try roundTrips("SELECT JSON_VALUE(j, '$.a' RETURNING int ON EMPTY DEFAULT 0 ON ERROR NULL) FROM t");
-    try roundTrips("SELECT JSON_QUERY(j, '$.a' WITH CONDITIONAL ARRAY WRAPPER OMIT QUOTES ON SCALAR STRING ON EMPTY EMPTY ARRAY ON ERROR DEFAULT '{}') FROM t");
+    try roundTrips("SELECT JSON_EXISTS(j, '$.a' PASSING 1 AS v RETURNING boolean UNKNOWN ON ERROR) FROM t");
+    try roundTrips("SELECT JSON_VALUE(j, '$.a' RETURNING int DEFAULT 0 ON EMPTY NULL ON ERROR) FROM t");
+    try roundTrips("SELECT JSON_QUERY(j, '$.a' WITH CONDITIONAL ARRAY WRAPPER OMIT QUOTES ON SCALAR STRING EMPTY ARRAY ON EMPTY DEFAULT '{}' ON ERROR) FROM t");
     try roundTrips("SELECT JSON_QUERY(j, '$.a' WITHOUT ARRAY WRAPPER KEEP QUOTES) FROM t");
     try roundTrips("SELECT JSON_VALUE(j FORMAT JSON ENCODING UTF8, '$.a') FROM t");
-    try rejectsPostgres("SELECT JSON_EXISTS(j, '$.a' ON EMPTY TRUE) FROM t");
-    try rejectsPostgres("SELECT JSON_VALUE(j, '$.a' ON ERROR TRUE) FROM t");
+    try rejectsPostgres("SELECT JSON_EXISTS(j, '$.a' TRUE ON EMPTY) FROM t");
+    try rejectsPostgres("SELECT JSON_VALUE(j, '$.a' TRUE ON ERROR) FROM t");
     try rejectsSqlite("SELECT JSON_EXISTS(j, '$.a' PASSING 1 AS v) FROM t");
     try testing.expectEqual(.ok, try status(base_ddl, "SELECT JSON_EXISTS(j, '$.a') FROM t"));
     try testing.expectEqual(.failed, try status(base_ddl, "SELECT JSON_VALUE(j, 'nope') FROM t"));
@@ -128,7 +128,7 @@ test "146: SQL/JSON query functions parse, print, and check" {
 }
 
 test "146: JSON_TABLE parses, prints, and checks" {
-    try roundTrips("SELECT * FROM JSON_TABLE(j, '$.a[*]' AS r PASSING 1 AS v COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b boolean EXISTS PATH '$.b' ON ERROR FALSE, c jsonb FORMAT JSON PATH '$.c' WITH ARRAY WRAPPER OMIT QUOTES ON EMPTY EMPTY ARRAY ON ERROR DEFAULT '[]', NESTED PATH '$.d[*]' AS d COLUMNS (e int, f text PATH '$.f')) ON ERROR EMPTY) AS jt");
+    try roundTrips("SELECT * FROM JSON_TABLE(j, '$.a[*]' AS r PASSING 1 AS v COLUMNS (n FOR ORDINALITY, a int PATH '$.a', b boolean EXISTS PATH '$.b' FALSE ON ERROR, c jsonb FORMAT JSON PATH '$.c' WITH ARRAY WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY DEFAULT '[]' ON ERROR, NESTED PATH '$.d[*]' AS d COLUMNS (e int, f text PATH '$.f')) EMPTY ON ERROR) AS jt");
     try roundTrips("SELECT jt.a FROM t, LATERAL JSON_TABLE(t.j, '$' COLUMNS (a int)) AS jt");
     try rejectsPostgres("SELECT * FROM JSON_TABLE(j, '$' COLUMNS ()) AS jt");
     try rejectsSqlite("SELECT * FROM JSON_TABLE(j, '$' COLUMNS (a int)) AS jt");

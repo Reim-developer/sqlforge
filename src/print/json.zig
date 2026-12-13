@@ -75,19 +75,24 @@ pub fn printQuotes(w: *Writer, quotes: ?JsonExpr.Quotes) Writer.Error!void {
 /// The text of a behavior clause up to a DEFAULT
 /// expression, which prints as a child frame.
 fn behaviorPrefix(empty: bool, behavior: JsonExpr.Behavior) []const u8 {
-    const clause: []const u8 = if (empty) " ON EMPTY" else " ON ERROR";
-    _ = clause;
+    _ = empty;
     return switch (behavior) {
-        .error_ => if (empty) " ON EMPTY ERROR" else " ON ERROR ERROR",
-        .null_ => if (empty) " ON EMPTY NULL" else " ON ERROR NULL",
-        .true_ => " ON ERROR TRUE",
-        .false_ => " ON ERROR FALSE",
-        .unknown => " ON ERROR UNKNOWN",
-        .empty => " ON ERROR EMPTY",
-        .empty_array => if (empty) " ON EMPTY EMPTY ARRAY" else " ON ERROR EMPTY ARRAY",
-        .empty_object => if (empty) " ON EMPTY EMPTY OBJECT" else " ON ERROR EMPTY OBJECT",
-        .default => if (empty) " ON EMPTY DEFAULT " else " ON ERROR DEFAULT ",
+        .error_ => " ERROR",
+        .null_ => " NULL",
+        .true_ => " TRUE",
+        .false_ => " FALSE",
+        .unknown => " UNKNOWN",
+        .empty => " EMPTY",
+        .empty_array => " EMPTY ARRAY",
+        .empty_object => " EMPTY OBJECT",
+        .default => " DEFAULT ",
     };
+}
+
+/// The ON EMPTY or ON ERROR suffix of a
+/// behavior clause.
+fn behaviorSuffix(empty: bool) []const u8 {
+    return if (empty) " ON EMPTY" else " ON ERROR";
 }
 
 /// One JSON expression form on the printer
@@ -237,6 +242,7 @@ pub fn stepJson(w: *Writer, ctx: Ctx, f: *JsonFrame) Writer.Error!void {
         },
         .tail => try stepJsonTail(w, ctx, f),
         .behavior_done => {
+            try w.writeAll(behaviorSuffix(f.tail_step == 6));
             f.stage = .tail;
         },
         .close => try stepJsonClose(w, ctx, f),
@@ -375,7 +381,10 @@ fn printBehavior(
             try pushExpr(ctx, f, e, .behavior_done);
             return true;
         },
-        else => return false,
+        else => {
+            try w.writeAll(behaviorSuffix(empty));
+            return false;
+        },
     }
 }
 
@@ -473,6 +482,7 @@ pub fn stepJsonTable(
         .columns_done => {
             if (f.t.on_error) |behavior| {
                 try w.writeAll(behaviorPrefix(false, behavior));
+                try w.writeAll(behaviorSuffix(false));
             }
             try w.writeByte(')');
             if (f.t.with_ordinality)
@@ -533,6 +543,7 @@ pub fn stepJsonColumns(
         .nested_columns_done => try afterJsonColumn(w, ctx, f),
         .col_path_done => try stepJsonColumnTail(w, ctx, f),
         .behavior_done => {
+            try w.writeAll(behaviorSuffix(f.behavior_phase == 0));
             f.behavior_phase += 1;
             try stepJsonColumnTail(w, ctx, f);
         },
@@ -615,6 +626,9 @@ fn stepJsonColumnTail(
                 null;
             if (behavior) |b| {
                 try w.writeAll(behaviorPrefix(f.behavior_phase == 0, b));
+                if (b != .default) {
+                    try w.writeAll(behaviorSuffix(f.behavior_phase == 0));
+                }
                 if (b == .default) {
                     f.stage = .behavior_done;
                     try pushFrame(ctx, .{ .expr = .{
@@ -634,6 +648,7 @@ fn stepJsonColumnTail(
             if (f.behavior_phase == 1) {
                 if (e.on_error) |b| {
                     try w.writeAll(behaviorPrefix(false, b));
+                    try w.writeAll(behaviorSuffix(false));
                 }
                 f.behavior_phase = 2;
             }

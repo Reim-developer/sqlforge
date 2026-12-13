@@ -30,6 +30,7 @@ const mem = @import("mem");
 const parser_mod = @import("parser.zig");
 const expr_mod = @import("expr.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 const SmallVector = mem.SmallVector;
 const Span = ast.Span;
 const Error = parser_mod.Error;
@@ -69,6 +70,8 @@ pub const Frame = union(enum) {
     json: json_mod.JsonFrame,
     json_table: json_mod.JsonTableFrame,
     json_columns: json_mod.JsonColumnsFrame,
+    xml: xml_mod.XmlFrame,
+    xml_table: xml_mod.XmlTableFrame,
     select_item: SelectItemFrame,
     group_item: GroupItemFrame,
     window_def: WindowDefFrame,
@@ -261,6 +264,8 @@ fn stepFrame(self: anytype) Error!void {
         .json => |*f| try json_mod.stepJson(self, f),
         .json_table => |*f| try json_mod.stepJsonTable(self, f),
         .json_columns => |*f| try json_mod.stepJsonColumns(self, f),
+        .xml => |*f| try xml_mod.stepXml(self, f),
+        .xml_table => |*f| try xml_mod.stepXmlTable(self, f),
         .select_item => |*f| try stepSelectItem(self, f),
         .group_item => |*f| try stepGroupItem(self, f),
         .window_def => |*f| try stepWindowDef(self, f),
@@ -912,6 +917,14 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 try pushFrame(self, .{ .call = .{ .name = name } });
                 return;
             }
+            // XMLTABLE is a PostgreSQL table form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.atKw(.xmltable) and self.peek(1).kind == .lparen)
+            {
+                f.stage = .json_table_done;
+                try pushFrame(self, .{ .xml_table = .{ .lateral = f.lateral } });
+                return;
+            }
             // JSON_TABLE is a PostgreSQL table form.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 self.atKw(.json_table) and self.peek(1).kind == .lparen)
@@ -1357,7 +1370,9 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // SQLite two-word postfix: expr NOT NULL means
     // IS NOT NULL. NOT before IN, LIKE, BETWEEN, and
     // the other infix forms is handled below.
-    if (self.atKw(.not) and self.peekKw(1) == .null) {
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+        self.atKw(.not) and self.peekKw(1) == .null)
+    {
         if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance(); // NOT
         const t = self.advance(); // NULL
@@ -2445,6 +2460,26 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                         .json_exists => .exists,
                         .json_value => .value,
                         else => .query,
+                    } } });
+                    return;
+                }
+            },
+            .xmlelement, .xmlforest, .xmlpi, .xmlroot, .xmlparse, .xmlserialize, .xmlexists => {
+                // XML special forms are PostgreSQL
+                // forms; without them the words are
+                // function names. XMLATTRIBUTES and
+                // XMLNAMESPACES stand only inside
+                // their parent forms.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .child_done;
+                    try pushFrame(self, .{ .xml = .{ .kind = switch (k) {
+                        .xmlelement => .element,
+                        .xmlforest => .forest,
+                        .xmlpi => .pi,
+                        .xmlroot => .root,
+                        .xmlparse => .parse,
+                        .xmlserialize => .serialize,
+                        else => .exists,
                     } } });
                     return;
                 }

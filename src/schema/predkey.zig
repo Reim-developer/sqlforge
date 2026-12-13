@@ -478,7 +478,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
             try e.pushRaw("ROW(");
         },
         .default => try raw(enc, "DEF"),
-        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified, .at_time_zone, .overlaps, .row_star, .expand, .json, .is_json => {
+        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified, .at_time_zone, .overlaps, .row_star, .expand, .json, .xml, .is_json => {
             // Constructs outside SQLite's expression
             // semantics: no verdict is guessed.
             enc.unknown = true;

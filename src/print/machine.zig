@@ -26,6 +26,7 @@ const printer_core = @import("printer.zig");
 const expr_mod = @import("expr.zig");
 const stmt_mod = @import("stmt.zig");
 const json_mod = @import("json.zig");
+const xml_mod = @import("xml.zig");
 const Ctx = printer_core.Ctx;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
@@ -63,6 +64,8 @@ pub const Frame = union(enum) {
     json: json_mod.JsonFrame,
     json_table: json_mod.JsonTableFrame,
     json_columns: json_mod.JsonColumnsFrame,
+    xml: xml_mod.XmlFrame,
+    xml_table: xml_mod.XmlTableFrame,
 };
 
 /// Chunked frame stack: inline frames first, then
@@ -193,6 +196,8 @@ fn stepFrame(w: *Writer, ctx: Ctx) Writer.Error!void {
         .json => |*f| try json_mod.stepJson(w, ctx, f),
         .json_table => |*f| try json_mod.stepJsonTable(w, ctx, f),
         .json_columns => |*f| try json_mod.stepJsonColumns(w, ctx, f),
+        .xml => |*f| try xml_mod.stepXml(w, ctx, f),
+        .xml_table => |*f| try xml_mod.stepXmlTable(w, ctx, f),
     }
 }
 
@@ -832,6 +837,10 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     f.stage = .child_done;
                     try pushFrame(ctx, .{ .json_table = .{ .t = jt } });
                 },
+                .xml_table => |xt| {
+                    f.stage = .child_done;
+                    try pushFrame(ctx, .{ .xml_table = .{ .t = xt } });
+                },
                 .rows_from => {
                     try w.writeAll("ROWS FROM (");
                     f.i = 0;
@@ -878,7 +887,7 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     try w.writeByte(')');
                     if (p.alias) |alias| try printTableAlias(w, ctx, alias);
                 },
-                .json_table => {},
+                .json_table, .xml_table => {},
                 else => unreachable,
             }
             popFrame(ctx);
@@ -1637,6 +1646,10 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try w.writeByte('(');
             f.stage = .second_done;
             try pushFrame(ctx, .{ .expr = .{ .e = base, .ctx_bp = 0 } });
+        },
+        .xml => |x| {
+            f.stage = .close;
+            try pushFrame(ctx, .{ .xml = .{ .x = x } });
         },
         .json => |j| {
             f.stage = .close;
