@@ -2401,7 +2401,7 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
             }
             // All-NULL arguments resolve to text, as
             // PostgreSQL resolves the unknown type.
-            const joined = result orelse
+            const joined: TypeClass = result orelse
                 if (self.dialect.operator_typing == .strict) .text else .any;
             if (joined != .text and joined != .any) {
                 for (literals.constItems()) |lit| {
@@ -3384,7 +3384,7 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
         }
         // All-NULL arguments resolve to text, as
         // PostgreSQL resolves the unknown type.
-        const joined = result orelse
+        const joined: TypeClass = result orelse
             if (self.dialect.operator_typing == .strict) .text else .any;
         if (joined != .text and joined != .any) {
             for (literals.constItems()) |lit| {
