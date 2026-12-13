@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="128" height="128" alt="sqlforge logo">
+</p>
+
 # sqlforge
 
 [![CI](https://github.com/Reim-developer/sqlforge/actions/workflows/ci.yml/badge.svg)](https://github.com/Reim-developer/sqlforge/actions/workflows/ci.yml)

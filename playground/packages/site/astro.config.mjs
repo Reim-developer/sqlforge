@@ -25,7 +25,15 @@ export default defineConfig({
       title: "sqlforge",
       description:
         "sqlforge is a SQL parser library for Zig: a typed AST with a source span on every node, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking that mirrors SQLite prepare verdicts.",
-      favicon: "/favicon.svg",
+      favicon: "/favicon-32x32.png",
+      // Header logo: a 128px rendering of the project
+      // icon (assets/icon.png at the repository root is
+      // the 512px master), sized for the header instead
+      // of shipping the master to every page.
+      logo: {
+        src: "./src/assets/icon.png",
+        alt: "sqlforge logo",
+      },
       // JetBrains Mono (variable, weight axis only) is
       // self-hosted from the Fontsource package through
       // the build: no CDN, unicode-range subsets, and
