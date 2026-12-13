@@ -22,6 +22,8 @@
 //! - +(a / 2) printed +a / 2, regrouping at the
 //!   shared unary/multiplicative level (shard 1,
 //!   index 148593).
+//! - LEFT 'xyz' printed "LEFT" 'xyz', which did
+//!   not re-parse (shard 2, index 265274).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -114,4 +116,10 @@ test "unary operand at shared level round-trips" {
         "CREATE TABLE prt1_m (a int, b int, c int) " ++
             "PARTITION BY RANGE (a, +(a(b) / 2))",
     );
+}
+
+test "quoted type name typed literal round-trips" {
+    try roundTrip("INSERT INTO itest2 VALUES (LEFT 'xyz')");
+    try roundTrip("SELECT \"LEFT\" 'xyz'");
+    try roundTrip("SELECT \"a\" FROM t");
 }

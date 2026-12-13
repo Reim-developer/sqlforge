@@ -2250,6 +2250,19 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
         },
         .quoted_ident, .backtick_ident, .bracket_ident => {
+            // A quoted type name before a string is
+            // a typed literal in PostgreSQL
+            // ("LEFT" 'xyz'); the printer quotes
+            // type words that cannot stand bare.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                t.kind == .quoted_ident)
+            {
+                if (try self.tryParseTypedLiteral()) |e| {
+                    self.res_expr = e;
+                    popFrame(self);
+                    return;
+                }
+            }
             const name = try self.parseName();
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
