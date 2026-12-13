@@ -185,6 +185,31 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         invalid.expectStdOutMatch("\"ok\":false,\"diagnostic\":{\"kind\":\"unexpected_token\"");
         cli_test_step.dependOn(&invalid.step);
 
+        // Text format: the rendered diagnostic goes to
+        // stderr, the canonical print to stdout, and
+        // the JSON document contract is untouched.
+        const invalid_text = b.addRunArtifact(cli_exe);
+        invalid_text.addArgs(&.{ "ast", "--type", "sqlite", "--format", "text" });
+        invalid_text.setStdIn(.{ .bytes = "SELECT * FORM people;" });
+        invalid_text.expectExitCode(1);
+        invalid_text.expectStdErrMatch("error: unexpected identifier");
+        invalid_text.expectStdErrMatch("1  | SELECT * FORM people;");
+        invalid_text.expectStdErrMatch("^^^^");
+        cli_test_step.dependOn(&invalid_text.step);
+
+        const valid_text = b.addRunArtifact(cli_exe);
+        valid_text.addArgs(&.{ "ast", "--type", "sqlite", "--format", "text" });
+        valid_text.setStdIn(.{ .bytes = "select id from people" });
+        valid_text.expectStdOutEqual("SELECT id FROM people;\n");
+        cli_test_step.dependOn(&valid_text.step);
+
+        const bad_format = b.addRunArtifact(cli_exe);
+        bad_format.addArgs(&.{ "ast", "--type", "sqlite", "--format", "yaml" });
+        bad_format.setStdIn(.{ .bytes = "SELECT 1;" });
+        bad_format.expectExitCode(2);
+        bad_format.expectStdErrMatch("--format must be json or text");
+        cli_test_step.dependOn(&bad_format.step);
+
         const missing_type = b.addRunArtifact(cli_exe);
         missing_type.addArgs(&.{"ast"});
         missing_type.setStdIn(.{ .bytes = "SELECT 1;" });
