@@ -263,6 +263,7 @@ pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError!
             .key = try self.rawKey(rc.name),
             .class = rc.class,
             .nullable = rc.nullable,
+            .declared = rc.declared,
             .element_class = rc.element_class,
             .type_key = rc.type_key,
             .type_schema_key = rc.type_schema_key,

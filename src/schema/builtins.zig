@@ -631,6 +631,19 @@ pub fn matchPgFunction(
             class == .integer)
         {
             declared = args[0].declared;
+        } else if (sig.ret == .first_arg and !sig.ret_set and
+            args.len > 0 and class == args[0].class)
+        {
+            // Polymorphic return keeps the argument's
+            // declared type.
+            declared = args[0].declared;
+        } else if ((std.mem.eql(u8, name, "max") or
+            std.mem.eql(u8, name, "min")) and args.len > 0 and
+            class == args[0].class)
+        {
+            // max(created_at) is timestamptz, not bare
+            // datetime; max(id) is bigint.
+            declared = args[0].declared;
         }
         best = .{ .sig = sig, .class = class, .element_class = element, .nullable = nullable, .declared = declared, .score = score };
         best_score = score;

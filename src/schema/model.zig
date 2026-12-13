@@ -1115,6 +1115,11 @@ pub const ResultColumn = struct {
     collation_span: Span = .{ .start = 0, .len = 0 },
     /// Element class when `class` is array.
     element_class: TypeClass = .any,
+    /// Declared type of the producing expression,
+    /// where the class lattice is too coarse for
+    /// operator rules (timestamptz, bigint); empty
+    /// when no declared type survives.
+    declared: []const u8 = "",
     /// User type or domain identity of the result,
     /// as on `Column`; empty for a catalog type.
     type_key: []const u8 = "",

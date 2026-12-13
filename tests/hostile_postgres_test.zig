@@ -579,6 +579,22 @@ test "hostile pg: checker verdicts from the scale differential" {
         .{ .sql = "SELECT (NULL + created_at) FROM people", .ok = true },
         .{ .sql = "SELECT ((age * (created_at - NULL))::boolean) FROM people", .ok = false },
         .{ .sql = "SELECT (name || meta) FROM people", .ok = true },
+        // Declared types survive joins: greatest,
+        // coalesce, CASE, nullif, max, and a scalar
+        // subquery over timestamptz stay timestamptz,
+        // so integer addition rejects; jsonb minus
+        // takes integer, never bigint.
+        .{ .sql = "SELECT greatest(created_at) + 1 FROM people", .ok = false },
+        .{ .sql = "SELECT coalesce(created_at) + 1 FROM people", .ok = false },
+        .{ .sql = "SELECT (CASE WHEN true THEN created_at END) + 1 FROM people", .ok = false },
+        .{ .sql = "SELECT nullif(created_at, created_at) + 1 FROM people", .ok = false },
+        .{ .sql = "SELECT (SELECT max(created_at) FROM people) + 1", .ok = false },
+        .{ .sql = "SELECT greatest(created_at::date) + 1 FROM people", .ok = true },
+        .{ .sql = "SELECT (meta - id) FROM people", .ok = false },
+        .{ .sql = "SELECT (meta - age) FROM people", .ok = true },
+        .{ .sql = "SELECT (meta - 1) FROM people", .ok = true },
+        .{ .sql = "SELECT (greatest(meta) - id) FROM people", .ok = false },
+        .{ .sql = "SELECT nullif(NULL, NULL) - 1 FROM people", .ok = false },
     };
     for (cases) |case| {
         var report = try schema.check(testing.allocator, &s, case.sql, .{});

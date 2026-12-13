@@ -315,7 +315,11 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             }
             if (strict and b.op == .sub and
                 ((a.class == .json and
-                    (r.class == .text or r.class == .integer or
+                    (r.class == .text or
+                        // jsonb - integer deletes an array
+                        // element; there is no bigint form.
+                        (r.class == .integer and
+                            !std.mem.eql(u8, r.declared, "bigint")) or
                         r.class == .array or operandAdaptable(r))) or
                     (isNullLiteral(a) and
                         ((r.class == .text and !isStringLiteral(r)) or

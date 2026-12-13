@@ -86,6 +86,7 @@ fn ownOutcome(
     for (cols) |*c| {
         c.name = try a.dupe(u8, c.name);
         if (c.collation) |v| c.collation = try a.dupe(u8, v);
+        c.declared = try a.dupe(u8, c.declared);
         c.type_key = try a.dupe(u8, c.type_key);
         c.type_schema_key = try a.dupe(u8, c.type_schema_key);
         if (c.string_literal) |v| c.string_literal = try a.dupe(u8, v);

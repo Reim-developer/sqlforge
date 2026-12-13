@@ -936,6 +936,7 @@ pub const ItemsState = struct {
             .collation = info.collation,
             .collation_span = info.collation_span,
             .element_class = info.element_class,
+            .declared = info.declared,
             .type_key = info.type_key,
             .type_schema_key = info.type_schema_key,
             .string_literal = if (info.literal) |lit| if (lit.is_string) lit.text else null else null,
