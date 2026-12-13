@@ -112,6 +112,7 @@ const Config = struct {
     shard: ?usize = null,
     roundtrip_corpus: bool = false,
     record_current: bool = false,
+    input: ?[]const u8 = null,
 };
 
 const sqlite_corpora = [_][]const u8{ accept_corpus, tcl_corpus, sqlsmith_corpus };
@@ -723,6 +724,8 @@ pub fn main(init: std.process.Init) !void {
             config.record_current = true;
         } else if (std.mem.eql(u8, arg, "--roundtrip-corpus")) {
             config.roundtrip_corpus = true;
+        } else if (std.mem.eql(u8, arg, "--input")) {
+            config.input = args.next() orelse return error.MissingValue;
         } else {
             std.debug.print("unknown argument: {s}\n", .{arg});
             return error.UnknownArgument;
@@ -747,6 +750,21 @@ pub fn main(init: std.process.Init) !void {
     });
     if (config.roundtrip_corpus) {
         try roundtripCorpus(init.io, allocator, config.dialect, &schema);
+        return;
+    }
+    if (config.input) |input| {
+        // Exercise one input: the minimization path
+        // for a reported failure.
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const ok = try exercise(arena.allocator(), config.dialect, &schema, input);
+        std.debug.print("input {s}\n", .{if (ok) "accepted" else "rejected"});
+        if (ok) {
+            var parsed = try sqlforge.parse(arena.allocator(), input, config.dialect);
+            defer parsed.deinit();
+            const printed = try parsed.printStatementsAlloc(arena.allocator());
+            std.debug.print("printed:\n{s}\n", .{printed});
+        }
         return;
     }
     const results = try allocator.alloc(ShardResult, shards);
