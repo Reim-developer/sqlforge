@@ -32,6 +32,7 @@ const stmt_mod = @import("stmt.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
+const replication_mod = @import("replication.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -417,6 +418,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCloseCursor = utility_mod.parseCloseCursor;
         pub const parseCopy = utility_mod.parseCopy;
         pub const parseOptionList = utility_mod.parseOptionList;
+        pub const parseOptionListEq = utility_mod.parseOptionListEq;
+        pub const parseCreatePublication = replication_mod.parseCreatePublication;
+        pub const parseAlterPublication = replication_mod.parseAlterPublication;
+        pub const parseCreateSubscription = replication_mod.parseCreateSubscription;
+        pub const parseAlterSubscription = replication_mod.parseAlterSubscription;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

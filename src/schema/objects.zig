@@ -2157,6 +2157,24 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
             }
             return true;
         },
+        .publication, .subscription => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                const found = if (drop.kind == .publication)
+                    self.findPublication(key) != null
+                else
+                    self.findSubscription(key) != null;
+                if (!found and !drop.if_exists) {
+                    try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{
+                        @tagName(drop.kind),
+                        display,
+                    });
+                }
+            }
+            return true;
+        },
         else => return false,
     }
 }

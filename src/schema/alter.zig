@@ -85,6 +85,18 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
             }
         }
     }
+    for (self.publications) |publication| {
+        for (publication.tables) |member| {
+            if (!std.mem.eql(u8, member.table_key, table.key) or
+                !std.mem.eql(u8, member.schema_key, table.schema_key)) continue;
+            for (member.columns) |column_key| {
+                if (std.mem.eql(u8, column_key, dropped.key)) {
+                    try self.fail(span, .constraint_violation, dropped.name, "cannot drop column {s} because publication {s} depends on it", .{ dropped.name, publication.name });
+                    return true;
+                }
+            }
+        }
+    }
     return false;
 }
 

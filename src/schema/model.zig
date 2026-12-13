@@ -540,6 +540,43 @@ pub const Aggregate = struct {
     star: bool = false,
 };
 
+/// One publication (PostgreSQL
+/// `CREATE PUBLICATION`). Table members carry
+/// their column lists; schema members are schema
+/// match keys (empty for the main schema).
+pub const Publication = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    all_tables: bool = false,
+    all_sequences: bool = false,
+    tables: []const TableMember = &.{},
+    schemas: []const []const u8 = &.{},
+    except_tables: []const Identity = &.{},
+
+    pub const TableMember = struct {
+        table_key: []const u8,
+        schema_key: []const u8 = "",
+        columns: []const []const u8 = &.{},
+    };
+};
+
+/// One subscription (PostgreSQL
+/// `CREATE SUBSCRIPTION`). Publication names are
+/// remote and unchecked; the modeled state is
+/// the local enabled and slot state and the
+/// foreign server, when the SERVER form was
+/// used.
+pub const Subscription = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    publications: []const []const u8 = &.{},
+    enabled: bool = true,
+    has_slot: bool = true,
+    server_key: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -586,6 +623,8 @@ pub const Objects = struct {
     aggregates: []const Aggregate = &.{},
     prepared: []const Prepared = &.{},
     cursors: []const Cursor = &.{},
+    publications: []const Publication = &.{},
+    subscriptions: []const Subscription = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -635,6 +674,10 @@ pub const Schema = struct {
     prepared: []const Prepared = &.{},
     /// Modeled declared cursors (PostgreSQL).
     cursors: []const Cursor = &.{},
+    /// Modeled publications (PostgreSQL).
+    publications: []const Publication = &.{},
+    /// Modeled subscriptions (PostgreSQL).
+    subscriptions: []const Subscription = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -658,6 +701,8 @@ pub const Schema = struct {
             .aggregates = self.aggregates,
             .prepared = self.prepared,
             .cursors = self.cursors,
+            .publications = self.publications,
+            .subscriptions = self.subscriptions,
         };
     }
 

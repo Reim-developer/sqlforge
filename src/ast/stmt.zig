@@ -655,6 +655,8 @@ pub const Drop = struct {
         role,
         user,
         group,
+        publication,
+        subscription,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -2464,6 +2466,130 @@ pub const AlterAggregate = struct {
     },
 };
 
+/// One entry of a publication object list
+/// (PostgreSQL CREATE and ALTER PUBLICATION).
+/// The list is flat: a TABLE entry carries one
+/// table, a TABLES IN SCHEMA entry one schema,
+/// and the ALL forms stand alone or together.
+pub const PublicationEntry = union(enum) {
+    /// ALL TABLES, with the EXCEPT table list
+    /// when written (empty without EXCEPT; the
+    /// flag distinguishes an empty EXCEPT list,
+    /// which PostgreSQL rejects at parse).
+    all_tables: AllTables,
+    /// ALL SEQUENCES.
+    all_sequences,
+    /// TABLE [ONLY] name [*] [(columns)]
+    /// [WHERE (expression)].
+    table: TableEntry,
+    /// TABLES IN SCHEMA name, or CURRENT_SCHEMA
+    /// when the name is absent.
+    schema: ?Name,
+
+    pub const AllTables = struct {
+        except_present: bool = false,
+        except: SmallVector(TableEntry, 1) = .{},
+    };
+
+    pub const TableEntry = struct {
+        only: bool = false,
+        /// True for the ONLY (name) spelling.
+        only_paren: bool = false,
+        star: bool = false,
+        name: QualifiedName,
+        columns: SmallVector(Name, 2) = .{},
+        where: ?*Expr = null,
+    };
+};
+
+/// CREATE PUBLICATION (a PostgreSQL form).
+/// Options are generic name and value pairs the
+/// checker validates against the publication
+/// parameter table.
+pub const CreatePublication = struct {
+    span: Span,
+    name: Name,
+    entries: SmallVector(PublicationEntry, 2) = .{},
+    options: SmallVector(Utility.Option, 2) = .{},
+    /// True when WITH (...) was written.
+    options_present: bool = false,
+};
+
+/// ALTER PUBLICATION (a PostgreSQL form).
+pub const AlterPublication = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        add: SmallVector(PublicationEntry, 2),
+        drop: SmallVector(PublicationEntry, 2),
+        set_entries: SmallVector(PublicationEntry, 2),
+        set_options: SmallVector(Utility.Option, 2),
+        owner_to: Name,
+        rename_to: Name,
+    };
+};
+
+/// CREATE SUBSCRIPTION (a PostgreSQL form).
+/// Options are generic name and value pairs the
+/// checker validates against the subscription
+/// parameter table.
+pub const CreateSubscription = struct {
+    span: Span,
+    name: Name,
+    source: Source,
+    publications: SmallVector(Name, 2),
+    options: SmallVector(Utility.Option, 2) = .{},
+    /// True when WITH (...) was written.
+    options_present: bool = false,
+
+    pub const Source = union(enum) {
+        /// CONNECTION 'conninfo'.
+        connection: []const u8,
+        /// SERVER server_name.
+        server: Name,
+    };
+};
+
+/// ALTER SUBSCRIPTION (a PostgreSQL form).
+pub const AlterSubscription = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        connection: []const u8,
+        server: Name,
+        set_publication: PublicationChange,
+        add_publication: PublicationChange,
+        drop_publication: PublicationChange,
+        refresh_publication: Refresh,
+        refresh_sequences,
+        enable,
+        disable,
+        set_options: SmallVector(Utility.Option, 2),
+        skip: SmallVector(Utility.Option, 2),
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// SET, ADD, or DROP PUBLICATION with its
+    /// optional WITH (...) option list.
+    pub const PublicationChange = struct {
+        publications: SmallVector(Name, 2),
+        options: SmallVector(Utility.Option, 2) = .{},
+        options_present: bool = false,
+    };
+
+    /// REFRESH PUBLICATION with its optional
+    /// WITH (...) option list.
+    pub const Refresh = struct {
+        options: SmallVector(Utility.Option, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -2844,6 +2970,14 @@ pub const Statement = struct {
         create_aggregate: *CreateAggregate,
         /// ALTER AGGREGATE.
         alter_aggregate: *AlterAggregate,
+        /// CREATE PUBLICATION.
+        create_publication: *CreatePublication,
+        /// ALTER PUBLICATION.
+        alter_publication: *AlterPublication,
+        /// CREATE SUBSCRIPTION.
+        create_subscription: *CreateSubscription,
+        /// ALTER SUBSCRIPTION.
+        alter_subscription: *AlterSubscription,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

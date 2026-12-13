@@ -545,6 +545,10 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_operator => |v| try printAlterOperator(w, ctx, v),
         .create_aggregate => |v| try printCreateAggregate(w, ctx, v),
         .alter_aggregate => |v| try printAlterAggregate(w, ctx, v),
+        .create_publication => |v| try printCreatePublication(w, ctx, v),
+        .alter_publication => |v| try printAlterPublication(w, ctx, v),
+        .create_subscription => |v| try printCreateSubscription(w, ctx, v),
+        .alter_subscription => |v| try printAlterSubscription(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1395,6 +1399,8 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .role = "ROLE ",
         .user = "USER ",
         .group = "GROUP ",
+        .publication = "PUBLICATION ",
+        .subscription = "SUBSCRIPTION ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1408,6 +1414,8 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .role = "ROLE ",
         .user = "USER ",
         .group = "GROUP ",
+        .publication = "PUBLICATION ",
+        .subscription = "SUBSCRIPTION ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -2639,6 +2647,231 @@ fn printOperatorSignature(w: *Writer, ctx: Ctx, sig: *const ast.Drop.OperatorSig
     try w.writeByte(')');
 }
 
+/// Print one publication table entry.
+fn printPublicationTable(
+    w: *Writer,
+    ctx: Ctx,
+    entry: *const ast.PublicationEntry.TableEntry,
+) Writer.Error!void {
+    if (entry.only) {
+        try w.writeAll("ONLY ");
+        if (entry.only_paren) try w.writeByte('(');
+    }
+    try printQualifiedName(w, ctx, entry.name);
+    if (entry.only_paren) try w.writeByte(')');
+    if (entry.star) try w.writeAll(" *");
+    if (entry.columns.len != 0) {
+        try w.writeAll(" (");
+        var joiner: Joiner = .{ .sep = ", " };
+        for (entry.columns.constItems()) |column| {
+            try joiner.next(w);
+            try printName(w, ctx, column);
+        }
+        try w.writeByte(')');
+    }
+    if (entry.where) |where| {
+        try printKeywordParenExpr(w, ctx, " WHERE (", where);
+    }
+}
+
+/// Print a publication object list.
+fn printPublicationEntries(
+    w: *Writer,
+    ctx: Ctx,
+    entries: []const ast.PublicationEntry,
+) Writer.Error!void {
+    var joiner: Joiner = .{ .sep = ", " };
+    for (entries) |*entry| {
+        try joiner.next(w);
+        switch (entry.*) {
+            .all_tables => |all_tables| {
+                try w.writeAll("ALL TABLES");
+                if (all_tables.except_present) {
+                    try w.writeAll(" EXCEPT (TABLE ");
+                    var inner: Joiner = .{ .sep = ", " };
+                    for (all_tables.except.constItems()) |*except| {
+                        try inner.next(w);
+                        try printPublicationTable(w, ctx, except);
+                    }
+                    try w.writeByte(')');
+                }
+            },
+            .all_sequences => try w.writeAll("ALL SEQUENCES"),
+            .table => |*table| {
+                try w.writeAll("TABLE ");
+                try printPublicationTable(w, ctx, table);
+            },
+            .schema => |schema| {
+                try w.writeAll("TABLES IN SCHEMA ");
+                if (schema) |name| {
+                    try printName(w, ctx, name);
+                } else {
+                    try w.writeAll("CURRENT_SCHEMA");
+                }
+            },
+        }
+    }
+}
+
+/// Print the optional WITH (...) option list of
+/// a publication or subscription statement.
+fn printWithOptions(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.Utility.Option,
+    present: bool,
+) Writer.Error!void {
+    if (!present) return;
+    try w.writeAll(" WITH ");
+    try printOptionList(w, ctx, options);
+}
+
+/// Print CREATE PUBLICATION.
+fn printCreatePublication(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.CreatePublication,
+) Writer.Error!void {
+    try w.writeAll("CREATE PUBLICATION ");
+    try printName(w, ctx, stmt.name);
+    if (stmt.entries.len != 0) {
+        try w.writeAll(" FOR ");
+        try printPublicationEntries(w, ctx, stmt.entries.constItems());
+    }
+    try printWithOptions(w, ctx, stmt.options.constItems(), stmt.options_present);
+}
+
+/// Print ALTER PUBLICATION.
+fn printAlterPublication(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.AlterPublication,
+) Writer.Error!void {
+    try w.writeAll("ALTER PUBLICATION ");
+    try printName(w, ctx, stmt.name);
+    switch (stmt.action) {
+        .add => |entries| {
+            try w.writeAll(" ADD ");
+            try printPublicationEntries(w, ctx, entries.constItems());
+        },
+        .drop => |entries| {
+            try w.writeAll(" DROP ");
+            try printPublicationEntries(w, ctx, entries.constItems());
+        },
+        .set_entries => |entries| {
+            try w.writeAll(" SET ");
+            try printPublicationEntries(w, ctx, entries.constItems());
+        },
+        .set_options => |options| {
+            try w.writeAll(" SET ");
+            try printOptionList(w, ctx, options.constItems());
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+/// Print CREATE SUBSCRIPTION.
+fn printCreateSubscription(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.CreateSubscription,
+) Writer.Error!void {
+    try w.writeAll("CREATE SUBSCRIPTION ");
+    try printName(w, ctx, stmt.name);
+    switch (stmt.source) {
+        .connection => |conninfo| {
+            try w.writeAll(" CONNECTION ");
+            try printStringLiteral(w, conninfo);
+        },
+        .server => |server| {
+            try w.writeAll(" SERVER ");
+            try printName(w, ctx, server);
+        },
+    }
+    try w.writeAll(" PUBLICATION ");
+    try printCommaList(w, ctx, stmt.publications, ", ", printName);
+    try printWithOptions(w, ctx, stmt.options.constItems(), stmt.options_present);
+}
+
+/// Print one ALTER SUBSCRIPTION publication
+/// change list with its WITH (...) options.
+fn printSubscriptionPublicationChange(
+    w: *Writer,
+    ctx: Ctx,
+    change: *const ast.AlterSubscription.PublicationChange,
+) Writer.Error!void {
+    try w.writeAll(" PUBLICATION ");
+    try printCommaList(w, ctx, change.publications, ", ", printName);
+    try printWithOptions(w, ctx, change.options.constItems(), change.options_present);
+}
+
+/// Print ALTER SUBSCRIPTION.
+fn printAlterSubscription(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.AlterSubscription,
+) Writer.Error!void {
+    try w.writeAll("ALTER SUBSCRIPTION ");
+    try printName(w, ctx, stmt.name);
+    switch (stmt.action) {
+        .connection => |conninfo| {
+            try w.writeAll(" CONNECTION ");
+            try printStringLiteral(w, conninfo);
+        },
+        .server => |server| {
+            try w.writeAll(" SERVER ");
+            try printName(w, ctx, server);
+        },
+        .set_publication => |*change| {
+            try w.writeAll(" SET");
+            try printSubscriptionPublicationChange(w, ctx, change);
+        },
+        .add_publication => |*change| {
+            try w.writeAll(" ADD");
+            try printSubscriptionPublicationChange(w, ctx, change);
+        },
+        .drop_publication => |*change| {
+            try w.writeAll(" DROP");
+            try printSubscriptionPublicationChange(w, ctx, change);
+        },
+        .refresh_publication => |*refresh| {
+            try w.writeAll(" REFRESH PUBLICATION");
+            try printWithOptions(
+                w,
+                ctx,
+                refresh.options.constItems(),
+                refresh.options_present,
+            );
+        },
+        .refresh_sequences => try w.writeAll(" REFRESH SEQUENCES"),
+        .enable => try w.writeAll(" ENABLE"),
+        .disable => try w.writeAll(" DISABLE"),
+        .set_options => |options| {
+            try w.writeAll(" SET ");
+            try printOptionList(w, ctx, options.constItems());
+        },
+        .skip => |options| {
+            try w.writeAll(" SKIP ");
+            try printOptionListEq(w, ctx, options.constItems());
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -2664,6 +2897,8 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .role = "ROLE ",
         .user = "USER ",
         .group = "GROUP ",
+        .publication = "PUBLICATION ",
+        .subscription = "SUBSCRIPTION ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3705,13 +3940,33 @@ pub fn printOptionList(
     ctx: Ctx,
     options: []const ast.Utility.Option,
 ) Writer.Error!void {
+    return printOptionListMode(w, ctx, options, false);
+}
+
+/// Print a parenthesized option list with the
+/// `name = value` spelling (ALTER SUBSCRIPTION
+/// ... SKIP, whose grammar requires it).
+pub fn printOptionListEq(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.Utility.Option,
+) Writer.Error!void {
+    return printOptionListMode(w, ctx, options, true);
+}
+
+fn printOptionListMode(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.Utility.Option,
+    eq: bool,
+) Writer.Error!void {
     try w.writeByte('(');
     var joiner: Joiner = .{ .sep = ", " };
     for (options) |option| {
         try joiner.next(w);
         try printName(w, ctx, option.name);
         if (option.value) |value| {
-            try w.writeByte(' ');
+            try w.writeAll(if (eq) " = " else " ");
             switch (value) {
                 .word => |word| try w.writeAll(word),
                 .string => |string| try printStringLiteral(w, string),

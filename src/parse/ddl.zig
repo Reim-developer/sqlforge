@@ -1060,6 +1060,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{self});
             if (self.atWord("cast")) return try @call(.never_inline, @TypeOf(self.*).parseCreateCast, .{self});
             if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, false });
+            if (self.atWord("publication")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePublication, .{self});
+            if (self.atWord("subscription")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSubscription, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1099,7 +1101,8 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("operator") or self.atWord("materialized") or
             self.atWord("rule") or self.atWord("policy") or
             self.atWord("role") or self.atWord("user") or
-            self.atWord("group")))
+            self.atWord("group") or self.atWord("publication") or
+            self.atWord("subscription")))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1208,6 +1211,12 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "aggregate")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterAggregate, .{self});
+        }
+        if (self.peekWordIs(1, "publication")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterPublication, .{self});
+        }
+        if (self.peekWordIs(1, "subscription")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterSubscription, .{self});
         }
     }
     return try self.parseAlterTable();

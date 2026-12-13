@@ -46,6 +46,7 @@ const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
+const replication_mod = @import("replication.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1047,6 +1048,8 @@ pub fn Ctx(comptime InternerT: type) type {
         aggregates: []const model.Aggregate = &.{},
         prepared: []const model.Prepared = &.{},
         cursors: []const model.Cursor = &.{},
+        publications: []const model.Publication = &.{},
+        subscriptions: []const model.Subscription = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1172,6 +1175,8 @@ pub fn Ctx(comptime InternerT: type) type {
                 .aggregates = objs.aggregates,
                 .prepared = objs.prepared,
                 .cursors = objs.cursors,
+                .publications = objs.publications,
+                .subscriptions = objs.subscriptions,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1952,6 +1957,13 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const alterDomain = objects_mod.alterDomain;
         pub const alterIndex = objects_mod.alterIndex;
         pub const checkDropObject = objects_mod.checkDropObject;
+        pub const findPublication = replication_mod.findPublication;
+        pub const findSubscription = replication_mod.findSubscription;
+        pub const checkCreatePublication = replication_mod.checkCreatePublication;
+        pub const alterPublication = replication_mod.alterPublication;
+        pub const checkCreateSubscription = replication_mod.checkCreateSubscription;
+        pub const alterSubscription = replication_mod.alterSubscription;
+        pub const checkServerName = replication_mod.checkServerName;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

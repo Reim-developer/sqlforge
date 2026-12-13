@@ -206,6 +206,8 @@ fn deriveInto(
         .aggregates = outcome.objects.aggregates,
         .prepared = outcome.objects.prepared,
         .cursors = outcome.objects.cursors,
+        .publications = outcome.objects.publications,
+        .subscriptions = outcome.objects.subscriptions,
         .arena = arena,
     };
 }
@@ -293,6 +295,8 @@ pub fn deriveCore(
             .create_cast,
             .create_operator,
             .create_aggregate,
+            .create_publication,
+            .create_subscription,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .drop => try deriveDrop(alloc, &ctx, &state, stmt),
@@ -308,6 +312,8 @@ pub fn deriveCore(
             .alter_materialized_view,
             .alter_operator,
             .alter_aggregate,
+            .alter_publication,
+            .alter_subscription,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .query => try deriveSelectInto(alloc, &ctx, &state, stmt),
             .set_stmt,
@@ -350,6 +356,8 @@ pub fn deriveCore(
             .aggregates = try model.deepCopy(alloc, []const model.Aggregate, state.aggregates.constItems()),
             .prepared = try model.deepCopy(alloc, []const model.Prepared, state.prepared.constItems()),
             .cursors = try model.deepCopy(alloc, []const model.Cursor, state.cursors.constItems()),
+            .publications = try model.deepCopy(alloc, []const model.Publication, state.publications.constItems()),
+            .subscriptions = try model.deepCopy(alloc, []const model.Subscription, state.subscriptions.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -368,6 +376,8 @@ const OwnedCounts = struct {
     extensions: usize,
     opclasses: usize,
     aggregates: usize,
+    publications: usize,
+    subscriptions: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -379,6 +389,8 @@ const OwnedCounts = struct {
             .extensions = state.extensions.len,
             .opclasses = state.opclasses.len,
             .aggregates = state.aggregates.len,
+            .publications = state.publications.len,
+            .subscriptions = state.subscriptions.len,
         };
     }
 
@@ -392,6 +404,8 @@ const OwnedCounts = struct {
         for (state.extensions.items()[self.extensions..]) |*item| item.owner_key = state.current_owner;
         for (state.opclasses.items()[self.opclasses..]) |*item| item.owner_key = state.current_owner;
         for (state.aggregates.items()[self.aggregates..]) |*item| item.owner_key = state.current_owner;
+        for (state.publications.items()[self.publications..]) |*item| item.owner_key = state.current_owner;
+        for (state.subscriptions.items()[self.subscriptions..]) |*item| item.owner_key = state.current_owner;
     }
 };
 
@@ -415,6 +429,8 @@ const DeriveState = struct {
     aggregates: mem.SmallVector(model.Aggregate, 2) = .{},
     prepared: mem.SmallVector(model.Prepared, 2) = .{},
     cursors: mem.SmallVector(model.Cursor, 2) = .{},
+    publications: mem.SmallVector(model.Publication, 2) = .{},
+    subscriptions: mem.SmallVector(model.Subscription, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -911,6 +927,34 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .publication => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Publication, 2) = .{};
+                for (state.publications.constItems()) |publication| {
+                    if (!std.mem.eql(u8, publication.key, key)) {
+                        try kept.append(alloc, publication);
+                    }
+                }
+                state.publications = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .subscription => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.Subscription, 2) = .{};
+                for (state.subscriptions.constItems()) |subscription| {
+                    if (!std.mem.eql(u8, subscription.key, key)) {
+                        try kept.append(alloc, subscription);
+                    }
+                }
+                state.subscriptions = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .aggregate => {
             for (drop.aggregates.constItems()) |sig| {
                 const parts = sig.name.parts.constItems();
@@ -1008,6 +1052,36 @@ fn removeTableCascade(
         if (!drop_it) try kept_sequences.append(alloc, seq);
     }
     state.sequences = kept_sequences;
+    for (state.publications.items()) |*publication| {
+        var kept_members: mem.SmallVector(model.Publication.TableMember, 2) = .{};
+        for (publication.tables) |member| {
+            var drop_it = false;
+            for (removed.constItems()) |identity| {
+                if (std.mem.eql(u8, member.table_key, identity.table) and
+                    std.mem.eql(u8, member.schema_key, identity.schema)) drop_it = true;
+            }
+            if (!drop_it) try kept_members.append(alloc, member);
+        }
+        publication.tables = try mem.finishSlice(
+            alloc,
+            model.Publication.TableMember,
+            kept_members.constItems(),
+        );
+        var kept_except: mem.SmallVector(model.Identity, 1) = .{};
+        for (publication.except_tables) |identity| {
+            var drop_it = false;
+            for (removed.constItems()) |removed_identity| {
+                if (std.mem.eql(u8, identity.table, removed_identity.table) and
+                    std.mem.eql(u8, identity.schema, removed_identity.schema)) drop_it = true;
+            }
+            if (!drop_it) try kept_except.append(alloc, identity);
+        }
+        publication.except_tables = try mem.finishSlice(
+            alloc,
+            model.Identity,
+            kept_except.constItems(),
+        );
+    }
 }
 
 /// Remove one type or domain. With CASCADE,
@@ -1140,6 +1214,19 @@ fn removeSchemaContents(alloc: std.mem.Allocator, state: *DeriveState, schema_ke
         if (!std.mem.eql(u8, extension.schema_key, schema_key)) try kept_extensions.append(alloc, extension);
     }
     state.extensions = kept_extensions;
+    for (state.publications.items()) |*publication| {
+        var kept_schemas: mem.SmallVector([]const u8, 2) = .{};
+        for (publication.schemas) |schema| {
+            if (!std.mem.eql(u8, schema, schema_key)) {
+                try kept_schemas.append(alloc, schema);
+            }
+        }
+        publication.schemas = try mem.finishSlice(
+            alloc,
+            []const u8,
+            kept_schemas.constItems(),
+        );
+    }
 }
 
 /// Derive one ALTER TABLE statement: apply it and
@@ -1350,6 +1437,8 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.aggregates = state.aggregates.constItems();
     ctx.prepared = state.prepared.constItems();
     ctx.cursors = state.cursors.constItems();
+    ctx.publications = state.publications.constItems();
+    ctx.subscriptions = state.subscriptions.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -1614,6 +1703,20 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_publication => |cp| {
+            if (try ctx.checkCreatePublication(cp)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.publications.append(alloc, record);
+                }
+            }
+        },
+        .create_subscription => |cs| {
+            if (try ctx.checkCreateSubscription(cs)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.subscriptions.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -1738,6 +1841,16 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 }
             }
         },
+        .alter_publication => |ap| {
+            if (try ctx.alterPublication(ap)) |outcome| {
+                if (ctx.diags.len == diags_before) state.publications.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_subscription => |as| {
+            if (try ctx.alterSubscription(as)) |outcome| {
+                if (ctx.diags.len == diags_before) state.subscriptions.items()[outcome.index] = outcome.value;
+            }
+        },
         else => unreachable,
     }
 }
@@ -1848,7 +1961,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -1858,7 +1971,7 @@ fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) 
 }
 
 fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8) DeriveError!void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {

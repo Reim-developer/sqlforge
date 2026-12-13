@@ -477,6 +477,26 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             }
             return &.{};
         },
+        .create_publication => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreatePublication(v);
+            return &.{};
+        },
+        .alter_publication => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterPublication(v);
+            return &.{};
+        },
+        .create_subscription => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateSubscription(v);
+            return &.{};
+        },
+        .alter_subscription => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterSubscription(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

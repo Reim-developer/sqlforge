@@ -873,7 +873,19 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.noteUnchecked(stmt.span, "operator class");
             }
         },
-        .conversion, .database, .event_trigger, .foreign_data_wrapper, .large_object, .publication, .server, .statistics, .subscription, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .publication => |name| {
+            const key = try self.nameKey(name);
+            if (self.findPublication(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "publication does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .subscription => |name| {
+            const key = try self.nameKey(name);
+            if (self.findSubscription(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "subscription does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .conversion, .database, .event_trigger, .foreign_data_wrapper, .large_object, .server, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

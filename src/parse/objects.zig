@@ -1497,6 +1497,10 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .user;
     } else if (self.eatWord("group")) {
         drop.kind = .group;
+    } else if (self.eatWord("publication")) {
+        drop.kind = .publication;
+    } else if (self.eatWord("subscription")) {
+        drop.kind = .subscription;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1531,12 +1535,19 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             _ = try self.expect(.rparen, "')'");
             drop.cast = .{ .source = source, .target = target };
         },
-        .schema, .extension => {
+        .schema, .extension, .publication => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
                 parseUnqualifiedName,
             );
+        },
+        .subscription => {
+            // DROP SUBSCRIPTION names one
+            // subscription; a list is a syntax
+            // error in PostgreSQL.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
         },
         .type, .domain => {
             drop.names = try self.parseCommaList(

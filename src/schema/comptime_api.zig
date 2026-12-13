@@ -212,6 +212,8 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .aggregates = model.constCopy([]const model.Aggregate, objects.aggregates),
         .prepared = model.constCopy([]const model.Prepared, objects.prepared),
         .cursors = model.constCopy([]const model.Cursor, objects.cursors),
+        .publications = model.constCopy([]const model.Publication, objects.publications),
+        .subscriptions = model.constCopy([]const model.Subscription, objects.subscriptions),
         .arena = null,
     };
 }

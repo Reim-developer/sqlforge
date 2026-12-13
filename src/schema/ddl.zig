@@ -3193,6 +3193,8 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .role,
         .user,
         .group,
+        .publication,
+        .subscription,
         => {
             _ = try self.checkDropObject(drop);
         },
