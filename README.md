@@ -85,7 +85,8 @@ Documentation: [API](docs/api.md) -
 [testing](docs/testing.md) -
 [stability](docs/stability.md) -
 [examples](examples/) (`zig build examples`) -
-[contributing](CONTRIBUTING.md).
+[contributing](CONTRIBUTING.md) -
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

@@ -2,9 +2,10 @@
 
 Thanks for contributing to sqlforge. This guide covers
 building and testing, making a change, and how review
-works. The public API is specified in
-[docs/api.md](docs/api.md) and supported syntax in
-[docs/grammar.md](docs/grammar.md).
+works. Participation is governed by the
+[code of conduct](CODE_OF_CONDUCT.md). The public API is
+specified in [docs/api.md](docs/api.md) and supported syntax
+in [docs/grammar.md](docs/grammar.md).
 
 ## Building and testing
 
