@@ -39,6 +39,20 @@ pub fn checkUtility(
         },
         .call => |*call| return checkCall(self, stmt, call),
         .copy => |*copy| return checkCopy(self, stmt, copy),
+        .lock => |*lock| {
+            for (lock.tables.constItems()) |*ref| {
+                _ = try self.resolveTable(ref.name);
+            }
+            return &.{};
+        },
+        .listen, .notify, .unlisten, .discard, .checkpoint => return &.{},
+        .load => {
+            try self.noteUnchecked(stmt.span, "LOAD library");
+            return &.{};
+        },
+        .cluster => |*cluster| return checkCluster(self, cluster, false),
+        .repack => |*repack| return checkCluster(self, repack, true),
+        .wait_for_lsn => |*wait| return checkWait(self, stmt.span, wait),
         .declare_cursor => |*decl| {
             _ = try checkDeclareCursor(self, decl);
             return &.{};
@@ -529,4 +543,145 @@ fn checkCopyOptions(
             try failOption(self, option, "COPY LOG_VERBOSITY value not recognized");
         }
     }
+}
+
+/// Validate a Boolean option list against the
+/// recognized names, rejecting unknown options
+/// and non-Boolean values. Duplicates are
+/// admitted where `allow_duplicates` holds
+/// (CLUSTER, VACUUM), rejected otherwise
+/// (REPACK, WAIT, COPY).
+fn checkBoolOptions(
+    self: anytype,
+    options: []const ast.Utility.Option,
+    known: []const []const u8,
+    label: []const u8,
+    allow_duplicates: bool,
+) CheckError!void {
+    for (options, 0..) |*option, i| {
+        const key = try optionKey(self, option);
+        var recognized = false;
+        for (known) |name| {
+            if (std.mem.eql(u8, key, name)) recognized = true;
+        }
+        if (!recognized) {
+            try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "unrecognized {s} option: {s}", .{ label, self.nameText(option.name) });
+            continue;
+        }
+        if (!allow_duplicates) {
+            for (options[0..i]) |*earlier| {
+                if (std.mem.eql(u8, try optionKey(self, earlier), key)) {
+                    try failOption(self, option, "conflicting or redundant options");
+                }
+            }
+        }
+        if (try optionBool(self, option) == null) {
+            try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "{s} requires a Boolean value", .{self.nameText(option.name)});
+        }
+    }
+}
+
+/// Check CLUSTER and REPACK: options, the table,
+/// and the index belonging to it.
+fn checkCluster(
+    self: anytype,
+    cluster: *const ast.Utility.Cluster,
+    repack: bool,
+) CheckError![]const ResultColumn {
+    if (repack) {
+        try checkBoolOptions(self, cluster.options.constItems(), &.{ "verbose", "concurrently" }, "REPACK", false);
+    } else {
+        try checkBoolOptions(self, cluster.options.constItems(), &.{"verbose"}, "CLUSTER", true);
+    }
+    if (cluster.table) |name| {
+        const table = try self.resolveTable(name);
+        if (cluster.index) |index_name| {
+            const key = try self.nameKey(index_name);
+            const index = self.findIndex(key);
+            if (index == null or (table != null and
+                !std.mem.eql(u8, index.?.table_key, table.?.key)))
+            {
+                try self.fail(index_name.span, .constraint_violation, self.nameText(index_name), "index does not exist for table: {s}", .{self.nameText(index_name)});
+            }
+        }
+    }
+    return &.{};
+}
+
+/// True for a well-formed LSN literal
+/// (hex/hex).
+fn validLsn(text: []const u8) bool {
+    const slash = std.mem.indexOfScalar(u8, text, '/') orelse return false;
+    if (slash == 0 or slash == text.len - 1) return false;
+    for (text[0..slash]) |c| {
+        if (!std.ascii.isHex(c)) return false;
+    }
+    for (text[slash + 1 ..]) |c| {
+        if (!std.ascii.isHex(c)) return false;
+    }
+    return true;
+}
+
+/// True for a timeout value PostgreSQL accepts:
+/// a non-negative number of milliseconds, or an
+/// interval string of a number with an optional
+/// unit.
+fn validTimeout(text: []const u8) bool {
+    if (text.len == 0) return false;
+    var i: usize = 0;
+    var digits = false;
+    while (i < text.len and (std.ascii.isDigit(text[i]) or text[i] == '.')) : (i += 1) {
+        if (std.ascii.isDigit(text[i])) digits = true;
+    }
+    if (!digits) return false;
+    const rest = std.mem.trim(u8, text[i..], " ");
+    if (rest.len == 0) return true;
+    for ([_][]const u8{ "ms", "s", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "h", "hour", "hours", "d", "day", "days" }) |unit| {
+        if (std.ascii.eqlIgnoreCase(rest, unit)) return true;
+    }
+    return false;
+}
+
+/// Check WAIT FOR LSN.
+fn checkWait(
+    self: anytype,
+    wait_span: Span,
+    wait: *const ast.Utility.Wait,
+) CheckError![]const ResultColumn {
+    if (!validLsn(wait.lsn)) {
+        try self.fail(wait_span, .constraint_violation, wait.lsn, "invalid LSN: {s}", .{wait.lsn});
+    }
+    const options = wait.options.constItems();
+    for (options, 0..) |*option, i| {
+        const key = try optionKey(self, option);
+        for (options[0..i]) |*earlier| {
+            if (std.mem.eql(u8, try optionKey(self, earlier), key)) {
+                try failOption(self, option, "conflicting or redundant options");
+            }
+        }
+        if (std.mem.eql(u8, key, "mode")) {
+            const word = try optionWord(self, option);
+            if (word == null or !std.mem.eql(u8, word.?, "standby_replay")) {
+                try failOption(self, option, "unrecognized WAIT mode value");
+            }
+        } else if (std.mem.eql(u8, key, "timeout")) {
+            const value = option.value orelse {
+                try failOption(self, option, "timeout requires a value");
+                continue;
+            };
+            const ok = switch (value) {
+                .number => |number| validTimeout(number),
+                .string => |string| validTimeout(string),
+                else => false,
+            };
+            if (!ok) try failOption(self, option, "invalid timeout value");
+        } else if (std.mem.eql(u8, key, "no_throw")) {
+            if (try optionBool(self, option) == null) {
+                try failOption(self, option, "no_throw requires a Boolean value");
+            }
+        } else {
+            try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "unrecognized WAIT option: {s}", .{self.nameText(option.name)});
+        }
+    }
+    return &.{};
 }

@@ -2503,6 +2503,69 @@ pub const Utility = struct {
         /// COPY table or query TO or FROM an
         /// endpoint with options.
         copy: Copy,
+        /// LOCK tables in a lock mode.
+        lock: Lock,
+        /// LISTEN channel.
+        listen: Name,
+        /// NOTIFY channel [, payload].
+        notify: Notify,
+        /// UNLISTEN channel, or UNLISTEN *
+        /// (null).
+        unlisten: ?Name,
+        /// DISCARD target.
+        discard: Discard,
+        /// CHECKPOINT.
+        checkpoint,
+        /// LOAD library.
+        load: []const u8,
+        /// CLUSTER [(options)] [table [USING
+        /// index]].
+        cluster: Cluster,
+        /// REPACK [(options)] [table [USING
+        /// INDEX index]].
+        repack: Cluster,
+        /// WAIT FOR LSN lsn [WITH (options)].
+        wait_for_lsn: Wait,
+    };
+
+    /// LOCK.
+    pub const Lock = struct {
+        tables: SmallVector(TableExpr.TableRef, 2),
+        mode: ?Mode = null,
+        nowait: bool = false,
+
+        pub const Mode = enum {
+            access_share,
+            row_share,
+            row_exclusive,
+            share_update_exclusive,
+            share,
+            share_row_exclusive,
+            exclusive,
+            access_exclusive,
+        };
+    };
+
+    /// NOTIFY.
+    pub const Notify = struct {
+        channel: Name,
+        payload: ?[]const u8 = null,
+    };
+
+    /// The DISCARD target.
+    pub const Discard = enum { all, plans, sequences, temp };
+
+    /// CLUSTER and REPACK share one shape.
+    pub const Cluster = struct {
+        options: SmallVector(Option, 2) = .{},
+        table: ?QualifiedName = null,
+        index: ?Name = null,
+    };
+
+    /// WAIT FOR LSN.
+    pub const Wait = struct {
+        lsn: []const u8,
+        options: SmallVector(Option, 2) = .{},
     };
 
     /// One name-value option of a parenthesized

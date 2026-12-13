@@ -3538,6 +3538,79 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
                 try printExpr(w, ctx, where);
             }
         },
+        .lock => |*lock| {
+            try w.writeAll("LOCK TABLE ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (lock.tables.constItems()) |*ref| {
+                try joiner.next(w);
+                if (ref.only) {
+                    try w.writeAll("ONLY ");
+                    if (ref.only_paren) try w.writeByte('(');
+                }
+                try printQualifiedName(w, ctx, ref.name);
+                if (ref.only_paren) try w.writeByte(')');
+                if (ref.star) try w.writeAll(" *");
+            }
+            if (lock.mode) |mode| {
+                try w.writeAll(" IN ");
+                try w.writeAll(enumText(ast.Utility.Lock.Mode, mode, .{
+                    .access_share = "ACCESS SHARE",
+                    .row_share = "ROW SHARE",
+                    .row_exclusive = "ROW EXCLUSIVE",
+                    .share_update_exclusive = "SHARE UPDATE EXCLUSIVE",
+                    .share = "SHARE",
+                    .share_row_exclusive = "SHARE ROW EXCLUSIVE",
+                    .exclusive = "EXCLUSIVE",
+                    .access_exclusive = "ACCESS EXCLUSIVE",
+                }));
+                try w.writeAll(" MODE");
+            }
+            if (lock.nowait) try w.writeAll(" NOWAIT");
+        },
+        .listen => |channel| {
+            try w.writeAll("LISTEN ");
+            try printName(w, ctx, channel);
+        },
+        .notify => |*notify| {
+            try w.writeAll("NOTIFY ");
+            try printName(w, ctx, notify.channel);
+            if (notify.payload) |payload| {
+                try w.writeAll(", ");
+                try printStringLiteral(w, payload);
+            }
+        },
+        .unlisten => |channel| {
+            try w.writeAll("UNLISTEN ");
+            if (channel) |name| {
+                try printName(w, ctx, name);
+            } else {
+                try w.writeByte('*');
+            }
+        },
+        .discard => |target| {
+            try w.writeAll("DISCARD ");
+            try w.writeAll(enumText(ast.Utility.Discard, target, .{
+                .all = "ALL",
+                .plans = "PLANS",
+                .sequences = "SEQUENCES",
+                .temp = "TEMP",
+            }));
+        },
+        .checkpoint => try w.writeAll("CHECKPOINT"),
+        .load => |library| {
+            try w.writeAll("LOAD ");
+            try printStringLiteral(w, library);
+        },
+        .cluster => |*cluster| try printCluster(w, ctx, "CLUSTER", cluster, false),
+        .repack => |*repack| try printCluster(w, ctx, "REPACK", repack, true),
+        .wait_for_lsn => |*wait| {
+            try w.writeAll("WAIT FOR LSN ");
+            try printStringLiteral(w, wait.lsn);
+            if (wait.options.len != 0) {
+                try w.writeAll(" WITH ");
+                try printOptionList(w, ctx, wait.options.constItems());
+            }
+        },
         .do_ => |*do_stmt| {
             try w.writeAll("DO ");
             if (do_stmt.language) |language| {
@@ -3581,4 +3654,27 @@ pub fn printOptionList(
         }
     }
     try w.writeByte(')');
+}
+
+/// Print CLUSTER or REPACK.
+fn printCluster(
+    w: *Writer,
+    ctx: Ctx,
+    head: []const u8,
+    cluster: *const ast.Utility.Cluster,
+    index_keyword: bool,
+) Writer.Error!void {
+    try w.writeAll(head);
+    if (cluster.options.len != 0) {
+        try w.writeByte(' ');
+        try printOptionList(w, ctx, cluster.options.constItems());
+    }
+    if (cluster.table) |table| {
+        try w.writeByte(' ');
+        try printQualifiedName(w, ctx, table);
+        if (cluster.index) |index| {
+            try w.writeAll(if (index_keyword) " USING INDEX " else " USING ");
+            try printName(w, ctx, index);
+        }
+    }
 }

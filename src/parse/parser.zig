@@ -417,6 +417,16 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCloseCursor = utility_mod.parseCloseCursor;
         pub const parseCopy = utility_mod.parseCopy;
         pub const parseOptionList = utility_mod.parseOptionList;
+        pub const parseLock = utility_mod.parseLock;
+        pub const parseListen = utility_mod.parseListen;
+        pub const parseNotify = utility_mod.parseNotify;
+        pub const parseUnlisten = utility_mod.parseUnlisten;
+        pub const parseDiscard = utility_mod.parseDiscard;
+        pub const parseCheckpoint = utility_mod.parseCheckpoint;
+        pub const parseLoad = utility_mod.parseLoad;
+        pub const parseCluster = utility_mod.parseCluster;
+        pub const parseRepack = utility_mod.parseRepack;
+        pub const parseWait = utility_mod.parseWait;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -713,6 +723,16 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .move, &stmtFetch },
                     .{ .close, &stmtCloseCursor },
                     .{ .copy, &stmtCopy },
+                    .{ .lock, &stmtLock },
+                    .{ .listen, &stmtListen },
+                    .{ .notify, &stmtNotify },
+                    .{ .unlisten, &stmtUnlisten },
+                    .{ .discard, &stmtDiscard },
+                    .{ .checkpoint, &stmtCheckpoint },
+                    .{ .load, &stmtLoad },
+                    .{ .cluster, &stmtCluster },
+                    .{ .repack, &stmtRepack },
+                    .{ .wait, &stmtWait },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -842,6 +862,46 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtCopy(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseCopy, .{self});
+        }
+
+        fn stmtLock(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseLock, .{self});
+        }
+
+        fn stmtListen(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseListen, .{self});
+        }
+
+        fn stmtNotify(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseNotify, .{self});
+        }
+
+        fn stmtUnlisten(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseUnlisten, .{self});
+        }
+
+        fn stmtDiscard(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDiscard, .{self});
+        }
+
+        fn stmtCheckpoint(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCheckpoint, .{self});
+        }
+
+        fn stmtLoad(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseLoad, .{self});
+        }
+
+        fn stmtCluster(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCluster, .{self});
+        }
+
+        fn stmtRepack(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseRepack, .{self});
+        }
+
+        fn stmtWait(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseWait, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

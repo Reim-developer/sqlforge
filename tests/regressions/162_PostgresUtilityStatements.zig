@@ -223,3 +223,52 @@ test "COPY forms, options, and checker verdicts" {
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (HEADER match)"));
     try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY t FROM STDIN WITH (HEADER match)"));
 }
+
+test "LOCK, notifications, DISCARD, CLUSTER, REPACK, and WAIT" {
+    try roundTrips("LOCK t");
+    try roundTrips("LOCK TABLE ONLY t IN ACCESS EXCLUSIVE MODE NOWAIT");
+    try roundTrips("LOCK t *, t2 IN SHARE ROW EXCLUSIVE MODE");
+    try roundTrips("LOCK ONLY (t) IN ROW SHARE MODE");
+    try roundTrips("LISTEN chan");
+    try roundTrips("NOTIFY chan, 'payload'");
+    try roundTrips("UNLISTEN chan");
+    try roundTrips("UNLISTEN *");
+    try roundTrips("DISCARD ALL");
+    try roundTrips("DISCARD PLANS");
+    try roundTrips("DISCARD SEQUENCES");
+    try roundTrips("DISCARD TEMP");
+    try roundTrips("CHECKPOINT");
+    try roundTrips("LOAD 'mylib'");
+    try roundTrips("CLUSTER");
+    try roundTrips("CLUSTER VERBOSE t USING ti");
+    try roundTrips("CLUSTER (VERBOSE) t USING ti");
+    try roundTrips("REPACK (VERBOSE, CONCURRENTLY) t USING INDEX ti");
+    try roundTrips("WAIT FOR LSN '0/1'");
+    try roundTrips("WAIT FOR LSN 'A/2F' WITH (MODE 'standby_replay', TIMEOUT '1s', NO_THROW true)");
+    try rejectsPostgres("LISTEN 'chan'");
+    try rejectsPostgres("UNLISTEN ALL");
+    try rejectsPostgres("DISCARD ALL PLANS");
+    try rejectsPostgres("CHECKPOINT NOWAIT");
+    try rejectsPostgres("REPACK VERBOSE t");
+    try rejectsPostgres("CLUSTER (VERBOSE) USING ti");
+    try rejectsSqlite("LOCK t");
+    try rejectsSqlite("LISTEN chan");
+
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "LOCK t IN SHARE MODE"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "LOCK nosuch"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "CLUSTER t USING ti"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CLUSTER nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CLUSTER t USING nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CLUSTER (BOGUS) t"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "REPACK (CONCURRENTLY) t USING INDEX ti"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "REPACK (BOGUS) t"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "WAIT FOR LSN '0/1' WITH (NO_THROW true)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "WAIT FOR LSN 'bogus'"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "WAIT FOR LSN '0/1' WITH (MODE 'x')"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "WAIT FOR LSN '0/1' WITH (TIMEOUT 'bogus')"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "WAIT FOR LSN '0/1' WITH (BOGUS true)"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "LOAD 'mylib'"));
+    // DISCARD ALL in derivation clears cursors.
+    const ddl = base_ddl ++ "DECLARE c CURSOR FOR SELECT a FROM t; DISCARD ALL;";
+    try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, ddl ++ " FETCH c;", schema.postgres));
+}

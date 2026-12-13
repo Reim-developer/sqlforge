@@ -429,3 +429,181 @@ pub fn parseCopy(self: anytype) Error!Statement {
     }
     return boxUtility(self, start.span, .{ .copy = copy });
 }
+
+/// Parse LOCK (PostgreSQL). The LOCK keyword is
+/// current on entry.
+pub fn parseLock(self: anytype) Error!Statement {
+    const start = try self.expectKw(.lock, "LOCK");
+    _ = self.eatKw(.table);
+    var lock: ast.Utility.Lock = .{ .tables = .{} };
+    while (true) {
+        var ref: ast.TableExpr.TableRef = .{
+            .name = undefined,
+            .alias = null,
+        };
+        if (self.eatKw(.only)) {
+            ref.only = true;
+            if (self.eat(.lparen)) ref.only_paren = true;
+        }
+        ref.name = try self.parsePgQualifiedName();
+        if (ref.only_paren) {
+            _ = try self.expect(.rparen, "')'");
+        } else if (self.eat(.star)) {
+            ref.star = true;
+        }
+        try lock.tables.append(self.arena, ref);
+        if (!self.eat(.comma)) break;
+    }
+    if (self.eatKw(.in_)) {
+        lock.mode = try parseLockMode(self);
+        if (!self.eatWord("mode")) {
+            return self.fail(.unexpected_token, "MODE");
+        }
+    }
+    lock.nowait = self.eatWord("nowait");
+    return boxUtility(self, start.span, .{ .lock = lock });
+}
+
+fn parseLockMode(self: anytype) Error!ast.Utility.Lock.Mode {
+    if (self.eatWord("access")) {
+        if (self.eatWord("share")) return .access_share;
+        if (self.eatWord("exclusive")) return .access_exclusive;
+        return self.fail(.unexpected_token, "SHARE or EXCLUSIVE");
+    }
+    if (self.eatWord("row")) {
+        if (self.eatWord("share")) return .row_share;
+        if (self.eatWord("exclusive")) return .row_exclusive;
+        return self.fail(.unexpected_token, "SHARE or EXCLUSIVE");
+    }
+    if (self.eatWord("share")) {
+        if (self.eatWord("update")) {
+            if (!self.eatWord("exclusive")) {
+                return self.fail(.unexpected_token, "EXCLUSIVE");
+            }
+            return .share_update_exclusive;
+        }
+        if (self.eatWord("row")) {
+            if (!self.eatWord("exclusive")) {
+                return self.fail(.unexpected_token, "EXCLUSIVE");
+            }
+            return .share_row_exclusive;
+        }
+        return .share;
+    }
+    if (self.eatWord("exclusive")) return .exclusive;
+    return self.fail(.unexpected_token, "lock mode");
+}
+
+/// Parse LISTEN, NOTIFY, and UNLISTEN
+/// (PostgreSQL). The keyword is current.
+pub fn parseListen(self: anytype) Error!Statement {
+    const start = self.advance();
+    const channel = try self.parseColId();
+    return boxUtility(self, start.span, .{ .listen = channel });
+}
+
+pub fn parseNotify(self: anytype) Error!Statement {
+    const start = try self.expectKw(.notify, "NOTIFY");
+    var notify: ast.Utility.Notify = .{
+        .channel = try self.parseColId(),
+    };
+    if (self.eat(.comma)) {
+        notify.payload = try parseStringValue(self);
+    }
+    return boxUtility(self, start.span, .{ .notify = notify });
+}
+
+pub fn parseUnlisten(self: anytype) Error!Statement {
+    const start = try self.expectKw(.unlisten, "UNLISTEN");
+    if (self.eat(.star)) {
+        return boxUtility(self, start.span, .{ .unlisten = null });
+    }
+    const channel = try self.parseColId();
+    return boxUtility(self, start.span, .{ .unlisten = channel });
+}
+
+/// Parse DISCARD (PostgreSQL).
+pub fn parseDiscard(self: anytype) Error!Statement {
+    const start = try self.expectKw(.discard, "DISCARD");
+    const target: ast.Utility.Discard = if (self.eatKw(.all))
+        .all
+    else if (self.eatWord("plans"))
+        .plans
+    else if (self.eatWord("sequences"))
+        .sequences
+    else if (self.eatWord("temp") or self.eatWord("temporary"))
+        .temp
+    else
+        return self.fail(.unexpected_token, "ALL, PLANS, SEQUENCES, or TEMP");
+    return boxUtility(self, start.span, .{ .discard = target });
+}
+
+/// Parse CHECKPOINT (PostgreSQL).
+pub fn parseCheckpoint(self: anytype) Error!Statement {
+    const start = try self.expectKw(.checkpoint, "CHECKPOINT");
+    return boxUtility(self, start.span, .checkpoint);
+}
+
+/// Parse LOAD (PostgreSQL).
+pub fn parseLoad(self: anytype) Error!Statement {
+    const start = try self.expectKw(.load, "LOAD");
+    const library = try parseStringValue(self);
+    return boxUtility(self, start.span, .{ .load = library });
+}
+
+/// Parse CLUSTER (PostgreSQL): an optional
+/// VERBOSE keyword or option list, an optional
+/// table, and an optional USING index.
+pub fn parseCluster(self: anytype) Error!Statement {
+    const start = try self.expectKw(.cluster, "CLUSTER");
+    var cluster: ast.Utility.Cluster = .{};
+    if (self.at(.lparen)) {
+        cluster.options = try parseOptionList(self);
+    } else if (self.eatWord("verbose")) {
+        try appendCopyOption(self, &cluster.options, start.span, "verbose", null);
+    }
+    if (self.cur().kind == .word or self.cur().kind == .quoted_ident) {
+        cluster.table = try self.parsePgQualifiedName();
+        if (self.eatKw(.using)) {
+            cluster.index = try self.parseColId();
+        }
+    }
+    return boxUtility(self, start.span, .{ .cluster = cluster });
+}
+
+/// Parse REPACK (PostgreSQL): an optional option
+/// list, an optional table, and an optional
+/// USING INDEX index.
+pub fn parseRepack(self: anytype) Error!Statement {
+    const start = try self.expectKw(.repack, "REPACK");
+    var repack: ast.Utility.Cluster = .{};
+    if (self.at(.lparen)) {
+        repack.options = try parseOptionList(self);
+    }
+    if (self.cur().kind == .word or self.cur().kind == .quoted_ident) {
+        repack.table = try self.parsePgQualifiedName();
+        if (self.eatKw(.using)) {
+            if (!self.eatKw(.index)) {
+                return self.fail(.unexpected_token, "INDEX");
+            }
+            repack.index = try self.parseColId();
+        }
+    }
+    return boxUtility(self, start.span, .{ .repack = repack });
+}
+
+/// Parse WAIT FOR LSN (PostgreSQL).
+pub fn parseWait(self: anytype) Error!Statement {
+    const start = try self.expectKw(.wait, "WAIT");
+    _ = try self.expectKw(.for_, "FOR");
+    if (!self.eatWord("lsn")) {
+        return self.fail(.unexpected_token, "LSN");
+    }
+    var wait: ast.Utility.Wait = .{
+        .lsn = try parseStringValue(self),
+    };
+    if (self.eatKw(.with)) {
+        wait.options = try parseOptionList(self);
+    }
+    return boxUtility(self, start.span, .{ .wait_for_lsn = wait });
+}

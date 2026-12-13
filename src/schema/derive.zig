@@ -497,6 +497,13 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                     state.cursors = .{};
                 }
             },
+            .discard => |target| {
+                _ = try ctx.checkUtility(utility);
+                if (target == .all) {
+                    state.prepared = .{};
+                    state.cursors = .{};
+                }
+            },
             else => _ = try ctx.checkUtility(utility),
         },
         .deallocate => |deallocate| {
