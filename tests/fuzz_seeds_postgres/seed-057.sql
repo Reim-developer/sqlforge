@@ -1,0 +1,1 @@
+CREATE PUBLICATION pub_t FOR TABLE ONLY t (a, b) WHERE (a > 0), TABLE u;

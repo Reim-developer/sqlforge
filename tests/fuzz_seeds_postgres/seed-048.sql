@@ -1,0 +1,1 @@
+CREATE TABLE ctas_nodata AS SELECT a FROM t WITH NO DATA;

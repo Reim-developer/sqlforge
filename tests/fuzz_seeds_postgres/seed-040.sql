@@ -1,0 +1,1 @@
+SELECT * FROM t ORDER BY a USING OPERATOR(pg_catalog.<);

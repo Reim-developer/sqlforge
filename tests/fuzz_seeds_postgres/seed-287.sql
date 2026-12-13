@@ -1,0 +1,1 @@
+ALTER SEQUENCE itest6_a_seq OWNED BY NONE;

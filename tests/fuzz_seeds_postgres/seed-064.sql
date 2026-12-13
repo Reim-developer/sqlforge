@@ -1,0 +1,1 @@
+CREATE TEXT SEARCH CONFIGURATION tsc1 (PARSER = pg_catalog.default);
