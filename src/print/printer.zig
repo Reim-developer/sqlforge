@@ -185,6 +185,15 @@ fn isPrinterExtra(kw: lexer.Keyword) bool {
 /// re-parse as the same identifier.
 pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
     const text = ctx.interner.str(name.id);
+    // The empty name comes from a string literal
+    // (SET ROLE '', LANGUAGE ''). PostgreSQL
+    // rejects an empty quoted identifier, so the
+    // string form prints there; SQLite accepts ""
+    // and keeps it.
+    if (text.len == 0 and ctx.mode == .postgres) {
+        try w.writeAll("''");
+        return;
+    }
     if (isBareIdent(ctx.mode, text)) {
         try w.writeAll(text);
         return;

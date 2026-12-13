@@ -33,4 +33,10 @@ test "empty role name round-trips" {
     try roundTrip("SET SESSION AUTHORIZATION ''");
     try roundTrip("SET LOCAL ROLE ''");
     try roundTrip("SET ROLE 'a b'");
+    // The same empty-name class in a function
+    // LANGUAGE clause (shard 2, index 1894042).
+    try roundTrip(
+        "CREATE FUNCTION base_recv(internal) RETURNS base_t " ++
+            "LANGUAGE '' AS $$int4recv$$ IMMUTABLE STRICT",
+    );
 }
