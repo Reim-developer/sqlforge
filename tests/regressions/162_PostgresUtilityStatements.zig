@@ -330,11 +330,15 @@ test "SECURITY LABEL, OWNED BY, and IMPORT FOREIGN SCHEMA" {
     // Ownership derivation: objects created under
     // SET ROLE drop with DROP OWNED BY.
     const owned = base_ddl ++ "SET ROLE app_user; CREATE TABLE owned_t (a int); SET ROLE NONE;";
-    try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, owned ++ " DROP OWNED BY app_user; SELECT a FROM owned_t;", schema.postgres));
+    var dropped = try schema.fromDdl(testing.allocator, owned ++ " DROP OWNED BY app_user;", schema.postgres);
+    defer dropped.deinit();
+    for (dropped.tables) |table| {
+        try testing.expect(!std.mem.eql(u8, table.name, "owned_t"));
+    }
     var kept = try schema.fromDdl(testing.allocator, owned ++ " REASSIGN OWNED BY app_user TO CURRENT_USER; DROP OWNED BY app_user;", schema.postgres);
     defer kept.deinit();
     var found = false;
-    for (kept.objects.tables) |table| {
+    for (kept.tables) |table| {
         if (std.mem.eql(u8, table.name, "owned_t")) found = true;
     }
     try testing.expect(found);

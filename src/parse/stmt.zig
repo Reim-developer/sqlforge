@@ -200,8 +200,11 @@ pub fn parseExplain(self: anytype) Error!Statement {
         _ = self.advance();
         ex.verbose = true;
     }
-    // EXPLAIN option lists are a PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.lparen)) {
+    // EXPLAIN option lists are a PostgreSQL form,
+    // never combined with the keyword forms.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        !ex.analyze and !ex.verbose and self.eat(.lparen))
+    {
         ex.options = try self.parseCommaList(ast.Explain.Option, 2, @TypeOf(self.*).parseExplainOption);
         _ = try self.expect(.rparen, "')'");
     }
