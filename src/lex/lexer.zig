@@ -837,9 +837,15 @@ const Lexer = struct {
                     '=' => try self.emit(alloc, .colon_eq, start, start + 2),
                     else => |n| {
                         // SQLite parameters allow a
-                        // digit start (:1); PostgreSQL
-                        // lexing keeps 1:2 a slice.
-                        if (n != 0 and (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n)))) {
+                        // digit start (:1) and an
+                        // identifier start (:name).
+                        // PostgreSQL has no colon
+                        // parameter: the colon is the
+                        // slice separator, so 1:CAST
+                        // lexes as colon then word.
+                        if (!self.options.pg_operator_runs and n != 0 and
+                            (isIdentStart(n) or isIdentCont(n)))
+                        {
                             try self.cursor.bump(1);
                             _ = try self.cursor.eatWhile(isIdentCont);
                             try self.emit(alloc, .colon_param, start, self.cursor.position());

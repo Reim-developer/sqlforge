@@ -37,6 +37,10 @@
 //!   value form (shard 1, index 1186921), and an
 //!   operator tail after it dangled (shard 2,
 //!   index 1785832).
+//! - A slice upper bound starting with a word
+//!   (sg[1:CAST(2 AS text)]) lexed the colon and
+//!   word as a SQLite colon parameter and did not
+//!   re-parse (shard 1, index 3242174).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -179,5 +183,14 @@ test "assignment subquery operator tail round-trips" {
         "UPDATE update_test SET (b, a) = " ++
             "((SELECT a, b FROM update_test WHERE b) " ++
             "= 41 AND c = 'car') WHERE a = 100 AND b = 20",
+    );
+}
+
+test "slice bounds starting with a word round-trip" {
+    try roundTrip("SELECT sg[1:CAST(2 AS text)].t FROM t");
+    try roundTrip("SELECT sg[1:f(2)] FROM t");
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parse(testing.allocator, "SELECT :nm", .postgres),
     );
 }
