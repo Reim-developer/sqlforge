@@ -22,11 +22,17 @@ const emit = defineEmits<{
 
 const hostComponent = ref<EditorHostHandle | null>(null);
 const cursor = ref<CursorStatus>({ line: 1, column: 1, selectedChars: 0 });
+const MIN_HEIGHT = 160;
+const MAX_HEIGHT = 416;
+const surfaceHeight = ref<number | null>(null);
 const editor = useMonaco({
   readOnly: false,
   ariaLabel: "SQL input",
-  minHeight: 160,
-  maxHeight: 416,
+  minHeight: MIN_HEIGHT,
+  maxHeight: MAX_HEIGHT,
+  onSize: (height) => {
+    surfaceHeight.value = height;
+  },
   onDocChanged: (text) => {
     emit("docChanged", text);
   },
@@ -37,6 +43,8 @@ const editor = useMonaco({
     cursor.value = status;
   },
 });
+
+const { ready, queuedDoc } = editor;
 
 function mount(doc: string, dialectId: DialectId): void {
   const host = hostComponent.value?.host;
@@ -62,7 +70,15 @@ defineExpose({ mount, setDoc, setDialect, showDiagnostic });
 
 <template>
   <PaneShell title="SQL" label="SQL input">
-    <EditorHost ref="hostComponent" testid="sql-editor" />
+    <EditorHost
+      ref="hostComponent"
+      testid="sql-editor"
+      :doc="queuedDoc"
+      :ready="ready"
+      :height="surfaceHeight"
+      :min-height="MIN_HEIGHT"
+      :max-height="MAX_HEIGHT"
+    />
     <EditorStatusBar :status="cursor" />
   </PaneShell>
 </template>

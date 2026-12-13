@@ -31,12 +31,19 @@ const props = defineProps<{
 
 const astHost = ref<HTMLElement | null>(null);
 const printHostComponent = ref<EditorHostHandle | null>(null);
+const PRINT_MIN_HEIGHT = 64;
+const PRINT_MAX_HEIGHT = 416;
+const printHeight = ref<number | null>(null);
 const printEditor = useMonaco({
   readOnly: true,
   ariaLabel: "Canonical printed SQL",
-  minHeight: 64,
-  maxHeight: 416,
+  minHeight: PRINT_MIN_HEIGHT,
+  maxHeight: PRINT_MAX_HEIGHT,
+  onSize: (height) => {
+    printHeight.value = height;
+  },
 });
+const { ready: printReady, queuedDoc: printDoc } = printEditor;
 let printMounted = false;
 
 function setAllDetails(open: boolean): void {
@@ -58,6 +65,7 @@ watch(
     if (printed === null) {
       printEditor.destroy();
       printMounted = false;
+      printHeight.value = null;
       return;
     }
     await nextTick();
@@ -152,6 +160,11 @@ watch(
           ref="printHostComponent"
           class="print-host"
           testid="print-pane"
+          :doc="printDoc"
+          :ready="printReady"
+          :height="printHeight"
+          :min-height="PRINT_MIN_HEIGHT"
+          :max-height="PRINT_MAX_HEIGHT"
         />
       </div>
     </template>
