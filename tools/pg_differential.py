@@ -57,8 +57,10 @@ Usage:
         [--full] [--corpus PATH ...] [--limit N]
 
 The default run covers the committed corpus:
-tests/corpus/pg/basic.sql, tests/corpus/pg_new/basic.sql,
-and the harvested shard tests/corpus/pg/statements-*.sql.
+tests/corpus/pg/basic.sql, tests/corpus/pg/reject.sql,
+tests/corpus/pg/keyword_names.sql,
+tests/corpus/pg_new/basic.sql, and the harvested shard
+tests/corpus/pg/statements-*.sql.
 --full replaces the shard with the complete harvest
 (tests/corpus/pg/full_harvest.sql), which includes known
 gaps and therefore reports unclassified divergences.
@@ -507,6 +509,7 @@ def load_cases(full: bool, corpus_paths: list[str]) -> list[tuple[str, str, str]
         return cases
     for rel in (
         "tests/corpus/pg/basic.sql",
+        "tests/corpus/pg/reject.sql",
         "tests/corpus/pg/keyword_names.sql",
         "tests/corpus/pg_new/basic.sql",
     ):
