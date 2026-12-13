@@ -13,6 +13,8 @@
 //! - CREATE TYPE with STORAGE = 'N' printed the
 //!   value bare, folding its case on re-parse
 //!   (shard 3).
+//! - SELECT ~ ~ x printed ~~x, one operator run
+//!   (shard 2, index 126300).
 
 const std = @import("std");
 const sqlforge = @import("sqlforge");
@@ -72,4 +74,12 @@ test "base type name option case round-trips" {
             "OUTPUT = base_out, ALIGNMENT = int4, " ++
             "STORAGE = plain)",
     );
+}
+
+test "stacked symbol unary operators round-trip" {
+    try roundTrip("SELECT ~ ~ itest15");
+    try roundTrip("SELECT - -x");
+    try roundTrip("SELECT + +x");
+    try roundTrip("SELECT - +x");
+    try roundTrip("SELECT |/ |/ x");
 }

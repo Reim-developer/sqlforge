@@ -1515,10 +1515,16 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                     25
                 else
                     dialect_mod.unaryMinusBpForMode(ctx.mode);
-                // "--" would lex as a line comment:
-                // separate a minus from a following
-                // minus operand.
-                if (u.op == .neg and u.expr.kind == .unary and u.expr.kind.unary.op == .neg) {
+                // A symbol unary operator before a
+                // symbol or custom unary operand
+                // would merge into one operator run
+                // on re-parse (~~, ++, -+, |/||/),
+                // and "--" would lex as a line
+                // comment: separate them.
+                if (u.expr.kind == .unary and
+                    u.expr.kind.unary.op != .not_ and
+                    u.expr.kind.unary.op != .qualified)
+                {
                     try w.writeByte(' ');
                 }
                 try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = operand_bp } });
