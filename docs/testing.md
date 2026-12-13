@@ -95,6 +95,31 @@ python3 tools/sqlancer_harvest.py --seed 20261211 --seconds 600
 generators, run and never vendored; build or fetch them
 outside the repository following their own documentation.
 
+The PostgreSQL SQLsmith differential generates statements
+against a rich scratch schema on the pinned oracle and
+compares prepare-stage verdicts: sqlforge in PostgreSQL
+mode with the round-trip invariant against the server's
+parse-analysis verdict, obtained through pipelined
+extended-protocol Parse requests. The run is sharded by
+seed across worker processes; each shard records its seed,
+count, and verdict totals in the run directory, and a
+rerun skips finished shards.
+
+```sh
+zig build check-tool -Doptimize=ReleaseFast
+uv run --python 3.12 --with 'psycopg[binary]' \
+    python3 tools/pg_sqlsmith_differential.py \
+    --sqlsmith PATH --seed 20261213 --count 200000 \
+    --workers 4
+```
+
+Divergences classify in
+`tools/pg_sqlsmith_divergences.txt` under the same rule as
+the corpus differential: classification is reserved for
+oracle-version or environment skew, and a form PostgreSQL
+accepts and sqlforge rejects is a defect to fix, with the
+minimized form added to the PostgreSQL corpus.
+
 ## Fuzzing and attack surfaces
 
 ```sh

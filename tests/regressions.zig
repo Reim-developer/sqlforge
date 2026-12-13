@@ -176,4 +176,6 @@ comptime {
     _ = @import("regressions/171_PostgresTextSearchTransform.zig");
     _ = @import("regressions/172_PostgresAlterViewTriggerMaterialized.zig");
     _ = @import("regressions/173_PostgresDefaultPrivilegesLargeObject.zig");
+    _ = @import("regressions/174_PostgresNestedJoinConstraint.zig");
+    _ = @import("regressions/175_PostgresQuestionOperatorRun.zig");
 }

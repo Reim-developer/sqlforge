@@ -804,21 +804,39 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
             f.pending_natural = op.natural;
             f.pending_using_alias = null;
             f.stage = .right_done;
-            try pushFrame(self, .{ .table_primary = .{} });
+            // PostgreSQL joined_table is right-recursive:
+            // in "a JOIN b JOIN c ON x ON y" the first ON
+            // binds the inner join and the second ON the
+            // outer join, so the right operand is a full
+            // table expression. SQLite joins are
+            // left-associative with the constraint after
+            // each right primary, and SQLite rejects the
+            // nested-ON form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                try pushFrame(self, .{ .table_expr = .{} });
+            } else {
+                try pushFrame(self, .{ .table_primary = .{} });
+            }
         },
         .right_done => {
             f.pending_right = self.res_table.?;
-            // A NATURAL join with ON or USING is a
-            // semantic error in SQLite, not a syntax
-            // error: the constraint is parsed and
-            // stored.
-            if (self.eatKw(.on)) {
+            // A PostgreSQL CROSS or NATURAL join takes no
+            // ON or USING constraint; a following ON
+            // belongs to an enclosing join (or is a
+            // syntax error at the table-list level). In
+            // SQLite a NATURAL join with ON or USING is a
+            // semantic error, not a syntax error: the
+            // constraint is parsed and stored.
+            const pg_no_constraint =
+                @TypeOf(self.*).dialect_desc.pg_fragments and
+                (f.pending_natural or f.pending_kind == .cross);
+            if (!pg_no_constraint and self.eatKw(.on)) {
                 f.stage = .constraint_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
             var constraint: ?ast.TableExpr.Constraint = null;
-            if (self.eatKw(.using)) {
+            if (!pg_no_constraint and self.eatKw(.using)) {
                 _ = try self.expect(.lparen, "'('");
                 const cols = try self.parseNameList(2);
                 _ = try self.expect(.rparen, "')'");
@@ -828,6 +846,15 @@ fn stepTableExpr(self: anytype, f: *TableExprFrame) Error!void {
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.as)) {
                     f.pending_using_alias = try self.parseName();
                 }
+            }
+            // A PostgreSQL join other than CROSS or
+            // NATURAL requires an ON or USING
+            // constraint; a bare join is a syntax
+            // error. SQLite accepts the bare form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                !pg_no_constraint and constraint == null)
+            {
+                return self.fail(.unexpected_token, "ON or USING");
             }
             try finishJoin(self, f, constraint);
             f.stage = .loop;
@@ -1060,8 +1087,20 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
         },
         .comma_loop => {
             // A parenthesized comma list of table
-            // expressions is a cross-join chain.
-            if (self.eat(.comma)) {
+            // expressions is a cross-join chain in
+            // SQLite. PostgreSQL parentheses hold a
+            // joined table or a subquery only: a
+            // parenthesized single table, function, or
+            // comma list is a syntax error.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.inner.?.kind != .join and f.inner.?.kind != .paren and
+                f.inner.?.kind != .subquery and f.inner.?.kind != .values)
+            {
+                return self.fail(.unexpected_token, "JOIN");
+            }
+            if (!@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.eat(.comma))
+            {
                 f.stage = .comma_right_done;
                 try pushFrame(self, .{ .table_expr = .{} });
                 return;
