@@ -208,6 +208,13 @@ pub fn canonicalTypeId(self: anytype, declared: []const u8) CheckError![]const u
 /// ROLE in the schema, or one of the predefined
 /// roles every installation carries.
 pub fn roleKnown(self: anytype, key: []const u8) bool {
+    // The role specifications CURRENT_USER,
+    // SESSION_USER, and CURRENT_ROLE name the
+    // connecting role in every role position
+    // PostgreSQL admits them.
+    if (std.mem.eql(u8, key, "current_user") or
+        std.mem.eql(u8, key, "session_user") or
+        std.mem.eql(u8, key, "current_role")) return true;
     for (self.roles) |role| {
         if (std.mem.eql(u8, role.key, key)) return true;
     }

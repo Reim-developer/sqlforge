@@ -355,3 +355,9 @@ test "161: empty column list with a table tail" {
     try rejectsPostgres("CREATE TABLE t WITH (fillfactor=70)");
     try rejectsPostgres("CREATE TABLE t INHERITS (p)");
 }
+
+test "161: CREATE SCHEMA AUTHORIZATION CURRENT_USER" {
+    try testing.expectEqual(schema.Status.ok, try status("", "CREATE SCHEMA IF NOT EXISTS AUTHORIZATION CURRENT_USER"));
+    try testing.expectEqual(schema.Status.ok, try status("", "CREATE SCHEMA s AUTHORIZATION SESSION_USER"));
+    try testing.expectEqual(schema.Status.failed, try status("", "CREATE SCHEMA s AUTHORIZATION missing_role"));
+}
