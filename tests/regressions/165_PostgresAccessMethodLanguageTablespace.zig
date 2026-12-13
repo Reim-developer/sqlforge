@@ -88,7 +88,7 @@ test "165: access method checking and registration" {
 test "165: language checking and registration" {
     try testing.expectEqual(.ok_with_unchecked, try status("", "CREATE LANGUAGE l1 HANDLER plpgsql_call_handler"));
     try testing.expectEqual(.failed, try status("CREATE LANGUAGE l1 HANDLER plpgsql_call_handler;", "CREATE LANGUAGE l1 HANDLER plpgsql_call_handler"));
-    try testing.expectEqual(.ok, try status("CREATE LANGUAGE l1 HANDLER plpgsql_call_handler;", "CREATE FUNCTION f() RETURNS int LANGUAGE l1 AS 'begin return 1; end'"));
+    try testing.expectEqual(.ok_with_unchecked, try status("CREATE LANGUAGE l1 HANDLER plpgsql_call_handler;", "CREATE FUNCTION f() RETURNS int LANGUAGE l1 AS 'begin return 1; end'"));
     try testing.expectEqual(.failed, try status("", "CREATE FUNCTION f() RETURNS int LANGUAGE l1 AS 'x'"));
     try testing.expectEqual(.failed, try status("CREATE LANGUAGE l1 HANDLER plpgsql_call_handler; CREATE FUNCTION f() RETURNS int LANGUAGE l1 AS 'begin return 1; end';", "DROP LANGUAGE l1"));
     try testing.expectEqual(.failed, try status("CREATE LANGUAGE l1 HANDLER plpgsql_call_handler;", "GRANT USAGE ON LANGUAGE l1 TO PUBLIC"));

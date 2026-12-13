@@ -3799,7 +3799,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
     switch (d.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             try printCommaList(w, ctx, d.signatures, ", ", printFunctionSignature);
         },
         .aggregate => {

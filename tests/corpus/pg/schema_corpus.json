@@ -5761,5 +5761,65 @@
  {
   "ddl": "CREATE SCHEMA s1; CREATE SCHEMA s2;",
   "sql": "ALTER SCHEMA s1 RENAME TO s2"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE COLLATION c1 (locale = 'C'); ALTER COLLATION c1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE COLLATION c1 (locale = 'C'); ALTER COLLATION c1 OWNER TO owner1;",
+  "sql": "DROP OWNED BY owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1; ALTER CONVERSION v1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st; ALTER STATISTICS stat1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE LANGUAGE l1 HANDLER plpgsql_call_handler; ALTER LANGUAGE l1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1;",
+  "sql": "REASSIGN OWNED BY owner1 TO postgres"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD btree IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON LANGUAGE plpgsql IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON TABLESPACE pg_default IS 'x'"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD nosucham IS 'x'"
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 CONNECTION LIMIT 5",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 ALLOW_CONNECTIONS false",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1"
+  ]
  }
 ]

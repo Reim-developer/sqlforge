@@ -312,6 +312,15 @@ fn dropRole(drop: *const Drop) Role {
         .subscription => .subscription_name,
         .foreign_data_wrapper => .foreign_data_wrapper_name,
         .server => .foreign_server_name,
+        .access_method => .access_method,
+        .language => .language_name,
+        .tablespace => .tablespace_name,
+        .collation => .collation_reference,
+        .conversion => .conversion_name,
+        .database => .database_name,
+        .event_trigger => .trigger_reference,
+        .statistics => .statistics_name,
+        .routine => .function_reference,
     };
 }
 
@@ -608,6 +617,53 @@ fn nameRole(
     if (P == ast.CreateForeignTable and isField(field, "server")) return .{ .role = .foreign_server_name };
     if (P == TableConstraint and isField(field, "kind") and isVariant(variant, "not_null")) return .{ .role = .column_reference };
 
+
+    if (P == ast.CollationName and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == ast.CollationName and isField(field, "name")) return .{ .role = .collation_reference };
+    if (P == ast.CreateAccessMethod and isField(field, "name")) return .{ .role = .access_method };
+    if (P == ast.CreateLanguage and isField(field, "name")) return .{ .role = .language_name };
+    if (P == ast.AlterLanguage and isField(field, "name")) return .{ .role = .language_name };
+    if (P == ast.AlterLanguage and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .language_name };
+    if (P == ast.AlterLanguage and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.CreateTablespace and isField(field, "name")) return .{ .role = .tablespace_name };
+    if (P == ast.CreateTablespace and isField(field, "owner")) return .{ .role = .role_reference };
+    if (P == ast.AlterTablespace and isField(field, "name")) return .{ .role = .tablespace_name };
+    if (P == ast.AlterTablespace and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .tablespace_name };
+    if (P == ast.AlterTablespace and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.TablespaceOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if ((P == ast.AlterCollation or P == ast.AlterConversion or P == ast.AlterStatistics) and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .table_definition };
+    if ((P == ast.AlterCollation or P == ast.AlterConversion or P == ast.AlterStatistics) and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if ((P == ast.AlterCollation or P == ast.AlterConversion or P == ast.AlterStatistics) and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == ast.CollationOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterDatabase and isField(field, "name")) return .{ .role = .database_name };
+    if (P == ast.AlterDatabase and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .database_name };
+    if (P == ast.AlterDatabase and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterDatabase and isField(field, "action") and isVariant(variant, "set_tablespace")) return .{ .role = .tablespace_name };
+    if (P == ast.DatabaseOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateDatabase and isField(field, "name")) return .{ .role = .database_name };
+    if (P == ast.CreateEventTrigger and isField(field, "name")) return .{ .role = .trigger_definition };
+    if (P == ast.AlterEventTrigger and isField(field, "name")) return .{ .role = .trigger_reference };
+    if (P == ast.AlterEventTrigger and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .trigger_definition };
+    if (P == ast.AlterEventTrigger and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterExtension and isField(field, "name")) return .{ .role = .extension_name };
+    if (P == ast.AlterExtension and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == ast.AlterExtension.Member and isField(field, "extra")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterOperatorClass and isField(field, "method")) return .{ .role = .index_method };
+    if (P == ast.AlterOperatorClass and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .operator_class_definition };
+    if (P == ast.AlterOperatorClass and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterOperatorClass and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == ast.AlterSchema and isField(field, "name")) return .{ .role = .schema_reference };
+    if (P == ast.AlterSchema and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .schema_definition };
+    if (P == ast.AlterSchema and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.CreateStatistics and isField(field, "kinds")) return .{ .role = .storage_parameter };
+
+
+    if (P == ast.AlterTablespace and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .role = .storage_parameter };
+    if (P == ast.CollationOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateEventTrigger and isField(field, "event")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateStatistics and isField(field, "items") and isVariant(variant, "column")) return .{ .role = .column_reference };
+    if (P == ast.DatabaseOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -747,6 +803,26 @@ fn qnRole(
     if (P == ast.PublicationEntry.TableEntry and isField(field, "name")) return .{ .plain = .table_reference };
 
     if ((P == ast.CreateForeignDataWrapper or P == ast.AlterForeignDataWrapper.Clauses) and isVariant(variant, "function")) return .{ .plain = .function_reference };
+
+
+    if (P == ast.AlterConversion and isField(field, "name")) return .{ .plain = .conversion_name };
+    if (P == ast.AlterDatabase and isField(field, "action") and isVariant(variant, "reset_parameter")) return .{ .plain = .configuration_parameter };
+    if (P == ast.AlterExtension.Member and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.AlterOperatorClass and isField(field, "name")) return .{ .plain = .operator_class_reference };
+    if (P == ast.AlterOperatorClass.Member and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == ast.AlterStatistics and isField(field, "name")) return .{ .plain = .statistics_name };
+    if (P == ast.AlterSystem and isField(field, "action") and isVariant(variant, "reset_parameter")) return .{ .plain = .configuration_parameter };
+    if (P == ast.CreateAccessMethod and isField(field, "handler")) return .{ .plain = .function_reference };
+    if (P == ast.CreateCollation and isField(field, "name")) return .{ .definition = .collation_reference };
+    if (P == ast.CreateConversion and isField(field, "function")) return .{ .plain = .function_reference };
+    if (P == ast.CreateConversion and isField(field, "name")) return .{ .definition = .conversion_name };
+    if (P == ast.CreateEventTrigger and isField(field, "function")) return .{ .plain = .function_reference };
+    if (P == ast.CreateLanguage and isField(field, "handler")) return .{ .plain = .function_reference };
+    if (P == ast.CreateLanguage and isField(field, "inline_handler")) return .{ .plain = .function_reference };
+    if (P == ast.CreateLanguage and isField(field, "validator")) return .{ .plain = .function_reference };
+    if (P == ast.CreateStatistics and isField(field, "name")) return .{ .definition = .statistics_name };
+    if (P == ast.CreateStatistics and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.AlterCollation and isField(field, "name")) return .{ .plain = .collation_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

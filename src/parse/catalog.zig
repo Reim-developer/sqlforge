@@ -542,7 +542,11 @@ pub fn parseAlterDatabase(self: anytype) Error!Statement {
                 .reset_parameter = try self.parsePgQualifiedName(),
             };
         }
-    } else if (self.eatKw(.with)) {
+    } else if (self.eatKw(.with) or
+        self.peekWordIs(0, "connection") or
+        self.peekWordIs(0, "allow_connections") or
+        self.peekWordIs(0, "is_template"))
+    {
         var options: SmallVector(ast.DatabaseOption, 2) = .{};
         while (!self.at(.semicolon) and !self.at(.eof)) {
             try options.append(
