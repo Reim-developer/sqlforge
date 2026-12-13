@@ -685,3 +685,166 @@ fn checkWait(
     }
     return &.{};
 }
+
+/// The Boolean value of the last occurrence of
+/// an option, or null when absent.
+fn lastBoolOption(
+    self: anytype,
+    options: []const ast.Utility.Option,
+    name: []const u8,
+) CheckError!?bool {
+    var result: ?bool = null;
+    for (options) |*option| {
+        if (std.mem.eql(u8, try optionKey(self, option), name)) {
+            result = try optionBool(self, option);
+        }
+    }
+    return result;
+}
+
+/// True for a BUFFER_USAGE_LIMIT value: a
+/// non-negative number, or a size string with an
+/// optional unit.
+fn validBufferLimit(text: []const u8) bool {
+    if (text.len == 0 or text[0] == '-') return false;
+    var i: usize = 0;
+    var digits = false;
+    while (i < text.len and std.ascii.isDigit(text[i])) : (i += 1) {
+        digits = true;
+    }
+    if (!digits) return false;
+    const rest = std.mem.trim(u8, text[i..], " ");
+    if (rest.len == 0) return true;
+    for ([_][]const u8{ "kB", "MB", "GB", "TB" }) |unit| {
+        if (std.ascii.eqlIgnoreCase(rest, unit)) return true;
+    }
+    return false;
+}
+
+/// Validate VACUUM and ANALYZE options and the
+/// table list. `analyze` selects the ANALYZE
+/// option set; otherwise the VACUUM set and its
+/// combination rules apply.
+fn checkMaintenance(
+    self: anytype,
+    options: []const ast.Utility.Option,
+    tables: []const ast.Statement.MaintenanceTable,
+    analyze: bool,
+) CheckError!void {
+    const vacuum_bools = [_][]const u8{
+        "verbose",             "analyze",             "full",         "freeze",
+        "skip_locked",         "process_toast",       "process_main", "truncate",
+        "skip_database_stats", "only_database_stats",
+    };
+    const analyze_bools = [_][]const u8{ "verbose", "skip_locked" };
+    const bools: []const []const u8 = if (analyze) &analyze_bools else &vacuum_bools;
+    const label = if (analyze) "ANALYZE" else "VACUUM";
+    for (options) |*option| {
+        const key = try optionKey(self, option);
+        var is_bool = false;
+        for (bools) |name| {
+            if (std.mem.eql(u8, key, name)) is_bool = true;
+        }
+        if (is_bool) {
+            if (try optionBool(self, option) == null) {
+                try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "{s} requires a Boolean value", .{self.nameText(option.name)});
+            }
+        } else if (std.mem.eql(u8, key, "buffer_usage_limit")) {
+            const value = option.value orelse {
+                try failOption(self, option, "buffer_usage_limit requires a value");
+                continue;
+            };
+            const ok = switch (value) {
+                .number => |number| validBufferLimit(number),
+                .string => |string| validBufferLimit(string),
+                else => false,
+            };
+            if (!ok) try failOption(self, option, "buffer_usage_limit out of range");
+        } else if (!analyze and std.mem.eql(u8, key, "parallel")) {
+            const value = option.value orelse {
+                try failOption(self, option, "parallel requires an integer value");
+                continue;
+            };
+            const ok = switch (value) {
+                .number => |number| blk: {
+                    const parsed = std.fmt.parseInt(i64, number, 10) catch break :blk false;
+                    break :blk parsed >= 0 and parsed <= 1024;
+                },
+                else => false,
+            };
+            if (!ok) {
+                try failOption(self, option, "parallel must be between 0 and 1024");
+            }
+        } else if (!analyze and std.mem.eql(u8, key, "index_cleanup")) {
+            const word = try optionWord(self, option);
+            const bool_value = try optionBool(self, option);
+            if (bool_value == null and !(word != null and
+                (std.mem.eql(u8, word.?, "auto") or std.mem.eql(u8, word.?, "on") or
+                    std.mem.eql(u8, word.?, "off"))))
+            {
+                try failOption(self, option, "index_cleanup requires a Boolean value or auto");
+            }
+        } else {
+            try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "unrecognized {s} option: {s}", .{ label, self.nameText(option.name) });
+        }
+    }
+    const analyze_option = analyze or
+        (try lastBoolOption(self, options, "analyze")) == true;
+    if (!analyze) {
+        const full = (try lastBoolOption(self, options, "full")) == true;
+        var parallel: i64 = 0;
+        for (options) |*option| {
+            if (std.mem.eql(u8, try optionKey(self, option), "parallel")) {
+                if (option.value) |value| {
+                    if (value == .number) {
+                        parallel = std.fmt.parseInt(i64, value.number, 10) catch 0;
+                    }
+                }
+            }
+        }
+        if (full and parallel > 0) {
+            try self.fail(options[0].name.span, .constraint_violation, "", "VACUUM FULL cannot be performed in parallel", .{});
+        }
+        if ((try lastBoolOption(self, options, "only_database_stats")) == true) {
+            if (tables.len != 0) {
+                try self.fail(tables[0].name.span, .constraint_violation, "", "ONLY_DATABASE_STATS cannot be specified with a table list", .{});
+            }
+            if (options.len > 1) {
+                try self.fail(options[0].name.span, .constraint_violation, "", "ONLY_DATABASE_STATS cannot be combined with other options", .{});
+            }
+        }
+    }
+    for (tables) |*table| {
+        if (table.columns.len != 0 and !analyze_option) {
+            try self.fail(table.name.span, .constraint_violation, "", "ANALYZE option must be specified when a column list is provided", .{});
+            continue;
+        }
+        const resolved = try self.resolveTable(table.name);
+        if (resolved) |relation| {
+            for (table.columns.constItems()) |column| {
+                const key = try self.nameKey(column);
+                if (!relation.unknown_columns and relation.column(key) == null) {
+                    try self.fail(column.span, .unknown_column, self.nameText(column), "column does not exist: {s}", .{self.nameText(column)});
+                }
+            }
+        }
+    }
+}
+
+/// Check PostgreSQL VACUUM.
+pub fn checkVacuumPg(
+    self: anytype,
+    vac: *const ast.Statement.Vacuum,
+) CheckError![]const ResultColumn {
+    try checkMaintenance(self, vac.options.constItems(), vac.tables.constItems(), false);
+    return &.{};
+}
+
+/// Check PostgreSQL ANALYZE.
+pub fn checkAnalyzePg(
+    self: anytype,
+    analyze: *const ast.Statement.Analyze,
+) CheckError![]const ResultColumn {
+    try checkMaintenance(self, analyze.options.constItems(), analyze.tables.constItems(), true);
+    return &.{};
+}

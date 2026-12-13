@@ -1845,6 +1845,8 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
         pub const checkCursorExists = utility_mod.checkCursorExists;
         pub const findCursor = utility_mod.findCursor;
+        pub const checkVacuumPg = utility_mod.checkVacuumPg;
+        pub const checkAnalyzePg = utility_mod.checkAnalyzePg;
         pub const checkComment = admin_mod.checkComment;
 
         // -- DDL validation and derivation --------------------------------

@@ -559,6 +559,7 @@ fn nameRole(
     if (P == Utility.Option.Value and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == Utility.Notify and isField(field, "channel")) return .{ .role = .notify_channel };
     if (P == Utility.Cluster and isField(field, "index")) return .{ .role = .index_reference };
+    if (P == ast.Statement.MaintenanceTable and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "listen")) return .{ .role = .notify_channel };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "unlisten")) return .{ .role = .notify_channel };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };
@@ -697,6 +698,7 @@ fn qnRole(
     if (P == Utility.Call and isField(field, "name")) return .{ .plain = .function_reference };
     if (P == Utility.Copy.Table and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == Utility.Cluster and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.Statement.MaintenanceTable and isField(field, "name")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

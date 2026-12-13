@@ -607,3 +607,90 @@ pub fn parseWait(self: anytype) Error!Statement {
     }
     return boxUtility(self, start.span, .{ .wait_for_lsn = wait });
 }
+
+/// Parse a VACUUM or ANALYZE table list
+/// (PostgreSQL): `[ONLY] table [*] [(columns)]`
+/// entries separated by commas. The caller has
+/// established a table starts here.
+fn parseMaintenanceTables(
+    self: anytype,
+) Error!mem.SmallVector(ast.Statement.MaintenanceTable, 2) {
+    var tables: mem.SmallVector(ast.Statement.MaintenanceTable, 2) = .{};
+    while (true) {
+        var table: ast.Statement.MaintenanceTable = .{
+            .name = undefined,
+        };
+        if (self.eatKw(.only)) {
+            table.only = true;
+            if (self.eat(.lparen)) table.only_paren = true;
+        }
+        table.name = try self.parsePgQualifiedName();
+        if (table.only_paren) {
+            _ = try self.expect(.rparen, "')'");
+        } else if (self.eat(.star)) {
+            table.star = true;
+        }
+        if (self.eat(.lparen)) {
+            while (true) {
+                try table.columns.append(self.arena, try self.parseColId());
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, ")");
+        }
+        try tables.append(self.arena, table);
+        if (!self.eat(.comma)) break;
+    }
+    return tables;
+}
+
+/// True when a maintenance table list starts
+/// here.
+fn atMaintenanceTable(self: anytype) bool {
+    return self.atKw(.only) or self.cur().kind == .word or
+        self.cur().kind == .quoted_ident;
+}
+
+/// Parse PostgreSQL VACUUM: an option list or
+/// keyword options, then an optional table list.
+/// The VACUUM keyword is current on entry.
+pub fn parseVacuumPg(self: anytype) Error!Statement {
+    const start = try self.expectKw(.vacuum, "VACUUM");
+    var vac: ast.Statement.Vacuum = .{};
+    if (self.at(.lparen)) {
+        vac.options = try parseOptionList(self);
+    } else {
+        while (true) {
+            const span = self.cur().span;
+            if (self.eatWord("verbose")) {
+                try appendCopyOption(self, &vac.options, span, "verbose", null);
+            } else if (self.eatWord("full")) {
+                try appendCopyOption(self, &vac.options, span, "full", null);
+            } else if (self.eatWord("freeze")) {
+                try appendCopyOption(self, &vac.options, span, "freeze", null);
+            } else if (self.eatKw(.analyze)) {
+                try appendCopyOption(self, &vac.options, span, "analyze", null);
+            } else break;
+        }
+    }
+    if (atMaintenanceTable(self)) {
+        vac.tables = try parseMaintenanceTables(self);
+    }
+    return .{ .span = start.span, .kind = .{ .vacuum = vac } };
+}
+
+/// Parse PostgreSQL ANALYZE or ANALYSE: an
+/// option list or the VERBOSE keyword, then an
+/// optional table list. The keyword is current.
+pub fn parseAnalyzePg(self: anytype) Error!Statement {
+    const start = self.advance();
+    var analyze: ast.Statement.Analyze = .{};
+    if (self.at(.lparen)) {
+        analyze.options = try parseOptionList(self);
+    } else if (self.eatWord("verbose")) {
+        try appendCopyOption(self, &analyze.options, start.span, "verbose", null);
+    }
+    if (atMaintenanceTable(self)) {
+        analyze.tables = try parseMaintenanceTables(self);
+    }
+    return .{ .span = start.span, .kind = .{ .analyze = analyze } };
+}

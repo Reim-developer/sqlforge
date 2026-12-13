@@ -427,6 +427,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCluster = utility_mod.parseCluster;
         pub const parseRepack = utility_mod.parseRepack;
         pub const parseWait = utility_mod.parseWait;
+        pub const parseVacuumPg = utility_mod.parseVacuumPg;
+        pub const parseAnalyzePg = utility_mod.parseAnalyzePg;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -733,6 +735,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .cluster, &stmtCluster },
                     .{ .repack, &stmtRepack },
                     .{ .wait, &stmtWait },
+                    .{ .analyse, &stmtAnalyze },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -948,10 +951,16 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         fn stmtVacuum(self: *@This(), _: ?ast.With) Error!Statement {
+            if (desc.pg_fragments) {
+                return try @call(.never_inline, @TypeOf(self.*).parseVacuumPg, .{self});
+            }
             return try self.parseVacuum();
         }
 
         fn stmtAnalyze(self: *@This(), _: ?ast.With) Error!Statement {
+            if (desc.pg_fragments) {
+                return try @call(.never_inline, @TypeOf(self.*).parseAnalyzePg, .{self});
+            }
             const start = self.advance();
             var name: ?QualifiedName = null;
             if (self.atNameStart() or self.at(.string)) name = try self.parseQualifiedNameOrString();

@@ -380,8 +380,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.noteUnchecked(stmt.span, "PRAGMA");
             return &.{};
         },
-        .analyze => |a| {
+        .analyze => |*a| {
             self.statement_kind = .other;
+            if (self.dialect.object_namespace == .postgres) {
+                return self.checkAnalyzePg(a);
+            }
             if (a.name) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
@@ -463,8 +466,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             }
             return &.{};
         },
-        .vacuum => |v| {
+        .vacuum => |*v| {
             self.statement_kind = .other;
+            if (self.dialect.object_namespace == .postgres) {
+                return self.checkVacuumPg(v);
+            }
             if (v.into) |into| {
                 const scope = try self.newScope(null);
                 _ = try self.checkExpr(into, scope, .{ .allow_agg = false, .allow_window = false });

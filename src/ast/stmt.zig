@@ -2810,8 +2810,34 @@ pub const Statement = struct {
         utility: *Utility,
     };
 
-    pub const Vacuum = struct { schema: ?Name, into: ?*Expr };
-    pub const Analyze = struct { name: ?QualifiedName };
+    /// One table of a VACUUM or ANALYZE table
+    /// list (PostgreSQL).
+    pub const MaintenanceTable = struct {
+        only: bool = false,
+        only_paren: bool = false,
+        star: bool = false,
+        name: QualifiedName,
+        columns: SmallVector(Name, 2) = .{},
+    };
+
+    pub const Vacuum = struct {
+        /// SQLite schema name.
+        schema: ?Name = null,
+        /// SQLite VACUUM INTO expression.
+        into: ?*Expr = null,
+        /// PostgreSQL option list.
+        options: SmallVector(Utility.Option, 2) = .{},
+        /// PostgreSQL table list.
+        tables: SmallVector(MaintenanceTable, 2) = .{},
+    };
+    pub const Analyze = struct {
+        /// SQLite table, index, or schema name.
+        name: ?QualifiedName = null,
+        /// PostgreSQL option list.
+        options: SmallVector(Utility.Option, 2) = .{},
+        /// PostgreSQL table list.
+        tables: SmallVector(MaintenanceTable, 2) = .{},
+    };
     /// REINDEX. The bare form (kind `bare`) is the
     /// SQLite form and the PostgreSQL legacy form;
     /// the remaining kinds and the options are

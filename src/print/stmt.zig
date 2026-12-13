@@ -506,6 +506,14 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .vacuum => |*v| try printVacuum(w, ctx, v),
         .analyze => |*a| {
             try w.writeAll("ANALYZE");
+            if (a.options.len != 0) {
+                try w.writeByte(' ');
+                try printOptionList(w, ctx, a.options.constItems());
+            }
+            if (a.tables.len != 0) {
+                try w.writeByte(' ');
+                try printMaintenanceTables(w, ctx, a.tables.constItems());
+            }
             try printOptKeywordQualifiedName(w, ctx, " ", a.name);
         },
         .reindex => |*r| try printReindex(w, ctx, r),
@@ -3103,6 +3111,14 @@ fn printPragma(w: *Writer, ctx: Ctx, p: *const ast.Pragma) Writer.Error!void {
 
 fn printVacuum(w: *Writer, ctx: Ctx, v: *const ast.Statement.Vacuum) Writer.Error!void {
     try w.writeAll("VACUUM");
+    if (v.options.len != 0) {
+        try w.writeByte(' ');
+        try printOptionList(w, ctx, v.options.constItems());
+    }
+    if (v.tables.len != 0) {
+        try w.writeByte(' ');
+        try printMaintenanceTables(w, ctx, v.tables.constItems());
+    }
     if (v.schema) |schema| {
         try w.writeByte(' ');
         try printName(w, ctx, schema);
@@ -3675,6 +3691,34 @@ fn printCluster(
         if (cluster.index) |index| {
             try w.writeAll(if (index_keyword) " USING INDEX " else " USING ");
             try printName(w, ctx, index);
+        }
+    }
+}
+
+/// Print a VACUUM or ANALYZE table list.
+fn printMaintenanceTables(
+    w: *Writer,
+    ctx: Ctx,
+    tables: []const ast.Statement.MaintenanceTable,
+) Writer.Error!void {
+    var joiner: Joiner = .{ .sep = ", " };
+    for (tables) |*table| {
+        try joiner.next(w);
+        if (table.only) {
+            try w.writeAll("ONLY ");
+            if (table.only_paren) try w.writeByte('(');
+        }
+        try printQualifiedName(w, ctx, table.name);
+        if (table.only_paren) try w.writeByte(')');
+        if (table.star) try w.writeAll(" *");
+        if (table.columns.len != 0) {
+            try w.writeAll(" (");
+            var inner: Joiner = .{ .sep = ", " };
+            for (table.columns.constItems()) |column| {
+                try inner.next(w);
+                try printName(w, ctx, column);
+            }
+            try w.writeByte(')');
         }
     }
 }

@@ -272,3 +272,35 @@ test "LOCK, notifications, DISCARD, CLUSTER, REPACK, and WAIT" {
     const ddl = base_ddl ++ "DECLARE c CURSOR FOR SELECT a FROM t; DISCARD ALL;";
     try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, ddl ++ " FETCH c;", schema.postgres));
 }
+
+test "VACUUM and ANALYZE option lists and table lists" {
+    try roundTrips("VACUUM");
+    try roundTrips("VACUUM VERBOSE ANALYZE t");
+    try roundTrips("VACUUM FULL FREEZE VERBOSE ANALYZE t (a, b)");
+    try roundTrips("VACUUM (VERBOSE, ANALYZE, PARALLEL 2) ONLY t, t2 (a)");
+    try roundTrips("VACUUM ONLY (t) (a)");
+    try roundTrips("VACUUM t *");
+    try roundTrips("VACUUM (INDEX_CLEANUP auto, BUFFER_USAGE_LIMIT '128kB')");
+    try roundTrips("ANALYZE VERBOSE t");
+    try roundTrips("ANALYSE t (a), t2");
+    try roundTrips("ANALYZE (VERBOSE, SKIP_LOCKED) ONLY (t)");
+    try rejectsPostgres("VACUUM t (a) (b)");
+    try rejectsSqlite("VACUUM (VERBOSE) t");
+    try rejectsSqlite("ANALYSE t");
+
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "VACUUM (VERBOSE, ANALYZE) t (a)"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "ANALYZE t (a)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM t (a)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (ANALYZE) t (nosuch)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM nosuch"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (BOGUS)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ANALYZE (FULL) t"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (VERBOSE bogus)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (PARALLEL -1)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (FULL, PARALLEL 2) t"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "VACUUM (FULL, PARALLEL 0) t"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (ONLY_DATABASE_STATS) t"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "VACUUM (ONLY_DATABASE_STATS)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (BUFFER_USAGE_LIMIT 'bogus')"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "VACUUM (VERBOSE, VERBOSE) t"));
+}
