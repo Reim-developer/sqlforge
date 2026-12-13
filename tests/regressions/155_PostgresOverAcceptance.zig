@@ -102,3 +102,11 @@ test "155: CREATE prefix combinations" {
     try roundTripsSqlite("CREATE TEMP TRIGGER tr BEFORE INSERT ON t BEGIN SELECT 1; END");
 }
 
+test "155: REFRESH MATERIALIZED VIEW option combination" {
+    try rejectsPostgres("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH NO DATA");
+    try roundTrips("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH DATA");
+    try roundTrips("REFRESH MATERIALIZED VIEW CONCURRENTLY mv");
+    try roundTrips("REFRESH MATERIALIZED VIEW mv WITH NO DATA");
+    try roundTrips("REFRESH MATERIALIZED VIEW mv WITH DATA");
+}
+

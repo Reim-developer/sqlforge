@@ -2452,6 +2452,14 @@ pub fn parseRefreshMaterializedView(self: anytype) Error!Statement {
     };
     stmt.concurrently = self.eatWord("concurrently");
     stmt.name = try self.parsePgQualifiedName();
+    // PostgreSQL rejects the combination (42601):
+    // a concurrent refresh needs the populated
+    // contents WITH NO DATA discards.
+    if (stmt.concurrently and self.atKw(.with) and
+        self.peekWordIs(1, "no") and self.peekWordIs(2, "data"))
+    {
+        return self.fail(.unexpected_token, "WITH DATA");
+    }
     stmt.with_data = try parseWithData(self);
     const boxed = try self.create(ast.RefreshMaterializedView, stmt);
     return .{ .span = start.span, .kind = .{ .refresh_materialized_view = boxed } };
