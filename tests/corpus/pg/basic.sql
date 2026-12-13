@@ -431,3 +431,8 @@ UPDATE t SET a = 1 WHERE CURRENT OF c;
 DELETE FROM t WHERE CURRENT OF c;
 SELECT 1 INTO GLOBAL TEMPORARY TABLE gt2;
 SELECT 1 INTO LOCAL TEMP TABLE gt3;
+SELECT CAST(now() AS timestamp(3) with time zone);
+SELECT CAST(now() AS time(3) without time zone);
+CREATE FUNCTION pt159(x t.a%TYPE) RETURNS t.s%TYPE LANGUAGE sql AS 'SELECT ''x''';
+CREATE AGGREGATE agg159(int) (sfunc = int4pl, stype = int, finalfunc_modify = read_only, parallel = safe);
+CREATE AGGREGATE agg160(int) (sfunc = int4pl, stype = int, msfunc = int4pl, minvfunc = int4mi, mstype = int, mfinalfunc_extra, mfinalfunc_modify = shareable);

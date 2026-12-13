@@ -2722,6 +2722,32 @@ pub fn checkCreateAggregate(
         try self.fail(stmt.span, .constraint_violation, "", "only ordered-set aggregates can be hypothetical", .{});
         return null;
     }
+    for ([_]?ast.Name{ options.finalfunc_modify, options.mfinalfunc_modify }) |maybe| {
+        if (maybe) |value| {
+            const text = self.nameText(value);
+            if (!std.ascii.eqlIgnoreCase(text, "read_only") and
+                !std.ascii.eqlIgnoreCase(text, "shareable") and
+                !std.ascii.eqlIgnoreCase(text, "read_write"))
+            {
+                try self.fail(value.span, .constraint_violation, text, "finalfunc_modify must be READ_ONLY, SHAREABLE, or READ_WRITE: {s}", .{text});
+                return null;
+            }
+        }
+    }
+    if (options.parallel) |value| {
+        const text = self.nameText(value);
+        if (!std.ascii.eqlIgnoreCase(text, "safe") and
+            !std.ascii.eqlIgnoreCase(text, "restricted") and
+            !std.ascii.eqlIgnoreCase(text, "unsafe"))
+        {
+            try self.fail(value.span, .constraint_violation, text, "parallel must be SAFE, RESTRICTED, or UNSAFE: {s}", .{text});
+            return null;
+        }
+    }
+    if (options.msspace != null and options.mstype == null) {
+        try self.fail(stmt.span, .constraint_violation, "", "aggregate msspace must not be specified without mstype", .{});
+        return null;
+    }
     try checkFunctionName(self, options.sfunc.?);
     const function_options = [_]?ast.QualifiedName{
         options.finalfunc,  options.combinefunc,

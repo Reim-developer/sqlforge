@@ -1293,6 +1293,44 @@ pub fn Ctx(comptime InternerT: type) type {
         /// options (shell types rejected, pseudo-types
         /// reported to the caller).
         pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast, function_signature, base_option }) CheckError!TypeInfo {
+            if (ty.anchored) {
+                // [schema.]table.column%TYPE resolves
+                // to the referenced column type; an
+                // unknown relation or column rejects,
+                // as in PostgreSQL.
+                const parts = ty.names.constItems();
+                const table_name = parts[parts.len - 2];
+                const column_name = parts[parts.len - 1];
+                const table = if (parts.len == 3)
+                    self.findTableInSchema(try self.nameKey(table_name), try self.nameKey(parts[0]))
+                else
+                    self.findTable(try self.nameKey(table_name));
+                const tbl = table orelse {
+                    try self.fail(ty.span, .unknown_table, self.nameText(table_name), "relation does not exist: {s}", .{self.nameText(table_name)});
+                    try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                    return .{ .class = .any, .known = false };
+                };
+                const column_key = try self.nameKey(column_name);
+                for (tbl.columns) |column| {
+                    if (!std.mem.eql(u8, column.key, column_key)) continue;
+                    try self.recordResolution(ty.span, .type_name, .resolved, column.declared, "", 0);
+                    var type_id = try self.canonicalTypeId(column.declared);
+                    if (column.class == .array) {
+                        type_id = try std.fmt.allocPrint(self.alloc, "{s}[]", .{type_id});
+                    }
+                    return .{
+                        .class = column.class,
+                        .element_class = column.element_class,
+                        .declared = column.declared,
+                        .type_key = column.type_key,
+                        .type_schema_key = column.type_schema_key,
+                        .type_id = type_id,
+                    };
+                }
+                try self.fail(ty.span, .unknown_column, self.nameText(column_name), "column does not exist: {s}", .{self.nameText(column_name)});
+                try self.recordResolution(ty.span, .type_name, .unresolved, "", "", 0);
+                return .{ .class = .any, .known = false };
+            }
             const text = try self.typeNameText(ty);
             if (self.dialect.type_catalog == .affinity) {
                 if (ty.array_dims.len > 0) {

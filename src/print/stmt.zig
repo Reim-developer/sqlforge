@@ -1666,6 +1666,14 @@ pub fn printCreateAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.CreateAggrega
         try joiner.next(w);
         try w.writeAll("HYPOTHETICAL");
     }
+    for (options.unknown) |opt| {
+        try joiner.next(w);
+        try printName(w, ctx, opt.name);
+        if (opt.value) |value| {
+            try w.writeAll(" = ");
+            try w.writeAll(value);
+        }
+    }
     try w.writeByte(')');
 }
 

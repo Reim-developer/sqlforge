@@ -161,4 +161,5 @@ comptime {
     _ = @import("regressions/156_PostgresAtLocalBetweenSymmetric.zig");
     _ = @import("regressions/157_PostgresOperatorVariadicExpand.zig");
     _ = @import("regressions/158_PostgresQueryDmlForms.zig");
+    _ = @import("regressions/159_PostgresTypeForms.zig");
 }
