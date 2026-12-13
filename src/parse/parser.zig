@@ -34,6 +34,7 @@ const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
 const replication_mod = @import("replication.zig");
 const foreign_mod = @import("foreign.zig");
+const catalog_mod = @import("catalog.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -397,6 +398,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDropObject = objects_mod.parseDropObject;
         pub const parseSetClauseRest = objects_mod.parseSetClauseRest;
         pub const parseSetValue = objects_mod.parseSetValue;
+        pub const parseSignedNumberText = objects_mod.parseSignedNumberText;
         pub const parseSet = admin_mod.parseSet;
         pub const parseTransactionModes = admin_mod.parseTransactionModes;
         pub const parseTimeZoneValue = admin_mod.parseTimeZoneValue;
@@ -436,6 +438,25 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterUserMapping = foreign_mod.parseAlterUserMapping;
         pub const parseDropUserMapping = foreign_mod.parseDropUserMapping;
         pub const parseCreateForeignTable = foreign_mod.parseCreateForeignTable;
+        pub const parseCreateAccessMethod = catalog_mod.parseCreateAccessMethod;
+        pub const parseCreateLanguage = catalog_mod.parseCreateLanguage;
+        pub const parseAlterLanguage = catalog_mod.parseAlterLanguage;
+        pub const parseCreateTablespace = catalog_mod.parseCreateTablespace;
+        pub const parseAlterTablespace = catalog_mod.parseAlterTablespace;
+        pub const parseCreateCollation = catalog_mod.parseCreateCollation;
+        pub const parseAlterCollation = catalog_mod.parseAlterCollation;
+        pub const parseCreateConversion = catalog_mod.parseCreateConversion;
+        pub const parseAlterConversion = catalog_mod.parseAlterConversion;
+        pub const parseCreateDatabase = catalog_mod.parseCreateDatabase;
+        pub const parseAlterDatabase = catalog_mod.parseAlterDatabase;
+        pub const parseAlterSystem = catalog_mod.parseAlterSystem;
+        pub const parseCreateEventTrigger = catalog_mod.parseCreateEventTrigger;
+        pub const parseAlterEventTrigger = catalog_mod.parseAlterEventTrigger;
+        pub const parseCreateStatistics = catalog_mod.parseCreateStatistics;
+        pub const parseAlterStatistics = catalog_mod.parseAlterStatistics;
+        pub const parseAlterExtension = catalog_mod.parseAlterExtension;
+        pub const parseAlterOperatorClass = catalog_mod.parseAlterOperatorClass;
+        pub const parseAlterSchema = catalog_mod.parseAlterSchema;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;
@@ -681,7 +702,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// keywords as collation names except the join-kind
         /// keywords and INDEXED, which its grammar reserves in
         /// this position.
-        pub fn parseCollateName(self: *@This()) Error!Name {
+        pub fn parseCollateName(self: *@This()) Error!ast.CollationName {
             if (self.curKw()) |kw| {
                 switch (kw) {
                     .cross, .full, .indexed, .inner, .left, .natural, .outer, .right => {
@@ -690,7 +711,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     else => {},
                 }
             }
-            return try self.parseNameOrString();
+            const first = try self.parseNameOrString();
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.dot)) {
+                const second = try self.parseNameOrString();
+                return .{ .schema = first, .name = second };
+            }
+            return .{ .name = first };
         }
 
         // -- statement dispatch --------------------------------------------------

@@ -441,6 +441,46 @@ Implemented forms:
   `ALTER FOREIGN TABLE` with the `ALTER TABLE`
   action set PostgreSQL admits there, including
   column and table `OPTIONS` changes;
+  `CREATE ACCESS METHOD` with `TYPE INDEX` or
+  `TYPE TABLE` and `HANDLER`;
+  `CREATE LANGUAGE` and `CREATE OR REPLACE
+  LANGUAGE` with `TRUSTED` and `PROCEDURAL`
+  markers and `HANDLER`, `INLINE`, and
+  `VALIDATOR` clauses; `ALTER LANGUAGE` rename
+  and owner;
+  `CREATE TABLESPACE` with `OWNER`, `LOCATION`,
+  and `WITH` options; `ALTER TABLESPACE`
+  rename, owner, `SET`, and `RESET` options;
+  `CREATE COLLATION` with the option list and
+  the `FROM` form; `ALTER COLLATION` rename,
+  owner, `SET SCHEMA`, and `REFRESH VERSION`;
+  `CREATE CONVERSION` and `CREATE DEFAULT
+  CONVERSION` with `FOR`, `TO`, and `FROM`;
+  `ALTER CONVERSION` rename, owner, and
+  `SET SCHEMA`; schema-qualified `COLLATE`
+  names;
+  `CREATE DATABASE` with the `WITH` option
+  list; `ALTER DATABASE` rename, owner,
+  `SET TABLESPACE`, `SET` and `RESET`
+  configuration parameters, `WITH` limits,
+  and `REFRESH COLLATION VERSION`;
+  `ALTER SYSTEM` `SET` and `RESET`;
+  `CREATE EVENT TRIGGER` with the event name,
+  `WHEN TAG IN`, and `EXECUTE FUNCTION` or
+  `PROCEDURE`; `ALTER EVENT TRIGGER` rename,
+  owner, `ENABLE`, and `DISABLE`;
+  `CREATE STATISTICS` with kinds and column
+  or expression items `FROM` a table;
+  `ALTER STATISTICS` rename, owner,
+  `SET SCHEMA`, and `SET STATISTICS`;
+  `ALTER EXTENSION` `UPDATE`, `SET SCHEMA`,
+  and `ADD` or `DROP` member objects;
+  `ALTER OPERATOR CLASS` and `FAMILY`
+  rename, owner, `SET SCHEMA`, and family
+  `ADD` or `DROP` operator and function
+  members; `ALTER ROUTINE` with the
+  `ALTER FUNCTION` action set;
+  `ALTER SCHEMA` rename and owner;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -491,7 +531,12 @@ Implemented forms:
   `DROP RULE`, `DROP POLICY`, `DROP ROLE`,
   `DROP USER`, `DROP GROUP`, `DROP PUBLICATION`,
   `DROP SUBSCRIPTION`, `DROP FOREIGN DATA WRAPPER`,
-  `DROP SERVER`, `DROP FOREIGN TABLE`, and
+  `DROP SERVER`, `DROP FOREIGN TABLE`,
+  `DROP ACCESS METHOD`, `DROP LANGUAGE`,
+  `DROP TABLESPACE`, `DROP COLLATION`,
+  `DROP CONVERSION`, `DROP DATABASE` with
+  `WITH (FORCE)`, `DROP EVENT TRIGGER`,
+  `DROP STATISTICS`, `DROP ROUTINE`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition

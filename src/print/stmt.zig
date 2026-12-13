@@ -26,6 +26,8 @@ const printOptParenList = printer_core.printOptParenList;
 const printOptKeywordExpr = printer_core.printOptKeywordExpr;
 const printOptKeywordList = printer_core.printOptKeywordList;
 const printOptKeywordName = printer_core.printOptKeywordName;
+const printOptKeywordCollation = printer_core.printOptKeywordCollation;
+const printCollationName = printer_core.printCollationName;
 const printOptKeywordQualifiedName = printer_core.printOptKeywordQualifiedName;
 const printParenExpr = printer_core.printParenExpr;
 const printParenQuery = printer_core.printParenQuery;
@@ -87,7 +89,7 @@ pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) W
         .column => |name| try printName(w, ctx, name),
         .expr => |e| try printParenExpr(w, ctx, e),
     }
-    try printOptKeywordName(w, ctx, " COLLATE ", col.collate);
+    try printOptKeywordCollation(w, ctx, " COLLATE ", col.collate);
     try printOptKeywordQualifiedName(w, ctx, " ", col.opclass);
     if (col.opclass_params_present) {
         try printParenList(w, ctx, " (", col.opclass_params, printStorageParam);
@@ -234,7 +236,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
             try printForeignKey(w, ctx, fk);
         },
         .empty => {},
-        .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
+        .collate => |name| try printOptKeywordCollation(w, ctx, "COLLATE ", name),
         .generated => |g| {
             // The GENERATED form re-parses only as the
             // first, unnamed constraint; elsewhere the
@@ -576,6 +578,25 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .drop_user_mapping => |v| try printDropUserMapping(w, ctx, v),
         .create_foreign_table => |v| try printCreateForeignTable(w, ctx, v),
         .alter_foreign_table => |*v| try printAlterTableForm(w, ctx, v, true),
+        .create_access_method => |v| try printCreateAccessMethod(w, ctx, v),
+        .create_language => |v| try printCreateLanguage(w, ctx, v),
+        .alter_language => |v| try printAlterLanguage(w, ctx, v),
+        .create_tablespace => |v| try printCreateTablespace(w, ctx, v),
+        .alter_tablespace => |v| try printAlterTablespace(w, ctx, v),
+        .create_collation => |v| try printCreateCollation(w, ctx, v),
+        .alter_collation => |v| try printAlterCollation(w, ctx, v),
+        .create_conversion => |v| try printCreateConversion(w, ctx, v),
+        .alter_conversion => |v| try printAlterConversion(w, ctx, v),
+        .create_database => |v| try printCreateDatabase(w, ctx, v),
+        .alter_database => |v| try printAlterDatabase(w, ctx, v),
+        .alter_system => |v| try printAlterSystem(w, ctx, v),
+        .create_event_trigger => |v| try printCreateEventTrigger(w, ctx, v),
+        .alter_event_trigger => |v| try printAlterEventTrigger(w, ctx, v),
+        .create_statistics => |v| try printCreateStatistics(w, ctx, v),
+        .alter_statistics => |v| try printAlterStatistics(w, ctx, v),
+        .alter_extension => |v| try printAlterExtension(w, ctx, v),
+        .alter_operator_class => |v| try printAlterOperatorClass(w, ctx, v),
+        .alter_schema => |v| try printAlterSchema(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1431,6 +1452,15 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
+        .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1449,6 +1479,15 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
+        .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -2324,7 +2363,7 @@ fn printCompositeAttr(w: *Writer, ctx: Ctx, attr: *const ast.CreateType.Composit
     try printName(w, ctx, attr.name);
     try w.writeByte(' ');
     try printTypeName(w, ctx, &attr.type_name);
-    try printOptKeywordName(w, ctx, " COLLATE ", attr.collate);
+    try printOptKeywordCollation(w, ctx, " COLLATE ", attr.collate);
 }
 
 fn printEnumLabel(w: *Writer, ctx: Ctx, label: *const []const u8) Writer.Error!void {
@@ -2359,7 +2398,7 @@ fn printCreateType(w: *Writer, ctx: Ctx, ct: *const ast.CreateType) Writer.Error
             if (opts.collation) |name| {
                 try joiner.next(w);
                 try w.writeAll("collation = ");
-                try printName(w, ctx, name);
+                try printCollationName(w, ctx, name);
             }
             if (opts.canonical) |qn| {
                 try joiner.next(w);
@@ -2521,7 +2560,7 @@ fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.Domain
             try w.writeAll("DEFAULT ");
             try writeExpr(w, ctx, e, 0);
         },
-        .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
+        .collate => |name| try printOptKeywordCollation(w, ctx, "COLLATE ", name),
         .deferrable => |d| {
             if (d.not_deferrable) try w.writeAll("NOT ");
             try w.writeAll("DEFERRABLE");
@@ -3103,6 +3142,620 @@ fn printDropUserMapping(
     try printName(w, ctx, v.server);
 }
 
+fn printCreateAccessMethod(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateAccessMethod,
+) Writer.Error!void {
+    try w.writeAll("CREATE ACCESS METHOD ");
+    try printName(w, ctx, v.name);
+    try w.writeAll(switch (v.kind) {
+        .index => " TYPE INDEX HANDLER ",
+        .table => " TYPE TABLE HANDLER ",
+    });
+    try printQualifiedName(w, ctx, v.handler);
+}
+
+fn printCreateLanguage(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateLanguage,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (v.or_replace) try w.writeAll("OR REPLACE ");
+    if (v.trusted) try w.writeAll("TRUSTED ");
+    if (v.procedural) try w.writeAll("PROCEDURAL ");
+    try w.writeAll("LANGUAGE ");
+    try printName(w, ctx, v.name);
+    if (v.handler) |handler| {
+        try w.writeAll(" HANDLER ");
+        try printQualifiedName(w, ctx, handler);
+    }
+    if (v.inline_handler) |handler| {
+        try w.writeAll(" INLINE ");
+        try printQualifiedName(w, ctx, handler);
+    }
+    if (v.validator) |validator| {
+        try w.writeAll(" VALIDATOR ");
+        try printQualifiedName(w, ctx, validator);
+    }
+}
+
+fn printAlterLanguage(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterLanguage,
+) Writer.Error!void {
+    try w.writeAll("ALTER LANGUAGE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+    }
+}
+
+fn printTablespaceOption(
+    w: *Writer,
+    ctx: Ctx,
+    option: *const ast.TablespaceOption,
+) Writer.Error!void {
+    try printName(w, ctx, option.name);
+    try w.writeAll(" = ");
+    if (option.string) {
+        try printStringLiteral(w, option.value);
+    } else {
+        try w.writeAll(option.value);
+    }
+}
+
+fn printCreateTablespace(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateTablespace,
+) Writer.Error!void {
+    try w.writeAll("CREATE TABLESPACE ");
+    try printName(w, ctx, v.name);
+    if (v.owner) |owner| {
+        try w.writeAll(" OWNER ");
+        try printName(w, ctx, owner);
+    }
+    try w.writeAll(" LOCATION ");
+    try printStringLiteral(w, v.location);
+    if (v.options_present) {
+        try printParenList(w, ctx, " WITH (", v.options, printTablespaceOption);
+    }
+}
+
+fn printAlterTablespace(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterTablespace,
+) Writer.Error!void {
+    try w.writeAll("ALTER TABLESPACE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_options => |options| {
+            try printParenList(w, ctx, " SET (", options, printTablespaceOption);
+        },
+        .reset_options => |names| {
+            try printParenList(w, ctx, " RESET (", names, printName);
+        },
+    }
+}
+
+fn printCollationOption(
+    w: *Writer,
+    ctx: Ctx,
+    opt: ast.CollationOption,
+) Writer.Error!void {
+    try printName(w, ctx, opt.name);
+    try w.writeAll(" = ");
+    switch (opt.value) {
+        .string => |text| try printStringLiteral(w, text),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+        .name => |name| try printName(w, ctx, name),
+    }
+}
+
+fn printCreateCollation(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateCollation,
+) Writer.Error!void {
+    try w.writeAll("CREATE COLLATION ");
+    try printQualifiedName(w, ctx, v.name);
+    if (v.from) |from| {
+        try w.writeAll(" FROM ");
+        try printCollationName(w, ctx, from);
+    } else {
+        try printParenList(w, ctx, " (", v.options, printCollationOption);
+    }
+}
+
+fn printAlterCollation(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterCollation,
+) Writer.Error!void {
+    try w.writeAll("ALTER COLLATION ");
+    try printCollationName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .refresh_version => try w.writeAll(" REFRESH VERSION"),
+    }
+}
+
+fn printCreateConversion(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateConversion,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (v.is_default) try w.writeAll("DEFAULT ");
+    try w.writeAll("CONVERSION ");
+    try printQualifiedName(w, ctx, v.name);
+    try w.writeAll(" FOR ");
+    try printStringLiteral(w, v.source_encoding);
+    try w.writeAll(" TO ");
+    try printStringLiteral(w, v.target_encoding);
+    try w.writeAll(" FROM ");
+    try printQualifiedName(w, ctx, v.function);
+}
+
+fn printAlterConversion(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterConversion,
+) Writer.Error!void {
+    try w.writeAll("ALTER CONVERSION ");
+    try printQualifiedName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+    }
+}
+
+fn printDatabaseOption(
+    w: *Writer,
+    ctx: Ctx,
+    opt: ast.DatabaseOption,
+) Writer.Error!void {
+    // CONNECTION LIMIT prints as two words.
+    const text = ctx.interner.str(opt.name.id);
+    if (std.mem.eql(u8, text, "connection_limit")) {
+        try w.writeAll("CONNECTION LIMIT");
+    } else {
+        try printName(w, ctx, opt.name);
+    }
+    if (opt.equals) try w.writeAll(" =");
+    try w.writeAll(" ");
+    switch (opt.value) {
+        .string => |value| try printStringLiteral(w, value),
+        .number => |value| try w.writeAll(value),
+        .name => |name| try printName(w, ctx, name),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+    }
+}
+
+fn printCreateDatabase(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateDatabase,
+) Writer.Error!void {
+    try w.writeAll("CREATE DATABASE ");
+    try printName(w, ctx, v.name);
+    if (v.with_word) try w.writeAll(" WITH");
+    for (v.options.constItems()) |opt| {
+        try w.writeAll(" ");
+        try printDatabaseOption(w, ctx, opt);
+    }
+}
+
+fn printAlterDatabase(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterDatabase,
+) Writer.Error!void {
+    try w.writeAll("ALTER DATABASE ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_tablespace => |name| {
+            try w.writeAll(" SET TABLESPACE ");
+            try printName(w, ctx, name);
+        },
+        .set_parameter => |*clause| {
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, clause);
+        },
+        .reset_parameter => |parameter| {
+            try w.writeAll(" RESET ");
+            if (parameter) |qn| {
+                try printQualifiedName(w, ctx, qn);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+        .with_options => |options| {
+            try w.writeAll(" WITH");
+            for (options.constItems()) |opt| {
+                try w.writeAll(" ");
+                try printDatabaseOption(w, ctx, opt);
+            }
+        },
+        .refresh_collation_version => try w.writeAll(" REFRESH COLLATION VERSION"),
+    }
+}
+
+fn printAlterSystem(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterSystem,
+) Writer.Error!void {
+    try w.writeAll("ALTER SYSTEM");
+    switch (v.action) {
+        .set_parameter => |*clause| {
+            try w.writeAll(" SET ");
+            try printSetClauseBody(w, ctx, clause);
+        },
+        .reset_parameter => |parameter| {
+            try w.writeAll(" RESET ");
+            if (parameter) |qn| {
+                try printQualifiedName(w, ctx, qn);
+            } else {
+                try w.writeAll("ALL");
+            }
+        },
+    }
+}
+
+fn printCreateEventTrigger(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateEventTrigger,
+) Writer.Error!void {
+    try w.writeAll("CREATE EVENT TRIGGER ");
+    try printName(w, ctx, v.name);
+    try w.writeAll(" ON ");
+    try printName(w, ctx, v.event);
+    if (v.tags_present) {
+        try w.writeAll(" WHEN TAG IN (");
+        for (v.tags.constItems(), 0..) |tag, i| {
+            if (i > 0) try w.writeAll(", ");
+            try printStringLiteral(w, tag);
+        }
+        try w.writeAll(")");
+    }
+    try w.writeAll(if (v.procedure_word)
+        " EXECUTE PROCEDURE "
+    else
+        " EXECUTE FUNCTION ");
+    try printQualifiedName(w, ctx, v.function);
+    try w.writeAll("()");
+}
+
+fn printAlterEventTrigger(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterEventTrigger,
+) Writer.Error!void {
+    try w.writeAll("ALTER EVENT TRIGGER ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .enable => |mode| try w.writeAll(switch (mode) {
+            .enable => " ENABLE",
+            .disable => " DISABLE",
+            .enable_replica => " ENABLE REPLICA",
+            .enable_always => " ENABLE ALWAYS",
+        }),
+    }
+}
+
+fn printStatisticsItem(
+    w: *Writer,
+    ctx: Ctx,
+    item: ast.CreateStatistics.Item,
+) Writer.Error!void {
+    switch (item) {
+        .column => |name| try printName(w, ctx, name),
+        .expression => |expr| {
+            try w.writeAll("(");
+            try printExpr(w, ctx, expr);
+            try w.writeAll(")");
+        },
+    }
+}
+
+fn printCreateStatistics(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateStatistics,
+) Writer.Error!void {
+    try w.writeAll("CREATE STATISTICS");
+    const parts = v.name.parts.constItems();
+    const anonymous = parts.len == 1 and
+        ctx.interner.str(parts[0].id).len == 0;
+    if (!anonymous) {
+        try w.writeAll(" ");
+        try printQualifiedName(w, ctx, v.name);
+    }
+    if (v.kinds_present) {
+        try printParenList(w, ctx, " (", v.kinds, printName);
+    }
+    try w.writeAll(" ON ");
+    try printCommaList(w, ctx, v.items, ", ", printStatisticsItem);
+    try w.writeAll(" FROM ");
+    try printQualifiedName(w, ctx, v.table);
+}
+
+fn printAlterStatistics(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterStatistics,
+) Writer.Error!void {
+    try w.writeAll("ALTER STATISTICS ");
+    try printQualifiedName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .set_statistics => |value| {
+            try w.writeAll(" SET STATISTICS ");
+            try w.writeAll(value);
+        },
+    }
+}
+
+fn printMemberTypes(
+    w: *Writer,
+    ctx: Ctx,
+    types: anytype,
+) Writer.Error!void {
+    try w.writeAll("(");
+    for (types.constItems(), 0..) |*ty, i| {
+        if (i > 0) try w.writeAll(", ");
+        try printTypeName(w, ctx, ty);
+    }
+    try w.writeAll(")");
+}
+
+fn printExtensionMember(
+    w: *Writer,
+    ctx: Ctx,
+    member: ast.AlterExtension.Member,
+) Writer.Error!void {
+    const kind_text: []const u8 = switch (member.kind) {
+        .access_method => "ACCESS METHOD ",
+        .aggregate => "AGGREGATE ",
+        .cast => "CAST ",
+        .collation => "COLLATION ",
+        .conversion => "CONVERSION ",
+        .domain => "DOMAIN ",
+        .event_trigger => "EVENT TRIGGER ",
+        .foreign_data_wrapper => "FOREIGN DATA WRAPPER ",
+        .foreign_table => "FOREIGN TABLE ",
+        .function => "FUNCTION ",
+        .materialized_view => "MATERIALIZED VIEW ",
+        .operator => "OPERATOR ",
+        .operator_class => "OPERATOR CLASS ",
+        .operator_family => "OPERATOR FAMILY ",
+        .procedure => "PROCEDURE ",
+        .publication => "PUBLICATION ",
+        .routine => "ROUTINE ",
+        .schema => "SCHEMA ",
+        .sequence => "SEQUENCE ",
+        .server => "SERVER ",
+        .statistics => "STATISTICS ",
+        .table => "TABLE ",
+        .tablespace => "TABLESPACE ",
+        .text_search_configuration => "TEXT SEARCH CONFIGURATION ",
+        .text_search_dictionary => "TEXT SEARCH DICTIONARY ",
+        .text_search_parser => "TEXT SEARCH PARSER ",
+        .text_search_template => "TEXT SEARCH TEMPLATE ",
+        .transform => "TRANSFORM ",
+        .type => "TYPE ",
+        .view => "VIEW ",
+    };
+    try w.writeAll(kind_text);
+    switch (member.kind) {
+        .cast => {
+            try w.writeAll("(");
+            try printTypeName(w, ctx, &member.types.constItems()[0]);
+            try w.writeAll(" AS ");
+            try printTypeName(w, ctx, &member.types.constItems()[1]);
+            try w.writeAll(")");
+        },
+        .transform => {
+            try w.writeAll("FOR ");
+            try printTypeName(w, ctx, &member.types.constItems()[0]);
+            try w.writeAll(" LANGUAGE ");
+            try printName(w, ctx, member.extra.?);
+        },
+        .operator => {
+            try w.writeAll(member.operator);
+            try w.writeAll(" ");
+            try printMemberTypes(w, ctx, member.types);
+        },
+        .aggregate, .function, .procedure, .routine => {
+            try printQualifiedName(w, ctx, member.name);
+            try printMemberTypes(w, ctx, member.types);
+        },
+        .operator_class, .operator_family => {
+            try printQualifiedName(w, ctx, member.name);
+            try w.writeAll(" USING ");
+            try printName(w, ctx, member.extra.?);
+        },
+        else => try printQualifiedName(w, ctx, member.name),
+    }
+}
+
+fn printAlterExtension(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterExtension,
+) Writer.Error!void {
+    try w.writeAll("ALTER EXTENSION ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .update => |version| {
+            try w.writeAll(" UPDATE");
+            if (version) |text| {
+                try w.writeAll(" TO ");
+                try printStringLiteral(w, text);
+            }
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .add_member => |member| {
+            try w.writeAll(" ADD ");
+            try printExtensionMember(w, ctx, member);
+        },
+        .drop_member => |member| {
+            try w.writeAll(" DROP ");
+            try printExtensionMember(w, ctx, member);
+        },
+    }
+}
+
+fn printAlterOperatorClass(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterOperatorClass,
+) Writer.Error!void {
+    try w.writeAll(if (v.family)
+        "ALTER OPERATOR FAMILY "
+    else
+        "ALTER OPERATOR CLASS ");
+    try printQualifiedName(w, ctx, v.name);
+    try w.writeAll(" USING ");
+    try printName(w, ctx, v.method);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .add_member => |member| {
+            try w.writeAll(" ADD ");
+            try printFamilyMember(w, ctx, member, true);
+        },
+        .drop_member => |member| {
+            try w.writeAll(" DROP ");
+            try printFamilyMember(w, ctx, member, false);
+        },
+    }
+}
+
+fn printFamilyMember(
+    w: *Writer,
+    ctx: Ctx,
+    member: ast.AlterOperatorClass.Member,
+    add: bool,
+) Writer.Error!void {
+    try w.writeAll(if (member.function) "FUNCTION " else "OPERATOR ");
+    try w.writeAll(member.strategy);
+    if (add and !member.function) {
+        try w.writeAll(" ");
+        try w.writeAll(member.operator);
+        try w.writeAll(" ");
+        try printMemberTypes(w, ctx, member.types);
+    } else if (add and member.function) {
+        try w.writeAll(" ");
+        try printQualifiedName(w, ctx, member.name.?);
+        try printMemberTypes(w, ctx, member.types);
+    } else {
+        try w.writeAll(" ");
+        try printMemberTypes(w, ctx, member.types);
+    }
+}
+
+fn printAlterSchema(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterSchema,
+) Writer.Error!void {
+    try w.writeAll("ALTER SCHEMA ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3133,11 +3786,20 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .foreign_data_wrapper = "FOREIGN DATA WRAPPER ",
         .server = "SERVER ",
         .foreign_table = "FOREIGN TABLE ",
+        .access_method = "ACCESS METHOD ",
+        .language = "LANGUAGE ",
+        .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
+        .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
+        .routine = "ROUTINE ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
     switch (d.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             try printCommaList(w, ctx, d.signatures, ", ", printFunctionSignature);
         },
         .aggregate => {
@@ -3160,6 +3822,7 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
             try printOptKeywordName(w, ctx, " USING ", d.method);
         },
     }
+    if (d.force) try w.writeAll(" WITH (FORCE)");
     try printOptBehavior(w, d.behavior);
 }
 
@@ -3361,7 +4024,7 @@ fn printAttributeAction(
             try printName(w, ctx, add.name);
             try w.writeByte(' ');
             try printTypeName(w, ctx, &add.type_name);
-            try printOptKeywordName(w, ctx, " COLLATE ", add.collate);
+            try printOptKeywordCollation(w, ctx, " COLLATE ", add.collate);
             try printOptBehavior(w, add.behavior);
         },
         .alter => |*alter| {
@@ -3369,7 +4032,7 @@ fn printAttributeAction(
             try printName(w, ctx, alter.name);
             try w.writeAll(" SET DATA TYPE ");
             try printTypeName(w, ctx, &alter.type_name);
-            try printOptKeywordName(w, ctx, " COLLATE ", alter.collate);
+            try printOptKeywordCollation(w, ctx, " COLLATE ", alter.collate);
             try printOptBehavior(w, alter.behavior);
         },
         .drop => |*drop| {
@@ -3485,7 +4148,9 @@ fn printAlterFunction(
     ctx: Ctx,
     af: *const ast.AlterFunction,
 ) Writer.Error!void {
-    try w.writeAll(if (af.procedure)
+    try w.writeAll(if (af.routine)
+        "ALTER ROUTINE "
+    else if (af.procedure)
         "ALTER PROCEDURE "
     else
         "ALTER FUNCTION ");
@@ -3701,7 +4366,7 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .set_type => |*st| {
                     try w.writeAll(" SET DATA TYPE ");
                     try printTypeName(w, ctx, &st.type_name);
-                    try printOptKeywordName(w, ctx, " COLLATE ", st.collate);
+                    try printOptKeywordCollation(w, ctx, " COLLATE ", st.collate);
                     try printOptKeywordExpr(w, ctx, " USING ", st.using);
                 },
                 .set_default => |e| {

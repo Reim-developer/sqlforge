@@ -392,6 +392,87 @@ so the checker decides them too:
   unchecked, as the inventory below states.
   `CREATE OPERATOR CLASS` and `OPERATOR FAMILY`
   validate schema, access method, and input type.
+  `CREATE ACCESS METHOD` registers an index or
+  table access method after validating the
+  handler signature and return type; `USING`
+  clauses on tables and indexes, operator
+  class and family creation, and `ALTER TABLE`
+  and `ALTER INDEX` access-method changes
+  resolve against the modeled and built-in
+  methods, with the index/table kind rule and
+  the default-operator-class rule for a user
+  index method. `CREATE LANGUAGE` registers a
+  procedural language after validating the
+  handler, inline, and validator signatures;
+  `CREATE FUNCTION ... LANGUAGE` resolves
+  against the modeled and built-in languages,
+  and grants on an untrusted language reject.
+  `CREATE TABLESPACE` registers a tablespace
+  after validating the owner, the absolute
+  location path, and the option names and
+  bounds; `TABLESPACE` clauses on tables,
+  indexes, and constraints and the
+  `ALL IN TABLESPACE` forms resolve against
+  the modeled and built-in tablespaces, and a
+  tablespace with modeled relations in it
+  cannot drop. Handler behavior, the
+  tablespace directory, and the availability
+  of the extension a handler-less
+  `CREATE LANGUAGE` installs from are
+  unchecked, as the inventory below states.
+  `CREATE COLLATION` registers a collation
+  after validating the option names, the
+  provider rules for nondeterministic
+  collations, ICU rules, and a recorded
+  version, and the `lc_collate`/`lc_ctype`
+  pairing; `COLLATE` names, qualified and
+  unqualified, resolve against the modeled
+  and catalog collations, and a collation
+  with a modeled column depending on it
+  cannot drop without `CASCADE`.
+  `CREATE CONVERSION` registers a conversion
+  after validating both encoding names and
+  the conversion function signature. Locale
+  validity, the collation version, and
+  conversion function behavior are unchecked,
+  as the inventory below states.
+  `CREATE DATABASE` registers a database
+  after validating the option names, owner,
+  template, encoding, tablespace, connection
+  limit, locale provider, and strategy;
+  `ALTER DATABASE` and `ALTER SYSTEM`
+  validate configuration parameter names
+  against the parameter contexts each form
+  admits, and a template or currently open
+  database cannot drop. Template contents
+  and locale compatibility are unchecked, as
+  the inventory below states.
+  `CREATE EVENT TRIGGER` registers an event
+  trigger after validating the event name,
+  the `WHEN TAG IN` command tags, and that
+  the function returns `event_trigger`; the
+  owner must be a superuser. `CREATE
+  STATISTICS` registers an extended
+  statistics object after validating the
+  kinds, the table, and the column or
+  expression items, including the single
+  non-virtual column rule; dropping the
+  table drops its statistics. Event trigger
+  function behavior is unchecked, as the
+  inventory below states.
+  `ALTER EXTENSION` validates the extension,
+  the target schema, and member object
+  existence and membership; extension
+  version availability and schema-placement
+  support are unchecked, as the inventory
+  below states. `ALTER OPERATOR CLASS` and
+  `FAMILY` validate the class or family for
+  its access method and family member
+  strategy bounds and membership.
+  `ALTER ROUTINE` and `DROP ROUTINE` resolve
+  a function or a procedure. `ALTER SCHEMA`
+  rename carries the modeled objects in the
+  schema with it.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,
@@ -901,8 +982,17 @@ validated:
   when `unknown_functions` is `.unchecked`; collations
   outside the generating database set; `search_path`
   beyond the modeled `public, pg_catalog` with `pg_temp`
-  first for relations; extension availability,
-  versions, and control-file target-schema
+  first for relations; access method, language
+  handler, inline handler, and validator
+  behavior; the tablespace directory; the
+  availability of the extension a handler-less
+  `CREATE LANGUAGE` installs from; collation
+  locale validity and version; conversion
+  function behavior; database template
+  contents and locale compatibility; event
+  trigger function behavior; extension
+  availability, versions, and control-file
+  target-schema
   constraints, which are properties of the server
   installation (duplicate creation, a nonexistent
   target schema, and dropping an unknown or

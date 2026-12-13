@@ -1387,7 +1387,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
         if (ast.bp.above_comparison <= min_bp) return bpFinish(self, f);
         _ = self.advance();
         const name = try self.parseCollateName();
-        f.left = try self.makeExpr(f.left.?.span.join(name.span), .{ .collate = .{ .expr = f.left.?, .name = name } });
+        f.left = try self.makeExpr(f.left.?.span.join(name.name.span), .{ .collate = .{ .expr = f.left.?, .name = name } });
         return;
     }
     // Cast operator after the IS, IN, BETWEEN, and
@@ -2033,7 +2033,7 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
             if (self.atKw(.collate)) {
                 _ = self.advance();
                 const name = try self.parseCollateName();
-                f.base = try self.makeExpr(f.base.span.join(name.span), .{ .collate = .{ .expr = f.base, .name = name } });
+                f.base = try self.makeExpr(f.base.span.join(name.name.span), .{ .collate = .{ .expr = f.base, .name = name } });
                 return;
             }
             self.res_expr = f.base;

@@ -31,15 +31,33 @@ const ResultColumn = model.ResultColumn;
 /// 19.0 defines, and parameters fixed at server
 /// or connection start reject changes. Returns
 /// the parameter display name.
+/// Which statement changes a configuration
+/// parameter: a session SET, an ALTER DATABASE
+/// or ALTER ROLE default, or ALTER SYSTEM. The
+/// contexts PostgreSQL rejects differ per form.
+pub const SettingChange = enum { session, database, system };
+
 pub fn checkSettingName(
     self: anytype,
     name: ast.QualifiedName,
     change: bool,
 ) CheckError![]const u8 {
+    return checkSettingChange(
+        self,
+        name,
+        if (change) .session else null,
+    );
+}
+
+pub fn checkSettingChange(
+    self: anytype,
+    name: ast.QualifiedName,
+    change: ?SettingChange,
+) CheckError![]const u8 {
     const parts = name.parts.constItems();
     const display = try self.qualifiedText(name);
     if (parts.len > 1) {
-        if (change) {
+        if (change != null) {
             try self.noteUnchecked(name.span, "custom configuration parameter");
         }
         return display;
@@ -49,13 +67,20 @@ pub fn checkSettingName(
         try self.fail(name.span, .constraint_violation, display, "unrecognized configuration parameter: {s}", .{display});
         return display;
     };
-    if (change) {
+    if (change) |mode| {
         switch (setting.context) {
-            .postmaster, .internal => {
-                try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed without restarting the server: {s}", .{display});
+            .internal => {
+                try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed: {s}", .{display});
+            },
+            .postmaster => {
+                if (mode != .system) {
+                    try self.fail(name.span, .constraint_violation, display, "parameter cannot be changed without restarting the server: {s}", .{display});
+                }
             },
             .backend, .superuser_backend => {
-                try self.fail(name.span, .constraint_violation, display, "parameter cannot be set after connection start: {s}", .{display});
+                if (mode == .session) {
+                    try self.fail(name.span, .constraint_violation, display, "parameter cannot be set after connection start: {s}", .{display});
+                }
             },
             .sighup, .superuser, .user => {},
         }
@@ -537,8 +562,20 @@ fn checkGrantTarget(
         },
         .language => |names| for (names.constItems()) |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+            if (!self.languageKnown(key)) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
+            } else {
+                // GRANT and REVOKE are not
+                // allowed on untrusted
+                // languages.
+                const trusted = if (self.findLanguage(key)) |language|
+                    language.trusted
+                else
+                    std.mem.eql(u8, key, "sql") or
+                        std.mem.eql(u8, key, "plpgsql");
+                if (!trusted) {
+                    try self.fail(name.span, .constraint_violation, self.nameText(name), "language is not trusted: {s}", .{self.nameText(name)});
+                }
             }
         },
         .parameter => |names| for (names.constItems()) |qn| {
@@ -553,9 +590,16 @@ fn checkGrantTarget(
         .foreign_server => |names| for (names.constItems()) |name| {
             _ = try self.checkServerName(name);
         },
-        .database, .tablespace, .large_object => {
-            // Installation objects the modeled
-            // schema does not carry.
+        .tablespace => |names| for (names.constItems()) |name| {
+            try self.checkTablespaceName(name);
+        },
+        .database => |names| for (names.constItems()) |name| {
+            const key = try self.nameKey(name);
+            if (!self.databaseKnown(key)) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "database does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .large_object => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }
@@ -765,16 +809,17 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .role => |name| _ = try self.checkRole(name),
         .language => |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+            if (!self.languageKnown(key)) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "language does not exist: {s}", .{self.nameText(name)});
             }
         },
         .access_method => |name| {
             const key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.access_methods, key)) {
+            if (self.accessMethodKind(key) == null) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
             }
         },
+        .tablespace => |name| try self.checkTablespaceName(name),
         .function => |sig| try checkCommentFunction(self, sig, .function),
         .procedure => |sig| try checkCommentFunction(self, sig, .procedure),
         .routine => |sig| try checkCommentFunction(self, sig, .routine),
@@ -786,9 +831,28 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .collation => |qn| {
             const parts = qn.parts.constItems();
             const key = try self.nameKey(parts[parts.len - 1]);
-            if (!pg_catalog.containsName(&pg_catalog.collations, key)) {
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            const known = self.findCollation(schema_key, key) != null or
+                (schema_key.len == 0 and
+                    pg_catalog.containsName(&pg_catalog.collations, key));
+            if (!known) {
                 const display = try self.qualifiedText(qn);
                 try self.fail(qn.span, .constraint_violation, display, "collation does not exist: {s}", .{display});
+            }
+        },
+        .conversion => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            if (self.findConversion(schema_key, key) == null) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
             }
         },
         .constraint_on_table => |named| {
@@ -909,7 +973,34 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .server => |name| {
             _ = try self.checkServerName(name);
         },
-        .conversion, .database, .event_trigger, .large_object, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .database => |name| {
+            // COMMENT ON a shared object warns
+            // and succeeds when it does not
+            // exist.
+            const key = try self.nameKey(name);
+            if (!self.databaseKnown(key)) {
+                try self.noteUnchecked(stmt.span, "comment on nonexistent database");
+            }
+        },
+        .event_trigger => |name| {
+            const key = try self.nameKey(name);
+            if (self.findEventTrigger(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "event trigger does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .statistics => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            if (self.findStatistics(schema_key, key) == null) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
+            }
+        },
+        .large_object, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

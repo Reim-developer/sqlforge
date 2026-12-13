@@ -1992,13 +1992,13 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                     // name only where the collation is
                     // used; PostgreSQL validates it
                     // immediately.
-                    try self.validateCollationImmediate(frame.span, self.nameText(c.name), self.nameQuoted(c.name));
+                    try self.validateCollationImmediate(frame.span, c.name);
                     f.a.clearValue();
                     f.a.collation = if (self.dialect.collation_mode == .pg_catalog_immediate)
-                        try self.nameKey(c.name)
+                        try self.nameKey(c.name.name)
                     else
-                        self.nameText(c.name);
-                    f.a.collation_span = c.name.span;
+                        self.nameText(c.name.name);
+                    f.a.collation_span = c.name.name.span;
                     f.stage = .spine_next;
                 },
                 .subscript => {

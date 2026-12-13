@@ -1022,6 +1022,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
         }
         if (self.atWord("rule")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRule, .{ self, true });
         if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, true });
+        if (self.atWord("trusted") or self.atWord("procedural") or self.atWord("language")) return try @call(.never_inline, @TypeOf(self.*).parseCreateLanguage, .{ self, true });
         if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, false });
         if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, true });
         return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
@@ -1066,6 +1067,14 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("foreign") and self.peekKw(1) == .table) return try @call(.never_inline, @TypeOf(self.*).parseCreateForeignTable, .{self});
             if (self.atWord("foreign")) return try @call(.never_inline, @TypeOf(self.*).parseCreateForeignDataWrapper, .{self});
             if (self.atWord("server")) return try @call(.never_inline, @TypeOf(self.*).parseCreateServer, .{self});
+            if (self.atWord("access")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAccessMethod, .{self});
+            if (self.atWord("trusted") or self.atWord("procedural") or self.atWord("language")) return try @call(.never_inline, @TypeOf(self.*).parseCreateLanguage, .{ self, false });
+            if (self.atWord("tablespace")) return try @call(.never_inline, @TypeOf(self.*).parseCreateTablespace, .{self});
+            if (self.atKw(.collation)) return try @call(.never_inline, @TypeOf(self.*).parseCreateCollation, .{self});
+            if (self.atWord("conversion") or (self.atKw(.default) and self.peekWordIs(1, "conversion"))) return try @call(.never_inline, @TypeOf(self.*).parseCreateConversion, .{self});
+            if (self.atWord("database")) return try @call(.never_inline, @TypeOf(self.*).parseCreateDatabase, .{self});
+            if (self.atWord("event") and self.peekKw(1) == .trigger) return try @call(.never_inline, @TypeOf(self.*).parseCreateEventTrigger, .{self});
+            if (self.atWord("statistics")) return try @call(.never_inline, @TypeOf(self.*).parseCreateStatistics, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1107,7 +1116,12 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("role") or self.atWord("user") or
             self.atWord("group") or self.atWord("publication") or
             self.atWord("subscription") or self.atWord("foreign") or
-            self.atWord("server")))
+            self.atWord("server") or self.atWord("access") or
+            self.atWord("language") or self.atWord("tablespace") or
+            self.atKw(.collation) or self.atWord("conversion") or
+            self.atWord("database") or self.atWord("statistics") or
+            self.atWord("routine") or
+            (self.atWord("event") and self.peekKw(1) == .trigger)))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1189,7 +1203,7 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "sequence") or self.peekKw(1) == .type or
             self.peekWordIs(1, "domain") or self.peekKw(1) == .function or
-            self.peekKw(1) == .procedure)
+            self.peekKw(1) == .procedure or self.peekWordIs(1, "routine"))
         {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterObject, .{self});
         }
@@ -1234,6 +1248,36 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "server")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterServer, .{self});
+        }
+        if (self.peekWordIs(1, "language")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterLanguage, .{self});
+        }
+        if (self.peekWordIs(1, "tablespace")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterTablespace, .{self});
+        }
+        if (self.peekKw(1) == .collation) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterCollation, .{self});
+        }
+        if (self.peekWordIs(1, "conversion")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterConversion, .{self});
+        }
+        if (self.peekWordIs(1, "database")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterDatabase, .{self});
+        }
+        if (self.peekWordIs(1, "system")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterSystem, .{self});
+        }
+        if (self.peekWordIs(1, "event") and self.peekKw(2) == .trigger) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterEventTrigger, .{self});
+        }
+        if (self.peekWordIs(1, "statistics")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterStatistics, .{self});
+        }
+        if (self.peekWordIs(1, "extension")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterExtension, .{self});
+        }
+        if (self.peekWordIs(1, "schema")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterSchema, .{self});
         }
     }
     return try self.parseAlterTable();
@@ -1802,7 +1846,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
                 const ty = try self.parseTypeName(true, .cast_operator);
-                var collate: ?Name = null;
+                var collate: ?ast.CollationName = null;
                 if (self.eatKw(.collate)) collate = try self.parseCollateName();
                 var using: ?*Expr = null;
                 if (self.eatKw(.using)) using = try self.parseExpr();
@@ -1899,7 +1943,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         }
         if (self.eatKw(.type)) {
             const ty = try self.parseTypeName(true, .cast_operator);
-            var collate: ?Name = null;
+            var collate: ?ast.CollationName = null;
             if (self.eatKw(.collate)) collate = try self.parseCollateName();
             var using: ?*Expr = null;
             if (self.eatKw(.using)) using = try self.parseExpr();

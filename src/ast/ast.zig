@@ -33,6 +33,13 @@ pub const QualifiedName = struct {
     }
 };
 
+/// A collation name, optionally schema-qualified
+/// (PostgreSQL `COLLATE schema.name`).
+pub const CollationName = struct {
+    schema: ?Name = null,
+    name: Name,
+};
+
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
 const stmt_mod = @import("stmt.zig");
@@ -151,6 +158,28 @@ pub const CreateUserMapping = stmt_mod.CreateUserMapping;
 pub const AlterUserMapping = stmt_mod.AlterUserMapping;
 pub const DropUserMapping = stmt_mod.DropUserMapping;
 pub const CreateForeignTable = stmt_mod.CreateForeignTable;
+pub const CreateAccessMethod = stmt_mod.CreateAccessMethod;
+pub const CreateLanguage = stmt_mod.CreateLanguage;
+pub const AlterLanguage = stmt_mod.AlterLanguage;
+pub const TablespaceOption = stmt_mod.TablespaceOption;
+pub const CreateTablespace = stmt_mod.CreateTablespace;
+pub const AlterTablespace = stmt_mod.AlterTablespace;
+pub const CollationOption = stmt_mod.CollationOption;
+pub const CreateCollation = stmt_mod.CreateCollation;
+pub const AlterCollation = stmt_mod.AlterCollation;
+pub const CreateConversion = stmt_mod.CreateConversion;
+pub const AlterConversion = stmt_mod.AlterConversion;
+pub const DatabaseOption = stmt_mod.DatabaseOption;
+pub const CreateDatabase = stmt_mod.CreateDatabase;
+pub const AlterDatabase = stmt_mod.AlterDatabase;
+pub const AlterSystem = stmt_mod.AlterSystem;
+pub const CreateEventTrigger = stmt_mod.CreateEventTrigger;
+pub const AlterEventTrigger = stmt_mod.AlterEventTrigger;
+pub const CreateStatistics = stmt_mod.CreateStatistics;
+pub const AlterStatistics = stmt_mod.AlterStatistics;
+pub const AlterExtension = stmt_mod.AlterExtension;
+pub const AlterOperatorClass = stmt_mod.AlterOperatorClass;
+pub const AlterSchema = stmt_mod.AlterSchema;
 pub const Utility = stmt_mod.Utility;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;

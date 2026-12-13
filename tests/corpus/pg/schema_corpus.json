@@ -4590,5 +4590,1236 @@
  {
   "ddl": "CREATE TABLE t (a int, b text); CREATE TABLE u (a int); CREATE SCHEMA s1; CREATE TABLE s1.v (a int); CREATE SEQUENCE seq; CREATE VIEW vw AS SELECT a FROM t; CREATE ROLE app_user; CREATE PUBLICATION pub FOR TABLE t; CREATE SUBSCRIPTION sub CONNECTION 'host=h dbname=d' PUBLICATION pub WITH (connect = false); CREATE FUNCTION val(text[], oid) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$; CREATE FOREIGN DATA WRAPPER fdw1 VALIDATOR val OPTIONS (a '1'); CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1 OPTIONS (host 'h'); CREATE USER MAPPING FOR PUBLIC SERVER srv1 OPTIONS (user 'u'); CREATE FOREIGN TABLE ft (a int OPTIONS (x '1'), b text) SERVER srv1 OPTIONS (y '2'); CREATE TABLE pt (a int) PARTITION BY RANGE (a);",
   "sql": "ALTER PUBLICATION pub DROP TABLE t WHERE (a > 0)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD btree TYPE INDEX HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER bthandler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER heap_tableam_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER nosuchhandler"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler;",
+  "sql": "CREATE TABLE t (i int) USING am1"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "CREATE TABLE t (i int) USING am1"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING heap (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE OPERATOR CLASS oc1 DEFAULT FOR TYPE int USING am1 AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(int, int); CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler; CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t USING am1 (i int4_ops)"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int) USING am1;",
+  "sql": "DROP ACCESS METHOD am1"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int) USING am1;",
+  "sql": "DROP ACCESS METHOD am1 CASCADE"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD am1"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD IF EXISTS am1"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ACCESS METHOD btree"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE TABLE HANDLER heap_tableam_handler; CREATE TABLE t (i int);",
+  "sql": "ALTER TABLE t SET ACCESS METHOD am1"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER TABLE t SET ACCESS METHOD btree"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE OR REPLACE LANGUAGE lang1 HANDLER plpgsql_call_handler INLINE plpgsql_inline_handler VALIDATOR plpgsql_validator"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRUSTED PROCEDURAL LANGUAGE lang1 HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE lang1 HANDLER nosuchhandler"
+ },
+ {
+  "ddl": "CREATE FUNCTION h() RETURNS int LANGUAGE sql AS 'select 1';",
+  "sql": "CREATE LANGUAGE lang1 HANDLER h"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE LANGUAGE sql HANDLER plpgsql_call_handler"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'x'"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end';",
+  "sql": "DROP LANGUAGE lang1"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE FUNCTION f() RETURNS int LANGUAGE lang1 AS 'begin return 1; end';",
+  "sql": "DROP LANGUAGE lang1 CASCADE"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler; CREATE LANGUAGE lang2 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "ALTER LANGUAGE lang1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER LANGUAGE lang1 RENAME TO lang2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP LANGUAGE sql"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP LANGUAGE plpgsql"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "COMMENT ON LANGUAGE lang1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-b'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION 'relative/path'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 OWNER nosuchrole LOCATION '/tmp/sqlforge-ts-a'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (seq_page_cost = 1.5, effective_io_concurrency = 10)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (bogus_option = 1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (seq_page_cost = -1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a' WITH (effective_io_concurrency = 1001)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 RENAME TO ts2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts2",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 SET (random_page_cost = 2)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 SET (bogus = 1)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "ALTER TABLESPACE ts1 RESET (seq_page_cost)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\nCREATE TABLE t (i int) TABLESPACE ts1;\n",
+  "sql": "DROP TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLE IF EXISTS t",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';\n",
+  "sql": "CREATE TABLE t (i int) TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLE IF EXISTS t",
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t (i int) TABLESPACE ts1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t (i int) TABLESPACE pg_global"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "CREATE INDEX i1 ON t (i) TABLESPACE ts1"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CREATE ON TABLESPACE ts1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CREATE ON TABLESPACE pg_default TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON TABLESPACE ts1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TABLESPACE ts1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TABLESPACE IF EXISTS ts1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER TABLESPACE ts1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE TRUSTED LANGUAGE lang1 HANDLER plpgsql_call_handler;",
+  "sql": "GRANT USAGE ON LANGUAGE lang1 TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT USAGE ON LANGUAGE c TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C')"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "CREATE COLLATION c1 (locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', deterministic = false)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = libc, locale = 'C', deterministic = false)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', rules = '&a<b')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = libc, locale = 'C', rules = '&a<b')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 FROM \"C\""
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 FROM nosuchcollation"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (lc_collate = 'C', lc_ctype = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (lc_collate = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (deterministic = true)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (bogus_option = 'x', locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C', locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = bogus, locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C', version = '1.0')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', version = '153.121')"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "CREATE COLLATION s1.c1 (locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION nosuchschema.c1 (locale = 'C')"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION s1.c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE s1.c1 FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION s1.c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "CREATE TABLE t (x text COLLATE c1)"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text COLLATE c1);",
+  "sql": "DROP COLLATION c1"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text COLLATE c1);",
+  "sql": "DROP COLLATION c1 CASCADE"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE COLLATION c2 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 SET SCHEMA nosuchschema"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (provider = icu, locale = 'en');",
+  "sql": "ALTER COLLATION c1 REFRESH VERSION"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER COLLATION nosuchcollation RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "COMMENT ON COLLATION c1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON COLLATION nosuchcollation IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP COLLATION \"C\""
+ },
+ {
+  "ddl": "",
+  "sql": "DROP COLLATION IF EXISTS nosuchcollation"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE COLLATION c2 (locale = 'C');",
+  "sql": "DROP COLLATION c1, c2"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DEFAULT CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'BOGUSENC' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'BOGUSENC' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF-8' TO 'ISO88591' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM nosuchfunction"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "CREATE CONVERSION s1.v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER CONVERSION nosuchconversion RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "COMMENT ON CONVERSION v1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON CONVERSION nosuchconversion IS 'x'"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1; CREATE CONVERSION v2 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "DROP CONVERSION v1, v2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP CONVERSION IF EXISTS nosuchconversion"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "CREATE DATABASE db1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 WITH OWNER = postgres CONNECTION LIMIT = 5",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 WITH OWNER postgres TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TABLESPACE pg_default CONNECTION LIMIT -1 ALLOW_CONNECTIONS true IS_TEMPLATE false",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 LOCALE_PROVIDER icu ICU_LOCALE 'en' TEMPLATE template0",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 STRATEGY file_copy",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 STRATEGY bogus",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 ENCODING 'BOGUSENC'",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 TEMPLATE nosuchdb",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 OWNER nosuchrole",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 TABLESPACE nosuchts",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 CONNECTION LIMIT -2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DATABASE db1 BOGUSOPT 1",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 RENAME TO db2",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)",
+   "DROP DATABASE IF EXISTS db2 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 OWNER TO postgres",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 SET TABLESPACE pg_default",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET search_path = public"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET search_path TO public, pg_catalog"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET statement_timeout FROM CURRENT"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres RESET statement_timeout"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres RESET ALL"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET bogus_guc = 1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET shared_buffers = '128MB'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE postgres SET myapp.custom = 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DATABASE nosuchdb RENAME TO dbx"
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 WITH CONNECTION LIMIT 10",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 WITH IS_TEMPLATE true",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER DATABASE db1 WITH IS_TEMPLATE false",
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 REFRESH COLLATION VERSION",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "DROP DATABASE db1 WITH (FORCE)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1 WITH (FORCE)"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE postgres",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE template1",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "DROP DATABASE IF EXISTS nosuchdb",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CONNECT, CREATE, TEMPORARY ON DATABASE postgres TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "GRANT CONNECT ON DATABASE nosuchdb TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON DATABASE postgres IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON DATABASE nosuchdb IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET statement_timeout = '2s'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET shared_buffers = '64MB'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET bogus_guc = 1",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET myapp.custom = 'x'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM SET server_version = 'x'",
+  "autocommit": true,
+  "cleanup": [
+   "ALTER SYSTEM RESET ALL"
+  ]
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM RESET statement_timeout",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SYSTEM RESET ALL",
+  "autocommit": true,
+  "cleanup": []
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_start EXECUTE PROCEDURE etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON sql_drop WHEN TAG IN ('DROP TABLE', 'DROP INDEX') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON table_rewrite EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON login EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON bogus_event EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end WHEN TAG IN ('BOGUS TAG') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON login WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION trgf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION trgf()"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION nosuchf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 RENAME TO et2"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 DISABLE"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 ENABLE REPLICA"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf(); CREATE ROLE role1;",
+  "sql": "ALTER EVENT TRIGGER et1 OWNER TO role1"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "DROP FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "COMMENT ON EVENT TRIGGER et1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON EVENT TRIGGER nosuchet IS 'x'"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf(); CREATE EVENT TRIGGER et2 ON sql_drop EXECUTE FUNCTION etf();",
+  "sql": "DROP EVENT TRIGGER et1, et2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int, c text);",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 (ndistinct, dependencies, mcv) ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 (bogus) ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON a FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON (a + b) FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int, c text);",
+  "sql": "CREATE STATISTICS stat1 ON (a + b), c FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON a, a FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON (a), (b) FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON nosuchcol, b FROM st"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM nosuchtable"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 RENAME TO stat2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS 100"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS -1"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS -2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "COMMENT ON STATISTICS stat1 IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st; CREATE STATISTICS stat2 ON a, b FROM st;",
+  "sql": "DROP STATISTICS stat1, stat2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP STATISTICS IF EXISTS nosuchstat"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql UPDATE"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql UPDATE TO '1.0'"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION nosuchext UPDATE"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER EXTENSION plpgsql SET SCHEMA s1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql SET SCHEMA nosuchschema"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER EXTENSION plpgsql ADD TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int); ALTER EXTENSION plpgsql ADD TABLE t;",
+  "sql": "ALTER EXTENSION plpgsql ADD TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int); ALTER EXTENSION plpgsql ADD TABLE t;",
+  "sql": "ALTER EXTENSION plpgsql DROP TABLE t"
+ },
+ {
+  "ddl": "CREATE TABLE t (i int);",
+  "sql": "ALTER EXTENSION plpgsql DROP TABLE t"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER EXTENSION plpgsql ADD FUNCTION nosuchf()"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree RENAME TO oc2"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING hash RENAME TO oc2"
+ },
+ {
+  "ddl": "CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE OPERATOR CLASS oc1 FOR TYPE int USING btree AS OPERATOR 1 <;",
+  "sql": "ALTER OPERATOR CLASS oc1 USING btree SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree; ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int);",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 99 < (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 2 <= (int, nosuchtype)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree ADD FUNCTION 1 btint4cmp(int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree; ALTER OPERATOR FAMILY of1 USING btree ADD OPERATOR 1 < (int, int);",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree DROP OPERATOR 1 (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree DROP OPERATOR 1 (int, int)"
+ },
+ {
+  "ddl": "CREATE OPERATOR FAMILY of1 USING btree;",
+  "sql": "ALTER OPERATOR FAMILY of1 USING btree RENAME TO of2"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) RENAME TO rf2"
+ },
+ {
+  "ddl": "CREATE PROCEDURE rp() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "ALTER ROUTINE rp() OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) IMMUTABLE STRICT SECURITY DEFINER PARALLEL SAFE LEAKPROOF COST 10"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SET search_path = public"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) RESET ALL"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) ROWS 10"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) SUPPORT nosuchf"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) DEPENDS ON EXTENSION plpgsql"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "ALTER ROUTINE rf(int) DEPENDS ON EXTENSION nosuchext"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER ROUTINE nosuchroutine() RENAME TO x"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "GRANT EXECUTE ON ROUTINE rf(int) TO PUBLIC"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1';",
+  "sql": "COMMENT ON ROUTINE rf(int) IS 'x'"
+ },
+ {
+  "ddl": "CREATE FUNCTION rf(int) RETURNS int LANGUAGE sql AS 'SELECT $1'; CREATE PROCEDURE rp() LANGUAGE sql AS 'SELECT 1';",
+  "sql": "DROP ROUTINE rf(int), rp()"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP ROUTINE IF EXISTS nosuchroutine()"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE TABLE s1.t (i int);",
+  "sql": "ALTER SCHEMA s1 RENAME TO s2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER SCHEMA nosuchschema RENAME TO x"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "ALTER SCHEMA s1 RENAME TO pg_bogus"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE SCHEMA s2;",
+  "sql": "ALTER SCHEMA s1 RENAME TO s2"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE COLLATION c1 (locale = 'C'); ALTER COLLATION c1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE COLLATION c1 (locale = 'C'); ALTER COLLATION c1 OWNER TO owner1;",
+  "sql": "DROP OWNED BY owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1; ALTER CONVERSION v1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st; ALTER STATISTICS stat1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1; CREATE LANGUAGE l1 HANDLER plpgsql_call_handler; ALTER LANGUAGE l1 OWNER TO owner1;",
+  "sql": "DROP ROLE owner1"
+ },
+ {
+  "ddl": "CREATE ROLE owner1;",
+  "sql": "REASSIGN OWNED BY owner1 TO postgres"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD btree IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON LANGUAGE plpgsql IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON TABLESPACE pg_default IS 'x'"
+ },
+ {
+  "ddl": "CREATE ACCESS METHOD am1 TYPE INDEX HANDLER bthandler;",
+  "sql": "COMMENT ON ACCESS METHOD am1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON ACCESS METHOD nosucham IS 'x'"
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 CONNECTION LIMIT 5",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1"
+  ]
+ },
+ {
+  "ddl": "CREATE DATABASE db1;",
+  "sql": "ALTER DATABASE db1 ALLOW_CONNECTIONS false",
+  "autocommit": true,
+  "cleanup": [
+   "DROP DATABASE IF EXISTS db1"
+  ]
  }
 ]

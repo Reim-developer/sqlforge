@@ -167,4 +167,10 @@ comptime {
     _ = @import("regressions/162_PostgresUtilityStatements.zig");
     _ = @import("regressions/163_PostgresReplicationForeignObjects.zig");
     _ = @import("regressions/164_DiagnosticCaretAlignment.zig");
+    _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
+    _ = @import("regressions/166_PostgresCollationConversion.zig");
+    _ = @import("regressions/167_PostgresDatabaseSystem.zig");
+    _ = @import("regressions/168_PostgresEventTriggerStatistics.zig");
+    _ = @import("regressions/169_PostgresAlterExtensionOperatorRoutineSchema.zig");
+    _ = @import("regressions/170_PostgresOwnedObjectCoverage.zig");
 }

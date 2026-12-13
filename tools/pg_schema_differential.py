@@ -115,6 +115,64 @@ def oracle_verdict(cur, sql: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+def split_statements(text: str) -> list[str]:
+    """Split setup DDL on statement-terminating
+    semicolons at line ends. Autocommit cases
+    keep their DDL simple (no semicolons inside
+    literals or bodies), so this is exact for
+    them."""
+    parts = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        current += line
+        if line.rstrip().endswith(";"):
+            parts.append(current.strip())
+            current = ""
+    if current.strip():
+        parts.append(current.strip())
+    return [part for part in parts if part.strip("; \n")]
+
+
+def oracle_autocommit(con, ddl: str, sql: str,
+                      cleanup: list[str]) -> tuple[bool, bool, str]:
+    """Run one case outside a transaction block,
+    for statements PostgreSQL forbids inside
+    one (CREATE/DROP DATABASE, CREATE/DROP
+    TABLESPACE, ALTER SYSTEM). Setup statements
+    run one by one in autocommit mode; cleanup
+    statements always run afterward, ignoring
+    errors, so no object survives the case.
+    Returns (ddl_ok, sql_ok, detail)."""
+    ddl_ok = True
+    sql_ok = False
+    detail = "ok"
+    try:
+        with con.cursor() as cur:
+            cur.execute("SET search_path = public, pg_catalog")
+            cur.execute("SET statement_timeout = '10s'")
+            for statement in split_statements(ddl):
+                try:
+                    cur.execute(statement)
+                except psycopg.Error as e:
+                    ddl_ok = False
+                    detail = flatten(str(e))
+                    break
+            if ddl_ok:
+                try:
+                    cur.execute(sql)
+                    sql_ok = True
+                except psycopg.Error as e:
+                    detail = flatten(str(e))
+    finally:
+        with con.cursor() as cur:
+            for statement in cleanup:
+                try:
+                    cur.execute(statement)
+                except psycopg.Error:
+                    pass
+    return ddl_ok, sql_ok, detail
+
+
 def oracle_columns(cur, sql: str) -> list[str] | None:
     """Result column names from executing under a savepoint.
 
@@ -205,6 +263,17 @@ def main() -> int:
 
     with psycopg.connect(dsn, autocommit=True) as con:
         with con.cursor() as cur:
+            # Tablespace corpus cases name server
+            # directories; create them on the
+            # server filesystem when absent.
+            for directory in ("/tmp/sqlforge-ts-a", "/tmp/sqlforge-ts-b"):
+                try:
+                    cur.execute(
+                        "COPY (SELECT 1) TO PROGRAM "
+                        f"'mkdir -p {directory}'"
+                    )
+                except Exception:
+                    pass
             cur.execute("SHOW server_version")
             version = cur.fetchone()[0]
             if isinstance(version, bytes):
@@ -216,6 +285,33 @@ def main() -> int:
             checker = checker_side(args.check_bin, ddl, sql)
             for construct in checker["unchecked"]:
                 unchecked_counter[construct] += 1
+
+            if case.get("autocommit"):
+                ddl_ok, pg_ok, detail = oracle_autocommit(
+                    con, ddl, sql, case.get("cleanup", []))
+                if ddl_ok != checker["ddl_ok"]:
+                    divergences.append(
+                        (index, sql, f"DDL verdict differs: "
+                         f"postgres={'accept' if ddl_ok else 'reject'} "
+                         f"checker={'accept' if checker['ddl_ok'] else 'reject'} "
+                         f"(postgres: {detail}; checker: "
+                         f"{'; '.join(checker['diags']) or 'ok'})")
+                    )
+                    continue
+                if not ddl_ok:
+                    agree += 1
+                    continue
+                if pg_ok != checker["ok"]:
+                    divergences.append(
+                        (index, sql, f"verdict differs: "
+                         f"postgres={'accept' if pg_ok else 'reject'} "
+                         f"checker={'accept' if checker['ok'] else 'reject'} "
+                         f"(postgres: {detail}; checker: "
+                         f"{'; '.join(checker['diags']) or 'ok'})")
+                    )
+                    continue
+                agree += 1
+                continue
 
             with con.cursor() as cur:
                 cur.execute("BEGIN")

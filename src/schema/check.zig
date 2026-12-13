@@ -544,6 +544,101 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkDropUserMapping(v);
             return &.{};
         },
+        .create_access_method => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateAccessMethod(v);
+            return &.{};
+        },
+        .create_language => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateLanguage(v);
+            return &.{};
+        },
+        .alter_language => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterLanguage(v);
+            return &.{};
+        },
+        .create_tablespace => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateTablespace(v);
+            return &.{};
+        },
+        .alter_tablespace => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterTablespace(v);
+            return &.{};
+        },
+        .create_collation => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateCollation(v);
+            return &.{};
+        },
+        .alter_collation => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterCollation(v);
+            return &.{};
+        },
+        .create_conversion => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateConversion(v);
+            return &.{};
+        },
+        .alter_conversion => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterConversion(v);
+            return &.{};
+        },
+        .create_database => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateDatabase(v);
+            return &.{};
+        },
+        .alter_database => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterDatabase(v);
+            return &.{};
+        },
+        .alter_system => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterSystem(v);
+            return &.{};
+        },
+        .create_event_trigger => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateEventTrigger(v);
+            return &.{};
+        },
+        .alter_event_trigger => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterEventTrigger(v);
+            return &.{};
+        },
+        .create_statistics => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateStatistics(v);
+            return &.{};
+        },
+        .alter_statistics => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterStatistics(v);
+            return &.{};
+        },
+        .alter_extension => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterExtension(v);
+            return &.{};
+        },
+        .alter_operator_class => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterOperatorClass(v);
+            return &.{};
+        },
+        .alter_schema => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterSchema(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

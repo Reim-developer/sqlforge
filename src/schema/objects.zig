@@ -530,7 +530,7 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?Cre
                 }
                 const ti = try self.typeNameInfo(attr.type_name, .column);
                 if (attr.collate) |collate| {
-                    try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                    try self.validateCollationImmediate(collate.name.span, collate);
                 }
                 try columns.append(self.alloc, .{
                     .name = self.nameText(attr.name),
@@ -571,7 +571,7 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?Cre
             record.base_type_id = ti.type_id;
             record.alignment = ti.alignment;
             if (options.collation) |collate| {
-                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                try self.validateCollationImmediate(collate.name.span, collate);
             }
             if (options.subtype_opclass != null or options.canonical != null or
                 options.subtype_diff != null or options.multirange_type_name != null)
@@ -1016,7 +1016,7 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
                 try self.checkAssignable(constraint.span, &target, info, false);
             },
             .collate => |collate| {
-                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                try self.validateCollationImmediate(collate.name.span, collate);
             },
             .deferrable => try self.noteUnchecked(constraint.span, "domain constraint deferrable"),
         }
@@ -1076,7 +1076,7 @@ pub fn checkCreateExtension(self: anytype, ce: *const ast.CreateExtension) Check
 const access_methods = [_][]const u8{ "btree", "hash", "gin", "gist", "spgist", "brin" };
 
 pub fn accessMethodKnown(self: anytype, key: []const u8) bool {
-    _ = self;
+    if (self.accessMethodKind(key) != null) return true;
     for (access_methods) |method| {
         if (std.mem.eql(u8, method, key)) return true;
     }
@@ -1114,7 +1114,7 @@ pub fn checkCreateOperatorClass(self: anytype, coc: *const ast.CreateOperatorCla
     if (coc.elements.len > 0) {
         try self.noteUnchecked(coc.span, "operator class elements");
     }
-    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key };
+    return .{ .name = display, .key = key, .schema_key = schema_key, .method_key = method_key, .is_default = coc.default };
 }
 
 pub fn checkCreateOperatorFamily(self: anytype, cof: *const ast.CreateOperatorFamily) CheckError!?model.OperatorClass {
@@ -1518,7 +1518,7 @@ pub fn alterType(self: anytype, stmt: *const ast.AlterType) CheckError!?AlterOut
                         }
                         const ti = try self.typeNameInfo(add.type_name, .column);
                         if (add.collate) |collate| {
-                            try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                            try self.validateCollationImmediate(collate.name.span, collate);
                         }
                         try attrs.append(self.alloc, .{
                             .name = self.nameText(add.name),
@@ -1635,7 +1635,7 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
                 .not_null => ty.not_null = true,
                 .null_ => ty.not_null = false,
                 .default => ty.has_default = true,
-                .collate => |collate| try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate)),
+                .collate => |collate| try self.validateCollationImmediate(collate.name.span, collate),
                 .deferrable => try self.noteUnchecked(stmt.span, "domain constraint deferrable"),
             }
             if (add.not_valid) {
@@ -1731,7 +1731,8 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
 /// Validate ALTER INDEX and return the mutated
 /// record.
 pub fn alterIndex(self: anytype, stmt: *const ast.AlterIndex) CheckError!?AlterOutcome(model.Index) {
-    if (stmt.all_in_tablespace != null) {
+    if (stmt.all_in_tablespace) |tablespace| {
+        try self.checkTablespaceName(tablespace);
         try self.noteUnchecked(stmt.span, "ALTER INDEX ALL IN TABLESPACE");
         return null;
     }
@@ -1883,6 +1884,15 @@ fn schemaHasObjects(self: anytype, schema_key: []const u8) bool {
     for (self.opclasses) |oc| {
         if (std.mem.eql(u8, oc.schema_key, schema_key)) return true;
     }
+    for (self.collations) |collation| {
+        if (std.mem.eql(u8, collation.schema_key, schema_key)) return true;
+    }
+    for (self.conversions) |conversion| {
+        if (std.mem.eql(u8, conversion.schema_key, schema_key)) return true;
+    }
+    for (self.statistics) |statistics| {
+        if (std.mem.eql(u8, statistics.schema_key, schema_key)) return true;
+    }
     return false;
 }
 
@@ -1893,11 +1903,11 @@ fn schemaHasObjects(self: anytype, schema_key: []const u8) bool {
 pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
     const cascade = drop.behavior == .cascade;
     switch (drop.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             for (drop.signatures.constItems()) |signature| {
                 const index = (try self.resolveFunctionSignature(
                     signature,
-                    drop.kind == .procedure,
+                    if (drop.kind == .routine) null else drop.kind == .procedure,
                     drop.if_exists,
                     drop.span,
                 )) orelse continue;
@@ -1909,6 +1919,13 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                             if (std.mem.eql(u8, used, identity)) {
                                 try self.fail(drop.span, .constraint_violation, function.name, "cannot drop function {s} because other objects depend on it", .{function.name});
                             }
+                        }
+                    }
+                    for (self.event_triggers) |trigger| {
+                        if (std.mem.eql(u8, trigger.function_key, function.key) and
+                            std.mem.eql(u8, trigger.function_schema_key, function.schema_key))
+                        {
+                            try self.fail(drop.span, .constraint_violation, function.name, "cannot drop function {s} because other objects depend on it", .{function.name});
                         }
                     }
                 }
@@ -2108,7 +2125,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2223,6 +2240,209 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                         @tagName(drop.kind),
                         display,
                     });
+                }
+            }
+            return true;
+        },
+        .access_method => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findAccessMethod(key) == null) {
+                    if (self.accessMethodKind(key) != null) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop access method {s} because it is required by the database system", .{display});
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "access method does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    var dependent = false;
+                    for (self.tables) |table| {
+                        if (std.mem.eql(u8, table.access_method_key, key)) dependent = true;
+                    }
+                    for (self.indexes) |idx| {
+                        if (std.mem.eql(u8, idx.method, key)) dependent = true;
+                    }
+                    for (self.opclasses) |opclass| {
+                        if (std.mem.eql(u8, opclass.method_key, key)) dependent = true;
+                    }
+                    if (dependent) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop access method {s} because other objects depend on it", .{display});
+                    }
+                }
+            }
+            return true;
+        },
+        .language => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findLanguage(key) == null) {
+                    if (self.languageKnown(key)) {
+                        if (std.mem.eql(u8, key, "plpgsql") and
+                            self.findExtension("plpgsql") != null)
+                        {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because extension plpgsql requires it", .{display});
+                        } else {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because it is required by the database system", .{display});
+                        }
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "language does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    for (self.functions) |function| {
+                        if (std.mem.eql(u8, function.language_key, key)) {
+                            try self.fail(qn.span, .constraint_violation, display, "cannot drop language {s} because other objects depend on it", .{display});
+                            break;
+                        }
+                    }
+                }
+            }
+            return true;
+        },
+        .tablespace => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (!self.tablespaceKnown(key)) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (self.findTablespace(key) == null) {
+                    // A built-in tablespace cannot
+                    // be dropped; it is never
+                    // empty of system relations.
+                    try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                    continue;
+                }
+                for (self.tables) |table| {
+                    if (std.mem.eql(u8, table.tablespace_key, key)) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                        break;
+                    }
+                }
+                for (self.indexes) |idx| {
+                    if (std.mem.eql(u8, idx.tablespace_key, key)) {
+                        try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
+                        break;
+                    }
+                }
+            }
+            return true;
+        },
+        .collation => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findCollation(schema_key, key) == null) {
+                    const catalog = schema_key.len == 0 and
+                        self.dialect.isKnownCollation(key);
+                    if (catalog) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop collation {s} because it is required by the database system", .{display});
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .unknown_collation, display, "collation does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    var dependent = false;
+                    for (self.tables) |table| {
+                        for (table.columns) |column| {
+                            if (std.mem.eql(u8, column.collation, key) and
+                                std.mem.eql(u8, column.collation_schema_key, schema_key))
+                            {
+                                dependent = true;
+                            }
+                        }
+                    }
+                    if (dependent) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop collation {s} because other objects depend on it", .{display});
+                    }
+                }
+            }
+            return true;
+        },
+        .conversion => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findConversion(schema_key, key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .database => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (!self.databaseKnown(key)) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "database does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (std.mem.eql(u8, key, "postgres")) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop the currently open database: {s}", .{display});
+                    continue;
+                }
+                const is_template = std.mem.eql(u8, key, "template0") or
+                    std.mem.eql(u8, key, "template1") or
+                    (self.findDatabase(key) != null and
+                        self.findDatabase(key).?.is_template);
+                if (is_template) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot drop a template database: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .event_trigger => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findEventTrigger(key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "event trigger does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .statistics => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findStatistics(schema_key, key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
                 }
             }
             return true;
@@ -2506,7 +2726,7 @@ pub fn checkAlterRole(
             }
         },
         .set_parameter => |set_parameter| {
-            _ = try self.checkSettingName(set_parameter.clause.name, false);
+            _ = try self.checkSettingChange(set_parameter.clause.name, .database);
             switch (set_parameter.clause.value) {
                 .values => try self.noteUnchecked(stmt.span, "configuration parameter value"),
                 .default_, .from_current => {},
@@ -2604,8 +2824,11 @@ pub fn checkAlterMaterializedView(
         },
         .set_access_method => |name| {
             const method_key = try self.nameKey(name);
-            if (!pg_catalog.containsName(&pg_catalog.access_methods, method_key)) {
+            const kind = self.accessMethodKind(method_key);
+            if (kind == null) {
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "access method does not exist: {s}", .{self.nameText(name)});
+            } else if (kind.? != .index) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "access method is not of type INDEX: {s}", .{self.nameText(name)});
             }
         },
         .depends_on_extension, .no_depends_on_extension => |name| {
@@ -2614,7 +2837,8 @@ pub fn checkAlterMaterializedView(
                 try self.fail(name.span, .constraint_violation, self.nameText(name), "extension does not exist: {s}", .{self.nameText(name)});
             }
         },
-        .set_storage_params, .reset_storage_params, .set_tablespace => {
+        .set_tablespace => |name| try self.checkTablespaceName(name),
+        .set_storage_params, .reset_storage_params => {
             try self.noteUnchecked(stmt.span, "storage parameters");
         },
     }

@@ -586,6 +586,8 @@ pub fn deriveCreateTableForm(self: anytype, ct: *const ast.CreateTable, foreign:
         .partition_strategy = strategy,
         .partition_key_cols = partition_key_cols,
         .is_foreign = foreign,
+        .access_method_key = if (ct.access_method) |am| try self.nameKey(am) else "",
+        .tablespace_key = if (ct.tablespace) |ts| try self.nameKey(ts) else "",
     };
 }
 
@@ -650,10 +652,7 @@ pub fn validateIndexOptions(self: anytype, params: anytype, tablespace: ?ast.Nam
         }
     }
     if (tablespace) |ts| {
-        const name = try std.ascii.allocLowerString(self.alloc, self.nameText(ts));
-        if (!std.mem.eql(u8, name, "pg_default") and !std.mem.eql(u8, name, "pg_global")) {
-            try self.fail(ts.span, .constraint_violation, name, "tablespace does not exist: {s}", .{name});
-        }
+        try self.checkTablespaceName(ts);
     }
 }
 
@@ -664,9 +663,12 @@ pub fn validateIndexOptions(self: anytype, params: anytype, tablespace: ?ast.Nam
 fn validateCreateTableOptions(self: anytype, ct: *const ast.CreateTable, display: []const u8) CheckError!void {
     if (self.dialect.object_namespace != .postgres) return;
     if (ct.access_method) |am| {
-        const name = try std.ascii.allocLowerString(self.alloc, self.nameText(am));
-        if (!std.mem.eql(u8, name, "heap")) {
-            try self.fail(am.span, .constraint_violation, name, "access method does not exist: {s}", .{name});
+        const name = try self.nameKey(am);
+        const kind = self.accessMethodKind(name);
+        if (kind == null) {
+            try self.fail(am.span, .constraint_violation, self.nameText(am), "access method does not exist: {s}", .{self.nameText(am)});
+        } else if (kind.? != .table) {
+            try self.fail(am.span, .constraint_violation, self.nameText(am), "access method is not of type TABLE: {s}", .{self.nameText(am)});
         }
     }
     const known_params = [_][]const u8{
@@ -689,9 +691,10 @@ fn validateCreateTableOptions(self: anytype, ct: *const ast.CreateTable, display
         }
     }
     if (ct.tablespace) |ts| {
-        const name = try std.ascii.allocLowerString(self.alloc, self.nameText(ts));
-        if (!std.mem.eql(u8, name, "pg_default") and !std.mem.eql(u8, name, "pg_global")) {
-            try self.fail(ts.span, .constraint_violation, name, "tablespace does not exist: {s}", .{name});
+        try self.checkTablespaceName(ts);
+        const name = try self.nameKey(ts);
+        if (std.mem.eql(u8, name, "pg_global")) {
+            try self.fail(ts.span, .constraint_violation, self.nameText(ts), "only shared relations can be placed in pg_global tablespace", .{});
         }
     }
     if (ct.on_commit != null and !ct.temp) {
@@ -1647,20 +1650,21 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
             .references => {},
             .collate => |cname| {
                 if (self.dialect.collation_mode == .pg_catalog_immediate) {
-                    try self.validateCollationImmediate(constraint.span, self.nameText(cname), self.nameQuoted(cname));
-                    col.collation = try self.nameKey(cname);
-                    try self.recordResolution(cname.span, .collation, .resolved, self.nameText(cname), "", 0);
+                    try self.validateCollationImmediate(constraint.span, cname);
+                    col.collation = try self.nameKey(cname.name);
+                    col.collation_schema_key = if (cname.schema) |s| try self.nameKey(s) else "";
+                    try self.recordResolution(cname.name.span, .collation, .resolved, self.nameText(cname.name), "", 0);
                 } else {
-                    col.collation = self.nameText(cname);
-                    const text = self.nameText(cname);
+                    col.collation = self.nameText(cname.name);
+                    const text = self.nameText(cname.name);
                     const known = std.ascii.eqlIgnoreCase(text, "binary") or
                         std.ascii.eqlIgnoreCase(text, "nocase") or
                         std.ascii.eqlIgnoreCase(text, "rtrim");
                     if (!known) {
                         try self.fail(constraint.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
-                        try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+                        try self.recordResolution(cname.name.span, .collation, .unresolved, "", "", 0);
                     } else {
-                        try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+                        try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
                     }
                 }
             },
@@ -2622,8 +2626,10 @@ fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc: ast.QualifiedN
         {
             ok = true;
         }
-        for (known) |k| {
-            if (std.mem.eql(u8, oc_name, k)) ok = true;
+        if (self.findAccessMethod(method_key) == null) {
+            for (known) |k| {
+                if (std.mem.eql(u8, oc_name, k)) ok = true;
+            }
         }
     } else {
         const schema_key = try self.nameKey(oc_parts[oc_parts.len - 2]);
@@ -2703,16 +2709,19 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
     if (ci.method) |method| {
         method_name = try std.ascii.allocLowerString(self.alloc, self.nameText(method));
         if (self.dialect.object_namespace == .postgres) {
-            const known = [_][]const u8{ "btree", "hash", "gin", "gist", "spgist", "brin" };
-            var ok = false;
-            for (known) |k| {
-                if (std.mem.eql(u8, method_name, k)) ok = true;
-            }
-            if (!ok) {
+            const kind = self.accessMethodKind(method_name);
+            if (kind == null) {
                 try self.fail(method.span, .constraint_violation, method_name, "access method does not exist: {s}", .{method_name});
+            } else if (kind.? != .index) {
+                try self.fail(method.span, .constraint_violation, method_name, "access method is not of type INDEX: {s}", .{method_name});
             }
         } else {
             try self.noteUnchecked(ci.span, "index method");
+        }
+    }
+    if (ci.tablespace) |ts| {
+        if (self.dialect.object_namespace == .postgres) {
+            try self.checkTablespaceName(ts);
         }
     }
     const scope = try self.tableScope(table, table.key, table.name);
@@ -2724,7 +2733,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
     var all_columns = true;
     for (ci.columns.constItems()) |indexed| {
         try self.checkIndexedColumn(indexed, scope);
-        try collates.append(self.alloc, if (indexed.collate) |c| try self.nameKey(c) else "");
+        try collates.append(self.alloc, if (indexed.collate) |c| try self.nameKey(c.name) else "");
         if (indexed.opclass) |oc| {
             const oc_parts = oc.parts.constItems();
             const oc_name = try std.ascii.allocLowerString(self.alloc, self.nameText(oc_parts[oc_parts.len - 1]));
@@ -2734,6 +2743,26 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
             }
         } else {
             try opclasses.append(self.alloc, "");
+            if (self.dialect.object_namespace == .postgres and
+                method_name.len > 0 and
+                self.findAccessMethod(method_name) != null)
+            {
+                // A user access method has a
+                // default operator class only
+                // where one was created DEFAULT
+                // for it.
+                var has_default = false;
+                for (self.opclasses) |opclass| {
+                    if (opclass.is_default and !opclass.family and
+                        std.mem.eql(u8, opclass.method_key, method_name))
+                    {
+                        has_default = true;
+                    }
+                }
+                if (!has_default) {
+                    try self.fail(indexed.span, .constraint_violation, method_name, "data type has no default operator class for access method {s}", .{method_name});
+                }
+            }
             if (self.dialect.object_namespace == .postgres and std.mem.eql(u8, method_name, "gin")) {
                 // gin has no default operator class for
                 // plain scalar columns in the modeled
@@ -2759,7 +2788,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
                 try index_columns.append(self.alloc, "");
                 try expr_texts.append(self.alloc, e.span.slice(self.source));
                 if (e.kind == .collate) {
-                    collates.items()[collates.len - 1] = self.nameText(e.kind.collate.name);
+                    collates.items()[collates.len - 1] = self.nameText(e.kind.collate.name.name);
                 } else {
                     collates.items()[collates.len - 1] = try self.effectiveExprCollation(e, table);
                 }
@@ -2824,6 +2853,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
         .collates = try self.finish([]const u8, 4, &collates),
         .opclasses = try self.finish([]const u8, 4, &opclasses),
         .method = method_name,
+        .tablespace_key = if (ci.tablespace) |ts| try self.nameKey(ts) else "",
         .predicate_bounds = bounds.bounds,
         .predicate_bounds_complete = bounds.complete,
         .where_text = if (ci.where) |where| try self.normalizePredicateText(where.span.slice(self.source)) else "",
@@ -2844,7 +2874,7 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
         const e = stack.items()[stack.len - 1];
         stack.len -= 1;
         switch (e.kind) {
-            .collate => |c| return self.nameText(c.name),
+            .collate => |c| return self.nameText(c.name.name),
             .column => |qn| {
                 const key = try self.nameKey(qn.last());
                 if (table.column(key)) |col| {
@@ -3304,6 +3334,15 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .subscription,
         .foreign_data_wrapper,
         .server,
+        .access_method,
+        .language,
+        .tablespace,
+        .collation,
+        .conversion,
+        .database,
+        .event_trigger,
+        .statistics,
+        .routine,
         => {
             _ = try self.checkDropObject(drop);
         },
@@ -3347,19 +3386,19 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
         },
     }
     if (indexed.collate) |cname| {
-        const text = self.nameText(cname);
+        const text = self.nameText(cname.name);
         if (self.dialect.collation_mode == .pg_catalog_immediate) {
-            try self.validateCollationImmediate(cname.span, text, self.nameQuoted(cname));
-            try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+            try self.validateCollationImmediate(cname.name.span, cname);
+            try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
         } else {
             const known = std.ascii.eqlIgnoreCase(text, "binary") or
                 std.ascii.eqlIgnoreCase(text, "nocase") or
                 std.ascii.eqlIgnoreCase(text, "rtrim");
             if (!known) {
-                try self.fail(cname.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
-                try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+                try self.fail(cname.name.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
+                try self.recordResolution(cname.name.span, .collation, .unresolved, "", "", 0);
             } else {
-                try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+                try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
             }
         }
     }

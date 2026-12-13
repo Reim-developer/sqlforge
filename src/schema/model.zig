@@ -61,6 +61,9 @@ pub const Column = struct {
     /// empty when none was declared (the effective
     /// collation is then BINARY).
     collation: []const u8 = "",
+    /// Schema key of a schema-qualified column
+    /// collation; empty when unqualified.
+    collation_schema_key: []const u8 = "",
     /// Match key of the user-defined type or domain
     /// this column is declared with (PostgreSQL);
     /// empty for a catalog type. `type_schema_key`
@@ -187,6 +190,15 @@ pub const Table = struct {
     /// Foreign-data options of a foreign table
     /// (PostgreSQL OPTIONS (...)).
     foreign_options: []const ForeignOption = &.{},
+    /// Match key of the table access method
+    /// (PostgreSQL USING); empty for the
+    /// default method.
+    access_method_key: []const u8 = "",
+    /// Match key of the tablespace the
+    /// relation lives in (PostgreSQL
+    /// TABLESPACE); empty for the default
+    /// tablespace.
+    tablespace_key: []const u8 = "",
 
     /// The column with this match key, if any.
     pub fn column(self: *const Table, key: []const u8) ?*const Column {
@@ -296,6 +308,10 @@ pub const Index = struct {
     /// (the owning table's schema); empty for the
     /// main schema.
     schema_key: []const u8 = "",
+    /// Match key of the tablespace the index
+    /// lives in (PostgreSQL TABLESPACE); empty
+    /// for the default tablespace.
+    tablespace_key: []const u8 = "",
 };
 
 /// One modeled trigger: its name, owning table,
@@ -339,6 +355,10 @@ pub const Extension = struct {
     /// Match key of the schema its objects were
     /// installed into; empty for the main schema.
     schema_key: []const u8 = "",
+    /// Member object identities added with
+    /// ALTER EXTENSION ... ADD, as
+    /// "kind:schema:key" strings.
+    members: []const []const u8 = &.{},
 };
 
 /// One sequence (PostgreSQL `CREATE SEQUENCE`, and
@@ -483,6 +503,13 @@ pub const OperatorClass = struct {
     method_key: []const u8 = "",
     /// True for an operator family.
     family: bool = false,
+    /// True for a DEFAULT operator class.
+    is_default: bool = false,
+    /// Family members added with ALTER
+    /// OPERATOR FAMILY ... ADD, as
+    /// "operator:strategy:type,type" or
+    /// "function:strategy:type,type" strings.
+    members: []const []const u8 = &.{},
 };
 
 /// One role (PostgreSQL `CREATE ROLE` / `USER` /
@@ -630,6 +657,108 @@ pub const UserMapping = struct {
     options: []const ForeignOption = &.{},
 };
 
+/// One access method (PostgreSQL
+/// `CREATE ACCESS METHOD`). The built-in
+/// methods are catalog constants and are not
+/// listed here.
+pub const AccessMethod = struct {
+    name: []const u8,
+    key: []const u8,
+    /// Access methods carry no owner in
+    /// PostgreSQL; the field keeps the
+    /// owned-object sweeps uniform and stays
+    /// empty.
+    owner_key: []const u8 = "",
+    kind: Kind = .index,
+
+    pub const Kind = enum { index, table };
+};
+
+/// One procedural language (PostgreSQL
+/// `CREATE LANGUAGE`). The built-in languages
+/// are catalog constants and are not listed
+/// here.
+pub const Language = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    trusted: bool = false,
+};
+
+/// One tablespace (PostgreSQL
+/// `CREATE TABLESPACE`). The built-in
+/// tablespaces are catalog constants and are
+/// not listed here.
+pub const Tablespace = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+};
+
+/// One collation (PostgreSQL
+/// `CREATE COLLATION`). The catalog collations
+/// are constants and are not listed here.
+pub const Collation = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    provider: Provider = .libc,
+    deterministic: bool = true,
+
+    pub const Provider = enum { libc, icu };
+};
+
+/// One conversion (PostgreSQL
+/// `CREATE CONVERSION`). The catalog
+/// conversions are constants and are not
+/// listed here.
+pub const Conversion = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    is_default: bool = false,
+    source_encoding: []const u8 = "",
+    target_encoding: []const u8 = "",
+};
+
+/// One database (PostgreSQL
+/// `CREATE DATABASE`). The preinstalled
+/// databases are catalog constants and are not
+/// listed here.
+pub const Database = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    is_template: bool = false,
+    allow_connections: bool = true,
+    connection_limit: i64 = -1,
+    tablespace_key: []const u8 = "",
+};
+
+/// One event trigger (PostgreSQL
+/// `CREATE EVENT TRIGGER`).
+pub const EventTrigger = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    function_key: []const u8 = "",
+    function_schema_key: []const u8 = "",
+    event: []const u8 = "",
+};
+
+/// One extended statistics object
+/// (PostgreSQL `CREATE STATISTICS`).
+pub const Statistics = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    table_key: []const u8 = "",
+    table_schema_key: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -681,6 +810,14 @@ pub const Objects = struct {
     foreign_data_wrappers: []const ForeignDataWrapper = &.{},
     foreign_servers: []const ForeignServer = &.{},
     user_mappings: []const UserMapping = &.{},
+    access_methods: []const AccessMethod = &.{},
+    languages: []const Language = &.{},
+    tablespaces: []const Tablespace = &.{},
+    collations: []const Collation = &.{},
+    conversions: []const Conversion = &.{},
+    databases: []const Database = &.{},
+    event_triggers: []const EventTrigger = &.{},
+    statistics: []const Statistics = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -741,6 +878,24 @@ pub const Schema = struct {
     foreign_servers: []const ForeignServer = &.{},
     /// Modeled user mappings (PostgreSQL).
     user_mappings: []const UserMapping = &.{},
+    /// Modeled access methods (PostgreSQL).
+    access_methods: []const AccessMethod = &.{},
+    /// Modeled procedural languages
+    /// (PostgreSQL).
+    languages: []const Language = &.{},
+    /// Modeled tablespaces (PostgreSQL).
+    tablespaces: []const Tablespace = &.{},
+    /// Modeled collations (PostgreSQL).
+    collations: []const Collation = &.{},
+    /// Modeled conversions (PostgreSQL).
+    conversions: []const Conversion = &.{},
+    /// Modeled databases (PostgreSQL).
+    databases: []const Database = &.{},
+    /// Modeled event triggers (PostgreSQL).
+    event_triggers: []const EventTrigger = &.{},
+    /// Modeled extended statistics
+    /// (PostgreSQL).
+    statistics: []const Statistics = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -769,6 +924,14 @@ pub const Schema = struct {
             .foreign_data_wrappers = self.foreign_data_wrappers,
             .foreign_servers = self.foreign_servers,
             .user_mappings = self.user_mappings,
+            .access_methods = self.access_methods,
+            .languages = self.languages,
+            .tablespaces = self.tablespaces,
+            .collations = self.collations,
+            .conversions = self.conversions,
+            .databases = self.databases,
+            .event_triggers = self.event_triggers,
+            .statistics = self.statistics,
         };
     }
 
@@ -1062,6 +1225,9 @@ pub const Builder = struct {
         hidden: bool = false,
         unique: bool = false,
         collation: []const u8 = "",
+        /// Schema key of a schema-qualified column
+        /// collation; empty when unqualified.
+        collation_schema_key: []const u8 = "",
         element_class: TypeClass = .any,
     };
 

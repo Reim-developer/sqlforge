@@ -242,7 +242,7 @@ pub fn atStringLiteral(self: anytype) bool {
 
 /// Parse a signed numeric literal as written, for
 /// COST and ROWS values.
-fn parseSignedNumberText(self: anytype) Error![]const u8 {
+pub fn parseSignedNumberText(self: anytype) Error![]const u8 {
     const start = self.cur();
     var sign: []const u8 = "";
     if (self.eat(.minus)) {
@@ -621,7 +621,7 @@ pub fn parseCompositeAttr(self: anytype) Error!ast.CreateType.CompositeAttr {
         .type_name = try self.parsePgTypeName(),
     };
     if (self.eatKw(.collate)) {
-        attr.collate = try self.parseColId();
+        attr.collate = try self.parseCollateName();
     }
     return attr;
 }
@@ -641,7 +641,7 @@ fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!voi
         opts.subtype_opclass = try self.parseQualifiedNameLoose();
     } else if (std.ascii.eqlIgnoreCase(text, "collation")) {
         if (opts.collation != null) return optionConflict(self);
-        opts.collation = try self.parseColId();
+        opts.collation = try self.parseCollateName();
     } else if (std.ascii.eqlIgnoreCase(text, "canonical")) {
         if (opts.canonical != null) return optionConflict(self);
         opts.canonical = try self.parseQualifiedNameLoose();
@@ -1040,7 +1040,7 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
             // binds tighter than AND and OR.
             kind = .{ .default = try self.parseExprBp(ast.bp.and_ + 1) };
         } else if (self.eatKw(.collate)) {
-            kind = .{ .collate = try self.parseColId() };
+            kind = .{ .collate = try self.parseCollateName() };
         } else if (self.atKw(.deferrable) or
             (self.atKw(.not) and self.peekKw(1) == .deferrable))
         {
@@ -1516,12 +1516,34 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .publication;
     } else if (self.eatWord("subscription")) {
         drop.kind = .subscription;
+    } else if (self.eatWord("access")) {
+        if (!self.eatWord("method"))
+            return self.fail(.unexpected_token, "METHOD");
+        drop.kind = .access_method;
+    } else if (self.eatWord("language")) {
+        drop.kind = .language;
+    } else if (self.eatWord("tablespace")) {
+        drop.kind = .tablespace;
+    } else if (self.eatKw(.collation)) {
+        drop.kind = .collation;
+    } else if (self.eatWord("conversion")) {
+        drop.kind = .conversion;
+    } else if (self.eatWord("database")) {
+        drop.kind = .database;
+    } else if (self.eatWord("event")) {
+        if (!self.eatKw(.trigger))
+            return self.fail(.unexpected_token, "TRIGGER");
+        drop.kind = .event_trigger;
+    } else if (self.eatWord("statistics")) {
+        drop.kind = .statistics;
+    } else if (self.eatWord("routine")) {
+        drop.kind = .routine;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
     drop.if_exists = try self.eatIfExists();
     switch (drop.kind) {
-        .function, .procedure => {
+        .function, .procedure, .routine => {
             drop.signatures = try self.parseCommaList(
                 ast.Drop.FunctionSignature,
                 1,
@@ -1550,7 +1572,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             _ = try self.expect(.rparen, "')'");
             drop.cast = .{ .source = source, .target = target };
         },
-        .schema, .extension, .publication, .foreign_data_wrapper, .server => {
+        .schema, .extension, .publication, .foreign_data_wrapper, .server, .access_method, .language, .event_trigger => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1564,6 +1586,28 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             const name = try parseUnqualifiedName(self);
             try drop.names.append(self.arena, name);
         },
+        .database => {
+            // DROP DATABASE names one database
+            // and admits WITH (FORCE) only.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
+            if (self.eatKw(.with)) {
+                _ = try self.expect(.lparen, "'('");
+                if (!self.eatWord("force"))
+                    return self.fail(.unexpected_token, "FORCE");
+                drop.force = true;
+                _ = try self.expect(.rparen, "')'");
+            }
+            return .{ .span = start.span, .kind = .{ .drop = drop } };
+        },
+        .tablespace => {
+            // DROP TABLESPACE names one
+            // tablespace and admits no CASCADE
+            // or RESTRICT behavior.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
+            return .{ .span = start.span, .kind = .{ .drop = drop } };
+        },
         .type, .domain => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
@@ -1571,7 +1615,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view, .foreign_table => {
+        .sequence, .materialized_view, .foreign_table, .collation, .conversion, .statistics => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1709,7 +1753,7 @@ fn parseAttributeAction(
         add.if_not_exists = try self.eatIfNotExists();
         add.name = try self.parseColId();
         add.type_name = try self.parsePgTypeName();
-        if (self.eatKw(.collate)) add.collate = try self.parseColId();
+        if (self.eatKw(.collate)) add.collate = try self.parseCollateName();
         self.parseOptBehavior(&add.behavior);
         return .{ .add = add };
     }
@@ -1723,7 +1767,7 @@ fn parseAttributeAction(
         if (self.eatKw(.set)) _ = try self.expectKw(.data, "DATA");
         _ = try self.expectKw(.type, "TYPE");
         alter.type_name = try self.parsePgTypeName();
-        if (self.eatKw(.collate)) alter.collate = try self.parseColId();
+        if (self.eatKw(.collate)) alter.collate = try self.parseCollateName();
         self.parseOptBehavior(&alter.behavior);
         return .{ .alter = alter };
     }
@@ -1918,10 +1962,12 @@ fn parseAlterFunction(
     start: Token,
     procedure: bool,
 ) Error!Statement {
-    _ = self.advance(); // FUNCTION or PROCEDURE
+    const routine = self.atWord("routine");
+    _ = self.advance(); // FUNCTION, PROCEDURE, or ROUTINE
     const af = try self.create(ast.AlterFunction, .{
         .span = start.span,
         .procedure = procedure,
+        .routine = routine,
         .signature = try parseFunctionSignature(self),
         .action = undefined,
     });
@@ -1988,6 +2034,9 @@ pub fn parseAlterObject(self: anytype) Error!Statement {
     }
     if (self.atKw(.procedure)) {
         return try @call(.never_inline, parseAlterFunction, .{ self, start, true });
+    }
+    if (self.atWord("routine")) {
+        return try @call(.never_inline, parseAlterFunction, .{ self, start, false });
     }
     return self.fail(.unexpected_token, "ALTER object");
 }
@@ -2671,6 +2720,9 @@ pub fn parseCreateOperator(self: anytype) Error!Statement {
 /// keyword is current on entry; OPERATOR
 /// follows.
 pub fn parseAlterOperator(self: anytype) Error!Statement {
+    if (self.peekWordIs(2, "class") or self.peekWordIs(2, "family")) {
+        return try @call(.never_inline, @TypeOf(self.*).parseAlterOperatorClass, .{self});
+    }
     const start = try self.expectKw(.alter, "ALTER");
     _ = self.advance(); // OPERATOR
     var stmt: ast.AlterOperator = .{

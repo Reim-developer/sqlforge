@@ -48,6 +48,7 @@ const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
 const replication_mod = @import("replication.zig");
 const foreign_mod = @import("foreign.zig");
+const catalog_mod = @import("catalog.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1054,6 +1055,14 @@ pub fn Ctx(comptime InternerT: type) type {
         foreign_data_wrappers: []const model.ForeignDataWrapper = &.{},
         foreign_servers: []const model.ForeignServer = &.{},
         user_mappings: []const model.UserMapping = &.{},
+        access_methods: []const model.AccessMethod = &.{},
+        languages: []const model.Language = &.{},
+        tablespaces: []const model.Tablespace = &.{},
+        collations: []const model.Collation = &.{},
+        conversions: []const model.Conversion = &.{},
+        databases: []const model.Database = &.{},
+        event_triggers: []const model.EventTrigger = &.{},
+        statistics: []const model.Statistics = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1184,6 +1193,14 @@ pub fn Ctx(comptime InternerT: type) type {
                 .foreign_data_wrappers = objs.foreign_data_wrappers,
                 .foreign_servers = objs.foreign_servers,
                 .user_mappings = objs.user_mappings,
+                .access_methods = objs.access_methods,
+                .languages = objs.languages,
+                .tablespaces = objs.tablespaces,
+                .collations = objs.collations,
+                .conversions = objs.conversions,
+                .databases = objs.databases,
+                .event_triggers = objs.event_triggers,
+                .statistics = objs.statistics,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1852,6 +1869,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkExecute = admin_mod.checkExecute;
         pub const checkDeallocate = admin_mod.checkDeallocate;
         pub const checkSettingName = admin_mod.checkSettingName;
+        pub const checkSettingChange = admin_mod.checkSettingChange;
         pub const checkGrant = admin_mod.checkGrant;
         pub const checkUtility = utility_mod.checkUtility;
         pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
@@ -1990,6 +2008,40 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkForeignOptionsCreate = foreign_mod.checkForeignOptionsCreate;
         pub const applyForeignOptions = foreign_mod.applyForeignOptions;
         pub const deriveCreateForeignTable = foreign_mod.deriveCreateForeignTable;
+        pub const findAccessMethod = catalog_mod.findAccessMethod;
+        pub const accessMethodKind = catalog_mod.accessMethodKind;
+        pub const checkCreateAccessMethod = catalog_mod.checkCreateAccessMethod;
+        pub const findLanguage = catalog_mod.findLanguage;
+        pub const languageKnown = catalog_mod.languageKnown;
+        pub const checkCreateLanguage = catalog_mod.checkCreateLanguage;
+        pub const alterLanguage = catalog_mod.alterLanguage;
+        pub const findTablespace = catalog_mod.findTablespace;
+        pub const tablespaceKnown = catalog_mod.tablespaceKnown;
+        pub const checkTablespaceName = catalog_mod.checkTablespaceName;
+        pub const checkCreateTablespace = catalog_mod.checkCreateTablespace;
+        pub const alterTablespace = catalog_mod.alterTablespace;
+        pub const checkHandlerFunction = catalog_mod.checkHandlerFunction;
+        pub const findCollation = catalog_mod.findCollation;
+        pub const checkCreateCollation = catalog_mod.checkCreateCollation;
+        pub const alterCollation = catalog_mod.alterCollation;
+        pub const findConversion = catalog_mod.findConversion;
+        pub const checkCreateConversion = catalog_mod.checkCreateConversion;
+        pub const alterConversion = catalog_mod.alterConversion;
+        pub const findDatabase = catalog_mod.findDatabase;
+        pub const databaseKnown = catalog_mod.databaseKnown;
+        pub const checkCreateDatabase = catalog_mod.checkCreateDatabase;
+        pub const alterDatabase = catalog_mod.alterDatabase;
+        pub const checkAlterSystem = catalog_mod.checkAlterSystem;
+        pub const findEventTrigger = catalog_mod.findEventTrigger;
+        pub const checkCreateEventTrigger = catalog_mod.checkCreateEventTrigger;
+        pub const alterEventTrigger = catalog_mod.alterEventTrigger;
+        pub const roleIsSuperuser = catalog_mod.roleIsSuperuser;
+        pub const findStatistics = catalog_mod.findStatistics;
+        pub const checkCreateStatistics = catalog_mod.checkCreateStatistics;
+        pub const alterStatistics = catalog_mod.alterStatistics;
+        pub const alterExtension = catalog_mod.alterExtension;
+        pub const alterOperatorClass = catalog_mod.alterOperatorClass;
+        pub const alterSchema = catalog_mod.alterSchema;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

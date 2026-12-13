@@ -79,6 +79,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         "postgres_query_extensions",
         "postgres_sql_json",
         "postgres_base_type",
+        "postgres_catalog_objects",
     };
     for (example_names) |name| {
         const exe = b.addExecutable(.{

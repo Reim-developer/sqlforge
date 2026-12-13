@@ -10,6 +10,7 @@ const ast = @import("ast.zig");
 const Span = ast.Span;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
+const CollationName = ast.CollationName;
 
 const Expr = ast.Expr;
 const Query = ast.Query;
@@ -48,7 +49,7 @@ pub const IndexedColumn = struct {
     span: Span,
     /// The statement form.
     kind: Kind,
-    collate: ?Name = null,
+    collate: ?CollationName = null,
     opclass: ?QualifiedName = null,
     /// Operator class parameters, the parenthesized
     /// list after the operator class name
@@ -141,7 +142,7 @@ pub const ColumnConstraint = struct {
         check: Check,
         default: *Expr,
         references: ForeignKey,
-        collate: Name,
+        collate: CollationName,
         generated: Generated,
         deferrable: Deferrable,
         /// A bare CONSTRAINT name with no constraint
@@ -679,12 +680,24 @@ pub const Drop = struct {
         foreign_data_wrapper,
         server,
         foreign_table,
+        access_method,
+        language,
+        tablespace,
+        collation,
+        conversion,
+        database,
+        event_trigger,
+        statistics,
+        routine,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
     /// True for DROP INDEX CONCURRENTLY
     /// (PostgreSQL).
     concurrently: bool = false,
+    /// True for DROP DATABASE ... WITH (FORCE)
+    /// (PostgreSQL).
+    force: bool = false,
     /// Names being dropped: the name-list kinds
     /// (table, index, view, trigger, type, domain,
     /// schema, sequence, extension, operator class,
@@ -977,7 +990,7 @@ pub const AlterTable = struct {
     };
     pub const SetType = struct {
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         using: ?*Expr,
     };
     pub const DropConstraint = struct {
@@ -1112,7 +1125,7 @@ pub const AlterType = struct {
         if_not_exists: bool = false,
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         behavior: ?enum { cascade, restrict } = null,
     };
 
@@ -1121,7 +1134,7 @@ pub const AlterType = struct {
     pub const AlterAttribute = struct {
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         behavior: ?enum { cascade, restrict } = null,
     };
 
@@ -1175,6 +1188,9 @@ pub const AlterFunction = struct {
     span: Span,
     /// True for ALTER PROCEDURE.
     procedure: bool = false,
+    /// True for ALTER ROUTINE, which admits a
+    /// function or a procedure.
+    routine: bool = false,
     signature: Drop.FunctionSignature,
     action: Action,
 
@@ -1732,7 +1748,7 @@ pub const CreateType = struct {
         span: Span,
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
     };
 
     /// Range-type options. Each option occurs at
@@ -1746,7 +1762,7 @@ pub const CreateType = struct {
         /// SUBTYPE_OPCLASS = operator class.
         subtype_opclass: ?QualifiedName = null,
         /// COLLATION = collation.
-        collation: ?Name = null,
+        collation: ?CollationName = null,
         /// CANONICAL = function.
         canonical: ?QualifiedName = null,
         /// SUBTYPE_DIFF = function.
@@ -1777,7 +1793,7 @@ pub const CreateDomain = struct {
             null_,
             check: ColumnConstraint.Check,
             default: *Expr,
-            collate: Name,
+            collate: CollationName,
             deferrable: ColumnConstraint.Deferrable,
         };
     };
@@ -2759,6 +2775,378 @@ pub const CreateForeignTable = struct {
     options_present: bool = false,
 };
 
+/// CREATE ACCESS METHOD (a PostgreSQL form).
+pub const CreateAccessMethod = struct {
+    span: Span,
+    name: Name,
+    /// TYPE INDEX or TYPE TABLE.
+    kind: enum { index, table },
+    /// HANDLER handler_function.
+    handler: QualifiedName,
+};
+
+/// CREATE LANGUAGE (a PostgreSQL form). The
+/// handler-less form installs the language from
+/// the extension of the same name.
+pub const CreateLanguage = struct {
+    span: Span,
+    /// True for CREATE OR REPLACE.
+    or_replace: bool = false,
+    /// True when TRUSTED was written.
+    trusted: bool = false,
+    /// True when PROCEDURAL was written.
+    procedural: bool = false,
+    name: Name,
+    /// HANDLER handler_function, when written.
+    handler: ?QualifiedName = null,
+    /// INLINE inline_function, when written.
+    inline_handler: ?QualifiedName = null,
+    /// VALIDATOR validator_function, when
+    /// written.
+    validator: ?QualifiedName = null,
+};
+
+/// ALTER LANGUAGE (a PostgreSQL form).
+pub const AlterLanguage = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+    };
+};
+
+/// One tablespace option: a name and the value
+/// text as written (a signed numeric literal or
+/// a string literal, decoded).
+pub const TablespaceOption = struct {
+    span: Span,
+    name: Name,
+    value: []const u8,
+    /// True when the value was a string literal.
+    string: bool = false,
+};
+
+/// CREATE TABLESPACE (a PostgreSQL form).
+pub const CreateTablespace = struct {
+    span: Span,
+    name: Name,
+    /// OWNER role, when written.
+    owner: ?Name = null,
+    /// LOCATION 'directory'.
+    location: []const u8,
+    /// WITH (option = value, ...), when written.
+    options: SmallVector(TablespaceOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER TABLESPACE (a PostgreSQL form).
+pub const AlterTablespace = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        /// SET (option = value, ...).
+        set_options: SmallVector(TablespaceOption, 2),
+        /// RESET (option, ...).
+        reset_options: SmallVector(Name, 2),
+    };
+};
+
+/// One CREATE COLLATION option (a PostgreSQL
+/// form): `name = value`, where the value is a
+/// string literal, a boolean, or a bare name.
+pub const CollationOption = struct {
+    span: Span,
+    name: Name,
+    value: Value,
+
+    pub const Value = union(enum) {
+        string: []const u8,
+        boolean: bool,
+        name: Name,
+    };
+};
+
+/// CREATE COLLATION (a PostgreSQL form): the
+/// option-list form or the FROM form.
+pub const CreateCollation = struct {
+    span: Span,
+    name: QualifiedName,
+    options: SmallVector(CollationOption, 4) = .{},
+    /// FROM existing collation, when written.
+    from: ?CollationName = null,
+};
+
+/// ALTER COLLATION (a PostgreSQL form).
+pub const AlterCollation = struct {
+    span: Span,
+    name: CollationName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        refresh_version,
+    };
+};
+
+/// CREATE CONVERSION (a PostgreSQL form).
+pub const CreateConversion = struct {
+    span: Span,
+    is_default: bool = false,
+    name: QualifiedName,
+    /// FOR 'source_encoding'.
+    source_encoding: []const u8,
+    /// TO 'target_encoding'.
+    target_encoding: []const u8,
+    /// FROM conversion function.
+    function: QualifiedName,
+};
+
+/// ALTER CONVERSION (a PostgreSQL form).
+pub const AlterConversion = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+    };
+};
+
+/// One CREATE DATABASE or ALTER DATABASE WITH
+/// option: `name [=] value`.
+pub const DatabaseOption = struct {
+    span: Span,
+    name: Name,
+    /// True when `=` was written.
+    equals: bool = false,
+    value: Value,
+
+    pub const Value = union(enum) {
+        string: []const u8,
+        /// Signed numeric text as written.
+        number: []const u8,
+        name: Name,
+        boolean: bool,
+    };
+};
+
+/// CREATE DATABASE (a PostgreSQL form).
+pub const CreateDatabase = struct {
+    span: Span,
+    name: Name,
+    /// True when WITH was written.
+    with_word: bool = false,
+    options: SmallVector(DatabaseOption, 4) = .{},
+};
+
+/// ALTER DATABASE (a PostgreSQL form).
+pub const AlterDatabase = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_tablespace: Name,
+        set_parameter: FunctionOptions.SetClause,
+        /// Null is RESET ALL.
+        reset_parameter: ?QualifiedName,
+        with_options: SmallVector(DatabaseOption, 2),
+        refresh_collation_version,
+    };
+};
+
+/// ALTER SYSTEM (a PostgreSQL form).
+pub const AlterSystem = struct {
+    span: Span,
+    action: Action,
+
+    pub const Action = union(enum) {
+        set_parameter: FunctionOptions.SetClause,
+        /// Null is RESET ALL.
+        reset_parameter: ?QualifiedName,
+    };
+};
+
+/// CREATE EVENT TRIGGER (a PostgreSQL form).
+pub const CreateEventTrigger = struct {
+    span: Span,
+    name: Name,
+    event: Name,
+    /// WHEN TAG IN (...) values as written.
+    tags: SmallVector([]const u8, 4) = .{},
+    tags_present: bool = false,
+    function: QualifiedName,
+    /// True when EXECUTE PROCEDURE was written.
+    procedure_word: bool = false,
+};
+
+/// ALTER EVENT TRIGGER (a PostgreSQL form).
+pub const AlterEventTrigger = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        enable: enum { enable, disable, enable_replica, enable_always },
+    };
+};
+
+/// CREATE STATISTICS (a PostgreSQL form).
+pub const CreateStatistics = struct {
+    span: Span,
+    name: QualifiedName,
+    /// Statistics kinds in parentheses, when
+    /// written.
+    kinds: SmallVector(Name, 2) = .{},
+    kinds_present: bool = false,
+    items: SmallVector(Item, 2) = .{},
+    table: QualifiedName,
+
+    pub const Item = union(enum) {
+        column: Name,
+        expression: *Expr,
+    };
+};
+
+/// ALTER STATISTICS (a PostgreSQL form).
+pub const AlterStatistics = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        /// SET STATISTICS value text as written.
+        set_statistics: []const u8,
+    };
+};
+
+/// ALTER EXTENSION (a PostgreSQL form).
+pub const AlterExtension = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        /// UPDATE [TO 'version'].
+        update: ?[]const u8,
+        set_schema: Name,
+        add_member: Member,
+        drop_member: Member,
+    };
+
+    /// One ADD/DROP member object.
+    pub const Member = struct {
+        kind: Kind,
+        name: QualifiedName,
+        /// Signature types for aggregate,
+        /// function, procedure, and routine;
+        /// operand types for operator; source
+        /// and target for cast.
+        types: SmallVector(TypeName, 2) = .{},
+        /// Access method for operator class and
+        /// family; language for transform.
+        extra: ?Name = null,
+        /// Operator symbol text, for operator.
+        operator: []const u8 = "",
+
+        pub const Kind = enum {
+            access_method,
+            aggregate,
+            cast,
+            collation,
+            conversion,
+            domain,
+            event_trigger,
+            foreign_data_wrapper,
+            foreign_table,
+            function,
+            materialized_view,
+            operator,
+            operator_class,
+            operator_family,
+            procedure,
+            publication,
+            routine,
+            schema,
+            sequence,
+            server,
+            statistics,
+            table,
+            tablespace,
+            text_search_configuration,
+            text_search_dictionary,
+            text_search_parser,
+            text_search_template,
+            transform,
+            type,
+            view,
+        };
+    };
+};
+
+/// ALTER OPERATOR CLASS / FAMILY (a
+/// PostgreSQL form).
+pub const AlterOperatorClass = struct {
+    span: Span,
+    family: bool = false,
+    name: QualifiedName,
+    method: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        add_member: Member,
+        drop_member: Member,
+    };
+
+    /// One family member: ADD OPERATOR strategy
+    /// op (types), ADD FUNCTION strategy
+    /// name(types), DROP OPERATOR strategy
+    /// (types), DROP FUNCTION strategy (types).
+    pub const Member = struct {
+        function: bool = false,
+        strategy: []const u8,
+        /// Operator symbol text for ADD OPERATOR;
+        /// empty for the DROP forms.
+        operator: []const u8 = "",
+        /// Function name for ADD FUNCTION.
+        name: ?QualifiedName = null,
+        types: SmallVector(TypeName, 2) = .{},
+    };
+};
+
+/// ALTER SCHEMA (a PostgreSQL form).
+pub const AlterSchema = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3168,6 +3556,44 @@ pub const Statement = struct {
         /// records the foreign form, whose
         /// target must be a foreign table.
         alter_foreign_table: AlterTable,
+        /// CREATE ACCESS METHOD.
+        create_access_method: *CreateAccessMethod,
+        /// CREATE LANGUAGE.
+        create_language: *CreateLanguage,
+        /// ALTER LANGUAGE.
+        alter_language: *AlterLanguage,
+        /// CREATE TABLESPACE.
+        create_tablespace: *CreateTablespace,
+        /// ALTER TABLESPACE.
+        alter_tablespace: *AlterTablespace,
+        /// CREATE COLLATION.
+        create_collation: *CreateCollation,
+        /// ALTER COLLATION.
+        alter_collation: *AlterCollation,
+        /// CREATE CONVERSION.
+        create_conversion: *CreateConversion,
+        /// ALTER CONVERSION.
+        alter_conversion: *AlterConversion,
+        /// CREATE DATABASE.
+        create_database: *CreateDatabase,
+        /// ALTER DATABASE.
+        alter_database: *AlterDatabase,
+        /// ALTER SYSTEM.
+        alter_system: *AlterSystem,
+        /// CREATE EVENT TRIGGER.
+        create_event_trigger: *CreateEventTrigger,
+        /// ALTER EVENT TRIGGER.
+        alter_event_trigger: *AlterEventTrigger,
+        /// CREATE STATISTICS.
+        create_statistics: *CreateStatistics,
+        /// ALTER STATISTICS.
+        alter_statistics: *AlterStatistics,
+        /// ALTER EXTENSION.
+        alter_extension: *AlterExtension,
+        /// ALTER OPERATOR CLASS / FAMILY.
+        alter_operator_class: *AlterOperatorClass,
+        /// ALTER SCHEMA.
+        alter_schema: *AlterSchema,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,
