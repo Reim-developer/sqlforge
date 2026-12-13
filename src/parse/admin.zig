@@ -410,14 +410,21 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
         .grantees = .{},
     };
     if (revoke) {
-        if (self.eatKw(.grant)) {
+        const option_kind: ?ast.Grant.OptionKind =
+            if (self.eatKw(.grant))
+                .grant
+            else if (self.eatWord("admin"))
+                .admin
+            else if (self.eatWord("inherit"))
+                .inherit
+            else if (self.eatWord("set"))
+                .set
+            else
+                null;
+        if (option_kind) |kind| {
             if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
             if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
-            stmt.option_for = true;
-        } else if (self.eatWord("admin")) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
-            stmt.option_for = true;
+            stmt.option_for = kind;
         }
     }
     // A privilege list followed by ON is a
@@ -447,6 +454,17 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
             ),
         };
     }
+    // GRANT OPTION FOR belongs to privileges;
+    // ADMIN, INHERIT, and SET OPTION FOR belong
+    // to role membership. PostgreSQL rejects the
+    // crossed forms as syntax errors.
+    if (stmt.option_for) |kind| {
+        const crossed = switch (stmt.kind) {
+            .privileges => kind != .grant,
+            .roles => kind == .grant,
+        };
+        if (crossed) return self.fail(.unexpected_token, "option kind");
+    }
     if (revoke) {
         _ = try self.expectKw(.from, "FROM");
     } else {
@@ -454,14 +472,41 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
     }
     stmt.grantees = try parseGranteeList(self);
     if (!revoke and self.eatKw(.with)) {
-        if (self.eatKw(.grant)) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            stmt.with_option = true;
-        } else if (self.eatWord("admin")) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            stmt.with_option = true;
-        } else {
-            return self.fail(.unexpected_token, "GRANT OPTION or ADMIN OPTION");
+        switch (stmt.kind) {
+            .privileges => {
+                if (!self.eatKw(.grant))
+                    return self.fail(.unexpected_token, "GRANT OPTION");
+                if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+                stmt.with_option = true;
+            },
+            .roles => {
+                // WITH ADMIN OPTION, INHERIT TRUE,
+                // SET FALSE, ...: a comma list where
+                // each item is complete.
+                while (true) {
+                    var option: ast.Grant.RoleOption = .{
+                        .kind = if (self.eatWord("admin"))
+                            .admin
+                        else if (self.eatWord("inherit"))
+                            .inherit
+                        else if (self.eatWord("set"))
+                            .set
+                        else
+                            return self.fail(.unexpected_token, "ADMIN, INHERIT, or SET option"),
+                    };
+                    if (self.eatWord("option")) {
+                        option.value = null;
+                    } else if (self.eatWord("true")) {
+                        option.value = true;
+                    } else if (self.eatWord("false")) {
+                        option.value = false;
+                    } else {
+                        return self.fail(.unexpected_token, "OPTION, TRUE, or FALSE");
+                    }
+                    try stmt.role_options.append(self.arena, option);
+                    if (!self.eat(.comma)) break;
+                }
+            },
         }
     }
     if (self.eatWord("granted")) {

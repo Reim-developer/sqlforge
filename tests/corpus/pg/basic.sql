@@ -479,3 +479,6 @@ ALTER TABLE posts * ADD COLUMN star_col int;
 ALTER TABLE ONLY (posts) DROP COLUMN star_col;
 CREATE SEQUENCE sequence_trailing_type START 5 AS bigint;
 ALTER SEQUENCE sequence_trailing_type RESTART AS smallint;
+GRANT app_user TO app_admin WITH ADMIN OPTION, INHERIT FALSE, SET TRUE;
+REVOKE INHERIT OPTION FOR app_user FROM app_admin;
+GRANT SELECT ON t TO app_user WITH GRANT OPTION GRANTED BY CURRENT_USER;

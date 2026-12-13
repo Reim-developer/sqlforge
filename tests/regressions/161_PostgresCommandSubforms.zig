@@ -273,3 +273,37 @@ test "161: sequence AS type in any option position" {
     try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER SEQUENCE seq RESTART AS smallint"));
     try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE SEQUENCE seq2 START 5 AS bigint"));
 }
+
+test "161: role GRANT options and GRANTED BY" {
+    try roundTrips("GRANT r1 TO r2 WITH ADMIN OPTION");
+    try roundTrips("GRANT r1 TO r2 WITH INHERIT OPTION");
+    try roundTrips("GRANT r1 TO r2 WITH SET OPTION");
+    try roundTrips("GRANT r1 TO r2 WITH ADMIN OPTION, INHERIT OPTION, SET OPTION");
+    try roundTrips("GRANT r1 TO r2 WITH INHERIT TRUE");
+    try roundTrips("GRANT r1 TO r2 WITH INHERIT FALSE, SET TRUE");
+    try roundTrips("GRANT r1 TO r2 WITH ADMIN TRUE, INHERIT OPTION, SET FALSE");
+    try roundTrips("GRANT r1 TO r2 WITH ADMIN OPTION GRANTED BY r1");
+    try roundTrips("GRANT SELECT ON t TO r2 WITH GRANT OPTION GRANTED BY CURRENT_USER");
+    try roundTrips("REVOKE ADMIN OPTION FOR r1 FROM r2");
+    try roundTrips("REVOKE INHERIT OPTION FOR r1 FROM r2 GRANTED BY r1");
+    try roundTrips("REVOKE SET OPTION FOR r1 FROM r2 CASCADE");
+    try roundTrips("REVOKE GRANT OPTION FOR SELECT ON t FROM r2");
+    try rejectsPostgres("GRANT r1 TO r2 WITH GRANT OPTION");
+    try rejectsPostgres("GRANT SELECT ON t TO r2 WITH ADMIN OPTION");
+    try rejectsPostgres("GRANT r1 TO r2 WITH ADMIN, INHERIT, SET OPTION");
+    try rejectsPostgres("GRANT r1 TO r2 WITH ADMIN");
+    try rejectsPostgres("REVOKE GRANT OPTION FOR r1 FROM r2");
+    try rejectsPostgres("REVOKE ADMIN OPTION FOR SELECT ON t FROM r2");
+    try rejectsPostgres("REVOKE INHERIT FOR r1 FROM r2");
+
+    const ddl =
+        \\CREATE ROLE r1;
+        \\CREATE ROLE r2;
+        \\CREATE TABLE t (a int);
+        \\
+    ;
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION, INHERIT FALSE, SET TRUE"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "REVOKE INHERIT OPTION FOR r1 FROM r2"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "GRANT SELECT ON t TO r2 WITH GRANT OPTION GRANTED BY CURRENT_USER"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION GRANTED BY missing_role"));
+}

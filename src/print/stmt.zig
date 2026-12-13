@@ -839,10 +839,12 @@ pub fn printDeallocate(w: *Writer, ctx: Ctx, stmt: *const ast.Deallocate) Writer
 /// Print GRANT and REVOKE.
 pub fn printGrant(w: *Writer, ctx: Ctx, stmt: *const ast.Grant) Writer.Error!void {
     try w.writeAll(if (stmt.revoke) "REVOKE " else "GRANT ");
-    if (stmt.option_for) {
-        try w.writeAll(switch (stmt.kind) {
-            .privileges => "GRANT OPTION FOR ",
-            .roles => "ADMIN OPTION FOR ",
+    if (stmt.option_for) |kind| {
+        try w.writeAll(switch (kind) {
+            .grant => "GRANT OPTION FOR ",
+            .admin => "ADMIN OPTION FOR ",
+            .inherit => "INHERIT OPTION FOR ",
+            .set => "SET OPTION FOR ",
         });
     }
     switch (stmt.kind) {
@@ -862,10 +864,22 @@ pub fn printGrant(w: *Writer, ctx: Ctx, stmt: *const ast.Grant) Writer.Error!voi
     try w.writeAll(if (stmt.revoke) " FROM " else " TO ");
     try printCommaList(w, ctx, stmt.grantees, ", ", printGrantee);
     if (stmt.with_option) {
-        try w.writeAll(switch (stmt.kind) {
-            .privileges => " WITH GRANT OPTION",
-            .roles => " WITH ADMIN OPTION",
-        });
+        try w.writeAll(" WITH GRANT OPTION");
+    }
+    if (stmt.role_options.len > 0) {
+        try w.writeAll(" WITH ");
+        for (stmt.role_options.constItems(), 0..) |option, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.writeAll(switch (option.kind) {
+                .admin => "ADMIN",
+                .inherit => "INHERIT",
+                .set => "SET",
+            });
+            try w.writeAll(if (option.value) |value|
+                if (value) " TRUE" else " FALSE"
+            else
+                " OPTION");
+        }
     }
     if (stmt.granted_by) |granted_by| {
         try w.writeAll(" GRANTED BY ");

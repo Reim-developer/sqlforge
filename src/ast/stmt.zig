@@ -1993,13 +1993,15 @@ pub const Grant = struct {
     span: Span,
     revoke: bool = false,
     kind: Kind,
-    /// REVOKE GRANT OPTION FOR / ADMIN OPTION
-    /// FOR.
-    option_for: bool = false,
+    /// REVOKE {GRANT|ADMIN|INHERIT|SET} OPTION
+    /// FOR: the option kind being revoked.
+    option_for: ?OptionKind = null,
     grantees: SmallVector(Grantee, 2),
-    /// WITH GRANT OPTION (privileges) or WITH
-    /// ADMIN OPTION (role membership).
+    /// WITH GRANT OPTION on a privilege grant.
     with_option: bool = false,
+    /// WITH ADMIN/INHERIT/SET options on a role
+    /// membership grant, in written order.
+    role_options: SmallVector(RoleOption, 3) = .{},
     /// GRANTED BY role.
     granted_by: ?Grantee = null,
     behavior: ?enum { cascade, restrict } = null,
@@ -2008,6 +2010,20 @@ pub const Grant = struct {
         privileges: Privileges,
         /// Role membership: the roles granted.
         roles: SmallVector(Name, 2),
+    };
+
+    /// A grant option kind. GRANT applies to
+    /// privileges; ADMIN, INHERIT, and SET apply
+    /// to role membership.
+    pub const OptionKind = enum { grant, admin, inherit, set };
+
+    /// One WITH option on a role membership
+    /// grant: ADMIN OPTION (value null), INHERIT
+    /// TRUE, SET FALSE, and so on.
+    pub const RoleOption = struct {
+        kind: enum { admin, inherit, set },
+        /// Null for the OPTION spelling.
+        value: ?bool = null,
     };
 
     pub const Privileges = struct {

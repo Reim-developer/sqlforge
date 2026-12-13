@@ -57,3 +57,5 @@ CREATE FUNCTION external_security_bad() RETURNS int LANGUAGE sql SECURITY DEFINE
 ALTER TABLE posts ALTER CONSTRAINT posts_user_id_fkey DEFERRABLE NOT DEFERRABLE;
 ALTER TABLE ONLY posts * ADD COLUMN c int;
 CREATE SEQUENCE sequence_dup_type AS bigint START 5 AS smallint;
+GRANT app_user TO app_admin WITH GRANT OPTION;
+REVOKE GRANT OPTION FOR app_user FROM app_admin;
