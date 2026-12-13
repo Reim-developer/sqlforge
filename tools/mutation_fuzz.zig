@@ -227,27 +227,27 @@ const replacement_tokens = [_][]const u8{
 
 /// Clause fragments inserted at token boundaries.
 const fragments = [_][]const u8{
-    " WHERE x > 1",                           " AND a IS NOT NULL",            " OR b = 2",
-    " GROUP BY a",                            " HAVING count(*) > 1",          " ORDER BY a DESC NULLS LAST",
-    " LIMIT 10",                              " OFFSET 5",                     " LIMIT 10 OFFSET 5",
-    " UNION ALL SELECT 1",                    " EXCEPT SELECT 1",              " INTERSECT SELECT 1",
-    " JOIN u ON u.id = t.id",                 " LEFT JOIN u USING (id)",       " RETURNING *",
-    " RETURNING id",                          " ON CONFLICT DO NOTHING",       " ON CONFLICT (id) DO UPDATE SET v = excluded.v",
-    "::int",                                  "::text",                        "::numeric(10, 2)",
-    "[1]",                                    "[1:2]",                         " -> 'k'",
-    " ->> 'k'",                               " #> '{a,b}'",                   " @> '{\"a\": 1}'",
-    " COLLATE \"C\"",                         " FILTER (WHERE x > 0)",         " OVER (PARTITION BY a ORDER BY b)",
-    " OVER ()",                               " WITH ORDINALITY",              " AS t2 (a, b)",
-    " FOR UPDATE",                            " FOR SHARE OF t NOWAIT",        " SKIP LOCKED",
-    " TABLESAMPLE bernoulli (10)",            " AT TIME ZONE 'UTC'",           " IS DISTINCT FROM 1",
-    " IS NOT DISTINCT FROM NULL",             " BETWEEN SYMMETRIC 1 AND 5",    " NOT IN (1, 2, 3)",
-    " IN (SELECT id FROM u)",                 " EXISTS (SELECT 1 FROM u)",     " CASE WHEN a > 1 THEN 'x' ELSE 'y' END",
-    " ARRAY[1, 2, 3]",                        " ROW(1, 'x')",                  " (1, 2) = (1, 2)",
-    " DEFAULT",                               " GENERATED ALWAYS AS IDENTITY", " PRIMARY KEY",
-    " REFERENCES u (id) ON DELETE CASCADE",   " CHECK (a > 0)",                " UNIQUE NULLS NOT DISTINCT",
-    " INCLUDE (b)",                           " WHERE a > 0",                  " USING gin (meta)",
-    " WITH (fillfactor = 70)",                " ON COMMIT DROP",               " FETCH FIRST 10 ROWS ONLY",
-    " FETCH FIRST 10 ROWS WITH TIES", " WINDOW w AS (PARTITION BY a)",
+    " WHERE x > 1",                         " AND a IS NOT NULL",            " OR b = 2",
+    " GROUP BY a",                          " HAVING count(*) > 1",          " ORDER BY a DESC NULLS LAST",
+    " LIMIT 10",                            " OFFSET 5",                     " LIMIT 10 OFFSET 5",
+    " UNION ALL SELECT 1",                  " EXCEPT SELECT 1",              " INTERSECT SELECT 1",
+    " JOIN u ON u.id = t.id",               " LEFT JOIN u USING (id)",       " RETURNING *",
+    " RETURNING id",                        " ON CONFLICT DO NOTHING",       " ON CONFLICT (id) DO UPDATE SET v = excluded.v",
+    "::int",                                "::text",                        "::numeric(10, 2)",
+    "[1]",                                  "[1:2]",                         " -> 'k'",
+    " ->> 'k'",                             " #> '{a,b}'",                   " @> '{\"a\": 1}'",
+    " COLLATE \"C\"",                       " FILTER (WHERE x > 0)",         " OVER (PARTITION BY a ORDER BY b)",
+    " OVER ()",                             " WITH ORDINALITY",              " AS t2 (a, b)",
+    " FOR UPDATE",                          " FOR SHARE OF t NOWAIT",        " SKIP LOCKED",
+    " TABLESAMPLE bernoulli (10)",          " AT TIME ZONE 'UTC'",           " IS DISTINCT FROM 1",
+    " IS NOT DISTINCT FROM NULL",           " BETWEEN SYMMETRIC 1 AND 5",    " NOT IN (1, 2, 3)",
+    " IN (SELECT id FROM u)",               " EXISTS (SELECT 1 FROM u)",     " CASE WHEN a > 1 THEN 'x' ELSE 'y' END",
+    " ARRAY[1, 2, 3]",                      " ROW(1, 'x')",                  " (1, 2) = (1, 2)",
+    " DEFAULT",                             " GENERATED ALWAYS AS IDENTITY", " PRIMARY KEY",
+    " REFERENCES u (id) ON DELETE CASCADE", " CHECK (a > 0)",                " UNIQUE NULLS NOT DISTINCT",
+    " INCLUDE (b)",                         " WHERE a > 0",                  " USING gin (meta)",
+    " WITH (fillfactor = 70)",              " ON COMMIT DROP",               " FETCH FIRST 10 ROWS ONLY",
+    " FETCH FIRST 10 ROWS WITH TIES",       " WINDOW w AS (PARTITION BY a)",
 };
 
 fn insertBytes(buf: []u8, len: *usize, at: usize, bytes: []const u8) void {
@@ -487,15 +487,24 @@ fn exercise(
     const printed = parsed.printStatementsAlloc(allocator) catch return error.OutOfMemory;
     var reparsed = sqlforge.parse(allocator, printed, dialect) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ParseError, error.NotImplemented => return error.RoundTripFailed,
+        error.ParseError, error.NotImplemented => {
+            std.debug.print("printed form does not reparse:\n{s}\n", .{printed});
+            return error.RoundTripFailed;
+        },
     };
     defer reparsed.deinit();
     if (parsed.statements.len != reparsed.statements.len) return error.RoundTripFailed;
     for (parsed.statements, reparsed.statements) |*a, *b| {
-        if (!parsed.eqlStatement(a, &reparsed, b)) return error.RoundTripFailed;
+        if (!parsed.eqlStatement(a, &reparsed, b)) {
+            std.debug.print("printed form:\n{s}\n", .{printed});
+            return error.RoundTripFailed;
+        }
     }
     const reprinted = reparsed.printStatementsAlloc(allocator) catch return error.OutOfMemory;
-    if (!std.mem.eql(u8, printed, reprinted)) return error.PrintedUnstable;
+    if (!std.mem.eql(u8, printed, reprinted)) {
+        std.debug.print("printed:\n{s}\nreprinted:\n{s}\n", .{ printed, reprinted });
+        return error.PrintedUnstable;
+    }
     // The comment-preserving print must also reparse
     // to equal statements with equal comment counts.
     const printed_comments = parsed.printStatementsAllocWithComments(allocator) catch
