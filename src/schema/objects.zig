@@ -2104,6 +2104,18 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 if (!self.roleKnown(key) and !drop.if_exists) {
                     try self.fail(qn.span, .constraint_violation, display, "role does not exist: {s}", .{display});
                 }
+                var depends = false;
+                for (self.user_mappings) |mapping| {
+                    if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
+                }
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables" }) |field| {
+                    for (@field(self, field)) |item| {
+                        if (std.mem.eql(u8, item.owner_key, key)) depends = true;
+                    }
+                }
+                if (depends) {
+                    try self.fail(qn.span, .constraint_violation, display, "role cannot be dropped because some objects depend on it: {s}", .{display});
+                }
             }
             try self.noteUnchecked(drop.span, "role ownership");
             return true;
@@ -2153,6 +2165,64 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 if (!found and !drop.if_exists) {
                     const display = try self.qualifiedText(sig.name);
                     try self.fail(sig.name.span, .unknown_function, display, "aggregate does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .foreign_data_wrapper, .server => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                const found = if (drop.kind == .foreign_data_wrapper)
+                    self.findForeignDataWrapper(key) != null
+                else
+                    self.findForeignServer(key) != null;
+                if (!found) {
+                    if (!drop.if_exists) {
+                        try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{
+                            if (drop.kind == .foreign_data_wrapper)
+                                "foreign-data wrapper"
+                            else
+                                "server",
+                            display,
+                        });
+                    }
+                    continue;
+                }
+                if (drop.behavior != .cascade) {
+                    const blocked = if (drop.kind == .foreign_data_wrapper)
+                        self.fdwHasDependents(key)
+                    else
+                        self.serverHasDependents(key) or
+                            self.serverHasForeignTables(key);
+                    if (blocked) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop {s} because other objects depend on it: {s}", .{
+                            if (drop.kind == .foreign_data_wrapper)
+                                "foreign-data wrapper"
+                            else
+                                "server",
+                            display,
+                        });
+                    }
+                }
+            }
+            return true;
+        },
+        .publication, .subscription => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                const found = if (drop.kind == .publication)
+                    self.findPublication(key) != null
+                else
+                    self.findSubscription(key) != null;
+                if (!found and !drop.if_exists) {
+                    try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{
+                        @tagName(drop.kind),
+                        display,
+                    });
                 }
             }
             return true;
@@ -2261,7 +2331,7 @@ pub fn checkCreatePolicy(
 ) CheckError!?model.Policy {
     const table = try self.resolveTable(stmt.table) orelse return null;
     const display = try self.qualifiedText(stmt.table);
-    if (table.is_view or table.is_materialized_view or table.is_sequence) {
+    if (table.is_view or table.is_materialized_view or table.is_sequence or table.is_foreign) {
         try self.fail(stmt.table.span, .constraint_violation, display, "relation is not a table: {s}", .{display});
         return null;
     }

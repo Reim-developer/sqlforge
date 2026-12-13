@@ -176,8 +176,16 @@ pub const ColumnConstraint = struct {
     pub const Check = struct {
         expr: *Expr,
         no_inherit: bool = false,
+        /// ENFORCED (true) or NOT ENFORCED
+        /// (false), PostgreSQL; absent when
+        /// neither was written.
+        enforced: ?bool = null,
     };
-    pub const NotNull = struct { conflict: ?ConflictAlgo = null };
+    pub const NotNull = struct {
+        conflict: ?ConflictAlgo = null,
+        /// NO INHERIT (PostgreSQL).
+        no_inherit: bool = false,
+    };
     pub const Unique = struct {
         conflict: ?ConflictAlgo = null,
         /// NULLS NOT DISTINCT (true) or NULLS
@@ -209,6 +217,11 @@ pub const ColumnDef = struct {
     name: Name,
     type_name: ?TypeName,
     constraints: SmallVector(ColumnConstraint, 2) = .{},
+    /// Foreign-data OPTIONS (...) after the
+    /// type (PostgreSQL foreign table columns;
+    /// the checker rejects them elsewhere).
+    foreign_options: SmallVector(ForeignOption, 2) = .{},
+    foreign_options_present: bool = false,
 };
 
 /// One table-level constraint.
@@ -224,6 +237,10 @@ pub const TableConstraint = struct {
     not_valid: bool = false,
     /// True for NO INHERIT (PostgreSQL).
     no_inherit: bool = false,
+    /// ENFORCED (true) or NOT ENFORCED
+    /// (false), PostgreSQL; absent when
+    /// neither was written.
+    enforced: ?bool = null,
 
     pub const Kind = union(enum) {
         primary_key: Key,
@@ -231,6 +248,8 @@ pub const TableConstraint = struct {
         check: Check,
         foreign_key: ForeignKeyConstraint,
         exclude: Exclude,
+        /// NOT NULL column (PostgreSQL).
+        not_null: Name,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -655,6 +674,11 @@ pub const Drop = struct {
         role,
         user,
         group,
+        publication,
+        subscription,
+        foreign_data_wrapper,
+        server,
+        foreign_table,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -800,6 +824,11 @@ pub const AlterTable = struct {
         of_type: QualifiedName,
         /// NOT OF (PostgreSQL).
         not_of,
+        /// OPTIONS (...) foreign-data options
+        /// (PostgreSQL foreign tables).
+        fdw_options: SmallVector(FdwOption, 2),
+        /// SET WITHOUT OIDS (PostgreSQL).
+        set_without_oids,
     };
 
     /// RENAME CONSTRAINT from TO to.
@@ -909,9 +938,11 @@ pub const AlterTable = struct {
         if_exists: bool = false,
     };
 
-    /// One OPTIONS (...) element.
+    /// One OPTIONS (...) element. The bare
+    /// spelling (no ADD, SET, or DROP) is `none`
+    /// and means ADD in an ALTER list.
     pub const FdwOption = struct {
-        op: enum { add, set, drop },
+        op: enum { none, add, set, drop },
         name: Name,
         /// The string value; absent for DROP.
         value: ?[]const u8 = null,
@@ -2464,6 +2495,270 @@ pub const AlterAggregate = struct {
     },
 };
 
+/// One entry of a publication object list
+/// (PostgreSQL CREATE and ALTER PUBLICATION).
+/// The list is flat: a TABLE entry carries one
+/// table, a TABLES IN SCHEMA entry one schema,
+/// and the ALL forms stand alone or together.
+pub const PublicationEntry = union(enum) {
+    /// ALL TABLES, with the EXCEPT table list
+    /// when written (empty without EXCEPT; the
+    /// flag distinguishes an empty EXCEPT list,
+    /// which PostgreSQL rejects at parse).
+    all_tables: AllTables,
+    /// ALL SEQUENCES.
+    all_sequences,
+    /// TABLE [ONLY] name [*] [(columns)]
+    /// [WHERE (expression)].
+    table: TableEntry,
+    /// TABLES IN SCHEMA name, or CURRENT_SCHEMA
+    /// when the name is absent.
+    schema: ?Name,
+
+    pub const AllTables = struct {
+        except_present: bool = false,
+        except: SmallVector(TableEntry, 1) = .{},
+    };
+
+    pub const TableEntry = struct {
+        only: bool = false,
+        /// True for the ONLY (name) spelling.
+        only_paren: bool = false,
+        star: bool = false,
+        name: QualifiedName,
+        columns: SmallVector(Name, 2) = .{},
+        where: ?*Expr = null,
+    };
+};
+
+/// CREATE PUBLICATION (a PostgreSQL form).
+/// Options are generic name and value pairs the
+/// checker validates against the publication
+/// parameter table.
+pub const CreatePublication = struct {
+    span: Span,
+    name: Name,
+    entries: SmallVector(PublicationEntry, 2) = .{},
+    options: SmallVector(Utility.Option, 2) = .{},
+    /// True when WITH (...) was written.
+    options_present: bool = false,
+};
+
+/// ALTER PUBLICATION (a PostgreSQL form).
+pub const AlterPublication = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        add: SmallVector(PublicationEntry, 2),
+        drop: SmallVector(PublicationEntry, 2),
+        set_entries: SmallVector(PublicationEntry, 2),
+        set_options: SmallVector(Utility.Option, 2),
+        owner_to: Name,
+        rename_to: Name,
+    };
+};
+
+/// CREATE SUBSCRIPTION (a PostgreSQL form).
+/// Options are generic name and value pairs the
+/// checker validates against the subscription
+/// parameter table.
+pub const CreateSubscription = struct {
+    span: Span,
+    name: Name,
+    source: Source,
+    publications: SmallVector(Name, 2),
+    options: SmallVector(Utility.Option, 2) = .{},
+    /// True when WITH (...) was written.
+    options_present: bool = false,
+
+    pub const Source = union(enum) {
+        /// CONNECTION 'conninfo'.
+        connection: []const u8,
+        /// SERVER server_name.
+        server: Name,
+    };
+};
+
+/// ALTER SUBSCRIPTION (a PostgreSQL form).
+pub const AlterSubscription = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        connection: []const u8,
+        server: Name,
+        set_publication: PublicationChange,
+        add_publication: PublicationChange,
+        drop_publication: PublicationChange,
+        refresh_publication: Refresh,
+        refresh_sequences,
+        enable,
+        disable,
+        set_options: SmallVector(Utility.Option, 2),
+        skip: SmallVector(Utility.Option, 2),
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// SET, ADD, or DROP PUBLICATION with its
+    /// optional WITH (...) option list.
+    pub const PublicationChange = struct {
+        publications: SmallVector(Name, 2),
+        options: SmallVector(Utility.Option, 2) = .{},
+        options_present: bool = false,
+    };
+
+    /// REFRESH PUBLICATION with its optional
+    /// WITH (...) option list.
+    pub const Refresh = struct {
+        options: SmallVector(Utility.Option, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
+/// One OPTIONS (...) element of a foreign-data
+/// object: the shared shape of the wrapper,
+/// server, user mapping, and foreign table
+/// option lists.
+pub const ForeignOption = AlterTable.FdwOption;
+
+/// A HANDLER, VALIDATOR, or CONNECTION clause
+/// of a foreign data wrapper: a function name,
+/// or the explicit NO form.
+pub const ForeignFunctionClause = union(enum) {
+    none,
+    function: QualifiedName,
+};
+
+/// CREATE FOREIGN DATA WRAPPER (a PostgreSQL
+/// form).
+pub const CreateForeignDataWrapper = struct {
+    span: Span,
+    name: Name,
+    handler: ?ForeignFunctionClause = null,
+    validator: ?ForeignFunctionClause = null,
+    connection: ?ForeignFunctionClause = null,
+    options: SmallVector(ForeignOption, 2) = .{},
+    /// True when OPTIONS (...) was written.
+    options_present: bool = false,
+};
+
+/// ALTER FOREIGN DATA WRAPPER (a PostgreSQL
+/// form).
+pub const AlterForeignDataWrapper = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        clauses: Clauses,
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// The clause list form: any of HANDLER,
+    /// VALIDATOR, CONNECTION, and OPTIONS, in
+    /// that order, at least one present.
+    pub const Clauses = struct {
+        handler: ?ForeignFunctionClause = null,
+        validator: ?ForeignFunctionClause = null,
+        connection: ?ForeignFunctionClause = null,
+        options: SmallVector(ForeignOption, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
+/// CREATE SERVER (a PostgreSQL form).
+pub const CreateServer = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    name: Name,
+    /// TYPE 'server_type', when written.
+    type_: ?[]const u8 = null,
+    /// VERSION 'server_version', when written.
+    version: ?[]const u8 = null,
+    fdw: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER SERVER (a PostgreSQL form).
+pub const AlterServer = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        clauses: Clauses,
+        owner_to: Name,
+        rename_to: Name,
+    };
+
+    /// The clause list form: VERSION and
+    /// OPTIONS, at least one present.
+    pub const Clauses = struct {
+        version: ?[]const u8 = null,
+        options: SmallVector(ForeignOption, 2) = .{},
+        options_present: bool = false,
+    };
+};
+
+/// The role a user mapping binds: a named role,
+/// PUBLIC, or a session role specification.
+pub const UserMappingRole = union(enum) {
+    role: Name,
+    public,
+    current_role,
+    current_user,
+    session_user,
+    user,
+};
+
+/// CREATE USER MAPPING (a PostgreSQL form).
+pub const CreateUserMapping = struct {
+    span: Span,
+    if_not_exists: bool = false,
+    role: UserMappingRole,
+    server: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
+/// ALTER USER MAPPING (a PostgreSQL form).
+pub const AlterUserMapping = struct {
+    span: Span,
+    role: UserMappingRole,
+    server: Name,
+    options: SmallVector(ForeignOption, 2),
+};
+
+/// DROP USER MAPPING (a PostgreSQL form). Its
+/// own payload: the mapping is named by role
+/// and server, not by an object name.
+pub const DropUserMapping = struct {
+    span: Span,
+    if_exists: bool = false,
+    role: UserMappingRole,
+    server: Name,
+};
+
+/// CREATE FOREIGN TABLE (a PostgreSQL form).
+/// The relation definition reuses the CREATE
+/// TABLE payload: column definitions (with
+/// foreign OPTIONS), table constraints, LIKE
+/// sources, INHERITS parents, and the PARTITION
+/// OF form.
+pub const CreateForeignTable = struct {
+    span: Span,
+    table: CreateTable,
+    server: Name,
+    options: SmallVector(ForeignOption, 2) = .{},
+    options_present: bool = false,
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -2844,6 +3139,35 @@ pub const Statement = struct {
         create_aggregate: *CreateAggregate,
         /// ALTER AGGREGATE.
         alter_aggregate: *AlterAggregate,
+        /// CREATE PUBLICATION.
+        create_publication: *CreatePublication,
+        /// ALTER PUBLICATION.
+        alter_publication: *AlterPublication,
+        /// CREATE SUBSCRIPTION.
+        create_subscription: *CreateSubscription,
+        /// ALTER SUBSCRIPTION.
+        alter_subscription: *AlterSubscription,
+        /// CREATE FOREIGN DATA WRAPPER.
+        create_foreign_data_wrapper: *CreateForeignDataWrapper,
+        /// ALTER FOREIGN DATA WRAPPER.
+        alter_foreign_data_wrapper: *AlterForeignDataWrapper,
+        /// CREATE SERVER.
+        create_server: *CreateServer,
+        /// ALTER SERVER.
+        alter_server: *AlterServer,
+        /// CREATE USER MAPPING.
+        create_user_mapping: *CreateUserMapping,
+        /// ALTER USER MAPPING.
+        alter_user_mapping: *AlterUserMapping,
+        /// DROP USER MAPPING.
+        drop_user_mapping: *DropUserMapping,
+        /// CREATE FOREIGN TABLE.
+        create_foreign_table: *CreateForeignTable,
+        /// ALTER FOREIGN TABLE. The payload is
+        /// the ALTER TABLE shape; the variant
+        /// records the foreign form, whose
+        /// target must be a foreign table.
+        alter_foreign_table: AlterTable,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

@@ -85,10 +85,31 @@ pub fn dropColumnBlocked(self: anytype, table: *const Table, columns: []const Co
             }
         }
     }
+    for (self.publications) |publication| {
+        for (publication.tables) |member| {
+            if (!std.mem.eql(u8, member.table_key, table.key) or
+                !std.mem.eql(u8, member.schema_key, table.schema_key)) continue;
+            for (member.columns) |column_key| {
+                if (std.mem.eql(u8, column_key, dropped.key)) {
+                    try self.fail(span, .constraint_violation, dropped.name, "cannot drop column {s} because publication {s} depends on it", .{ dropped.name, publication.name });
+                    return true;
+                }
+            }
+        }
+    }
     return false;
 }
 
 pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table {
+    return applyAlterForm(self, alter, false);
+}
+
+/// Apply an ALTER TABLE or ALTER FOREIGN TABLE
+/// statement. The foreign form requires a
+/// foreign table target; both forms reject the
+/// actions PostgreSQL does not support on
+/// foreign tables.
+pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form: bool) CheckError!?Table {
     if (alter.all_in_tablespace != null) {
         try self.noteUnchecked(alter.span, "ALTER TABLE ALL IN TABLESPACE");
         return null;
@@ -120,7 +141,11 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
         try self.fail(alter.span, .constraint_violation, table.name, "view {s} may not be altered", .{table.name});
         return null;
     }
-    var state: AlterState = .{ .name = table.name, .table_key = table.key, .schema_key = table.schema_key, .temp = table.temp };
+    if (foreign_form and !table.is_foreign) {
+        try self.fail(alter.span, .constraint_violation, table.name, "relation is not a foreign table: {s}", .{table.name});
+        return null;
+    }
+    var state: AlterState = .{ .name = table.name, .table_key = table.key, .schema_key = table.schema_key, .temp = table.temp, .owner_key = table.owner_key, .foreign_options = table.foreign_options };
     for (table.columns) |c| try state.columns.append(self.alloc, c);
     for (table.constraints) |c| try state.constraints.append(self.alloc, c);
     for (table.uniques) |set| try state.uniques.append(self.alloc, set);
@@ -151,11 +176,17 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             .validate_constraint => |cname| {
                 const ckey = try self.nameKey(cname);
                 var found = false;
+                var not_enforced = false;
                 for (state.constraints.constItems()) |c| {
-                    if (std.mem.eql(u8, c.key, ckey)) found = true;
+                    if (std.mem.eql(u8, c.key, ckey)) {
+                        found = true;
+                        if (!c.enforced) not_enforced = true;
+                    }
                 }
                 if (!found) {
                     try self.fail(cname.span, .constraint_violation, self.nameText(cname), "constraint does not exist: {s}", .{self.nameText(cname)});
+                } else if (not_enforced) {
+                    try self.fail(cname.span, .constraint_violation, self.nameText(cname), "cannot validate NOT ENFORCED constraint: {s}", .{self.nameText(cname)});
                 }
             },
             .rename_constraint => |rename| {
@@ -189,7 +220,9 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                 }
             },
             .owner_to => |role| {
-                _ = try self.checkRole(role);
+                if (try self.checkRole(role)) {
+                    state.owner_key = try self.nameKey(role);
+                }
             },
             .set_schema => |schema_name| {
                 const schema_key = try self.nameKey(schema_name);
@@ -212,6 +245,50 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
                     }
                 }
             },
+            .fdw_options => |options| {
+                if (!table.is_foreign) {
+                    try self.fail(alter.span, .constraint_violation, table.name, "relation is not a foreign table: {s}", .{table.name});
+                } else {
+                    state.foreign_options = try self.applyForeignOptions(
+                        state.foreign_options,
+                        options.constItems(),
+                    );
+                }
+            },
+            .set_without_oids => {},
+            .trigger_state => |trigger_state| {
+                switch (trigger_state.target) {
+                    .name => |tname| {
+                        const tkey = try self.nameKey(tname);
+                        var found = false;
+                        for (self.triggers) |trg| {
+                            if (std.mem.eql(u8, trg.key, tkey) and
+                                std.mem.eql(u8, trg.table_key, table.key) and
+                                std.mem.eql(u8, trg.table_schema_key, table.schema_key))
+                            {
+                                found = true;
+                            }
+                        }
+                        if (!found) {
+                            try self.fail(tname.span, .constraint_violation, self.nameText(tname), "trigger does not exist for relation: {s}", .{self.nameText(tname)});
+                        }
+                    },
+                    .all, .user => {},
+                }
+            },
+            .inherit => |parent_name| {
+                const parent = try self.resolveTable(parent_name);
+                if (parent) |p| {
+                    if (p.partitioned) {
+                        try self.fail(parent_name.span, .constraint_violation, p.name, "cannot inherit from partitioned table: {s}", .{p.name});
+                    } else if (p.is_view) {
+                        try self.fail(parent_name.span, .constraint_violation, p.name, "inherited relation is not a table: {s}", .{p.name});
+                    }
+                }
+            },
+            .no_inherit => |parent_name| {
+                _ = try self.resolveTable(parent_name);
+            },
             .row_level_security,
             .cluster_on,
             .set_without_cluster,
@@ -221,13 +298,16 @@ pub fn applyAlter(self: anytype, alter: *const ast.AlterTable) CheckError!?Table
             .set_logged,
             .set_access_method,
             .replica_identity,
-            .trigger_state,
             .rule_state,
-            .inherit,
-            .no_inherit,
             .of_type,
             .not_of,
-            => try self.noteUnchecked(alter.span, "ALTER TABLE action"),
+            => {
+                if (table.is_foreign) {
+                    try self.fail(alter.span, .constraint_violation, table.name, "ALTER action cannot be performed on foreign table: {s}", .{table.name});
+                } else {
+                    try self.noteUnchecked(alter.span, "ALTER TABLE action");
+                }
+            },
         }
     }
     return try finishAlteredTable(self, table, &state);
@@ -250,6 +330,8 @@ const AlterState = struct {
     table_key: []const u8,
     schema_key: []const u8 = "",
     temp: bool = false,
+    owner_key: []const u8 = "",
+    foreign_options: []const model.ForeignOption = &.{},
 };
 
 fn alterAttachPartition(self: anytype, table: *const Table, state: *AlterState, attach: @FieldType(ast.AlterTable.Action, "attach_partition")) CheckError!void {
@@ -308,6 +390,19 @@ fn alterAddColumn(self: anytype, table: *const Table, alter: *const ast.AlterTab
     if (self.dialect.max_table_columns != null and state.columns.len >= self.dialect.max_table_columns.?) {
         try self.fail(add.column.name.span, .too_many_columns, table.name, "too many columns on {s}", .{table.name});
         return;
+    }
+    if (add.column.foreign_options_present and !table.is_foreign) {
+        try self.fail(add.column.name.span, .constraint_violation, table.name, "relation is not a foreign table: {s}", .{table.name});
+    }
+    if (table.is_foreign) {
+        for (add.column.constraints.constItems()) |constraint| {
+            switch (constraint.kind) {
+                .primary_key => try self.fail(constraint.span, .constraint_violation, table.name, "primary key constraints are not supported on foreign tables", .{}),
+                .unique => try self.fail(constraint.span, .constraint_violation, table.name, "unique constraints are not supported on foreign tables", .{}),
+                .references => try self.fail(constraint.span, .constraint_violation, table.name, "foreign key constraints are not supported on foreign tables", .{}),
+                else => {},
+            }
+        }
     }
     var col = try self.columnFromDefPass1(add.column, table.strict, &state.columns);
     if (col.primary_key) {
@@ -454,7 +549,6 @@ fn alterRenameColumn(self: anytype, table: *const Table, alter: *const ast.Alter
 /// ALTER COLUMN: apply a type, default, or
 /// nullability change to one column.
 fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterTable, state: *AlterState, alter_col: @FieldType(ast.AlterTable.Action, "alter_column")) CheckError!void {
-    _ = table;
     _ = alter;
     const ckey = try self.nameKey(alter_col.name);
     var index: ?usize = null;
@@ -564,7 +658,18 @@ fn alterAlterColumn(self: anytype, table: *const Table, alter: *const ast.AlterT
             state.columns.items()[index.?].generated_kind = .none;
             state.columns.items()[index.?].has_default = false;
         },
-        .set_storage, .set_statistics, .set_options, .reset_options, .fdw_options => {
+        .fdw_options => |options| {
+            if (!table.is_foreign) {
+                try self.fail(alter_col.name.span, .constraint_violation, table.name, "relation is not a foreign table: {s}", .{table.name});
+            } else {
+                state.columns.items()[index.?].foreign_options =
+                    try self.applyForeignOptions(
+                        state.columns.items()[index.?].foreign_options,
+                        options.constItems(),
+                    );
+            }
+        },
+        .set_storage, .set_statistics, .set_options, .reset_options => {
             try self.noteUnchecked(alter_col.name.span, "ALTER COLUMN option");
         },
         .drop_expression => {
@@ -630,6 +735,15 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
         }
         if (duplicate and self.dialect.object_namespace == .postgres) {
             try self.fail(cname.span, .duplicate_object, self.nameText(cname), "relation already exists: {s}", .{self.nameText(cname)});
+        }
+    }
+    if (table.is_foreign) {
+        switch (constraint.kind) {
+            .primary_key => try self.fail(constraint.span, .constraint_violation, table.name, "primary key constraints are not supported on foreign tables", .{}),
+            .unique => try self.fail(constraint.span, .constraint_violation, table.name, "unique constraints are not supported on foreign tables", .{}),
+            .foreign_key => try self.fail(constraint.span, .constraint_violation, table.name, "foreign key constraints are not supported on foreign tables", .{}),
+            .exclude => try self.fail(constraint.span, .constraint_violation, table.name, "exclusion constraints are not supported on foreign tables", .{}),
+            else => {},
         }
     }
     switch (constraint.kind) {
@@ -710,6 +824,7 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
                 .name = cname,
                 .key = try self.rawKey(cname),
                 .kind = .check,
+                .enforced = constraint.enforced != false,
             });
         },
         .foreign_key => |fkc| {
@@ -757,6 +872,27 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
             });
         },
         .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
+        .not_null => |col_name| {
+            const ckey = try self.nameKey(col_name);
+            var found = false;
+            for (state.columns.items()) |*c| {
+                if (std.mem.eql(u8, c.key, ckey)) {
+                    c.nullable = false;
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+            } else {
+                const cname = if (constraint.name) |n| self.nameText(n) else try std.fmt.allocPrint(self.alloc, "{s}_{s}_not_null", .{ state.table_key, ckey });
+                try state.constraints.append(self.alloc, .{
+                    .name = cname,
+                    .key = try self.rawKey(cname),
+                    .kind = .not_null,
+                    .columns = try mem.finishSlice(self.alloc, []const u8, &.{ckey}),
+                });
+            }
+        },
         .empty => {},
     }
 }
@@ -811,7 +947,7 @@ fn alterDropConstraint(self: anytype, table: *const Table, state: *AlterState, d
             }
             state.uniques = kept_uniques;
         },
-        .check, .foreign_key => {},
+        .check, .foreign_key, .not_null => {},
     }
 }
 
@@ -888,5 +1024,10 @@ fn finishAlteredTable(self: anytype, table: *const Table, state: *AlterState) Ch
         .schema_key = state.schema_key,
         .is_sequence = table.is_sequence,
         .view_function_keys = table.view_function_keys,
+        .owner_key = state.owner_key,
+        .is_materialized_view = table.is_materialized_view,
+        .is_foreign = table.is_foreign,
+        .foreign_server_key = table.foreign_server_key,
+        .foreign_options = state.foreign_options,
     };
 }

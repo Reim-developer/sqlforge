@@ -413,6 +413,41 @@ Implemented forms:
   `CREATE EXTENSION` with `SCHEMA`, `VERSION`, `FROM`,
   and `CASCADE`; `CREATE OPERATOR CLASS` and
   `CREATE OPERATOR FAMILY`;
+  `CREATE PUBLICATION` for all tables (with `EXCEPT`
+  table lists), all sequences, table entries with
+  `ONLY`, column lists, and `WHERE` row filters, and
+  `TABLES IN SCHEMA` entries including
+  `CURRENT_SCHEMA`, with the publication `WITH`
+  options; `ALTER PUBLICATION` add, drop, and set
+  entries, set options, rename, and owner;
+  `CREATE SUBSCRIPTION` with a `CONNECTION` string
+  or a foreign `SERVER`, a publication list, and the
+  full `WITH` option list; `ALTER SUBSCRIPTION`
+  connection, server, set, add, and drop publication
+  with refresh options, refresh publication and
+  sequences, enable, disable, set options, `SKIP`
+  with an LSN, rename, and owner;
+  `CREATE FOREIGN DATA WRAPPER` with handler,
+  validator, and connection function clauses (or
+  their `NO` forms) and `OPTIONS`;
+  `ALTER FOREIGN DATA WRAPPER` clause and option
+  changes, rename, and owner; `CREATE SERVER` with
+  `TYPE`, `VERSION`, `FOREIGN DATA WRAPPER`, and
+  `OPTIONS`; `ALTER SERVER` version and option
+  changes, rename, and owner;
+  `CREATE FOREIGN TABLE` with column `OPTIONS`,
+  `SERVER`, and table `OPTIONS`, in the regular,
+  `LIKE`, `INHERITS`, and `PARTITION OF` forms;
+  `ALTER FOREIGN TABLE` with the `ALTER TABLE`
+  action set PostgreSQL admits there, including
+  column and table `OPTIONS` changes;
+  `CREATE USER MAPPING` for a role, `PUBLIC`,
+  `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
+  or `USER` on a server, with `OPTIONS`;
+  `ALTER USER MAPPING` option changes;
+  table-level `NOT NULL` constraints and
+  `ENFORCED` / `NOT ENFORCED` check constraints,
+  with `NO INHERIT`;
   `ALTER TABLE` (add, drop, and rename column, table,
   and constraint; set and drop default, `NOT NULL`,
   data type with collation, storage, statistics, and
@@ -454,7 +489,10 @@ Implemented forms:
   `DROP AGGREGATE`, `DROP OPERATOR CLASS`,
   `DROP OPERATOR FAMILY`, `DROP MATERIALIZED VIEW`,
   `DROP RULE`, `DROP POLICY`, `DROP ROLE`,
-  `DROP USER`, and `DROP GROUP` with `IF EXISTS`,
+  `DROP USER`, `DROP GROUP`, `DROP PUBLICATION`,
+  `DROP SUBSCRIPTION`, `DROP FOREIGN DATA WRAPPER`,
+  `DROP SERVER`, `DROP FOREIGN TABLE`, and
+  `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition
   lists (`FROM f() AS t(a int, b text)`) and

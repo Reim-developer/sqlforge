@@ -347,6 +347,18 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.applyAlter(alter);
             return &.{};
         },
+        .create_foreign_table => |cft| {
+            self.statement_kind = .ddl;
+            if (try self.deriveCreateForeignTable(cft)) |table| {
+                return self.tableResultColumns(table);
+            }
+            return &.{};
+        },
+        .alter_foreign_table => |*alter| {
+            self.statement_kind = .ddl;
+            _ = try self.applyAlterForm(alter, true);
+            return &.{};
+        },
         .alter_index => |ai| {
             self.statement_kind = .ddl;
             _ = try self.alterIndex(ai);
@@ -475,6 +487,61 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
                 const scope = try self.newScope(null);
                 _ = try self.checkExpr(into, scope, .{ .allow_agg = false, .allow_window = false });
             }
+            return &.{};
+        },
+        .create_publication => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreatePublication(v);
+            return &.{};
+        },
+        .alter_publication => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterPublication(v);
+            return &.{};
+        },
+        .create_subscription => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateSubscription(v);
+            return &.{};
+        },
+        .alter_subscription => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterSubscription(v);
+            return &.{};
+        },
+        .create_foreign_data_wrapper => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateForeignDataWrapper(v);
+            return &.{};
+        },
+        .alter_foreign_data_wrapper => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterForeignDataWrapper(v);
+            return &.{};
+        },
+        .create_server => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateServer(v);
+            return &.{};
+        },
+        .alter_server => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterServer(v);
+            return &.{};
+        },
+        .create_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateUserMapping(v);
+            return &.{};
+        },
+        .alter_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterUserMapping(v);
+            return &.{};
+        },
+        .drop_user_mapping => |v| {
+            self.statement_kind = .ddl;
+            try self.checkDropUserMapping(v);
             return &.{};
         },
         .utility => |utility| {

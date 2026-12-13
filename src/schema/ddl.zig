@@ -436,6 +436,15 @@ fn resolveCreateTarget(
 }
 
 pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?Table {
+    return deriveCreateTableForm(self, ct, false);
+}
+
+/// Derive a CREATE TABLE or CREATE FOREIGN
+/// TABLE relation. The foreign form admits
+/// column OPTIONS and rejects the constraint
+/// kinds PostgreSQL does not support on
+/// foreign tables.
+pub fn deriveCreateTableForm(self: anytype, ct: *const ast.CreateTable, foreign: bool) CheckError!?Table {
     const dup_msg = try std.fmt.allocPrint(self.alloc, "table already exists: {s}", .{self.nameText(ct.name.parts.constItems()[ct.name.parts.len - 1])});
     const target = (try resolveCreateTarget(self, ct.name, ct.span, ct.temp, ct.if_not_exists, "CREATE TABLE IF NOT EXISTS on an existing table", dup_msg)) orelse return null;
     const display = target.display;
@@ -461,8 +470,13 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         }
     }
     try validateCreateTableOptions(self, ct, display);
+    try validateForeignTableForm(self, ct, display, foreign);
     if (ct.partition_of) |po| {
-        return try derivePartitionOf(self, ct, po, target);
+        var table = (try derivePartitionOf(self, ct, po, target)) orelse return null;
+        if (foreign) {
+            table.is_foreign = true;
+        }
+        return table;
     }
     var columns: SmallVector(Column, 8) = .{};
     // INHERITS parents contribute their columns first;
@@ -571,7 +585,51 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .partitioned = partitioned,
         .partition_strategy = strategy,
         .partition_key_cols = partition_key_cols,
+        .is_foreign = foreign,
     };
+}
+
+/// Validate the foreign-table form rules: column
+/// OPTIONS belong to foreign tables, and
+/// primary key, unique, foreign key, and
+/// exclusion constraints are not supported on
+/// them, as PostgreSQL decides at CREATE.
+fn validateForeignTableForm(self: anytype, ct: *const ast.CreateTable, display: []const u8, foreign: bool) CheckError!void {
+    for (ct.columns.constItems()) |*def| {
+        if (def.foreign_options_present and !foreign) {
+            try self.fail(def.name.span, .constraint_violation, display, "relation is not a foreign table: {s}", .{display});
+        }
+        if (foreign) {
+            _ = try self.checkForeignOptionsCreate(def.foreign_options.constItems());
+            for (def.constraints.constItems()) |constraint| {
+                switch (constraint.kind) {
+                    .primary_key => try self.fail(constraint.span, .constraint_violation, display, "primary key constraints are not supported on foreign tables", .{}),
+                    .unique => try self.fail(constraint.span, .constraint_violation, display, "unique constraints are not supported on foreign tables", .{}),
+                    .references => try self.fail(constraint.span, .constraint_violation, display, "foreign key constraints are not supported on foreign tables", .{}),
+                    else => {},
+                }
+            }
+        }
+    }
+    if (foreign) {
+        for (ct.constraints.constItems()) |constraint| {
+            switch (constraint.kind) {
+                .primary_key => try self.fail(constraint.span, .constraint_violation, display, "primary key constraints are not supported on foreign tables", .{}),
+                .unique => try self.fail(constraint.span, .constraint_violation, display, "unique constraints are not supported on foreign tables", .{}),
+                .foreign_key => try self.fail(constraint.span, .constraint_violation, display, "foreign key constraints are not supported on foreign tables", .{}),
+                .exclude => try self.fail(constraint.span, .constraint_violation, display, "exclusion constraints are not supported on foreign tables", .{}),
+                else => {},
+            }
+        }
+        if (ct.partition_of) |po| {
+            for (po.constraints.constItems()) |constraint| {
+                switch (constraint.kind) {
+                    .primary_key, .unique, .foreign_key, .exclude => try self.fail(constraint.span, .constraint_violation, display, "constraint is not supported on foreign tables", .{}),
+                    else => {},
+                }
+            }
+        }
+    }
 }
 
 /// Validate the index options of a PRIMARY KEY,
@@ -767,6 +825,11 @@ fn derivePartitionOf(self: anytype, ct: *const ast.CreateTable, po: *const ast.P
                 try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, parent);
             },
             .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
+            .not_null => |col_name| {
+                if (parent.column(try self.nameKey(col_name)) == null) {
+                    try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                }
+            },
             .empty => {},
         }
     }
@@ -830,7 +893,13 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
             switch (constraint.kind) {
                 .primary_key => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_pkey", .{key}), .primary_key, cols, deferrable, constraint.span),
                 .unique => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_key", .{ key, col_key }), .unique, cols, deferrable, constraint.span),
-                .check => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_check", .{ key, col_key }), .check, cols, false, constraint.span),
+                .check => |chk| {
+                    try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_check", .{ key, col_key }), .check, cols, false, constraint.span);
+                    if (chk.enforced == false and out.len > 0) {
+                        out.items()[out.len - 1].enforced = false;
+                    }
+                },
+                .not_null => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_not_null", .{ key, col_key }), .not_null, cols, false, constraint.span),
                 .references => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_fkey", .{ key, col_key }), .foreign_key, cols, deferrable, constraint.span),
                 else => {},
             }
@@ -860,7 +929,17 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
                 const auto = try std.fmt.allocPrint(self.alloc, "{s}{s}_key", .{ key, try self.finish(u8, 32, &suffix) });
                 try add(self, &out, explicit orelse auto, .unique, try self.finish([]const u8, 4, &cols), false, constraint.span);
             },
-            .check => try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_check", .{key}), .check, &.{}, false, constraint.span),
+            .check => {
+                try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_check", .{key}), .check, &.{}, false, constraint.span);
+                if (constraint.enforced == false and out.len > 0) {
+                    out.items()[out.len - 1].enforced = false;
+                }
+            },
+            .not_null => |col_name| {
+                const ckey = try self.nameKey(col_name);
+                const cols = try mem.finishSlice(self.alloc, []const u8, &.{ckey});
+                try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_not_null", .{ key, ckey }), .not_null, cols, false, constraint.span);
+            },
             .foreign_key => |fkc| {
                 var cols: SmallVector([]const u8, 4) = .{};
                 for (fkc.columns.constItems()) |col_name| {
@@ -1298,6 +1377,19 @@ fn createTablePass1(self: anytype, ct: *const ast.CreateTable, display: []const 
                     }
                 }
             },
+            .not_null => |col_name| {
+                const ckey = try self.nameKey(col_name);
+                var found = false;
+                for (columns.items()) |*c| {
+                    if (std.mem.eql(u8, c.key, ckey)) {
+                        c.nullable = false;
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
+                }
+            },
             else => {},
         }
     }
@@ -1430,6 +1522,7 @@ fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const 
                 provisional.uniques = uniques.constItems();
                 try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, provisional);
             },
+            .not_null => {},
         }
     }
 }
@@ -1488,6 +1581,7 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
         .element_class = element_class,
         .type_key = type_key,
         .type_schema_key = type_schema_key,
+        .foreign_options = try self.checkForeignOptionsCreate(def.foreign_options.constItems()),
     };
     if (domain_not_null) col.nullable = false;
     if (domain_default) col.has_default = true;
@@ -2601,6 +2695,10 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
         try self.fail(ci.span, .constraint_violation, table.name, "virtual tables may not be indexed: {s}", .{table.name});
         return null;
     }
+    if (table.is_foreign) {
+        try self.fail(ci.span, .constraint_violation, table.name, "cannot create index on foreign table: {s}", .{table.name});
+        return null;
+    }
     var method_name: []const u8 = "";
     if (ci.method) |method| {
         method_name = try std.ascii.allocLowerString(self.alloc, self.nameText(method));
@@ -3059,7 +3157,7 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
 
 pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
     switch (drop.kind) {
-        .table, .view => {
+        .table, .view, .foreign_table => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();
                 const key = try self.nameKey(parts[parts.len - 1]);
@@ -3092,6 +3190,15 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
                 }
                 if (table.is_materialized_view) {
                     try self.fail(qn.span, .constraint_violation, display, "cannot drop materialized view with this command (use DROP MATERIALIZED VIEW): {s}", .{display});
+                }
+                if (drop.kind == .table and table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot DROP TABLE a foreign table (use DROP FOREIGN TABLE): {s}", .{display});
+                }
+                if (drop.kind == .foreign_table and !table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot DROP FOREIGN TABLE a non-foreign relation: {s}", .{display});
+                }
+                if (drop.kind == .view and table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "cannot DROP VIEW a foreign table: {s}", .{display});
                 }
                 if (self.dialect.drop_dependent_reject and drop.behavior != .cascade) {
                     for (self.tables) |other| {
@@ -3193,6 +3300,10 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .role,
         .user,
         .group,
+        .publication,
+        .subscription,
+        .foreign_data_wrapper,
+        .server,
         => {
             _ = try self.checkDropObject(drop);
         },

@@ -1491,12 +1491,31 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .rule;
     } else if (self.eatWord("policy")) {
         drop.kind = .policy;
+    } else if (self.atWord("user") and self.peekWordIs(1, "mapping")) {
+        return try self.parseDropUserMapping(start.span);
+    } else if (self.atWord("foreign")) {
+        _ = self.advance();
+        if (self.eatKw(.table)) {
+            drop.kind = .foreign_table;
+        } else {
+            if (!self.eatWord("data"))
+                return self.fail(.unexpected_token, "DATA WRAPPER or TABLE");
+            if (!self.eatWord("wrapper"))
+                return self.fail(.unexpected_token, "WRAPPER");
+            drop.kind = .foreign_data_wrapper;
+        }
+    } else if (self.eatWord("server")) {
+        drop.kind = .server;
     } else if (self.eatWord("role")) {
         drop.kind = .role;
     } else if (self.eatWord("user")) {
         drop.kind = .user;
     } else if (self.eatWord("group")) {
         drop.kind = .group;
+    } else if (self.eatWord("publication")) {
+        drop.kind = .publication;
+    } else if (self.eatWord("subscription")) {
+        drop.kind = .subscription;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1531,12 +1550,19 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             _ = try self.expect(.rparen, "')'");
             drop.cast = .{ .source = source, .target = target };
         },
-        .schema, .extension => {
+        .schema, .extension, .publication, .foreign_data_wrapper, .server => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
                 parseUnqualifiedName,
             );
+        },
+        .subscription => {
+            // DROP SUBSCRIPTION names one
+            // subscription; a list is a syntax
+            // error in PostgreSQL.
+            const name = try parseUnqualifiedName(self);
+            try drop.names.append(self.arena, name);
         },
         .type, .domain => {
             drop.names = try self.parseCommaList(
@@ -1545,7 +1571,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view => {
+        .sequence, .materialized_view, .foreign_table => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,

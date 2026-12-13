@@ -1055,11 +1055,17 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("rule")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRule, .{ self, false });
             if (self.atWord("policy")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePolicy, .{self});
             if (self.atWord("role")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .role });
+            if (self.atWord("user") and self.peekWordIs(1, "mapping")) return try @call(.never_inline, @TypeOf(self.*).parseCreateUserMapping, .{self});
             if (self.atWord("user")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .user });
             if (self.atWord("group")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .group });
             if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{self});
             if (self.atWord("cast")) return try @call(.never_inline, @TypeOf(self.*).parseCreateCast, .{self});
             if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, false });
+            if (self.atWord("publication")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePublication, .{self});
+            if (self.atWord("subscription")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSubscription, .{self});
+            if (self.atWord("foreign") and self.peekKw(1) == .table) return try @call(.never_inline, @TypeOf(self.*).parseCreateForeignTable, .{self});
+            if (self.atWord("foreign")) return try @call(.never_inline, @TypeOf(self.*).parseCreateForeignDataWrapper, .{self});
+            if (self.atWord("server")) return try @call(.never_inline, @TypeOf(self.*).parseCreateServer, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1099,7 +1105,9 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("operator") or self.atWord("materialized") or
             self.atWord("rule") or self.atWord("policy") or
             self.atWord("role") or self.atWord("user") or
-            self.atWord("group")))
+            self.atWord("group") or self.atWord("publication") or
+            self.atWord("subscription") or self.atWord("foreign") or
+            self.atWord("server")))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1194,6 +1202,9 @@ pub fn parseAlter(self: anytype) Error!Statement {
         if (self.peekWordIs(1, "role")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .role });
         }
+        if (self.peekWordIs(1, "user") and self.peekWordIs(2, "mapping")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterUserMapping, .{self});
+        }
         if (self.peekWordIs(1, "user")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterRole, .{ self, .user });
         }
@@ -1208,6 +1219,21 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "aggregate")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterAggregate, .{self});
+        }
+        if (self.peekWordIs(1, "publication")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterPublication, .{self});
+        }
+        if (self.peekWordIs(1, "subscription")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterSubscription, .{self});
+        }
+        if (self.peekWordIs(1, "foreign") and self.peekKw(2) == .table) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterForeignTable, .{self});
+        }
+        if (self.peekWordIs(1, "foreign")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterForeignDataWrapper, .{self});
+        }
+        if (self.peekWordIs(1, "server")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterServer, .{self});
         }
     }
     return try self.parseAlterTable();
@@ -1334,7 +1360,17 @@ pub fn parseAlterIndex(self: anytype) Error!Statement {
 }
 
 pub fn parseAlterTable(self: anytype) Error!Statement {
+    return parseAlterTableForm(self, false);
+}
+
+/// Parse ALTER FOREIGN TABLE.
+pub fn parseAlterForeignTable(self: anytype) Error!Statement {
+    return parseAlterTableForm(self, true);
+}
+
+fn parseAlterTableForm(self: anytype, foreign: bool) Error!Statement {
     const start = try self.expectKw(.alter, "ALTER");
+    if (foreign) _ = self.advance(); // FOREIGN
     _ = try self.expectKw(.table, "TABLE");
     var if_exists = false;
     // ALTER TABLE IF EXISTS is a PostgreSQL form.
@@ -1346,7 +1382,7 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) only = true;
     // ALTER TABLE ALL IN TABLESPACE ... SET
     // TABLESPACE ... [NOWAIT] is a PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.all)) {
+    if (!foreign and @TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.all)) {
         _ = self.advance();
         _ = try self.expectKw(.in_, "IN");
         if (!self.eatWord("tablespace"))
@@ -1399,23 +1435,32 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
     // ATTACH PARTITION and DETACH PARTITION cannot
     // combine with other actions in PostgreSQL.
     var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+    if (!foreign and @TypeOf(self.*).dialect_desc.pg_fragments and
         (self.atWord("attach") or self.atWord("detach")))
     {
         try actions.append(self.arena, try self.parseAttachDetach());
     } else {
         actions = try self.parseCommaList(ast.AlterTable.Action, 1, @TypeOf(self.*).parseAlterAction);
     }
+    const payload: ast.AlterTable = .{
+        .span = start.span,
+        .if_exists = if_exists,
+        .only = only,
+        .star = star,
+        .name = name,
+        .actions = actions,
+    };
+    if (foreign) {
+        return .{
+            .span = start.span,
+            .kind = .{
+                .alter_foreign_table = payload,
+            },
+        };
+    }
     return .{
         .span = start.span,
-        .kind = .{ .alter_table = .{
-            .span = start.span,
-            .if_exists = if_exists,
-            .only = only,
-            .star = star,
-            .name = name,
-            .actions = actions,
-        } },
+        .kind = .{ .alter_table = payload },
     };
 }
 
@@ -1512,6 +1557,11 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             _ = try self.expectKw(.constraint, "CONSTRAINT");
             return .{ .validate_constraint = try self.parseName() };
         }
+        if (self.atWord("options")) {
+            return .{
+                .fdw_options = try self.parseForeignOptions(true),
+            };
+        }
         if (self.eatWord("owner")) {
             _ = try self.expectKw(.to, "TO");
             return .{ .owner_to = try self.parseRoleName() };
@@ -1576,9 +1626,9 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                 return .{ .set_access_method = try self.parseName() };
             }
             if (self.eatKw(.without)) {
-                if (!self.eatWord("cluster"))
-                    return self.fail(.unexpected_token, "CLUSTER");
-                return .set_without_cluster;
+                if (self.eatWord("cluster")) return .set_without_cluster;
+                if (self.eatWord("oids")) return .set_without_oids;
+                return self.fail(.unexpected_token, "CLUSTER or OIDS");
             }
             _ = try self.expect(.lparen, "'('");
             const params = try self.parseCommaList(
@@ -1831,7 +1881,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
                 } else if (self.eatKw(.drop)) {
                     option.op = .drop;
                 } else {
-                    return self.fail(.unexpected_token, "ADD, SET, or DROP");
+                    option.op = .none;
                 }
                 option.name = try self.parseName();
                 if (option.op != .drop) {

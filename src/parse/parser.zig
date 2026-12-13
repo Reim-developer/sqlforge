@@ -32,6 +32,8 @@ const stmt_mod = @import("stmt.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
+const replication_mod = @import("replication.zig");
+const foreign_mod = @import("foreign.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -268,6 +270,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseIndexedColumnList = constraints_mod.parseIndexedColumnList;
         pub const parseFkAction = constraints_mod.parseFkAction;
         pub const parseNoInheritOpt = constraints_mod.parseNoInheritOpt;
+        pub const parseEnforcedOpt = constraints_mod.parseEnforcedOpt;
         pub const parseColumnIndexTail = constraints_mod.parseColumnIndexTail;
         pub const parseForeignKeyRest = constraints_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = constraints_mod.parseColumnConstraint;
@@ -310,6 +313,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDrop = ddl_mod.parseDrop;
         pub const parseAlter = ddl_mod.parseAlter;
         pub const parseAlterTable = ddl_mod.parseAlterTable;
+        pub const parseAlterForeignTable = ddl_mod.parseAlterForeignTable;
         pub const parseAlterIndex = ddl_mod.parseAlterIndex;
         pub const parseRoleName = ddl_mod.parseRoleName;
         pub const parseAlterEnable = ddl_mod.parseAlterEnable;
@@ -417,6 +421,21 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseCloseCursor = utility_mod.parseCloseCursor;
         pub const parseCopy = utility_mod.parseCopy;
         pub const parseOptionList = utility_mod.parseOptionList;
+        pub const parseOptionListEq = utility_mod.parseOptionListEq;
+        pub const parseCreatePublication = replication_mod.parseCreatePublication;
+        pub const parseAlterPublication = replication_mod.parseAlterPublication;
+        pub const parseCreateSubscription = replication_mod.parseCreateSubscription;
+        pub const parseAlterSubscription = replication_mod.parseAlterSubscription;
+        pub const parseForeignOptions = foreign_mod.parseForeignOptions;
+        pub const parseCreateForeignDataWrapper = foreign_mod.parseCreateForeignDataWrapper;
+        pub const parseAlterForeignDataWrapper = foreign_mod.parseAlterForeignDataWrapper;
+        pub const parseCreateServer = foreign_mod.parseCreateServer;
+        pub const parseAlterServer = foreign_mod.parseAlterServer;
+        pub const parseUserMappingRole = foreign_mod.parseUserMappingRole;
+        pub const parseCreateUserMapping = foreign_mod.parseCreateUserMapping;
+        pub const parseAlterUserMapping = foreign_mod.parseAlterUserMapping;
+        pub const parseDropUserMapping = foreign_mod.parseDropUserMapping;
+        pub const parseCreateForeignTable = foreign_mod.parseCreateForeignTable;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

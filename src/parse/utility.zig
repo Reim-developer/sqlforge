@@ -256,12 +256,33 @@ fn parseStringValue(self: anytype) Error![]const u8 {
 pub fn parseOptionList(
     self: anytype,
 ) Error!mem.SmallVector(ast.Utility.Option, 2) {
+    return parseOptionListMode(self, false);
+}
+
+/// Parse one parenthesized option list whose
+/// elements require the `name = value` spelling
+/// (ALTER SUBSCRIPTION ... SKIP).
+pub fn parseOptionListEq(
+    self: anytype,
+) Error!mem.SmallVector(ast.Utility.Option, 2) {
+    return parseOptionListMode(self, true);
+}
+
+fn parseOptionListMode(
+    self: anytype,
+    require_eq: bool,
+) Error!mem.SmallVector(ast.Utility.Option, 2) {
     var options: mem.SmallVector(ast.Utility.Option, 2) = .{};
     _ = try self.expect(.lparen, "(");
     while (true) {
         var option: ast.Utility.Option = .{
             .name = try self.parseNameLoose(),
         };
+        if (require_eq) {
+            _ = try self.expect(.eq, "'='");
+        } else {
+            _ = self.eat(.eq);
+        }
         if (self.at(.lparen)) {
             _ = self.advance();
             var columns: mem.SmallVector(ast.Name, 2) = .{};

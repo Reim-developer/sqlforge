@@ -294,7 +294,7 @@ pub fn walkStatement(
 /// kind field, read from the parent at runtime.
 fn dropRole(drop: *const Drop) Role {
     return switch (drop.kind) {
-        .table, .view => .table_reference,
+        .table, .view, .foreign_table => .table_reference,
         .index => .index_reference,
         .trigger => .trigger_reference,
         .function, .procedure, .aggregate => .function_reference,
@@ -308,6 +308,10 @@ fn dropRole(drop: *const Drop) Role {
         .rule => .rule_reference,
         .policy => .policy_reference,
         .role, .user, .group => .role_reference,
+        .publication => .publication_name,
+        .subscription => .subscription_name,
+        .foreign_data_wrapper => .foreign_data_wrapper_name,
+        .server => .foreign_server_name,
     };
 }
 
@@ -569,6 +573,41 @@ fn nameRole(
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "unlisten")) return .{ .role = .notify_channel };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };
 
+    if (P == ast.CreatePublication and isField(field, "name")) return .{ .role = .publication_name };
+    if (P == ast.AlterPublication and isField(field, "name")) return .{ .role = .publication_name };
+    if (P == ast.AlterPublication and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .publication_name };
+    if (P == ast.AlterPublication and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if ((P == ast.CreatePublication or P == ast.AlterPublication) and isField(field, "entries") and isVariant(variant, "schema")) return .{ .role = .schema_reference };
+    if (P == ast.AlterPublication and isField(field, "action") and isVariant(variant, "schema")) return .{ .role = .schema_reference };
+    if (P == ast.PublicationEntry and isField(field, "schema")) return .{ .role = .schema_reference };
+    if (P == ast.PublicationEntry.TableEntry and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == ast.CreateSubscription and isField(field, "name")) return .{ .role = .subscription_name };
+    if (P == ast.CreateSubscription and isField(field, "publications")) return .{ .role = .publication_name };
+    if (P == ast.CreateSubscription and isField(field, "source") and isVariant(variant, "server")) return .{ .role = .foreign_server_name };
+    if (P == ast.AlterSubscription and isField(field, "name")) return .{ .role = .subscription_name };
+    if (P == ast.AlterSubscription and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .subscription_name };
+    if (P == ast.AlterSubscription and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterSubscription and isField(field, "action") and isVariant(variant, "server")) return .{ .role = .foreign_server_name };
+    if (P == ast.AlterSubscription.PublicationChange and isField(field, "publications")) return .{ .role = .publication_name };
+
+    if (P == ast.CreateForeignDataWrapper and isField(field, "name")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == ast.AlterForeignDataWrapper and isField(field, "name")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == ast.AlterForeignDataWrapper and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == ast.AlterForeignDataWrapper and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.CreateServer and isField(field, "name")) return .{ .role = .foreign_server_name };
+    if (P == ast.CreateServer and isField(field, "fdw")) return .{ .role = .foreign_data_wrapper_name };
+    if (P == ast.AlterServer and isField(field, "name")) return .{ .role = .foreign_server_name };
+    if (P == ast.AlterServer and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .foreign_server_name };
+    if (P == ast.AlterServer and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.CreateUserMapping and isField(field, "server")) return .{ .role = .foreign_server_name };
+    if (P == ast.AlterUserMapping and isField(field, "server")) return .{ .role = .foreign_server_name };
+    if (P == ast.DropUserMapping and isField(field, "server")) return .{ .role = .foreign_server_name };
+    if ((P == ast.CreateUserMapping or P == ast.AlterUserMapping or P == ast.DropUserMapping) and isField(field, "role") and isVariant(variant, "role")) return .{ .role = .role_reference };
+    if (P == ast.ForeignOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterTable.FdwOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateForeignTable and isField(field, "server")) return .{ .role = .foreign_server_name };
+    if (P == TableConstraint and isField(field, "kind") and isVariant(variant, "not_null")) return .{ .role = .column_reference };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -704,6 +743,10 @@ fn qnRole(
     if (P == Utility.Copy.Table and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == Utility.Cluster and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == ast.Statement.MaintenanceTable and isField(field, "name")) return .{ .plain = .table_reference };
+
+    if (P == ast.PublicationEntry.TableEntry and isField(field, "name")) return .{ .plain = .table_reference };
+
+    if ((P == ast.CreateForeignDataWrapper or P == ast.AlterForeignDataWrapper.Clauses) and isVariant(variant, "function")) return .{ .plain = .function_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

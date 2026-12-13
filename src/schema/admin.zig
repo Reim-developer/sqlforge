@@ -544,7 +544,16 @@ fn checkGrantTarget(
         .parameter => |names| for (names.constItems()) |qn| {
             _ = try checkSettingName(self, qn, false);
         },
-        .database, .foreign_data_wrapper, .foreign_server, .tablespace, .large_object => {
+        .foreign_data_wrapper => |names| for (names.constItems()) |name| {
+            const key = try self.nameKey(name);
+            if (self.findForeignDataWrapper(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "foreign-data wrapper does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .foreign_server => |names| for (names.constItems()) |name| {
+            _ = try self.checkServerName(name);
+        },
+        .database, .tablespace, .large_object => {
             // Installation objects the modeled
             // schema does not carry.
             try self.noteUnchecked(stmt.span, "installation object");
@@ -719,6 +728,12 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 .sequence => if (!table.is_sequence) {
                     try self.fail(qn.span, .constraint_violation, display, "relation is not a sequence: {s}", .{display});
                 },
+                .foreign_table => if (!table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a foreign table: {s}", .{display});
+                },
+                .table => if (table.is_foreign) {
+                    try self.fail(qn.span, .constraint_violation, display, "relation is not a table: {s}", .{display});
+                },
                 else => {},
             }
         },
@@ -873,7 +888,28 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.noteUnchecked(stmt.span, "operator class");
             }
         },
-        .conversion, .database, .event_trigger, .foreign_data_wrapper, .large_object, .publication, .server, .statistics, .subscription, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .publication => |name| {
+            const key = try self.nameKey(name);
+            if (self.findPublication(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "publication does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .subscription => |name| {
+            const key = try self.nameKey(name);
+            if (self.findSubscription(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "subscription does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .foreign_data_wrapper => |name| {
+            const key = try self.nameKey(name);
+            if (self.findForeignDataWrapper(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "foreign-data wrapper does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .server => |name| {
+            _ = try self.checkServerName(name);
+        },
+        .conversion, .database, .event_trigger, .large_object, .statistics, .tablespace, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

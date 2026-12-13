@@ -46,6 +46,8 @@ const builtins_mod = @import("builtins.zig");
 const objects_mod = @import("objects.zig");
 const admin_mod = @import("admin.zig");
 const utility_mod = @import("utility.zig");
+const replication_mod = @import("replication.zig");
+const foreign_mod = @import("foreign.zig");
 const functions_mod = @import("functions.zig");
 const pg_catalog = @import("pg_catalog.zig");
 
@@ -1047,6 +1049,11 @@ pub fn Ctx(comptime InternerT: type) type {
         aggregates: []const model.Aggregate = &.{},
         prepared: []const model.Prepared = &.{},
         cursors: []const model.Cursor = &.{},
+        publications: []const model.Publication = &.{},
+        subscriptions: []const model.Subscription = &.{},
+        foreign_data_wrappers: []const model.ForeignDataWrapper = &.{},
+        foreign_servers: []const model.ForeignServer = &.{},
+        user_mappings: []const model.UserMapping = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1172,6 +1179,11 @@ pub fn Ctx(comptime InternerT: type) type {
                 .aggregates = objs.aggregates,
                 .prepared = objs.prepared,
                 .cursors = objs.cursors,
+                .publications = objs.publications,
+                .subscriptions = objs.subscriptions,
+                .foreign_data_wrappers = objs.foreign_data_wrappers,
+                .foreign_servers = objs.foreign_servers,
+                .user_mappings = objs.user_mappings,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1871,6 +1883,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// null when the statement is skipped (existing table
         /// with IF NOT EXISTS) or rejected as a duplicate.
         pub const deriveCreateTable = ddl_mod.deriveCreateTable;
+        pub const deriveCreateTableForm = ddl_mod.deriveCreateTableForm;
 
         pub const columnFromDefPass1 = ddl_mod.columnFromDefPass1;
 
@@ -1905,6 +1918,7 @@ pub fn Ctx(comptime InternerT: type) type {
         /// keeps it). Returns null when the table is missing
         /// and IF EXISTS applies.
         pub const applyAlter = alter_mod.applyAlter;
+        pub const applyAlterForm = alter_mod.applyAlterForm;
         pub const dropColumnBlocked = alter_mod.dropColumnBlocked;
 
         // -- PostgreSQL object kinds (objects.zig) ----------------------
@@ -1952,6 +1966,30 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const alterDomain = objects_mod.alterDomain;
         pub const alterIndex = objects_mod.alterIndex;
         pub const checkDropObject = objects_mod.checkDropObject;
+        pub const findPublication = replication_mod.findPublication;
+        pub const findSubscription = replication_mod.findSubscription;
+        pub const checkCreatePublication = replication_mod.checkCreatePublication;
+        pub const alterPublication = replication_mod.alterPublication;
+        pub const checkCreateSubscription = replication_mod.checkCreateSubscription;
+        pub const alterSubscription = replication_mod.alterSubscription;
+        pub const checkServerName = foreign_mod.checkServerName;
+        pub const findForeignDataWrapper = foreign_mod.findForeignDataWrapper;
+        pub const findForeignServer = foreign_mod.findForeignServer;
+        pub const findUserMapping = foreign_mod.findUserMapping;
+        pub const checkCreateForeignDataWrapper = foreign_mod.checkCreateForeignDataWrapper;
+        pub const alterForeignDataWrapper = foreign_mod.alterForeignDataWrapper;
+        pub const checkCreateServer = foreign_mod.checkCreateServer;
+        pub const alterServer = foreign_mod.alterServer;
+        pub const checkCreateUserMapping = foreign_mod.checkCreateUserMapping;
+        pub const alterUserMapping = foreign_mod.alterUserMapping;
+        pub const checkDropUserMapping = foreign_mod.checkDropUserMapping;
+        pub const userMappingRoleKey = foreign_mod.userMappingRoleKey;
+        pub const fdwHasDependents = foreign_mod.fdwHasDependents;
+        pub const serverHasDependents = foreign_mod.serverHasDependents;
+        pub const serverHasForeignTables = foreign_mod.serverHasForeignTables;
+        pub const checkForeignOptionsCreate = foreign_mod.checkForeignOptionsCreate;
+        pub const applyForeignOptions = foreign_mod.applyForeignOptions;
+        pub const deriveCreateForeignTable = foreign_mod.deriveCreateForeignTable;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------
