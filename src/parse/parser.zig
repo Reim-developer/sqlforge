@@ -266,6 +266,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atOpclassStart = constraints_mod.atOpclassStart;
         pub const parseIndexedColumnList = constraints_mod.parseIndexedColumnList;
         pub const parseFkAction = constraints_mod.parseFkAction;
+        pub const parseNoInheritOpt = constraints_mod.parseNoInheritOpt;
+        pub const parseColumnIndexTail = constraints_mod.parseColumnIndexTail;
         pub const parseForeignKeyRest = constraints_mod.parseForeignKeyRest;
         pub const parseColumnConstraint = constraints_mod.parseColumnConstraint;
         pub const parseDeferrableInitially = constraints_mod.parseDeferrableInitially;
@@ -287,6 +289,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const tryParseAsColumns = ddl_mod.tryParseAsColumns;
         pub const parseTableOptions = ddl_mod.parseTableOptions;
         pub const parsePgTableTail = ddl_mod.parsePgTableTail;
+        pub const parseCreateTableAsSource = ddl_mod.parseCreateTableAsSource;
+        pub const parseWithDataOpt = ddl_mod.parseWithDataOpt;
         pub const parseStorageParam = ddl_mod.parseStorageParam;
         pub const parsePartitionSpec = ddl_mod.parsePartitionSpec;
         pub const parsePartitionKey = ddl_mod.parsePartitionKey;
@@ -313,6 +317,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atStringLiteral = objects_mod.atStringLiteral;
         pub const parseAlterAction = ddl_mod.parseAlterAction;
         pub const parseAttachDetach = ddl_mod.parseAttachDetach;
+        pub const parseAlterConstraint = ddl_mod.parseAlterConstraint;
         pub const parseTypeParam = types_mod.parseTypeParam;
         pub const parseTypeName = types_mod.parseTypeName;
         pub const parseBegin = stmt_mod.parseBegin;

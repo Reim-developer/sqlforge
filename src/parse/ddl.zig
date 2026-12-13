@@ -65,14 +65,14 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     // PostgreSQL form.
     if (pg and self.atKw(.partition) and self.peekKw(1) == .of) {
         ct.partition_of = try self.create(ast.PartitionOf, try self.parsePartitionOf());
-        try self.parsePgTableTail(&ct, true);
+        try self.parsePgTableTail(&ct, true, false);
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     // CREATE TABLE name OF type ... is the
     // PostgreSQL typed-table form.
     if (pg and self.atKw(.of)) {
         ct.of_type = try self.create(ast.OfType, try self.parseOfType());
-        try self.parsePgTableTail(&ct, true);
+        try self.parsePgTableTail(&ct, true, false);
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (self.at(.lparen)) {
@@ -106,30 +106,22 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         }
         _ = try self.expect(.rparen, "')'");
         if (pg) {
-            try self.parsePgTableTail(&ct, true);
+            try self.parsePgTableTail(&ct, true, true);
         } else {
             try self.parseTableOptions(&ct);
         }
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
     if (pg) {
-        // No column list: INHERITS, USING, WITH, ON
-        // COMMIT, and TABLESPACE may precede AS, and
-        // a bare AS query may follow directly.
-        try self.parsePgTableTail(&ct, false);
+        // No column list: the CREATE TABLE AS form.
+        // USING, WITH, WITHOUT OIDS, ON COMMIT, and
+        // TABLESPACE may precede AS; INHERITS and
+        // PARTITION BY belong to the parenthesized
+        // element form, and a tail with no AS query
+        // is a syntax error in PostgreSQL.
+        try self.parsePgTableTail(&ct, false, false);
         if (self.eatKw(.as)) {
-            if (self.atKw(.execute)) {
-                const stmt = try self.parseExecute();
-                ct.as_execute = stmt.kind.execute_stmt;
-            } else {
-                ct.as_query = try self.parseQuery();
-            }
-            return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
-        }
-        if (ct.inherits.len > 0 or ct.access_method != null or
-            ct.storage_present or ct.without_oids or
-            ct.on_commit != null or ct.tablespace != null)
-        {
+            try self.parseCreateTableAsSource(&ct);
             return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
         }
         return self.fail(.unexpected_token, "'(' or AS");
@@ -141,15 +133,48 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     return self.fail(.unexpected_token, "'(' or AS");
 }
 
+/// Parse the source of CREATE TABLE AS after the AS
+/// keyword: an EXECUTE prepared statement or a
+/// query, then the optional WITH [NO] DATA tail.
+pub fn parseCreateTableAsSource(self: anytype, ct: *ast.CreateTable) Error!void {
+    if (self.atKw(.execute)) {
+        const stmt = try self.parseExecute();
+        ct.as_execute = stmt.kind.execute_stmt;
+    } else {
+        ct.as_query = try self.parseQuery();
+    }
+    ct.with_data = try self.parseWithDataOpt();
+}
+
+/// Parse the optional WITH [NO] DATA tail. A WITH
+/// that does not start the tail is left for the
+/// caller to reject as trailing input.
+pub fn parseWithDataOpt(self: anytype) Error!?bool {
+    if (!self.atKw(.with)) return null;
+    if (self.peekWordIs(1, "data")) {
+        _ = self.advance();
+        _ = self.advance();
+        return true;
+    }
+    if (self.peekWordIs(1, "no") and self.peekWordIs(2, "data")) {
+        _ = self.advance();
+        _ = self.advance();
+        _ = self.advance();
+        return false;
+    }
+    return null;
+}
+
 /// Parse the PostgreSQL CREATE TABLE tail in grammar
 /// order: [INHERITS (...)] [PARTITION BY ...]
 /// [USING method] [WITH (...) | WITHOUT OIDS]
 /// [ON COMMIT ...] [TABLESPACE name]. Each clause
 /// is optional; a clause out of order is left for
 /// the caller to reject as trailing input, matching
-/// the PostgreSQL syntax error.
-pub fn parsePgTableTail(self: anytype, ct: *ast.CreateTable, allow_partition_by: bool) Error!void {
-    if (self.eatWord("inherits")) {
+/// the PostgreSQL syntax error. INHERITS is admitted
+/// only after the parenthesized element list.
+pub fn parsePgTableTail(self: anytype, ct: *ast.CreateTable, allow_partition_by: bool, allow_inherits: bool) Error!void {
+    if (allow_inherits and self.eatWord("inherits")) {
         _ = try self.expect(.lparen, "'('");
         ct.inherits = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedName);
         _ = try self.expect(.rparen, "')'");
@@ -467,16 +492,26 @@ pub fn tryParseAsColumns(self: anytype, ct: *ast.CreateTable) Error!bool {
         names.append(self.arena, name) catch |err| return err;
         if (!self.eat(.comma)) break;
     }
-    if (ok and self.eat(.rparen) and self.atKw(.as)) {
-        _ = self.advance();
-        ct.as_columns = names;
-        if (self.atKw(.execute)) {
-            const stmt = try self.parseExecute();
-            ct.as_execute = stmt.kind.execute_stmt;
-        } else {
-            ct.as_query = try self.parseQuery();
+    if (ok and self.eat(.rparen)) {
+        // USING, WITH, WITHOUT OIDS, ON COMMIT, and
+        // TABLESPACE may stand between the column
+        // name list and AS. Without AS the list is a
+        // column definition list, so restore and let
+        // the caller parse it as one.
+        const tail_save = self.saveState();
+        const tail_ok = blk: {
+            self.parsePgTableTail(ct, false, false) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                break :blk false;
+            };
+            break :blk true;
+        };
+        if (tail_ok and self.eatKw(.as)) {
+            ct.as_columns = names;
+            try self.parseCreateTableAsSource(ct);
+            return true;
         }
-        return true;
+        _ = tail_save;
     }
     self.restoreState(save);
     return false;
@@ -641,6 +676,23 @@ pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool, recursive: b
         // name list in PostgreSQL.
         return self.fail(.unexpected_token, "column name list");
     }
+    // WITH (security_barrier, security_invoker,
+    // check_option) storage options before AS are
+    // a PostgreSQL form, recursive views
+    // included.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
+        self.atKw(.with) and self.peek(1).kind == .lparen)
+    {
+        _ = self.advance();
+        _ = self.advance();
+        cv.storage_present = true;
+        cv.storage_params = try self.parseCommaList(
+            ast.StorageParam,
+            2,
+            @TypeOf(self.*).parseStorageParam,
+        );
+        _ = try self.expect(.rparen, "')'");
+    }
     _ = try self.expectKw(.as, "AS");
     cv.query = try self.parseQuery();
     // WITH [LOCAL | CASCADED] CHECK OPTION is a
@@ -707,29 +759,38 @@ pub fn parseCreateTrigger(self: anytype, temp: bool, or_replace: bool) Error!Sta
             ct.timing = .instead_of;
         },
         .insert, .update, .delete => {
+            // The omitted timing is a SQLite form.
+            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments)
+                return self.fail(.unexpected_token, "BEFORE, AFTER, or INSTEAD OF");
             ct.timing = .before;
         },
         else => return self.fail(.unexpected_token, "BEFORE, AFTER, INSTEAD OF, or trigger event"),
     }
     var events: SmallVector(ast.CreateTrigger.Event, 2) = .{};
     while (true) {
-        switch (self.curKw() orelse return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE")) {
-            .insert => {
-                _ = self.advance();
-                try events.append(self.arena, .insert);
-            },
-            .delete => {
-                _ = self.advance();
-                try events.append(self.arena, .delete);
-            },
-            .update => {
-                _ = self.advance();
+        const event: ast.CreateTrigger.Event = blk: {
+            if (self.eatKw(.insert)) break :blk .insert;
+            if (self.eatKw(.delete)) break :blk .delete;
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                self.eatWord("truncate")) break :blk .truncate;
+            if (self.eatKw(.update)) {
                 var cols: SmallVector(Name, 2) = .{};
                 if (self.eatKw(.of)) cols = try self.parseNameListOrString(2);
-                try events.append(self.arena, .{ .update = cols });
-            },
-            else => return self.fail(.unexpected_token, "INSERT, UPDATE, or DELETE"),
+                break :blk .{ .update = cols };
+            }
+            return self.fail(.unexpected_token, "INSERT, UPDATE, DELETE, or TRUNCATE");
+        };
+        // PostgreSQL rejects a repeated event with
+        // a syntax-class error.
+        for (events.constItems()) |earlier| {
+            if (std.meta.activeTag(earlier) == std.meta.activeTag(event)) {
+                return self.fail(.unexpected_token, "trigger event");
+            }
         }
+        try events.append(self.arena, event);
+        // The OR event list is a PostgreSQL form;
+        // SQLite admits one event.
+        if (!@TypeOf(self.*).dialect_desc.pg_fragments) break;
         if (!self.eatKw(.or_)) break;
     }
     ct.events = events;
@@ -1318,7 +1379,20 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
             } },
         };
     }
-    const name = try self.parseQualifiedNameOrString();
+    var name: QualifiedName = undefined;
+    if (only and self.eat(.lparen)) {
+        // ALTER TABLE ONLY (name) is the
+        // parenthesized spelling of ONLY name.
+        name = try self.parseQualifiedNameOrString();
+        _ = try self.expect(.rparen, "')'");
+    } else {
+        name = try self.parseQualifiedNameOrString();
+    }
+    // The inheritance star follows the name and
+    // cannot combine with ONLY.
+    var star = false;
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and !only)
+        star = self.eat(.star);
     // ATTACH PARTITION and DETACH PARTITION cannot
     // combine with other actions in PostgreSQL.
     var actions: SmallVector(ast.AlterTable.Action, 1) = .{};
@@ -1335,6 +1409,7 @@ pub fn parseAlterTable(self: anytype) Error!Statement {
             .span = start.span,
             .if_exists = if_exists,
             .only = only,
+            .star = star,
             .name = name,
             .actions = actions,
         } },
@@ -1576,6 +1651,9 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
     }
     // ALTER COLUMN actions are PostgreSQL forms.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.alter)) {
+        if (self.eatKw(.constraint)) {
+            return .{ .alter_constraint = try self.parseAlterConstraint() };
+        }
         _ = self.eatKw(.column);
         const cname = try self.parseName();
         if (self.eatKw(.add)) {
@@ -1661,6 +1739,13 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             return .{ .alter_column = .{ .name = cname, .action = .{ .set_identity = set_id } } };
         }
         if (self.eatKw(.set)) {
+            if (self.eatWord("expression")) {
+                _ = try self.expectKw(.as, "AS");
+                _ = try self.expect(.lparen, "'('");
+                const expr = try self.parseExpr();
+                _ = try self.expect(.rparen, "')'");
+                return .{ .alter_column = .{ .name = cname, .action = .{ .set_expression = expr } } };
+            }
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
                 const ty = try self.parseTypeName(true, .cast_operator);
@@ -1770,6 +1855,49 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         return self.fail(.unexpected_token, "SET, DROP, or TYPE");
     }
     return self.fail(.unexpected_token, "ADD, DROP, RENAME, or ALTER");
+}
+
+/// Parse ALTER CONSTRAINT name followed by
+/// DEFERRABLE, NOT DEFERRABLE, INITIALLY
+/// DEFERRED, or INITIALLY IMMEDIATE attributes.
+/// A repeated identical attribute is accepted;
+/// conflicting attributes reject, matching
+/// PostgreSQL.
+pub fn parseAlterConstraint(self: anytype) Error!ast.AlterTable.AlterConstraint {
+    var result: ast.AlterTable.AlterConstraint = .{
+        .name = try self.parseName(),
+    };
+    var seen = false;
+    while (true) {
+        if (self.eatWord("deferrable")) {
+            if (result.deferrable == false)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.deferrable = true;
+        } else if (self.atKw(.not) and self.peekWordIs(1, "deferrable")) {
+            _ = self.advance();
+            _ = self.advance();
+            if (result.deferrable == true)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.deferrable = false;
+        } else if (self.eatWord("initially")) {
+            const initially: @FieldType(ast.AlterTable.AlterConstraint, "initially") =
+                if (self.eatWord("deferred"))
+                    .deferred
+                else if (self.eatWord("immediate"))
+                    .immediate
+                else
+                    return self.fail(.unexpected_token, "DEFERRED or IMMEDIATE");
+            if (result.initially != null and result.initially != initially)
+                return self.fail(.unexpected_token, "conflicting constraint properties");
+            result.initially = initially;
+        } else break;
+        seen = true;
+    }
+    if (!seen)
+        return self.fail(.unexpected_token, "DEFERRABLE or INITIALLY");
+    if (result.deferrable == false and result.initially == .deferred)
+        return self.fail(.unexpected_token, "INITIALLY DEFERRED must be DEFERRABLE");
+    return result;
 }
 
 // -- transactions and misc statements -----------------------------------

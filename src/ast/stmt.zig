@@ -76,7 +76,16 @@ pub const ForeignKey = struct {
     match: ?enum { full, partial, simple } = null,
     deferrable: ?Deferrable = null,
 
-    pub const Action = enum { cascade, restrict, set_null, set_default, no_action };
+    /// One ON DELETE or ON UPDATE action. The
+    /// column list is the PostgreSQL SET NULL
+    /// (columns) or SET DEFAULT (columns) form,
+    /// which PostgreSQL admits only for ON DELETE.
+    pub const Action = struct {
+        kind: Kind,
+        columns: SmallVector(Name, 2) = .{},
+
+        pub const Kind = enum { cascade, restrict, set_null, set_default, no_action };
+    };
     pub const Deferrable = struct { initially_deferred: bool };
 };
 
@@ -129,7 +138,7 @@ pub const ColumnConstraint = struct {
         not_null: NotNull,
         null_,
         unique: Unique,
-        check: *Expr,
+        check: Check,
         default: *Expr,
         references: ForeignKey,
         collate: Name,
@@ -153,6 +162,20 @@ pub const ColumnConstraint = struct {
         order: ?enum { asc, desc } = null,
         conflict: ?ConflictAlgo = null,
         autoincrement: bool = false,
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
+    };
+
+    /// A CHECK constraint. `no_inherit` is the
+    /// PostgreSQL NO INHERIT attribute.
+    pub const Check = struct {
+        expr: *Expr,
+        no_inherit: bool = false,
     };
     pub const NotNull = struct { conflict: ?ConflictAlgo = null };
     pub const Unique = struct {
@@ -160,6 +183,13 @@ pub const ColumnConstraint = struct {
         /// NULLS NOT DISTINCT (true) or NULLS
         /// DISTINCT (false), PostgreSQL.
         nulls_not_distinct: ?bool = null,
+        /// Storage parameters from WITH (...)
+        /// (PostgreSQL).
+        storage_params: SmallVector(StorageParam, 4) = .{},
+        /// True when a WITH (...) clause was written.
+        storage_present: bool = false,
+        /// USING INDEX TABLESPACE name (PostgreSQL).
+        tablespace: ?Name = null,
     };
     pub const Generated = union(enum) {
         stored: *Expr,
@@ -411,6 +441,10 @@ pub const CreateTable = struct {
     /// CREATE TABLE ... AS EXECUTE prepared
     /// statement (PostgreSQL), if present.
     as_execute: ?*ExecuteStmt = null,
+    /// WITH DATA (true) or WITH NO DATA (false)
+    /// after the AS query or EXECUTE form
+    /// (PostgreSQL), when written.
+    with_data: ?bool = null,
     /// CREATE TABLE ... OF type (PostgreSQL typed
     /// table), if present. Boxed: the payload is
     /// far larger than the other table forms.
@@ -499,6 +533,12 @@ pub const CreateView = struct {
     if_not_exists: bool,
     name: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
+    /// Storage parameters from WITH (...)
+    /// (PostgreSQL security_barrier,
+    /// security_invoker, and check_option).
+    storage_params: SmallVector(StorageParam, 2) = .{},
+    /// True when a WITH (...) clause was written.
+    storage_present: bool = false,
     /// A query statement.
     /// The view query.
     query: *Query,
@@ -560,6 +600,9 @@ pub const CreateTrigger = struct {
         insert,
         update: SmallVector(Name, 2),
         delete,
+        /// TRUNCATE (PostgreSQL, statement-level
+        /// only).
+        truncate,
     };
 
     /// One REFERENCING element: OLD or NEW, TABLE
@@ -686,6 +729,10 @@ pub const AlterTable = struct {
     if_exists: bool,
     /// True when ONLY preceded the table name.
     only: bool = false,
+    /// True when the inheritance star followed
+    /// the table name (PostgreSQL): the action
+    /// applies to the table and its descendants.
+    star: bool = false,
     /// ALL IN TABLESPACE name (PostgreSQL); the
     /// table name is then absent (empty parts).
     all_in_tablespace: ?Name = null,
@@ -712,6 +759,9 @@ pub const AlterTable = struct {
         /// RENAME CONSTRAINT from TO to
         /// (PostgreSQL).
         rename_constraint: RenameConstraint,
+        /// ALTER CONSTRAINT name deferrability
+        /// (PostgreSQL).
+        alter_constraint: AlterConstraint,
         /// OWNER TO role (PostgreSQL).
         owner_to: Name,
         /// SET SCHEMA name (PostgreSQL).
@@ -754,6 +804,18 @@ pub const AlterTable = struct {
 
     /// RENAME CONSTRAINT from TO to.
     pub const RenameConstraint = struct { from: Name, to: Name };
+
+    /// ALTER CONSTRAINT name with DEFERRABLE,
+    /// NOT DEFERRABLE, INITIALLY DEFERRED, or
+    /// INITIALLY IMMEDIATE attributes. A repeated
+    /// identical attribute collapses; conflicting
+    /// attributes are a parse error, as in
+    /// PostgreSQL.
+    pub const AlterConstraint = struct {
+        name: Name,
+        deferrable: ?bool = null,
+        initially: ?enum { deferred, immediate } = null,
+    };
 
     /// A REPLICA IDENTITY specification.
     pub const ReplicaIdentity = union(enum) {
@@ -834,6 +896,9 @@ pub const AlterTable = struct {
         /// DROP EXPRESSION [IF EXISTS]
         /// (PostgreSQL).
         drop_expression: DropExpression,
+        /// SET EXPRESSION AS (expr) on a
+        /// generated column (PostgreSQL).
+        set_expression: *Expr,
         /// OPTIONS (...) foreign-data-wrapper
         /// options (PostgreSQL).
         fdw_options: SmallVector(FdwOption, 2),
@@ -1444,6 +1509,10 @@ pub const FunctionOptions = struct {
     strictness: ?enum { strict, called_on_null_input } = null,
     /// SECURITY DEFINER or SECURITY INVOKER.
     security: ?enum { definer, invoker } = null,
+    /// True when the EXTERNAL SECURITY spelling
+    /// was written. The two spellings conflict in
+    /// one option list, as in PostgreSQL.
+    security_external: bool = false,
     /// LEAKPROOF (true) or NOT LEAKPROOF (false).
     leakproof: ?bool = null,
     /// PARALLEL SAFE, RESTRICTED, or UNSAFE.
@@ -1671,7 +1740,7 @@ pub const CreateDomain = struct {
         pub const Kind = union(enum) {
             not_null,
             null_,
-            check: *Expr,
+            check: ColumnConstraint.Check,
             default: *Expr,
             collate: Name,
             deferrable: ColumnConstraint.Deferrable,
@@ -1683,8 +1752,9 @@ pub const CreateDomain = struct {
 /// is absent only in the AUTHORIZATION form,
 /// where the schema takes the role name.
 /// Embedded elements are the CREATE TABLE, VIEW,
-/// INDEX, SEQUENCE, and TRIGGER statements the
-/// PostgreSQL grammar admits there.
+/// INDEX, SEQUENCE, and TRIGGER statements and
+/// the privilege GRANT statements the PostgreSQL
+/// grammar admits there.
 pub const CreateSchema = struct {
     span: Span,
     /// True when IF NOT EXISTS was written.
@@ -1826,6 +1896,14 @@ pub const SetStmt = struct {
         /// SET TRANSACTION SNAPSHOT 'snapshot'.
         transaction_snapshot: []const u8,
         time_zone: TimeZone,
+        /// SET SCHEMA 'name', the legacy spelling
+        /// of SET search_path. The schema need not
+        /// exist, as in PostgreSQL.
+        schema: []const u8,
+        /// SET NAMES 'encoding', the legacy
+        /// spelling of SET client_encoding; null
+        /// is SET NAMES DEFAULT.
+        names: ?[]const u8,
     };
 
     /// SET CONSTRAINTS {ALL | name [, ...]}
@@ -1923,13 +2001,15 @@ pub const Grant = struct {
     span: Span,
     revoke: bool = false,
     kind: Kind,
-    /// REVOKE GRANT OPTION FOR / ADMIN OPTION
-    /// FOR.
-    option_for: bool = false,
+    /// REVOKE {GRANT|ADMIN|INHERIT|SET} OPTION
+    /// FOR: the option kind being revoked.
+    option_for: ?OptionKind = null,
     grantees: SmallVector(Grantee, 2),
-    /// WITH GRANT OPTION (privileges) or WITH
-    /// ADMIN OPTION (role membership).
+    /// WITH GRANT OPTION on a privilege grant.
     with_option: bool = false,
+    /// WITH ADMIN/INHERIT/SET options on a role
+    /// membership grant, in written order.
+    role_options: SmallVector(RoleOption, 3) = .{},
     /// GRANTED BY role.
     granted_by: ?Grantee = null,
     behavior: ?enum { cascade, restrict } = null,
@@ -1938,6 +2018,20 @@ pub const Grant = struct {
         privileges: Privileges,
         /// Role membership: the roles granted.
         roles: SmallVector(Name, 2),
+    };
+
+    /// A grant option kind. GRANT applies to
+    /// privileges; ADMIN, INHERIT, and SET apply
+    /// to role membership.
+    pub const OptionKind = enum { grant, admin, inherit, set };
+
+    /// One WITH option on a role membership
+    /// grant: ADMIN OPTION (value null), INHERIT
+    /// TRUE, SET FALSE, and so on.
+    pub const RoleOption = struct {
+        kind: enum { admin, inherit, set },
+        /// Null for the OPTION spelling.
+        value: ?bool = null,
     };
 
     pub const Privileges = struct {
@@ -2016,6 +2110,7 @@ pub const Comment = struct {
         collation: QualifiedName,
         column: QualifiedName,
         constraint_on_table: NamedOnTable,
+        constraint_on_domain: NamedOnDomain,
         conversion: QualifiedName,
         database: Name,
         domain: QualifiedName,
@@ -2062,6 +2157,11 @@ pub const Comment = struct {
     pub const NamedOnTable = struct {
         name: Name,
         table: QualifiedName,
+    };
+
+    pub const NamedOnDomain = struct {
+        name: Name,
+        domain: QualifiedName,
     };
 
     pub const Transform = struct {

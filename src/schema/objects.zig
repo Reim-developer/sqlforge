@@ -208,6 +208,13 @@ pub fn canonicalTypeId(self: anytype, declared: []const u8) CheckError![]const u
 /// ROLE in the schema, or one of the predefined
 /// roles every installation carries.
 pub fn roleKnown(self: anytype, key: []const u8) bool {
+    // The role specifications CURRENT_USER,
+    // SESSION_USER, and CURRENT_ROLE name the
+    // connecting role in every role position
+    // PostgreSQL admits them.
+    if (std.mem.eql(u8, key, "current_user") or
+        std.mem.eql(u8, key, "session_user") or
+        std.mem.eql(u8, key, "current_role")) return true;
     for (self.roles) |role| {
         if (std.mem.eql(u8, role.key, key)) return true;
     }
@@ -982,7 +989,12 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
         switch (constraint.kind) {
             .not_null => record.not_null = true,
             .null_ => record.not_null = false,
-            .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+            .check => |chk| {
+                if (chk.no_inherit) {
+                    try self.fail(constraint.span, .constraint_violation, display, "check constraints for domains cannot be marked NO INHERIT", .{});
+                }
+                try checkDomainConstraintExpr(self, chk.expr, base);
+            },
             .default => |expr| {
                 record.has_default = true;
                 const scope = try self.newScope(null);
@@ -1619,7 +1631,7 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
                 ty.constraint_keys = try self.finish([]const u8, 2, &keys);
             }
             switch (add.constraint.kind) {
-                .check => |expr| try checkDomainConstraintExpr(self, expr, base),
+                .check => |chk| try checkDomainConstraintExpr(self, chk.expr, base),
                 .not_null => ty.not_null = true,
                 .null_ => ty.not_null = false,
                 .default => ty.has_default = true,

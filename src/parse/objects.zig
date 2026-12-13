@@ -455,6 +455,20 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions, alter: bool) 
             opts.strictness = .called_on_null_input;
             continue;
         }
+        if (self.atWord("external") and self.peekWordIs(1, "security")) {
+            if (opts.security != null) return optionConflict(self);
+            _ = self.advance();
+            _ = self.advance();
+            opts.security_external = true;
+            if (self.eatWord("definer")) {
+                opts.security = .definer;
+            } else if (self.eatWord("invoker")) {
+                opts.security = .invoker;
+            } else {
+                return self.fail(.unexpected_token, "DEFINER or INVOKER");
+            }
+            continue;
+        }
         if (self.eatWord("security")) {
             if (opts.security != null) return optionConflict(self);
             if (self.eatWord("definer")) {
@@ -1017,7 +1031,10 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
             _ = try self.expect(.lparen, "'('");
             const e = try self.parseExpr();
             _ = try self.expect(.rparen, "')'");
-            kind = .{ .check = e };
+            kind = .{ .check = .{
+                .expr = e,
+                .no_inherit = self.parseNoInheritOpt(),
+            } };
         } else if (self.eatKw(.default)) {
             // The domain default is a b_expr: it
             // binds tighter than AND and OR.
@@ -1131,9 +1148,6 @@ pub fn parseCreateSchema(self: anytype) Error!Statement {
     cs.if_not_exists = try self.eatIfNotExists();
     if (!self.atWord("authorization")) {
         cs.name = try self.parseColId();
-    } else if (cs.if_not_exists) {
-        // IF NOT EXISTS requires a schema name.
-        return self.fail(.expected_identifier, "schema name");
     }
     if (self.eatWord("authorization")) {
         // A role specification: a non-reserved name
@@ -1149,7 +1163,18 @@ pub fn parseCreateSchema(self: anytype) Error!Statement {
     // KiB, so an inline buffer here would dominate
     // the parser frame.
     var elements: SmallVector(Statement, 0) = .{};
-    while (self.atKw(.create)) {
+    while (self.atKw(.create) or self.atKw(.grant)) {
+        if (self.atKw(.grant)) {
+            // An embedded GRANT is the privilege
+            // form only; a role membership grant is
+            // a syntax error in PostgreSQL.
+            const grant = try self.parseGrant();
+            if (grant.kind.grant.kind == .roles) {
+                return self.failAt(grant.span, .unexpected_token, "schema element");
+            }
+            try elements.append(self.arena, grant);
+            continue;
+        }
         if (!atSchemaElement(self)) {
             return self.fail(.unexpected_token, "schema element");
         }
@@ -1191,10 +1216,16 @@ pub fn parseCreateSequence(self: anytype, temp: bool, unlogged: bool) Error!Stat
     });
     cs.if_not_exists = try self.eatIfNotExists();
     cs.name = try self.parsePgQualifiedName();
-    if (self.eatKw(.as)) {
-        cs.data_type = try self.parsePgTypeName();
-    }
-    while (try self.parseSequenceOption(&cs.options)) {
+    // AS type may appear before, between, or after
+    // the sequence options; a second AS type is a
+    // conflicting option, as in PostgreSQL.
+    while (true) {
+        if (self.eatKw(.as)) {
+            if (cs.data_type != null) return optionConflict(self);
+            cs.data_type = try self.parsePgTypeName();
+            continue;
+        }
+        if (!try self.parseSequenceOption(&cs.options)) break;
         if (cs.options.sequence_name != null) {
             // SEQUENCE NAME is an identity option,
             // not a CREATE SEQUENCE option;
@@ -1615,11 +1646,17 @@ fn parseAlterSequence(self: anytype, start: Token) Error!Statement {
     var options: ast.AlterSequence.Options = .{
         .options = .{ .span = self.cur().span },
     };
-    if (self.eatKw(.as)) {
-        options.data_type = try self.parsePgTypeName();
-    }
+    // AS type may appear before, between, or after
+    // the sequence options; a second AS type is a
+    // conflicting option, as in PostgreSQL.
     var count: usize = 0;
-    while (try self.parseSequenceOption(&options.options)) {
+    while (true) {
+        if (self.eatKw(.as)) {
+            if (options.data_type != null) return optionConflict(self);
+            options.data_type = try self.parsePgTypeName();
+            continue;
+        }
+        if (!try self.parseSequenceOption(&options.options)) break;
         if (options.options.sequence_name != null) {
             return self.fail(.unexpected_token, "sequence option");
         }
@@ -1815,7 +1852,10 @@ fn parseAlterDomain(self: anytype, start: Token) Error!Statement {
             add.constraint = .{
                 .span = span,
                 .name = cname,
-                .kind = .{ .check = e },
+                .kind = .{ .check = .{
+                    .expr = e,
+                    .no_inherit = self.parseNoInheritOpt(),
+                } },
             };
         } else if (self.atKw(.not) and self.peekKw(1) == .null) {
             _ = self.advance();
@@ -2357,19 +2397,9 @@ pub fn parseCreateMaterializedView(self: anytype) Error!Statement {
     }
     _ = try self.expectKw(.as, "AS");
     stmt.query = try self.parseQuery();
-    stmt.with_data = try parseWithData(self);
+    stmt.with_data = try self.parseWithDataOpt();
     const boxed = try self.create(ast.CreateMaterializedView, stmt);
     return .{ .span = start.span, .kind = .{ .create_materialized_view = boxed } };
-}
-
-/// Parse the optional WITH [NO] DATA tail.
-fn parseWithData(self: anytype) Error!?bool {
-    if (!self.eatKw(.with)) return null;
-    const no = self.eatWord("no");
-    if (!self.eatWord("data")) {
-        return self.fail(.unexpected_token, "DATA");
-    }
-    return !no;
 }
 
 /// Parse ALTER MATERIALIZED VIEW (PostgreSQL).
@@ -2499,7 +2529,7 @@ pub fn parseRefreshMaterializedView(self: anytype) Error!Statement {
     {
         return self.fail(.unexpected_token, "WITH DATA");
     }
-    stmt.with_data = try parseWithData(self);
+    stmt.with_data = try self.parseWithDataOpt();
     const boxed = try self.create(ast.RefreshMaterializedView, stmt);
     return .{ .span = start.span, .kind = .{ .refresh_materialized_view = boxed } };
 }

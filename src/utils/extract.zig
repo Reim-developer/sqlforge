@@ -160,6 +160,7 @@ const GrantGrantee = Grant.Grantee;
 const GrantFunctionSignature = Grant.FunctionSignature;
 const Comment = ast.Comment;
 const CommentNamedOnTable = Comment.NamedOnTable;
+const CommentNamedOnDomain = Comment.NamedOnDomain;
 const CommentOperatorClassName = Comment.OperatorClassName;
 const CommentTransform = Comment.Transform;
 const CreateRule = ast.CreateRule;
@@ -505,6 +506,11 @@ fn nameRole(
     if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "subscription")) return .{ .role = .subscription_name };
     if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "tablespace")) return .{ .role = .tablespace_name };
     if (P == CommentNamedOnTable and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == CommentNamedOnDomain and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == ast.AlterTable.AlterConstraint and isField(field, "name")) return .{ .role = .constraint_reference };
+    if (P == ast.ColumnConstraint.PrimaryKey and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == ast.ColumnConstraint.Unique and isField(field, "tablespace")) return .{ .role = .tablespace_name };
+    if (P == ast.ForeignKey.Action and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == CommentOperatorClassName and isField(field, "method")) return .{ .role = .index_method };
     if (P == CommentTransform and isField(field, "language")) return .{ .role = .language_name };
     if (P == CreateRule and isField(field, "name")) return .{ .role = .rule_definition };
@@ -652,6 +658,7 @@ fn qnRole(
     if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "type")) return .{ .plain = .type_name };
     if (P == Comment and isField(field, "target") and U == Comment.Target and isVariant(variant, "view")) return .{ .plain = .table_reference };
     if (P == CommentNamedOnTable and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == CommentNamedOnDomain and isField(field, "domain")) return .{ .plain = .type_name };
     if (P == CommentOperatorClassName and isField(field, "name")) return .{ .plain = .operator_class_reference };
     if (P == CreateRule and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == AlterRule and isField(field, "table")) return .{ .plain = .table_reference };

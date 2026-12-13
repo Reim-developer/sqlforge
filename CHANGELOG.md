@@ -114,6 +114,22 @@
   `JSON_ARRAY` query element with `FORMAT JSON` parse,
   print, and schema-check their input and `RETURNING`
   type rules.
+- PostgreSQL command subforms: `CREATE TABLE AS ...
+  WITH DATA` / `WITH NO DATA`, `CREATE VIEW WITH
+  (security_barrier, security_invoker, check_option)`,
+  embedded `GRANT` in `CREATE SCHEMA` and `CREATE
+  SCHEMA IF NOT EXISTS AUTHORIZATION`, column `CHECK
+  ... NO INHERIT`, foreign key `ON DELETE SET NULL` /
+  `SET DEFAULT` column lists, column `PRIMARY KEY` and
+  `UNIQUE` index options, `TRUNCATE` trigger events,
+  `EXTERNAL SECURITY DEFINER` / `INVOKER`, `ALTER
+  TABLE ALTER CONSTRAINT` deferrability, `ALTER COLUMN
+  SET EXPRESSION`, the `ALTER TABLE t *` inheritance
+  star, sequence `AS` type in any option position,
+  role `GRANT` `ADMIN` / `INHERIT` / `SET` option
+  lists, `SET SCHEMA` and `SET NAMES`, and `COMMENT ON
+  CONSTRAINT ... ON DOMAIN` parse, print, and
+  schema-check their decidable rules.
 - The playground enables PostgreSQL: the dialect selector
   offers SQLite and PostgreSQL (partial), with
   PostgreSQL presets and editor highlighting and

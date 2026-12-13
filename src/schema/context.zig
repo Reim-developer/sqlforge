@@ -1856,6 +1856,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const scopeFromColumns = ddl_mod.scopeFromColumns;
 
         pub const validateForeignKey = ddl_mod.validateForeignKey;
+        pub const validateIndexOptions = ddl_mod.validateIndexOptions;
 
         /// Derive the table shape of a CREATE TABLE. Returns
         /// null when the statement is skipped (existing table

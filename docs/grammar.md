@@ -340,7 +340,8 @@ Implemented forms:
 - Data definition: `CREATE TABLE` (including temporary
   and unlogged tables, `ON COMMIT`, `CREATE TABLE AS` a
   query, `TABLE` command, or `EXECUTE` prepared
-  statement, typed tables (`OF type` with `WITH
+  statement, with a column name list and `WITH DATA` /
+  `WITH NO DATA`, typed tables (`OF type` with `WITH
   OPTIONS` column elements), generated columns, and
   `LIKE` source elements with `INCLUDING` / `EXCLUDING`
   options),
@@ -358,22 +359,29 @@ Implemented forms:
   storage parameters, tablespaces, partial-index
   predicates, unnamed indexes) and `DROP INDEX
   CONCURRENTLY`; `EXCLUDE` constraints and the index
-  options of `UNIQUE` and `PRIMARY KEY` constraints
-  (`INCLUDE`, storage parameters, `USING INDEX
-  TABLESPACE`, `USING INDEX` in `ALTER TABLE`), with
+  options of `UNIQUE` and `PRIMARY KEY` constraints,
+  in table and column form (`INCLUDE` in table form,
+  storage parameters, `USING INDEX TABLESPACE`,
+  `USING INDEX` in `ALTER TABLE`), with
   `DEFERRABLE`, `NOT VALID`, and `NO INHERIT`
-  constraint attributes;
+  constraint attributes, column `CHECK ... NO
+  INHERIT`, and foreign key `ON DELETE SET NULL` /
+  `SET DEFAULT` column lists;
   `CREATE VIEW`, `CREATE OR REPLACE VIEW`, and
   `CREATE RECURSIVE VIEW` (the column name list is
-  required), with `WITH [LOCAL | CASCADED] CHECK
+  required), with `WITH (security_barrier,
+  security_invoker, check_option)` storage options
+  before `AS` and `WITH [LOCAL | CASCADED] CHECK
   OPTION`;
   `CREATE TRIGGER` and `CREATE OR REPLACE TRIGGER` with
-  `REFERENCING` transition tables and
+  `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` events
+  in `OR` lists, `REFERENCING` transition tables, and
   `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`;
   `CREATE FUNCTION` and `CREATE PROCEDURE`, including
   `OR REPLACE`, argument modes and defaults, `RETURNS`
   type, `SETOF`, `TABLE`, and `trigger` forms, language,
-  volatility, strictness, security, leakproof, parallel,
+  volatility, strictness, security and `EXTERNAL
+  SECURITY`, leakproof, parallel,
   window, `COST` / `ROWS`, `SUPPORT`, `TRANSFORM`, and
   `SET` clauses, opaque string, `BEGIN ATOMIC`, and
   `RETURN` bodies, and `%TYPE` anchored argument and
@@ -397,8 +405,11 @@ Implemented forms:
   recognized option rejects; `CREATE DOMAIN` with
   constraints,
   default, and collate; `CREATE SCHEMA` with
-  `AUTHORIZATION`, `IF NOT EXISTS`, and embedded
-  elements; `CREATE SEQUENCE` with all sequence options;
+  `AUTHORIZATION` (including `IF NOT EXISTS` with no
+  schema name), `IF NOT EXISTS`, and embedded elements
+  including privilege `GRANT`; `CREATE SEQUENCE` with
+  all sequence options and `AS` type in any option
+  position;
   `CREATE EXTENSION` with `SCHEMA`, `VERSION`, `FROM`,
   and `CASCADE`; `CREATE OPERATOR CLASS` and
   `CREATE OPERATOR FAMILY`;
@@ -406,7 +417,10 @@ Implemented forms:
   and constraint; set and drop default, `NOT NULL`,
   data type with collation, storage, statistics, and
   attribute options; add, drop, and validate
-  constraint; `ATTACH` and `DETACH PARTITION`,
+  constraint; `ALTER CONSTRAINT` deferrability and
+  `ALTER COLUMN SET EXPRESSION` on a generated column;
+  the inheritance star (`ALTER TABLE t * ...`) and
+  `ONLY (t)`; `ATTACH` and `DETACH PARTITION`,
   including `CONCURRENTLY` and `FINALIZE`; identity
   `ADD`, `DROP`, and `SET` forms; `OWNER TO`, `SET
   SCHEMA`, row level security, `CLUSTER ON`, storage
@@ -418,14 +432,16 @@ Implemented forms:
   owner, extension dependency, column statistics and
   options, and the `ALL IN TABLESPACE` form);
   `ALTER SEQUENCE` (all sequence options including
-  `RESTART` and `OWNED BY`, `AS` type, rename, owner,
+  `RESTART` and `OWNED BY`, `AS` type in any option
+  position, rename, owner,
   schema, logged state); `ALTER TYPE` (enum `ADD
   VALUE` and `RENAME VALUE`, composite attribute add,
   alter, drop, and rename, rename, owner, schema);
   `ALTER DOMAIN` (default, `NOT NULL`, add, drop, and
   validate constraint, rename, owner, schema);
   `ALTER FUNCTION` and `ALTER PROCEDURE` (volatility,
-  strictness, security, leakproof, parallel, `COST`,
+  strictness, security and `EXTERNAL SECURITY`,
+  leakproof, parallel, `COST`,
   `ROWS`, `SUPPORT`, `SET` and `RESET` clauses,
   rename, owner, schema, extension dependency);
   `REINDEX` (index, table, schema, database, and
@@ -455,13 +471,19 @@ Implemented forms:
   language, parameter, tablespace, foreign data
   wrapper, foreign server, and large object privileges
   and for role membership, with `ALL PRIVILEGES`,
-  column privileges, `WITH GRANT OPTION`,
-  `WITH ADMIN OPTION`, `GRANTED BY`, and `CASCADE` /
+  column privileges, `WITH GRANT OPTION`, role
+  membership `WITH ADMIN` / `INHERIT` / `SET` option
+  lists in `OPTION` and `TRUE` / `FALSE` spellings,
+  `REVOKE ADMIN` / `INHERIT` / `SET OPTION FOR`,
+  `GRANTED BY`, and `CASCADE` /
   `RESTRICT`; `SET`, `SHOW`, and `RESET` with session,
-  local, and transaction scopes, `FROM CURRENT`, and
-  `TO DEFAULT`; `PREPARE`, `EXECUTE`, and
+  local, and transaction scopes, `FROM CURRENT`,
+  `TO DEFAULT`, and the legacy `SET SCHEMA 'name'` and
+  `SET NAMES 'encoding'` spellings; `PREPARE`,
+  `EXECUTE`, and
   `DEALLOCATE`; `COMMENT ON` for the object kinds
-  PostgreSQL admits.
+  PostgreSQL admits, including `CONSTRAINT name ON
+  DOMAIN domain`.
 - Lexical forms: dollar-quoted and `E'...'` strings,
   dollar parameters (`$1`), nested block comments,
   bit strings, radix integers (`0b`, `0o`, `0x`) and

@@ -3926,5 +3926,121 @@
  {
   "ddl": "CREATE TABLE t(a int, b text, j jsonb, raw bytea);",
   "sql": "SELECT JSON('{\"a\": 1}' FORMAT JSON WITH UNIQUE KEYS), JSON_SERIALIZE('1' RETURNING varchar)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "CREATE TABLE ct AS SELECT a FROM t WITH NO DATA"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "CREATE TABLE ct (x) AS TABLE t WITH DATA"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "CREATE VIEW v WITH (security_barrier=true, check_option=local) AS SELECT a FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "CREATE VIEW v WITH (check_option=local) AS SELECT a + 1 AS x FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "CREATE VIEW v WITH (fillfactor=70) AS SELECT a FROM t"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SCHEMA sf_s CREATE TABLE tt(a int) GRANT SELECT ON tt TO CURRENT_USER"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE SCHEMA IF NOT EXISTS AUTHORIZATION CURRENT_USER"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(a int CHECK (a > 0) NO INHERIT)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DOMAIN dom AS int CHECK (VALUE > 0) NO INHERIT"
+ },
+ {
+  "ddl": "CREATE TABLE p(id int PRIMARY KEY, u int, UNIQUE (id, u));",
+  "sql": "CREATE TABLE c(x int, y int, FOREIGN KEY (x, y) REFERENCES p(id, u) ON DELETE SET NULL (x))"
+ },
+ {
+  "ddl": "CREATE TABLE p(id int PRIMARY KEY, u int, UNIQUE (id, u));",
+  "sql": "CREATE TABLE c(x int, y int, FOREIGN KEY (x, y) REFERENCES p(id, u) ON UPDATE SET NULL (x))"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(a int PRIMARY KEY USING INDEX TABLESPACE pg_default)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TABLE t(a int PRIMARY KEY USING INDEX TABLESPACE nosuchts)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int); CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;",
+  "sql": "CREATE TRIGGER trg AFTER TRUNCATE ON t FOR EACH STATEMENT EXECUTE FUNCTION tf()"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int); CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;",
+  "sql": "CREATE TRIGGER trg AFTER TRUNCATE ON t FOR EACH ROW EXECUTE FUNCTION tf()"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE FUNCTION f() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'"
+ },
+ {
+  "ddl": "CREATE TABLE p(id int PRIMARY KEY); CREATE TABLE c(a int, CONSTRAINT c_fk FOREIGN KEY (a) REFERENCES p(id), CONSTRAINT c_ck CHECK (a > 0));",
+  "sql": "ALTER TABLE c ALTER CONSTRAINT c_fk DEFERRABLE INITIALLY DEFERRED"
+ },
+ {
+  "ddl": "CREATE TABLE p(id int PRIMARY KEY); CREATE TABLE c(a int, CONSTRAINT c_fk FOREIGN KEY (a) REFERENCES p(id), CONSTRAINT c_ck CHECK (a > 0));",
+  "sql": "ALTER TABLE c ALTER CONSTRAINT c_ck DEFERRABLE"
+ },
+ {
+  "ddl": "CREATE TABLE gen(a int, b int GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "ALTER TABLE gen ALTER COLUMN b SET EXPRESSION AS (a + 2)"
+ },
+ {
+  "ddl": "CREATE TABLE gen(a int, b int GENERATED ALWAYS AS (a + 1) STORED);",
+  "sql": "ALTER TABLE gen ALTER COLUMN a SET EXPRESSION AS (1)"
+ },
+ {
+  "ddl": "CREATE TABLE t(a int);",
+  "sql": "ALTER TABLE t * ADD COLUMN c int"
+ },
+ {
+  "ddl": "CREATE SEQUENCE seq;",
+  "sql": "ALTER SEQUENCE seq RESTART AS smallint"
+ },
+ {
+  "ddl": "CREATE ROLE sf_r1; CREATE ROLE sf_r2;",
+  "sql": "GRANT sf_r1 TO sf_r2 WITH ADMIN OPTION, INHERIT FALSE, SET TRUE"
+ },
+ {
+  "ddl": "CREATE ROLE sf_r1; CREATE ROLE sf_r2;",
+  "sql": "REVOKE INHERIT OPTION FOR sf_r1 FROM sf_r2"
+ },
+ {
+  "ddl": "",
+  "sql": "SET SCHEMA 'nosuchschema'"
+ },
+ {
+  "ddl": "",
+  "sql": "SET NAMES 'UTF8'"
+ },
+ {
+  "ddl": "",
+  "sql": "SET NAMES 'nosuchencoding'"
+ },
+ {
+  "ddl": "CREATE DOMAIN dom AS int CONSTRAINT ck CHECK (VALUE > 0);",
+  "sql": "COMMENT ON CONSTRAINT ck ON DOMAIN dom IS 'x'"
+ },
+ {
+  "ddl": "CREATE DOMAIN dom AS int CONSTRAINT ck CHECK (VALUE > 0);",
+  "sql": "COMMENT ON CONSTRAINT missing ON DOMAIN dom IS 'x'"
  }
 ]

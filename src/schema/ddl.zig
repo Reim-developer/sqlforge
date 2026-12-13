@@ -212,6 +212,28 @@ fn keySetEql(a: []const []const u8, b: []const []const u8) bool {
 /// types must be comparable with the target types.
 pub fn validateForeignKey(self: anytype, fk: ast.ForeignKey, local: []const Column, span: Span, self_table: ?*const Table) CheckError!void {
     const immediate = self.dialect.fk_validation == .immediate;
+    if (immediate) {
+        // A SET NULL or SET DEFAULT column list is
+        // admitted only for ON DELETE, and each
+        // named column must be part of the key.
+        if (fk.on_update) |action| {
+            if (action.columns.len > 0) {
+                try self.fail(span, .constraint_violation, "", "a column list with SET NULL or SET DEFAULT is only supported for ON DELETE actions", .{});
+            }
+        }
+        if (fk.on_delete) |action| {
+            for (action.columns.constItems()) |col_name| {
+                const ckey = try self.nameKey(col_name);
+                var part = false;
+                for (local) |lc| {
+                    if (std.mem.eql(u8, lc.key, ckey)) part = true;
+                }
+                if (!part) {
+                    try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "column referenced in ON DELETE SET action must be part of foreign key: {s}", .{self.nameText(col_name)});
+                }
+            }
+        }
+    }
     const local_count = local.len;
     const parts = fk.table.parts.constItems();
     const key = try self.nameKey(parts[parts.len - 1]);
@@ -420,9 +442,11 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
     const key = target.key;
     const temp_ns = target.temp_ns;
     if (ct.as_query) |query| {
+        try validateCreateTableOptions(self, ct, display);
         return try deriveCreateTableAs(self, ct, query, target);
     }
     if (ct.as_execute) |execute_stmt| {
+        try validateCreateTableOptions(self, ct, display);
         return try deriveCreateTableAsExecute(self, ct, execute_stmt, target);
     }
     if (ct.of_type) |of_type| {
@@ -548,6 +572,31 @@ pub fn deriveCreateTable(self: anytype, ct: *const ast.CreateTable) CheckError!?
         .partition_strategy = strategy,
         .partition_key_cols = partition_key_cols,
     };
+}
+
+/// Validate the index options of a PRIMARY KEY,
+/// UNIQUE, or EXCLUDE constraint: the storage
+/// parameter names PostgreSQL admits on the
+/// constraint index and the tablespace name.
+pub fn validateIndexOptions(self: anytype, params: anytype, tablespace: ?ast.Name) CheckError!void {
+    if (self.dialect.object_namespace != .postgres) return;
+    const known_params = [_][]const u8{ "fillfactor", "deduplicate_items" };
+    for (params.constItems()) |param| {
+        const name = try std.ascii.allocLowerString(self.alloc, try self.qualifiedText(param.name));
+        var known = false;
+        for (known_params) |k| {
+            if (std.mem.eql(u8, name, k)) known = true;
+        }
+        if (!known) {
+            try self.fail(param.span, .constraint_violation, name, "unrecognized parameter: {s}", .{name});
+        }
+    }
+    if (tablespace) |ts| {
+        const name = try std.ascii.allocLowerString(self.alloc, self.nameText(ts));
+        if (!std.mem.eql(u8, name, "pg_default") and !std.mem.eql(u8, name, "pg_global")) {
+            try self.fail(ts.span, .constraint_violation, name, "tablespace does not exist: {s}", .{name});
+        }
+    }
 }
 
 /// Validate CREATE TABLE options PostgreSQL decides
@@ -1300,7 +1349,7 @@ fn collectCreateTableDeps(self: anytype, ct: *const ast.CreateTable, provisional
     for (ct.columns.constItems()) |def| {
         for (def.constraints.constItems()) |constraint| {
             switch (constraint.kind) {
-                .check => |e| try checks.append(self.alloc, e.span.slice(self.source)),
+                .check => |chk| try checks.append(self.alloc, chk.expr.span.slice(self.source)),
                 .references => |fk| try self.collectFkRefs(fk_refs, fk, provisional),
                 else => {},
             }
@@ -1326,14 +1375,17 @@ fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const 
     }
     for (ct.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
-            .primary_key, .empty => {},
+            .primary_key => |k| try self.validateIndexOptions(k.storage_params, k.tablespace),
+            .empty => {},
             .exclude => |ex| {
+                try self.validateIndexOptions(ex.storage_params, ex.tablespace);
                 for (ex.elements.constItems()) |element| {
                     try self.checkIndexedColumn(element.column, scope);
                 }
                 try self.noteUnchecked(constraint.span, "EXCLUDE constraint");
             },
             .unique => |k| {
+                try self.validateIndexOptions(k.storage_params, k.tablespace);
                 var set: SmallVector([]const u8, 4) = .{};
                 var all_columns = true;
                 for (k.columns.constItems()) |indexed| {
@@ -1565,10 +1617,12 @@ pub fn validateColumnDefExprs(self: anytype, def: ast.ColumnDef, col_index_in: u
     } else .{ .name = self.nameText(def.name), .key = def_key, .class = .any, .nullable = true };
     for (def.constraints.constItems()) |constraint| {
         switch (constraint.kind) {
-            .check => |e| {
-                const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
-                try self.checkBooleanOperand(e.span, info, "CHECK");
+            .check => |chk| {
+                const info = try self.checkDdlExpr(chk.expr, scope, .{ .allow_column_refs = true, .what = "CHECK constraint" });
+                try self.checkBooleanOperand(chk.expr.span, info, "CHECK");
             },
+            .primary_key => |pk| try self.validateIndexOptions(pk.storage_params, pk.tablespace),
+            .unique => |uq| try self.validateIndexOptions(uq.storage_params, uq.tablespace),
             .default => |e| {
                 const info = try self.checkDdlExpr(e, scope, .{ .allow_column_refs = false, .what = "DEFAULT" });
                 if (self.dialect.default_type_checked) {
@@ -1816,12 +1870,107 @@ fn viewUpdatableFlags(self: anytype, query: *const ast.Query, col_count: usize) 
     return self.finish(bool, 8, &flags);
 }
 
+/// The written text of a storage parameter value:
+/// a literal, a bare word, or a signed number.
+/// Null for any other expression shape, which
+/// PostgreSQL rejects as an invalid option value.
+fn storageParamValueText(self: anytype, value: ?*const Expr) CheckError!?[]const u8 {
+    const expr = value orelse return null;
+    switch (expr.kind) {
+        .literal => |lit| switch (lit) {
+            .true_ => return "true",
+            .false_ => return "false",
+            .number, .string => |text| return text,
+            else => return null,
+        },
+        .column => |col| {
+            if (col.parts.len != 1) return null;
+            return self.nameText(col.parts.constItems()[0]);
+        },
+        .unary => |u| {
+            if (u.op == .neg and u.expr.kind == .literal and
+                u.expr.kind.literal == .number)
+            {
+                return try std.fmt.allocPrint(self.alloc, "-{s}", .{u.expr.kind.literal.number});
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
+/// True when the text is a PostgreSQL Boolean
+/// option value: true, false, yes, no, on, off,
+/// their prefixes, t, f, y, n, 1, or 0.
+fn isBoolOptionText(text: []const u8) bool {
+    const values = [_][]const u8{
+        "t", "tr", "tru", "true", "f",  "fa", "fal", "fals", "false",
+        "y", "ye", "yes", "n",    "no", "on", "off", "1",    "0",
+    };
+    for (values) |v| {
+        if (std.ascii.eqlIgnoreCase(text, v)) return true;
+    }
+    return false;
+}
+
+/// Validate the WITH (...) options of CREATE VIEW
+/// against the PostgreSQL view options:
+/// security_barrier and security_invoker take
+/// Boolean values, check_option takes local or
+/// cascaded, and any other name, a repeated
+/// option, or a check_option also spelled as the
+/// trailing WITH CHECK OPTION clause rejects.
+/// Returns true when a check_option option was
+/// written, so the auto-updatable rule applies to
+/// it as it does to the trailing clause.
+fn validateViewOptions(self: anytype, cv: *const ast.CreateView, display: []const u8) CheckError!bool {
+    if (self.dialect.object_namespace != .postgres) return false;
+    var seen: SmallVector([]const u8, 2) = .{};
+    var has_check_option = false;
+    for (cv.storage_params.constItems()) |param| {
+        const name = try std.ascii.allocLowerString(self.alloc, try self.qualifiedText(param.name));
+        for (seen.constItems()) |prev| {
+            if (std.mem.eql(u8, prev, name)) {
+                try self.fail(param.span, .constraint_violation, name, "parameter specified more than once: {s}", .{name});
+            }
+        }
+        try seen.append(self.alloc, name);
+        const is_bool = std.mem.eql(u8, name, "security_barrier") or
+            std.mem.eql(u8, name, "security_invoker");
+        if (!is_bool and !std.mem.eql(u8, name, "check_option")) {
+            try self.fail(param.span, .constraint_violation, name, "unrecognized parameter: {s}", .{name});
+            continue;
+        }
+        // A bare Boolean option means true; a bare
+        // check_option is the invalid value true.
+        const text = (try storageParamValueText(self, param.value)) orelse
+            if (param.value == null) "true" else "";
+        if (is_bool) {
+            if (!isBoolOptionText(text)) {
+                try self.fail(param.span, .constraint_violation, name, "invalid value for boolean option: {s}", .{name});
+            }
+        } else {
+            has_check_option = true;
+            if (!std.ascii.eqlIgnoreCase(text, "local") and
+                !std.ascii.eqlIgnoreCase(text, "cascaded"))
+            {
+                try self.fail(param.span, .constraint_violation, name, "invalid value for enum option: {s}", .{name});
+            }
+        }
+    }
+    if (has_check_option and cv.check_option != null) {
+        try self.fail(cv.span, .constraint_violation, display, "parameter specified more than once: check_option", .{});
+    }
+    return has_check_option;
+}
+
 pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Table {
     const dup_msg = try std.fmt.allocPrint(self.alloc, "relation already exists: {s}", .{self.nameText(cv.name.parts.constItems()[cv.name.parts.len - 1])});
     const target = (try resolveCreateTarget(self, cv.name, cv.span, cv.temp, cv.if_not_exists, "CREATE VIEW IF NOT EXISTS on an existing relation", dup_msg)) orelse return null;
     const display = target.display;
     const key = target.key;
     const temp_ns = target.temp_ns;
+    const option_check = try validateViewOptions(self, cv, display);
     // SQLite defers view-body validation to use: the
     // CREATE succeeds even when the body does not
     // resolve, and the error surfaces when the view is
@@ -1889,7 +2038,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     var columns: SmallVector(Column, 8) = .{};
     const col_count = if (pg_naming) outcome.cols.len else if (cv.columns.len > 0) cv.columns.len else outcome.cols.len;
     const updatable_flags = try viewUpdatableFlags(self, cv.query, outcome.cols.len);
-    if (cv.check_option != null) {
+    if (cv.check_option != null or option_check) {
         var any_updatable = false;
         for (updatable_flags) |flag| {
             if (flag) any_updatable = true;
@@ -2741,11 +2890,24 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         var has_insert = false;
         var has_update = false;
         var has_delete = false;
+        var has_truncate = false;
         for (ct.events.constItems()) |event| {
             switch (event) {
                 .insert => has_insert = true,
                 .update => has_update = true,
                 .delete => has_delete = true,
+                .truncate => has_truncate = true,
+            }
+        }
+        if (has_truncate and self.dialect.object_namespace == .postgres) {
+            if (ct.for_each != null and ct.for_each.? == .row) {
+                try self.fail(ct.span, .constraint_violation, table.name, "TRUNCATE FOR EACH ROW triggers are not supported", .{});
+            }
+            if (ct.referencing.len > 0) {
+                try self.fail(ct.span, .constraint_violation, table.name, "TRUNCATE triggers with transition tables are not supported", .{});
+            }
+            if (table.is_view) {
+                try self.fail(ct.span, .constraint_violation, table.name, "views cannot have TRUNCATE triggers: {s}", .{table.name});
             }
         }
         var seen_old = false;

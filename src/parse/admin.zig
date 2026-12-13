@@ -114,6 +114,37 @@ pub fn parseSet(self: anytype) Error!Statement {
         stmt.kind = .{ .time_zone = try self.parseTimeZoneValue() };
         return boxSet(self, start.span, stmt);
     }
+    // The legacy spellings take a string literal
+    // directly; SET schema TO ... is the ordinary
+    // parameter form and rejects in the checker
+    // as an unrecognized parameter, as in
+    // PostgreSQL.
+    if (self.atWord("schema") and self.peek(1).kind == .string) {
+        _ = self.advance();
+        stmt.kind = .{ .schema = try self.decodeAnyString(self.advance()) };
+        return boxSet(self, start.span, stmt);
+    }
+    if (self.atWord("schema") and
+        !(self.peekKw(1) == .to or self.peek(1).kind == .eq))
+    {
+        return self.fail(.unexpected_token, "SCHEMA string literal");
+    }
+    if (self.atWord("names") and
+        (self.peek(1).kind == .string or self.peekKw(1) == .default))
+    {
+        _ = self.advance();
+        if (self.eatKw(.default)) {
+            stmt.kind = .{ .names = null };
+        } else {
+            stmt.kind = .{ .names = try self.decodeAnyString(self.advance()) };
+        }
+        return boxSet(self, start.span, stmt);
+    }
+    if (self.atWord("names") and
+        !(self.peekKw(1) == .to or self.peek(1).kind == .eq))
+    {
+        return self.fail(.unexpected_token, "NAMES string literal or DEFAULT");
+    }
     stmt.kind = .{ .parameter = try self.parseSetClauseRest(start.span) };
     return boxSet(self, start.span, stmt);
 }
@@ -410,14 +441,21 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
         .grantees = .{},
     };
     if (revoke) {
-        if (self.eatKw(.grant)) {
+        const option_kind: ?ast.Grant.OptionKind =
+            if (self.eatKw(.grant))
+                .grant
+            else if (self.eatWord("admin"))
+                .admin
+            else if (self.eatWord("inherit"))
+                .inherit
+            else if (self.eatWord("set"))
+                .set
+            else
+                null;
+        if (option_kind) |kind| {
             if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
             if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
-            stmt.option_for = true;
-        } else if (self.eatWord("admin")) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            if (!self.eatWord("for")) return self.fail(.unexpected_token, "FOR");
-            stmt.option_for = true;
+            stmt.option_for = kind;
         }
     }
     // A privilege list followed by ON is a
@@ -447,6 +485,17 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
             ),
         };
     }
+    // GRANT OPTION FOR belongs to privileges;
+    // ADMIN, INHERIT, and SET OPTION FOR belong
+    // to role membership. PostgreSQL rejects the
+    // crossed forms as syntax errors.
+    if (stmt.option_for) |kind| {
+        const crossed = switch (stmt.kind) {
+            .privileges => kind != .grant,
+            .roles => kind == .grant,
+        };
+        if (crossed) return self.fail(.unexpected_token, "option kind");
+    }
     if (revoke) {
         _ = try self.expectKw(.from, "FROM");
     } else {
@@ -454,14 +503,41 @@ fn parseGrantRest(self: anytype, span: Span, revoke: bool) Error!Statement {
     }
     stmt.grantees = try parseGranteeList(self);
     if (!revoke and self.eatKw(.with)) {
-        if (self.eatKw(.grant)) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            stmt.with_option = true;
-        } else if (self.eatWord("admin")) {
-            if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
-            stmt.with_option = true;
-        } else {
-            return self.fail(.unexpected_token, "GRANT OPTION or ADMIN OPTION");
+        switch (stmt.kind) {
+            .privileges => {
+                if (!self.eatKw(.grant))
+                    return self.fail(.unexpected_token, "GRANT OPTION");
+                if (!self.eatWord("option")) return self.fail(.unexpected_token, "OPTION");
+                stmt.with_option = true;
+            },
+            .roles => {
+                // WITH ADMIN OPTION, INHERIT TRUE,
+                // SET FALSE, ...: a comma list where
+                // each item is complete.
+                while (true) {
+                    var option: ast.Grant.RoleOption = .{
+                        .kind = if (self.eatWord("admin"))
+                            .admin
+                        else if (self.eatWord("inherit"))
+                            .inherit
+                        else if (self.eatWord("set"))
+                            .set
+                        else
+                            return self.fail(.unexpected_token, "ADMIN, INHERIT, or SET option"),
+                    };
+                    if (self.eatWord("option")) {
+                        option.value = null;
+                    } else if (self.eatWord("true")) {
+                        option.value = true;
+                    } else if (self.eatWord("false")) {
+                        option.value = false;
+                    } else {
+                        return self.fail(.unexpected_token, "OPTION, TRUE, or FALSE");
+                    }
+                    try stmt.role_options.append(self.arena, option);
+                    if (!self.eat(.comma)) break;
+                }
+            },
         }
     }
     if (self.eatWord("granted")) {
@@ -757,7 +833,18 @@ fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
         return .{ .column = try self.parsePgQualifiedName() };
     }
     if (self.eatKw(.constraint)) {
-        return .{ .constraint_on_table = try parseNamedOnTable(self) };
+        const name = try self.parseColId();
+        _ = try self.expectKw(.on, "ON");
+        if (self.eatWord("domain")) {
+            return .{ .constraint_on_domain = .{
+                .name = name,
+                .domain = try self.parsePgQualifiedName(),
+            } };
+        }
+        return .{ .constraint_on_table = .{
+            .name = name,
+            .table = try self.parsePgQualifiedName(),
+        } };
     }
     if (self.eatWord("conversion")) {
         return .{ .conversion = try self.parsePgQualifiedName() };
