@@ -1062,6 +1062,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .between => |b| {
             try w.writeAll(if (b.negated) " NOT BETWEEN " else " BETWEEN ");
+            if (b.symmetric) try w.writeAll("SYMMETRIC ");
             f.stage = .third_done;
             try pushFrame(ctx, .{ .expr = .{ .e = b.low, .ctx_bp = ast.bp.above_comparison } });
         },
@@ -1111,6 +1112,12 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .substring => |s| {
+            if (s.similar) |sim| {
+                try w.writeAll(" SIMILAR ");
+                f.stage = .third_done;
+                try pushFrame(ctx, .{ .expr = .{ .e = sim.pattern, .ctx_bp = 0 } });
+                return;
+            }
             if (s.from) |from| {
                 try w.writeAll(" FROM ");
                 f.stage = .third_done;
@@ -1202,13 +1209,18 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .case_when;
         },
         .at_time_zone => |a| {
+            const zone = a.zone orelse {
+                try w.writeAll(" AT LOCAL");
+                f.stage = .close;
+                return;
+            };
             try w.writeAll(" AT TIME ZONE ");
             f.stage = .close;
             // The zone operand binds tighter than
             // the operator itself on reparse: a
             // nested AT TIME ZONE zone and looser
             // forms parenthesize.
-            try pushFrame(ctx, .{ .expr = .{ .e = a.zone, .ctx_bp = ast.bp.at_time_zone + 1 } });
+            try pushFrame(ctx, .{ .expr = .{ .e = zone, .ctx_bp = ast.bp.at_time_zone + 1 } });
         },
         .overlaps => |o| {
             try w.writeAll(" OVERLAPS ");
@@ -1238,6 +1250,12 @@ fn stepExprThird(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .substring => |s| {
+            if (s.similar) |sim| {
+                try w.writeAll(" ESCAPE ");
+                f.stage = .close_paren;
+                try pushFrame(ctx, .{ .expr = .{ .e = sim.escape, .ctx_bp = 0 } });
+                return;
+            }
             if (s.for_) |for_| {
                 try w.writeAll(" FOR ");
                 f.stage = .close_paren;
@@ -1348,6 +1366,14 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 .cbrt = "||/",
             }));
             f.stage = .second_done;
+            // A unary operator directly before an
+            // absolute-value operand would merge
+            // into one operator run (-@, ~@, |/@).
+            if (u.op != .abs and u.op != .not_ and
+                u.expr.kind == .unary and u.expr.kind.unary.op == .abs)
+            {
+                try w.writeByte(' ');
+            }
             if (u.op == .abs) {
                 // "@x" lexes as a parameter, so the
                 // operand always prints parenthesized.

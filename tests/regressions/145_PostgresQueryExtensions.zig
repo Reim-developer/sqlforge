@@ -216,7 +216,7 @@ test "145: AT TIME ZONE and OVERLAPS parse, print, and check" {
     try roundTrips("SELECT NOT (ts, ts) OVERLAPS (ts, ts) FROM t");
     try rejectsSqlite("SELECT ts AT TIME ZONE 'UTC' FROM t");
     try rejectsSqlite("SELECT (1, 2) OVERLAPS (1, 3)");
-    try rejectsPostgres("SELECT ts AT LOCAL FROM t");
+    try roundTrips("SELECT ts AT LOCAL FROM t");
     try rejectsPostgres("SELECT (1, 2, 3) OVERLAPS (1, 3)");
     try rejectsPostgres("SELECT (1, 2) OVERLAPS (1, 2, 3)");
     try rejectsPostgres("SELECT 1 OVERLAPS 2");

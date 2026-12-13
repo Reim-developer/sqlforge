@@ -66,7 +66,7 @@ pub fn literalInfo(self: anytype, lit: ast.Literal) ExprInfo {
             .nullable = false,
             .literal = .{ .class = .datetime },
         },
-        .current_user, .session_user => .{
+        .current_user, .session_user, .user, .current_schema => .{
             .class = .text,
             .nullable = false,
             .literal = .{ .class = .text },

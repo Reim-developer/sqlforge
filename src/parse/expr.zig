@@ -102,6 +102,10 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             child.see(sub.string, &h);
             child.seeOpt(sub.from, &h);
             child.seeOpt(sub.for_, &h);
+            if (sub.similar) |sim| {
+                child.see(sim.pattern, &h);
+                child.see(sim.escape, &h);
+            }
         },
         .trim => |tr| {
             child.see(tr.source, &h);
@@ -140,7 +144,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
         },
         .at_time_zone => |a| {
             child.see(a.expr, &h);
-            child.see(a.zone, &h);
+            child.seeOpt(a.zone, &h);
         },
         .overlaps => |o| {
             child.see(o.left, &h);
@@ -225,9 +229,14 @@ fn kindHeights(kind: Expr.Kind) Heights {
         .function_call => |call| callHeights(call),
         .extract => |x| plus1(x.source),
         .substring => |sub| blk: {
-            const h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_))) + 1;
-            const w = maxU(h, maxU(sub.string.wheight, maxU(optW(sub.from), optW(sub.for_))));
-            break :blk .{ .h = h, .w = w };
+            var h: u32 = maxU(sub.string.depth, maxU(optH(sub.from), optH(sub.for_)));
+            var w: u32 = maxU(sub.string.wheight, maxU(optW(sub.from), optW(sub.for_)));
+            if (sub.similar) |sim| {
+                h = maxU(h, maxU(sim.pattern.depth, sim.escape.depth));
+                w = maxU(w, maxU(sim.pattern.wheight, sim.escape.wheight));
+            }
+            h += 1;
+            break :blk .{ .h = h, .w = maxU(h, w) };
         },
         .trim => |tr| blk: {
             const h: u32 = maxU(tr.source.depth, optH(tr.chars)) + 1;
@@ -277,7 +286,7 @@ fn kindHeights(kind: Expr.Kind) Heights {
         .field => |f| plus1(f.base),
         .collate => |c| .{ .h = c.expr.depth, .w = c.expr.wheight },
         .quantified => |q| plus1Pair(q.left, q.right),
-        .at_time_zone => |a| plus1Pair(a.expr, a.zone),
+        .at_time_zone => |a| if (a.zone) |zone| plus1Pair(a.expr, zone) else plus1(a.expr),
         .overlaps => |o| plus1Pair(o.left, o.right),
         // SQL/JSON forms are PostgreSQL-only; the
         // SQLite accounting never sees them, and

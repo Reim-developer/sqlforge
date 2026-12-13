@@ -197,7 +197,7 @@ fn encodeLiteral(self: anytype, enc: *Enc, expr: *const Expr) EncodeError!void {
             try raw(enc, "B");
             try field(enc, expr.span.slice(self.source));
         },
-        .current_date, .current_time, .current_timestamp, .current_user, .session_user => {
+        .current_date, .current_time, .current_timestamp, .current_user, .session_user, .user, .current_schema => {
             try raw(enc, "K");
             try field(enc, expr.span.slice(self.source));
         },

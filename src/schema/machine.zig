@@ -1970,7 +1970,44 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                 // Non-spine forms never reach the spine
                 // stepper; the explicit list keeps the
                 // switch exhaustive over Expr.Kind.
-                .at_time_zone => |a| try pushChild(self, f, a.zone, .spine_at_done),
+                .at_time_zone => |a| {
+                    if (a.zone) |zone| {
+                        try pushChild(self, f, zone, .spine_at_done);
+                    } else {
+                        // AT LOCAL: timestamptz reads
+                        // as timestamp, timestamp as
+                        // timestamptz, time and date
+                        // gain the local zone, and
+                        // timetz keeps its zone type.
+                        if (self.dialect.operator_typing == .strict) {
+                            const left_ok = f.a.class == .datetime or f.a.class == .any or
+                                f.a.is_param or isNullLiteral(f.a) or
+                                (f.a.literal != null and f.a.literal.?.is_string);
+                            if (!left_ok)
+                                try self.fail(curSpine(f).span, .type_mismatch, "", "AT LOCAL operand must be datetime, found {s}", .{className(f.a.class)});
+                        }
+                        const declared = f.a.declared;
+                        const nullable = f.a.nullable;
+                        f.a.reclassify(.datetime);
+                        f.a.nullable = nullable;
+                        f.a.declared = if (std.mem.eql(u8, declared, "timestamptz") or
+                            std.mem.eql(u8, declared, "timestamp with time zone"))
+                            "timestamp"
+                        else if (std.mem.eql(u8, declared, "timestamp") or
+                            std.mem.eql(u8, declared, "timestamp without time zone"))
+                            "timestamptz"
+                        else if (std.mem.eql(u8, declared, "time") or
+                            std.mem.eql(u8, declared, "time without time zone") or
+                            std.mem.eql(u8, declared, "timetz") or
+                            std.mem.eql(u8, declared, "time with time zone"))
+                            "timetz"
+                        else if (std.mem.eql(u8, declared, "date"))
+                            "timestamp"
+                        else
+                            declared;
+                        f.stage = .spine_next;
+                    }
+                },
                 .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .json => unreachable,
             }
         },
@@ -2142,13 +2179,17 @@ fn seqTail(self: anytype, f: *ExprFrame) CheckError!void {
         }
     }.get;
     switch (f.expr.kind) {
-        .substring => {
+        .substring => |s| {
             if (strict) {
                 const s0 = at(infos, 0);
                 if (!textOperandOk(s0) and s0.class != .blob and s0.class != .other) {
                     try self.fail(f.expr.span, .type_mismatch, "", "substring source must be text, found {s}", .{className(s0.class)});
                 }
-                if (!intOperandOk(at(infos, 1)) or !intOperandOk(at(infos, 2))) {
+                if (s.similar != null) {
+                    if (!textOperandOk(at(infos, 1)) or !textOperandOk(at(infos, 2))) {
+                        try self.fail(f.expr.span, .type_mismatch, "", "substring SIMILAR pattern and escape must be text", .{});
+                    }
+                } else if (!intOperandOk(at(infos, 1)) or !intOperandOk(at(infos, 2))) {
                     try self.fail(f.expr.span, .type_mismatch, "", "substring bounds must be integer", .{});
                 }
             }
@@ -2314,8 +2355,8 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
     return switch (expr.kind) {
         .substring => |s| switch (index) {
             0 => s.string,
-            1 => s.from,
-            else => s.for_,
+            1 => if (s.similar) |sim| sim.pattern else s.from,
+            else => if (s.similar) |sim| sim.escape else s.for_,
         },
         .trim => |t| switch (index) {
             0 => t.source,

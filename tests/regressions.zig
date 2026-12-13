@@ -158,4 +158,5 @@ comptime {
     _ = @import("regressions/153_PostgresReturningOldNew.zig");
     _ = @import("regressions/154_PostgresJsonConstructorClauses.zig");
     _ = @import("regressions/155_PostgresOverAcceptance.zig");
+    _ = @import("regressions/156_PostgresAtLocalBetweenSymmetric.zig");
 }

@@ -1139,6 +1139,7 @@ pub const BpFrame = struct {
     left: ?*Expr = null,
     pending_op: ast.BinaryOp = .add,
     pending_negated: bool = false,
+    pending_symmetric: bool = false,
     pending_low: ?*Expr = null,
     pending_pattern: ?*Expr = null,
     pending_like_op: @FieldType(Expr.Like, "op") = .like,
@@ -1177,7 +1178,7 @@ fn stepBp(self: anytype, f: *BpFrame) Error!void {
         },
         .between_high => {
             const high = self.res_expr.?;
-            f.left = try self.makeExpr(f.left.?.span.join(high.span), .{ .between = .{ .expr = f.left.?, .negated = f.pending_negated, .low = f.pending_low.?, .high = high } });
+            f.left = try self.makeExpr(f.left.?.span.join(high.span), .{ .between = .{ .expr = f.left.?, .negated = f.pending_negated, .symmetric = f.pending_symmetric, .low = f.pending_low.?, .high = high } });
             f.stage = .loop;
         },
         .in_done => {
@@ -1337,6 +1338,18 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // BETWEEN
+                // BETWEEN SYMMETRIC and BETWEEN
+                // ASYMMETRIC are PostgreSQL forms;
+                // the asymmetric spelling is the
+                // default and canonicalizes away.
+                f.pending_symmetric = false;
+                if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+                    if (self.eatKw(.symmetric)) {
+                        f.pending_symmetric = true;
+                    } else {
+                        _ = self.eatKw(.asymmetric);
+                    }
+                }
                 // The low operand binds looser than the
                 // comparison forms (it may contain =, IN,
                 // IS, or a nested BETWEEN) and stops at
@@ -1384,6 +1397,14 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                         return bpFinish(self, f);
                     }
                 }
+                // SIMILAR without TO is not the
+                // infix operator: it ends the
+                // expression, so the substring
+                // SIMILAR form and a bare alias
+                // read correctly; elsewhere the
+                // caller rejects the word.
+                if (fk == .similar and self.peekKw(if (negated) 2 else 1) != .to)
+                    return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance();
                 if (fk == .similar) _ = try self.expectKw(.to, "TO");
@@ -1411,6 +1432,15 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     // the operator's own level, so it stops before
     // concatenation and arithmetic and a chained
     // AT TIME ZONE associates to the left.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.at) and
+        self.peekKw(1) == .local)
+    {
+        if (ast.bp.at_time_zone <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // AT
+        const local = self.advance(); // LOCAL
+        f.left = try self.makeExpr(f.left.?.span.join(local.span), .{ .at_time_zone = .{ .expr = f.left.?, .zone = null } });
+        return;
+    }
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.at) and
         self.peekKw(1) == .time and self.peekKw(2) == .zone)
     {
@@ -2158,6 +2188,27 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 try pushFrame(self, .{ .query = .{} });
                 return;
             },
+            .user, .current_schema => {
+                // Bare USER and CURRENT_SCHEMA are
+                // PostgreSQL value keywords. USER()
+                // and user.x are syntax errors there;
+                // CURRENT_SCHEMA() is the function
+                // call form and falls through.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind != .lparen and
+                    self.peek(1).kind != .dot)
+                {
+                    _ = self.advance();
+                    self.res_expr = try self.makeExpr(t.span, .{ .literal = if (k == .user) .user else .current_schema });
+                    popFrame(self);
+                    return;
+                }
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and k == .user)
+                    return self.fail(.expected_expression, "");
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    self.peek(1).kind == .dot)
+                    return self.fail(.expected_expression, "");
+            },
             .current_catalog, .current_role, .localtime, .localtimestamp => {
                 // Reserved value keywords in
                 // PostgreSQL, read as a column
@@ -2740,11 +2791,13 @@ fn stepExtract(self: anytype, f: *ExtractFrame) Error!void {
 }
 
 pub const SubstringFrame = struct {
-    stage: enum { start, string_done, from_done, for_done, for_only_done, close_sub, arg_item, close_call, suffix_done } = .start,
+    stage: enum { start, string_done, from_done, for_done, for_only_done, similar_pattern_done, similar_escape_done, close_sub, arg_item, close_call, suffix_done } = .start,
     start_span: Span = undefined,
     string: ?*Expr = null,
     from: ?*Expr = null,
     for_: ?*Expr = null,
+    similar_pattern: ?*Expr = null,
+    similar_escape: ?*Expr = null,
     args: SmallVector(ast.FunctionCall.Arg, 4) = .{},
 };
 
@@ -2766,6 +2819,11 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
             }
             if (self.eatKw(.for_)) {
                 f.stage = .for_only_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
+            if (self.eatKw(.similar)) {
+                f.stage = .similar_pattern_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
@@ -2795,9 +2853,23 @@ fn stepSubstring(self: anytype, f: *SubstringFrame) Error!void {
             f.for_ = self.res_expr;
             f.stage = .close_sub;
         },
+        .similar_pattern_done => {
+            f.similar_pattern = self.res_expr;
+            _ = try self.expectKw(.escape, "ESCAPE");
+            f.stage = .similar_escape_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+        },
+        .similar_escape_done => {
+            f.similar_escape = self.res_expr;
+            f.stage = .close_sub;
+        },
         .close_sub => {
             const close = try self.expect(.rparen, "')'");
-            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .substring = .{ .string = f.string.?, .from = f.from, .for_ = f.for_ } });
+            const similar: ?ast.Expr.Substring.Similar = if (f.similar_pattern) |pattern|
+                .{ .pattern = pattern, .escape = f.similar_escape.? }
+            else
+                null;
+            self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .substring = .{ .string = f.string.?, .from = f.from, .for_ = f.for_, .similar = similar } });
             popFrame(self);
         },
         .arg_item => {

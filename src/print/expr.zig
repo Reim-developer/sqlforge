@@ -77,6 +77,8 @@ pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
         },
         .current_user => try w.writeAll("CURRENT_USER"),
         .session_user => try w.writeAll("SESSION_USER"),
+        .user => try w.writeAll("USER"),
+        .current_schema => try w.writeAll("CURRENT_SCHEMA"),
     }
 }
 

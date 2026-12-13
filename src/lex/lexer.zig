@@ -706,9 +706,10 @@ const Lexer = struct {
         // A '?' continues a run only as its first
         // character (the ?| and ?& operators); elsewhere
         // it starts a parameter, as in a=?. An '@' followed
-        // by an identifier start likewise starts a
-        // parameter when it is not part of an operator
-        // ending in '@' (@@), as in -@p1. A run also stops
+        // by an identifier start starts the prefix
+        // absolute-value operator in PostgreSQL, so a run
+        // stops before it when it is not part of an
+        // operator ending in '@' (@@), as in -@x. A run also stops
         // before a comment start (-- or /*), so ~--1
         // lexes as ~ and a comment, not a chained operator.
         while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
@@ -861,9 +862,14 @@ const Lexer = struct {
             '@' => {
                 if (self.cursor.peek(1)) |n| {
                     // SQLite parameters allow a digit
-                    // start (@1); PostgreSQL lexing keeps
-                    // @1 an operator application.
-                    if (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n))) {
+                    // start (@1) and an identifier start
+                    // (@name). PostgreSQL has no @
+                    // parameter: @x is the prefix
+                    // absolute-value operator applied
+                    // to x, and @1 likewise.
+                    if (!self.options.pg_operator_runs and
+                        (isIdentStart(n) or isIdentCont(n)))
+                    {
                         try self.cursor.bump(1);
                         _ = try self.cursor.eatWhile(isIdentCont);
                         try self.emit(alloc, .at_param, start, self.cursor.position());
@@ -1014,7 +1020,7 @@ test "lexer prefixed literals and dollar quoting" {
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
         .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
-        .dollar_param, .colon_param, .at_param,   .eof,
+        .dollar_param, .colon_param, .custom_op,  .word, .eof,
     }, ks);
 }
 

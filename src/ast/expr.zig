@@ -37,6 +37,10 @@ pub const Literal = union(enum) {
     current_timestamp: ?u32,
     current_user,
     session_user,
+    /// Bare USER (PostgreSQL).
+    user,
+    /// Bare CURRENT_SCHEMA (PostgreSQL).
+    current_schema,
 };
 
 /// A parameter placeholder.
@@ -335,7 +339,7 @@ pub const Expr = struct {
     /// Payload of `is_distinct_from`.
     pub const IsDistinctFrom = struct { left: *Expr, right: *Expr, negated: bool };
     /// Payload of `between`.
-    pub const Between = struct { expr: *Expr, negated: bool, low: *Expr, high: *Expr };
+    pub const Between = struct { expr: *Expr, negated: bool, symmetric: bool = false, low: *Expr, high: *Expr };
     /// Payload of `in_`.
     pub const In = struct { expr: *Expr, negated: bool, source: InSource };
     pub const InSource = union(enum) {
@@ -365,7 +369,18 @@ pub const Expr = struct {
     /// Payload of `extract`.
     pub const Extract = struct { field: Name, source: *Expr };
     /// Payload of `substring`.
-    pub const Substring = struct { string: *Expr, from: ?*Expr, for_: ?*Expr };
+    pub const Substring = struct {
+        string: *Expr,
+        from: ?*Expr,
+        for_: ?*Expr,
+        /// The SIMILAR pattern form:
+        /// substring(string SIMILAR pattern
+        /// ESCAPE escape). The escape is
+        /// required in PostgreSQL.
+        similar: ?Similar = null,
+
+        pub const Similar = struct { pattern: *Expr, escape: *Expr };
+    };
     pub const Trim = struct {
         mode: enum { both, leading, trailing },
         chars: ?*Expr,
@@ -397,7 +412,12 @@ pub const Expr = struct {
     /// Payload of `typed_literal`; `value` is the decoded string.
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
     /// Payload of `at_time_zone`.
-    pub const AtTimeZone = struct { expr: *Expr, zone: *Expr };
+    pub const AtTimeZone = struct {
+        expr: *Expr,
+        /// The zone operand; null is the
+        /// AT LOCAL form.
+        zone: ?*Expr,
+    };
     /// Payload of `overlaps`; each side is a
     /// two-element row value or `ROW(...)` call.
     pub const Overlaps = struct { left: *Expr, right: *Expr };
