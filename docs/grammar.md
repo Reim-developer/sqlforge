@@ -211,10 +211,10 @@ Expression forms:
 
 ## PostgreSQL status
 
-PostgreSQL support is partial. The `.postgres` dialect
-parses and prints the implemented surface inventoried
-below and rejects statement forms outside it with
-positioned `ParseError` diagnostics; no PostgreSQL form
+The `.postgres` dialect parses and prints the
+PostgreSQL surface inventoried below and rejects
+statement forms outside it with positioned
+`ParseError` diagnostics; no PostgreSQL form
 returns `error.NotImplemented`. The supported version is
 PostgreSQL 19.0, in syntax and in prepare-stage verdicts:
 runtime behavior (execution results, constraint
@@ -229,10 +229,15 @@ partition_join, identity, merge, returning, and sqljson)
 must agree with the oracle verdict, with round-trip, on
 every statement, and every harvested statement currently
 agrees; tools/pg_known_gaps.txt is the gap inventory for
-that harvest and is empty. The harvest is not the whole
-language: forms outside the implemented surface below
-still reject, whether or not a pinned file exercises
-them. In SQLite mode, constructs
+that harvest and is empty. The support boundary is the
+implemented surface below: every PostgreSQL statement
+form is in it, and the matters outside the boundary are
+runtime and installation state - execution results,
+stored data, server files and directories, extension
+availability, and object kinds whose existence only a
+live installation decides - which the schema checker
+reports as unchecked constructs rather than verdicts
+(see [schema.md](schema.md)). In SQLite mode, constructs
 outside the SQLite grammar are rejected, including
 constructs PostgreSQL accepts. Schema derivation and
 checking for PostgreSQL run under `schema.postgres`; the
@@ -481,6 +486,30 @@ Implemented forms:
   members; `ALTER ROUTINE` with the
   `ALTER FUNCTION` action set;
   `ALTER SCHEMA` rename and owner;
+  `CREATE TEXT SEARCH CONFIGURATION` with `PARSER`
+  and `COPY`, `CREATE TEXT SEARCH DICTIONARY` with
+  `TEMPLATE` and template options, `CREATE TEXT
+  SEARCH PARSER` with the handler clauses, and
+  `CREATE TEXT SEARCH TEMPLATE` with `INIT` and
+  `LEXIZE`; `ALTER TEXT SEARCH CONFIGURATION`
+  rename, owner, schema, and `ADD`, `ALTER`, and
+  `DROP MAPPING` including `REPLACE`, `ALTER TEXT
+  SEARCH DICTIONARY` options, rename, owner, and
+  schema, and `ALTER TEXT SEARCH PARSER` and
+  `TEMPLATE` rename and schema; `CREATE TRANSFORM`
+  and `CREATE OR REPLACE TRANSFORM` with `FROM SQL`
+  and `TO SQL` function clauses; `ALTER TRIGGER`
+  rename and extension dependency; `ALTER VIEW`
+  rename, owner, schema, storage parameters,
+  column defaults, and rename column;
+  `CREATE UNLOGGED MATERIALIZED VIEW` and
+  `ALTER MATERIALIZED VIEW` column storage,
+  `CLUSTER ON`, `SET WITHOUT CLUSTER`, rename
+  column, and the `ALL IN TABLESPACE` form;
+  `ALTER LARGE OBJECT` owner; `ALTER DEFAULT
+  PRIVILEGES` grant and revoke over tables,
+  sequences, functions, routines, types, schemas,
+  and large objects;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -536,7 +565,9 @@ Implemented forms:
   `DROP TABLESPACE`, `DROP COLLATION`,
   `DROP CONVERSION`, `DROP DATABASE` with
   `WITH (FORCE)`, `DROP EVENT TRIGGER`,
-  `DROP STATISTICS`, `DROP ROUTINE`, and
+  `DROP STATISTICS`, `DROP ROUTINE`,
+  `DROP TEXT SEARCH CONFIGURATION`, `DICTIONARY`,
+  `PARSER`, and `TEMPLATE`, `DROP TRANSFORM`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition
@@ -621,16 +652,6 @@ Implemented forms:
   clauses are taken only when the full clause
   follows.
 
-Not implemented. The following PostgreSQL forms reject
-with positioned diagnostics in `.postgres` mode; the
-list is the known-gap inventory of
-tools/pg_known_gaps.txt, grouped by form, and is not a
-promise that unlisted PostgreSQL syntax parses:
-
-- `CREATE` forms other than the implemented set above.
-- `DROP` and `ALTER` forms other than the implemented
-  set above.
-
 ## Dialect differences
 
 Verdicts are dialect-relative. The table states the
@@ -682,9 +703,9 @@ schema checker's verdicts (see [schema.md](schema.md)).
   `SELECT ... INTO` is not supported; both forms are
   implemented in PostgreSQL mode (see "PostgreSQL
   status" above).
-- PostgreSQL support is partial: the forms listed as not
-  implemented under "PostgreSQL status" reject with
-  positioned diagnostics.
+- The PostgreSQL support boundary is stated under
+  "PostgreSQL status" above: runtime and installation
+  state is reported unchecked, not decided.
 - Nesting limits in SQLite mode mirror SQLite's
   documented bounds; there is
   no separate query-nesting cap. Expression trees are bounded
