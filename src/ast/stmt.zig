@@ -686,6 +686,8 @@ pub const Drop = struct {
         collation,
         conversion,
         database,
+        event_trigger,
+        statistics,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -2974,6 +2976,64 @@ pub const AlterSystem = struct {
     };
 };
 
+/// CREATE EVENT TRIGGER (a PostgreSQL form).
+pub const CreateEventTrigger = struct {
+    span: Span,
+    name: Name,
+    event: Name,
+    /// WHEN TAG IN (...) values as written.
+    tags: SmallVector([]const u8, 4) = .{},
+    tags_present: bool = false,
+    function: QualifiedName,
+    /// True when EXECUTE PROCEDURE was written.
+    procedure_word: bool = false,
+};
+
+/// ALTER EVENT TRIGGER (a PostgreSQL form).
+pub const AlterEventTrigger = struct {
+    span: Span,
+    name: Name,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        enable: enum { enable, disable, enable_replica, enable_always },
+    };
+};
+
+/// CREATE STATISTICS (a PostgreSQL form).
+pub const CreateStatistics = struct {
+    span: Span,
+    name: QualifiedName,
+    /// Statistics kinds in parentheses, when
+    /// written.
+    kinds: SmallVector(Name, 2) = .{},
+    kinds_present: bool = false,
+    items: SmallVector(Item, 2) = .{},
+    table: QualifiedName,
+
+    pub const Item = union(enum) {
+        column: Name,
+        expression: *Expr,
+    };
+};
+
+/// ALTER STATISTICS (a PostgreSQL form).
+pub const AlterStatistics = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        /// SET STATISTICS value text as written.
+        set_statistics: []const u8,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3407,6 +3467,14 @@ pub const Statement = struct {
         alter_database: *AlterDatabase,
         /// ALTER SYSTEM.
         alter_system: *AlterSystem,
+        /// CREATE EVENT TRIGGER.
+        create_event_trigger: *CreateEventTrigger,
+        /// ALTER EVENT TRIGGER.
+        alter_event_trigger: *AlterEventTrigger,
+        /// CREATE STATISTICS.
+        create_statistics: *CreateStatistics,
+        /// ALTER STATISTICS.
+        alter_statistics: *AlterStatistics,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

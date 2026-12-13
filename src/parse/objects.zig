@@ -1530,6 +1530,12 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .conversion;
     } else if (self.eatWord("database")) {
         drop.kind = .database;
+    } else if (self.eatWord("event")) {
+        if (!self.eatKw(.trigger))
+            return self.fail(.unexpected_token, "TRIGGER");
+        drop.kind = .event_trigger;
+    } else if (self.eatWord("statistics")) {
+        drop.kind = .statistics;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1564,7 +1570,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
             _ = try self.expect(.rparen, "')'");
             drop.cast = .{ .source = source, .target = target };
         },
-        .schema, .extension, .publication, .foreign_data_wrapper, .server, .access_method, .language => {
+        .schema, .extension, .publication, .foreign_data_wrapper, .server, .access_method, .language, .event_trigger => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1607,7 +1613,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view, .foreign_table, .collation, .conversion => {
+        .sequence, .materialized_view, .foreign_table, .collation, .conversion, .statistics => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,

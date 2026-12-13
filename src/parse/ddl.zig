@@ -1073,6 +1073,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atKw(.collation)) return try @call(.never_inline, @TypeOf(self.*).parseCreateCollation, .{self});
             if (self.atWord("conversion") or (self.atKw(.default) and self.peekWordIs(1, "conversion"))) return try @call(.never_inline, @TypeOf(self.*).parseCreateConversion, .{self});
             if (self.atWord("database")) return try @call(.never_inline, @TypeOf(self.*).parseCreateDatabase, .{self});
+            if (self.atWord("event") and self.peekKw(1) == .trigger) return try @call(.never_inline, @TypeOf(self.*).parseCreateEventTrigger, .{self});
+            if (self.atWord("statistics")) return try @call(.never_inline, @TypeOf(self.*).parseCreateStatistics, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1117,7 +1119,8 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("server") or self.atWord("access") or
             self.atWord("language") or self.atWord("tablespace") or
             self.atKw(.collation) or self.atWord("conversion") or
-            self.atWord("database")))
+            self.atWord("database") or self.atWord("statistics") or
+            (self.atWord("event") and self.peekKw(1) == .trigger)))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1262,6 +1265,12 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "system")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterSystem, .{self});
+        }
+        if (self.peekWordIs(1, "event") and self.peekKw(2) == .trigger) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterEventTrigger, .{self});
+        }
+        if (self.peekWordIs(1, "statistics")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterStatistics, .{self});
         }
     }
     return try self.parseAlterTable();

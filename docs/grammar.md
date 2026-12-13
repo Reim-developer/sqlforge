@@ -465,6 +465,14 @@ Implemented forms:
   configuration parameters, `WITH` limits,
   and `REFRESH COLLATION VERSION`;
   `ALTER SYSTEM` `SET` and `RESET`;
+  `CREATE EVENT TRIGGER` with the event name,
+  `WHEN TAG IN`, and `EXECUTE FUNCTION` or
+  `PROCEDURE`; `ALTER EVENT TRIGGER` rename,
+  owner, `ENABLE`, and `DISABLE`;
+  `CREATE STATISTICS` with kinds and column
+  or expression items `FROM` a table;
+  `ALTER STATISTICS` rename, owner,
+  `SET SCHEMA`, and `SET STATISTICS`;
   `CREATE USER MAPPING` for a role, `PUBLIC`,
   `CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER`,
   or `USER` on a server, with `OPTIONS`;
@@ -519,7 +527,8 @@ Implemented forms:
   `DROP ACCESS METHOD`, `DROP LANGUAGE`,
   `DROP TABLESPACE`, `DROP COLLATION`,
   `DROP CONVERSION`, `DROP DATABASE` with
-  `WITH (FORCE)`, and
+  `WITH (FORCE)`, `DROP EVENT TRIGGER`,
+  `DROP STATISTICS`, and
   `DROP USER MAPPING` with `IF EXISTS`,
   multiple names, and `CASCADE` where PostgreSQL
   admits it; record column definition

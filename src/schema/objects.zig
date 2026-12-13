@@ -1884,6 +1884,15 @@ fn schemaHasObjects(self: anytype, schema_key: []const u8) bool {
     for (self.opclasses) |oc| {
         if (std.mem.eql(u8, oc.schema_key, schema_key)) return true;
     }
+    for (self.collations) |collation| {
+        if (std.mem.eql(u8, collation.schema_key, schema_key)) return true;
+    }
+    for (self.conversions) |conversion| {
+        if (std.mem.eql(u8, conversion.schema_key, schema_key)) return true;
+    }
+    for (self.statistics) |statistics| {
+        if (std.mem.eql(u8, statistics.schema_key, schema_key)) return true;
+    }
     return false;
 }
 
@@ -1910,6 +1919,13 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                             if (std.mem.eql(u8, used, identity)) {
                                 try self.fail(drop.span, .constraint_violation, function.name, "cannot drop function {s} because other objects depend on it", .{function.name});
                             }
+                        }
+                    }
+                    for (self.event_triggers) |trigger| {
+                        if (std.mem.eql(u8, trigger.function_key, function.key) and
+                            std.mem.eql(u8, trigger.function_schema_key, function.schema_key))
+                        {
+                            try self.fail(drop.span, .constraint_violation, function.name, "cannot drop function {s} because other objects depend on it", .{function.name});
                         }
                     }
                 }
@@ -2109,7 +2125,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2397,6 +2413,36 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                         self.findDatabase(key).?.is_template);
                 if (is_template) {
                     try self.fail(qn.span, .constraint_violation, display, "cannot drop a template database: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .event_trigger => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findEventTrigger(key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "event trigger does not exist: {s}", .{display});
+                }
+            }
+            return true;
+        },
+        .statistics => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findStatistics(schema_key, key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
                 }
             }
             return true;

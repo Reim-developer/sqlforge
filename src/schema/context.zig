@@ -1061,6 +1061,8 @@ pub fn Ctx(comptime InternerT: type) type {
         collations: []const model.Collation = &.{},
         conversions: []const model.Conversion = &.{},
         databases: []const model.Database = &.{},
+        event_triggers: []const model.EventTrigger = &.{},
+        statistics: []const model.Statistics = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1197,6 +1199,8 @@ pub fn Ctx(comptime InternerT: type) type {
                 .collations = objs.collations,
                 .conversions = objs.conversions,
                 .databases = objs.databases,
+                .event_triggers = objs.event_triggers,
+                .statistics = objs.statistics,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -2028,6 +2032,13 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkCreateDatabase = catalog_mod.checkCreateDatabase;
         pub const alterDatabase = catalog_mod.alterDatabase;
         pub const checkAlterSystem = catalog_mod.checkAlterSystem;
+        pub const findEventTrigger = catalog_mod.findEventTrigger;
+        pub const checkCreateEventTrigger = catalog_mod.checkCreateEventTrigger;
+        pub const alterEventTrigger = catalog_mod.alterEventTrigger;
+        pub const roleIsSuperuser = catalog_mod.roleIsSuperuser;
+        pub const findStatistics = catalog_mod.findStatistics;
+        pub const checkCreateStatistics = catalog_mod.checkCreateStatistics;
+        pub const alterStatistics = catalog_mod.alterStatistics;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

@@ -217,6 +217,8 @@ fn deriveInto(
         .collations = outcome.objects.collations,
         .conversions = outcome.objects.conversions,
         .databases = outcome.objects.databases,
+        .event_triggers = outcome.objects.event_triggers,
+        .statistics = outcome.objects.statistics,
         .arena = arena,
     };
 }
@@ -315,6 +317,8 @@ pub fn deriveCore(
             .create_collation,
             .create_conversion,
             .create_database,
+            .create_event_trigger,
+            .create_statistics,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_foreign_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -343,6 +347,8 @@ pub fn deriveCore(
             .alter_conversion,
             .alter_database,
             .alter_system,
+            .alter_event_trigger,
+            .alter_statistics,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .drop_user_mapping => |v| {
                 const diags_before = ctx.diags.len;
@@ -413,6 +419,8 @@ pub fn deriveCore(
             .collations = try model.deepCopy(alloc, []const model.Collation, state.collations.constItems()),
             .conversions = try model.deepCopy(alloc, []const model.Conversion, state.conversions.constItems()),
             .databases = try model.deepCopy(alloc, []const model.Database, state.databases.constItems()),
+            .event_triggers = try model.deepCopy(alloc, []const model.EventTrigger, state.event_triggers.constItems()),
+            .statistics = try model.deepCopy(alloc, []const model.Statistics, state.statistics.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -440,6 +448,8 @@ const OwnedCounts = struct {
     collations: usize,
     conversions: usize,
     databases: usize,
+    event_triggers: usize,
+    statistics: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -460,6 +470,8 @@ const OwnedCounts = struct {
             .collations = state.collations.len,
             .conversions = state.conversions.len,
             .databases = state.databases.len,
+            .event_triggers = state.event_triggers.len,
+            .statistics = state.statistics.len,
         };
     }
 
@@ -490,6 +502,12 @@ const OwnedCounts = struct {
             item.owner_key = state.current_owner;
         };
         for (state.databases.items()[self.databases..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
+        for (state.event_triggers.items()[self.event_triggers..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
+        for (state.statistics.items()[self.statistics..]) |*item| if (item.owner_key.len == 0) {
             item.owner_key = state.current_owner;
         };
     }
@@ -526,6 +544,8 @@ const DeriveState = struct {
     collations: mem.SmallVector(model.Collation, 2) = .{},
     conversions: mem.SmallVector(model.Conversion, 2) = .{},
     databases: mem.SmallVector(model.Database, 2) = .{},
+    event_triggers: mem.SmallVector(model.EventTrigger, 2) = .{},
+    statistics: mem.SmallVector(model.Statistics, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -1232,6 +1252,40 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .event_trigger => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                var kept: mem.SmallVector(model.EventTrigger, 2) = .{};
+                for (state.event_triggers.constItems()) |trigger| {
+                    if (!std.mem.eql(u8, trigger.key, key)) {
+                        try kept.append(alloc, trigger);
+                    }
+                }
+                state.event_triggers = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .statistics => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    ctx.relationSchemaKey(try ctx.nameKey(parts[0]))
+                else
+                    "";
+                var kept: mem.SmallVector(model.Statistics, 2) = .{};
+                for (state.statistics.constItems()) |statistics| {
+                    if (!(std.mem.eql(u8, statistics.key, key) and
+                        std.mem.eql(u8, statistics.schema_key, schema_key)))
+                    {
+                        try kept.append(alloc, statistics);
+                    }
+                }
+                state.statistics = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .database => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();
@@ -1377,6 +1431,16 @@ fn removeTableCascade(
         if (!drop_it) try kept_sequences.append(alloc, seq);
     }
     state.sequences = kept_sequences;
+    var kept_statistics: mem.SmallVector(model.Statistics, 2) = .{};
+    for (state.statistics.constItems()) |statistics| {
+        var drop_it = false;
+        for (removed.constItems()) |identity| {
+            if (std.mem.eql(u8, statistics.table_key, identity.table) and
+                std.mem.eql(u8, statistics.table_schema_key, identity.schema)) drop_it = true;
+        }
+        if (!drop_it) try kept_statistics.append(alloc, statistics);
+    }
+    state.statistics = kept_statistics;
     for (state.publications.items()) |*publication| {
         var kept_members: mem.SmallVector(model.Publication.TableMember, 2) = .{};
         for (publication.tables) |member| {
@@ -1549,6 +1613,11 @@ fn removeSchemaContents(alloc: std.mem.Allocator, state: *DeriveState, schema_ke
         if (!std.mem.eql(u8, conversion.schema_key, schema_key)) try kept_conversions.append(alloc, conversion);
     }
     state.conversions = kept_conversions;
+    var kept_statistics: mem.SmallVector(model.Statistics, 2) = .{};
+    for (state.statistics.constItems()) |statistics| {
+        if (!std.mem.eql(u8, statistics.schema_key, schema_key)) try kept_statistics.append(alloc, statistics);
+    }
+    state.statistics = kept_statistics;
     for (state.publications.items()) |*publication| {
         var kept_schemas: mem.SmallVector([]const u8, 2) = .{};
         for (publication.schemas) |schema| {
@@ -1783,6 +1852,8 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.collations = state.collations.constItems();
     ctx.conversions = state.conversions.constItems();
     ctx.databases = state.databases.constItems();
+    ctx.event_triggers = state.event_triggers.constItems();
+    ctx.statistics = state.statistics.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -2131,6 +2202,20 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_event_trigger => |v| {
+            if (try ctx.checkCreateEventTrigger(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.event_triggers.append(alloc, record);
+                }
+            }
+        },
+        .create_statistics => |v| {
+            if (try ctx.checkCreateStatistics(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.statistics.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -2365,6 +2450,16 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
         .alter_system => |v| {
             try ctx.checkAlterSystem(v);
         },
+        .alter_event_trigger => |v| {
+            if (try ctx.alterEventTrigger(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.event_triggers.items()[outcome.index] = outcome.value;
+            }
+        },
+        .alter_statistics => |v| {
+            if (try ctx.alterStatistics(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.statistics.items()[outcome.index] = outcome.value;
+            }
+        },
         else => unreachable,
     }
 }
@@ -2475,7 +2570,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces", "collations", "conversions", "databases" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -2520,7 +2615,7 @@ fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cas
             }
         }
     }
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "collations", "conversions" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "collations", "conversions", "event_triggers", "statistics" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {

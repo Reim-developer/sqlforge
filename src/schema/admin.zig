@@ -982,7 +982,25 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.noteUnchecked(stmt.span, "comment on nonexistent database");
             }
         },
-        .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .event_trigger => |name| {
+            const key = try self.nameKey(name);
+            if (self.findEventTrigger(key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "event trigger does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .statistics => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            if (self.findStatistics(schema_key, key) == null) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
+            }
+        },
+        .large_object, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

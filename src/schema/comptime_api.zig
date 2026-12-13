@@ -223,6 +223,8 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .collations = model.constCopy([]const model.Collation, objects.collations),
         .conversions = model.constCopy([]const model.Conversion, objects.conversions),
         .databases = model.constCopy([]const model.Database, objects.databases),
+        .event_triggers = model.constCopy([]const model.EventTrigger, objects.event_triggers),
+        .statistics = model.constCopy([]const model.Statistics, objects.statistics),
         .arena = null,
     };
 }

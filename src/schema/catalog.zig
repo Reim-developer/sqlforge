@@ -1247,3 +1247,373 @@ pub fn checkAlterSystem(
         },
     }
 }
+
+// -- event triggers -----------------------------------
+
+pub fn findEventTrigger(
+    self: anytype,
+    key: []const u8,
+) ?*const model.EventTrigger {
+    for (self.event_triggers) |*trigger| {
+        if (std.mem.eql(u8, trigger.key, key)) return trigger;
+    }
+    return null;
+}
+
+/// The command tags PostgreSQL 19.0 accepts in
+/// WHEN TAG IN, verified against the oracle.
+const event_trigger_tags = [_][]const u8{
+    "CREATE AGGREGATE", "CREATE CAST", "CREATE COLLATION",
+    "CREATE CONVERSION", "CREATE DOMAIN", "CREATE EXTENSION",
+    "CREATE FOREIGN DATA WRAPPER", "CREATE FOREIGN TABLE", "CREATE FUNCTION",
+    "CREATE INDEX", "CREATE LANGUAGE", "CREATE MATERIALIZED VIEW",
+    "CREATE OPERATOR", "CREATE OPERATOR CLASS", "CREATE OPERATOR FAMILY",
+    "CREATE RULE", "CREATE SCHEMA", "CREATE SEQUENCE",
+    "CREATE SERVER", "CREATE TABLE", "CREATE TEXT SEARCH CONFIGURATION",
+    "CREATE TEXT SEARCH DICTIONARY", "CREATE TEXT SEARCH PARSER", "CREATE TEXT SEARCH TEMPLATE",
+    "CREATE TRIGGER", "CREATE TYPE", "CREATE USER MAPPING",
+    "CREATE VIEW", "CREATE PUBLICATION", "CREATE SUBSCRIPTION",
+    "CREATE STATISTICS", "CREATE ACCESS METHOD", "CREATE PROCEDURE",
+    "CREATE ROUTINE", "CREATE POLICY", "CREATE TRANSFORM",
+    "ALTER AGGREGATE", "ALTER CAST", "ALTER COLLATION",
+    "ALTER CONVERSION", "ALTER DOMAIN", "ALTER EXTENSION",
+    "ALTER FOREIGN DATA WRAPPER", "ALTER FOREIGN TABLE", "ALTER FUNCTION",
+    "ALTER INDEX", "ALTER LANGUAGE", "ALTER MATERIALIZED VIEW",
+    "ALTER OPERATOR", "ALTER OPERATOR CLASS", "ALTER OPERATOR FAMILY",
+    "ALTER RULE", "ALTER SCHEMA", "ALTER SEQUENCE",
+    "ALTER SERVER", "ALTER TABLE", "ALTER TEXT SEARCH CONFIGURATION",
+    "ALTER TEXT SEARCH DICTIONARY", "ALTER TEXT SEARCH PARSER", "ALTER TEXT SEARCH TEMPLATE",
+    "ALTER TRIGGER", "ALTER TYPE", "ALTER USER MAPPING",
+    "ALTER VIEW", "ALTER PUBLICATION", "ALTER SUBSCRIPTION",
+    "ALTER STATISTICS", "ALTER ACCESS METHOD", "ALTER PROCEDURE",
+    "ALTER ROUTINE", "ALTER LARGE OBJECT", "ALTER DEFAULT PRIVILEGES",
+    "ALTER POLICY", "ALTER TRANSFORM", "DROP AGGREGATE",
+    "DROP CAST", "DROP COLLATION", "DROP CONVERSION",
+    "DROP DOMAIN", "DROP EXTENSION", "DROP FOREIGN DATA WRAPPER",
+    "DROP FOREIGN TABLE", "DROP FUNCTION", "DROP INDEX",
+    "DROP LANGUAGE", "DROP MATERIALIZED VIEW", "DROP OPERATOR",
+    "DROP OPERATOR CLASS", "DROP OPERATOR FAMILY", "DROP RULE",
+    "DROP SCHEMA", "DROP SEQUENCE", "DROP SERVER",
+    "DROP TABLE", "DROP TEXT SEARCH CONFIGURATION", "DROP TEXT SEARCH DICTIONARY",
+    "DROP TEXT SEARCH PARSER", "DROP TEXT SEARCH TEMPLATE", "DROP TRIGGER",
+    "DROP TYPE", "DROP USER MAPPING", "DROP VIEW",
+    "DROP PUBLICATION", "DROP SUBSCRIPTION", "DROP STATISTICS",
+    "DROP ACCESS METHOD", "DROP PROCEDURE", "DROP ROUTINE",
+    "DROP POLICY", "DROP TRANSFORM", "COMMENT",
+    "GRANT", "REVOKE", "SECURITY LABEL",
+    "SELECT INTO", "CREATE TABLE AS", "DROP OWNED",
+    "REFRESH MATERIALIZED VIEW", "IMPORT FOREIGN SCHEMA",
+};
+
+pub fn checkCreateEventTrigger(
+    self: anytype,
+    cet: *const ast.CreateEventTrigger,
+) CheckError!?model.EventTrigger {
+    const key = try self.nameKey(cet.name);
+    const display = self.nameText(cet.name);
+    if (findEventTrigger(self, key) != null) {
+        try self.fail(cet.name.span, .duplicate_object, display, "event trigger already exists: {s}", .{display});
+        return null;
+    }
+    const event_key = try self.nameKey(cet.event);
+    const events = [_][]const u8{
+        "ddl_command_start", "ddl_command_end",
+        "sql_drop",          "table_rewrite",
+        "login",
+    };
+    var event_known = false;
+    for (events) |event| {
+        if (std.mem.eql(u8, event, event_key)) event_known = true;
+    }
+    if (!event_known) {
+        try self.fail(cet.event.span, .constraint_violation, self.nameText(cet.event), "unrecognized event name: {s}", .{self.nameText(cet.event)});
+        return null;
+    }
+    if (cet.tags_present and std.mem.eql(u8, event_key, "login")) {
+        try self.fail(cet.span, .constraint_violation, display, "tag filtering is not supported for login event triggers: {s}", .{display});
+        return null;
+    }
+    for (cet.tags.constItems()) |tag| {
+        var known = false;
+        for (event_trigger_tags) |candidate| {
+            if (std.ascii.eqlIgnoreCase(candidate, tag)) known = true;
+        }
+        if (!known) {
+            try self.fail(cet.span, .constraint_violation, tag, "filter value not recognized for filter variable tag: {s}", .{tag});
+            return null;
+        }
+    }
+    const parts = cet.function.parts.constItems();
+    const function_key = try self.nameKey(parts[parts.len - 1]);
+    const function_schema: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    var found = false;
+    for (self.functions) |*function| {
+        if (!std.mem.eql(u8, function.key, function_key)) continue;
+        if (parts.len == 2 and
+            !std.mem.eql(u8, function.schema_key, function_schema))
+        {
+            continue;
+        }
+        var params: usize = 0;
+        for (function.params) |param| {
+            if (param.mode != .out) params += 1;
+        }
+        if (params != 0) continue;
+        found = true;
+        if (!declaredIs(function.return_declared, "event_trigger") and
+            !declaredIs(function.return_type_id, "event_trigger"))
+        {
+            const fdisplay = try self.qualifiedText(cet.function);
+            try self.fail(cet.function.span, .constraint_violation, fdisplay, "function must return type event_trigger: {s}", .{fdisplay});
+            return null;
+        }
+    }
+    if (!found) {
+        const fdisplay = try self.qualifiedText(cet.function);
+        try self.fail(cet.function.span, .unknown_function, fdisplay, "function does not exist: {s}", .{fdisplay});
+        return null;
+    }
+    try self.noteUnchecked(cet.span, "event trigger function");
+    return .{
+        .name = display,
+        .key = key,
+        .function_key = function_key,
+        .function_schema_key = function_schema,
+        .event = event_key,
+    };
+}
+
+/// True when a role is a superuser: the
+/// bootstrap superuser or a modeled role
+/// created with SUPERUSER.
+pub fn roleIsSuperuser(self: anytype, key: []const u8) bool {
+    if (std.mem.eql(u8, key, "postgres")) return true;
+    for (self.roles) |role| {
+        if (std.mem.eql(u8, role.key, key)) return role.superuser;
+    }
+    return false;
+}
+
+pub fn alterEventTrigger(
+    self: anytype,
+    aet: *const ast.AlterEventTrigger,
+) CheckError!?objects_mod.AlterOutcome(model.EventTrigger) {
+    const key = try self.nameKey(aet.name);
+    const display = self.nameText(aet.name);
+    const index = blk: {
+        for (self.event_triggers, 0..) |*trigger, i| {
+            if (std.mem.eql(u8, trigger.key, key)) break :blk i;
+        }
+        break :blk null;
+    } orelse {
+        try self.fail(aet.name.span, .constraint_violation, display, "event trigger does not exist: {s}", .{display});
+        return null;
+    };
+    var record = self.event_triggers[index];
+    switch (aet.action) {
+        .rename_to => |name| {
+            const new_key = try self.nameKey(name);
+            if (!std.mem.eql(u8, new_key, key) and
+                findEventTrigger(self, new_key) != null)
+            {
+                try self.fail(name.span, .duplicate_object, self.nameText(name), "event trigger already exists: {s}", .{self.nameText(name)});
+                return null;
+            }
+            record.name = self.nameText(name);
+            record.key = new_key;
+        },
+        .owner_to => |role| {
+            _ = try self.checkRole(role);
+            const role_key = try self.nameKey(role);
+            if (!self.roleIsSuperuser(role_key)) {
+                try self.fail(role.span, .constraint_violation, self.nameText(role), "permission denied to change owner of event trigger; the owner must be a superuser: {s}", .{self.nameText(role)});
+                return null;
+            }
+            record.owner_key = role_key;
+        },
+        .enable => {},
+    }
+    return .{ .index = index, .value = record };
+}
+
+// -- statistics ---------------------------------------
+
+pub fn findStatistics(
+    self: anytype,
+    schema_key: []const u8,
+    key: []const u8,
+) ?*const model.Statistics {
+    for (self.statistics) |*statistics| {
+        if (std.mem.eql(u8, statistics.schema_key, schema_key) and
+            std.mem.eql(u8, statistics.key, key))
+        {
+            return statistics;
+        }
+    }
+    return null;
+}
+
+pub fn checkCreateStatistics(
+    self: anytype,
+    cs: *const ast.CreateStatistics,
+) CheckError!?model.Statistics {
+    const table = (try self.resolveTable(cs.table)) orelse
+        return null;
+    const schema_key = (try self.objectSchemaKey(cs.name)) orelse
+        return null;
+    const parts = cs.name.parts.constItems();
+    const written = self.nameText(parts[parts.len - 1]);
+    // An anonymous statistics object takes the
+    // generated name table_columns_stat.
+    var key: []const u8 = undefined;
+    var display: []const u8 = written;
+    if (written.len == 0) {
+        var buf: SmallVector(u8, 32) = .{};
+        try buf.appendSlice(self.alloc, table.key);
+        for (cs.items.constItems()) |item| {
+            try buf.append(self.alloc, '_');
+            switch (item) {
+                .column => |name| try buf.appendSlice(
+                    self.alloc,
+                    try self.nameKey(name),
+                ),
+                .expression => try buf.appendSlice(self.alloc, "expr"),
+            }
+        }
+        try buf.appendSlice(self.alloc, "_stat");
+        key = try self.rawKey(buf.constItems());
+        display = key;
+    } else {
+        key = try self.nameKey(parts[parts.len - 1]);
+    }
+    if (findStatistics(self, schema_key, key) != null) {
+        try self.fail(cs.name.span, .duplicate_object, display, "statistics object already exists: {s}", .{display});
+        return null;
+    }
+    for (cs.kinds.constItems()) |kind| {
+        const kind_key = try self.nameKey(kind);
+        if (!std.mem.eql(u8, kind_key, "ndistinct") and
+            !std.mem.eql(u8, kind_key, "dependencies") and
+            !std.mem.eql(u8, kind_key, "mcv"))
+        {
+            try self.fail(kind.span, .constraint_violation, self.nameText(kind), "unrecognized statistics kind: {s}", .{self.nameText(kind)});
+            return null;
+        }
+    }
+    var columns_seen: SmallVector([]const u8, 4) = .{};
+    var non_virtual: usize = 0;
+    for (cs.items.constItems()) |item| {
+        switch (item) {
+            .column => |name| {
+                const column_key = try self.nameKey(name);
+                var exists = false;
+                for (table.columns) |column| {
+                    if (std.mem.eql(u8, column.key, column_key)) exists = true;
+                }
+                if (!exists) {
+                    try self.fail(name.span, .unknown_column, self.nameText(name), "column does not exist: {s}", .{self.nameText(name)});
+                    return null;
+                }
+                for (columns_seen.constItems()) |seen| {
+                    if (std.mem.eql(u8, seen, column_key)) {
+                        try self.fail(name.span, .duplicate_column, self.nameText(name), "duplicate column name in statistics definition: {s}", .{self.nameText(name)});
+                        return null;
+                    }
+                }
+                try columns_seen.append(self.alloc, column_key);
+                non_virtual += 1;
+            },
+            .expression => |expr| {
+                const scope = try self.tableScope(table, table.key, table.name);
+                _ = try self.checkExpr(expr, scope, .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .allow_set_returning = false,
+                });
+            },
+        }
+    }
+    if (cs.items.len == 1 and non_virtual == 1) {
+        try self.fail(cs.span, .constraint_violation, display, "cannot create extended statistics on a single non-virtual column: {s}", .{display});
+        return null;
+    }
+    return .{
+        .name = display,
+        .key = key,
+        .schema_key = schema_key,
+        .table_key = table.key,
+        .table_schema_key = table.schema_key,
+    };
+}
+
+pub fn alterStatistics(
+    self: anytype,
+    as: *const ast.AlterStatistics,
+) CheckError!?objects_mod.AlterOutcome(model.Statistics) {
+    const parts = as.name.parts.constItems();
+    const name = parts[parts.len - 1];
+    const key = try self.nameKey(name);
+    const schema_key: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    const display = try self.qualifiedText(as.name);
+    const index = blk: {
+        for (self.statistics, 0..) |*statistics, i| {
+            if (std.mem.eql(u8, statistics.schema_key, schema_key) and
+                std.mem.eql(u8, statistics.key, key))
+            {
+                break :blk i;
+            }
+        }
+        break :blk null;
+    } orelse {
+        try self.fail(as.name.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
+        return null;
+    };
+    var record = self.statistics[index];
+    switch (as.action) {
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, key) and
+                findStatistics(self, schema_key, new_key) != null)
+            {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "statistics object already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            record.name = self.nameText(new_name);
+            record.key = new_key;
+        },
+        .owner_to => |role| {
+            _ = try self.checkRole(role);
+            record.owner_key = try self.nameKey(role);
+        },
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+                return null;
+            }
+            const target_key = self.relationSchemaKey(target);
+            if (findStatistics(self, target_key, key) != null) {
+                try self.fail(schema.span, .duplicate_object, display, "statistics object already exists in schema: {s}", .{display});
+                return null;
+            }
+            record.schema_key = target_key;
+        },
+        .set_statistics => |value| {
+            const target = std.fmt.parseInt(i64, value, 10) catch {
+                try self.fail(as.span, .constraint_violation, value, "invalid statistics target: {s}", .{value});
+                return null;
+            };
+            if (target < -1) {
+                try self.fail(as.span, .constraint_violation, value, "statistics target is too low: {s}", .{value});
+                return null;
+            }
+        },
+    }
+    return .{ .index = index, .value = record };
+}

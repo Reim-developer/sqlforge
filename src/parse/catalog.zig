@@ -608,3 +608,223 @@ pub fn parseAlterSystem(self: anytype) Error!Statement {
         },
     };
 }
+
+/// Parse CREATE EVENT TRIGGER. The CREATE
+/// keyword is consumed; EVENT is current.
+pub fn parseCreateEventTrigger(self: anytype) Error!Statement {
+    const start = self.advance(); // EVENT
+    if (!self.eatKw(.trigger))
+        return self.fail(.unexpected_token, "TRIGGER");
+    var stmt: ast.CreateEventTrigger = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .event = undefined,
+        .function = undefined,
+    };
+    if (!self.eatKw(.on))
+        return self.fail(.unexpected_token, "ON");
+    stmt.event = try self.parseColId();
+    if (self.eatKw(.when)) {
+        if (!self.eatWord("tag"))
+            return self.fail(.unexpected_token, "TAG");
+        if (!self.eatKw(.in_))
+            return self.fail(.unexpected_token, "IN");
+        _ = try self.expect(.lparen, "'('");
+        stmt.tags_present = true;
+        while (true) {
+            try stmt.tags.append(
+                self.arena,
+                try parseStringValue(self),
+            );
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (!self.eatWord("execute"))
+        return self.fail(.unexpected_token, "EXECUTE");
+    if (self.eatKw(.function)) {
+        stmt.procedure_word = false;
+    } else if (self.eatKw(.procedure)) {
+        stmt.procedure_word = true;
+    } else {
+        return self.fail(.unexpected_token, "FUNCTION or PROCEDURE");
+    }
+    stmt.function = try self.parsePgQualifiedName();
+    _ = try self.expect(.lparen, "'('");
+    _ = try self.expect(.rparen, "')'");
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_event_trigger = try self.create(
+                ast.CreateEventTrigger,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER EVENT TRIGGER. The ALTER
+/// keyword is current on entry.
+pub fn parseAlterEventTrigger(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // EVENT
+    if (!self.eatKw(.trigger))
+        return self.fail(.unexpected_token, "TRIGGER");
+    var stmt: ast.AlterEventTrigger = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatWord("disable")) {
+        stmt.action = .{ .enable = .disable };
+    } else if (self.eatWord("enable")) {
+        if (self.eatWord("replica")) {
+            stmt.action = .{ .enable = .enable_replica };
+        } else if (self.eatKw(.always)) {
+            stmt.action = .{ .enable = .enable_always };
+        } else {
+            stmt.action = .{ .enable = .enable };
+        }
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, ENABLE, or DISABLE",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_event_trigger = try self.create(
+                ast.AlterEventTrigger,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse CREATE STATISTICS. The CREATE keyword
+/// is consumed; STATISTICS is current.
+pub fn parseCreateStatistics(self: anytype) Error!Statement {
+    const start = self.advance(); // STATISTICS
+    var stmt: ast.CreateStatistics = .{
+        .span = start.span,
+        .name = undefined,
+        .table = undefined,
+    };
+    // The name is optional when the kinds list
+    // or ON follows directly.
+    if (self.at(.lparen) or self.atKw(.on)) {
+        stmt.name = .{
+            .span = start.span,
+            .parts = .{},
+        };
+        try stmt.name.parts.append(
+            self.arena,
+            try self.internName(start.span, ""),
+        );
+    } else {
+        stmt.name = try self.parsePgQualifiedName();
+    }
+    if (self.eat(.lparen)) {
+        stmt.kinds_present = true;
+        while (true) {
+            try stmt.kinds.append(
+                self.arena,
+                try self.parseColId(),
+            );
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    if (!self.eatKw(.on))
+        return self.fail(.unexpected_token, "ON");
+    while (true) {
+        if (self.eat(.lparen)) {
+            const expr = try self.parseExpr();
+            _ = try self.expect(.rparen, "')'");
+            try stmt.items.append(self.arena, .{
+                .expression = expr,
+            });
+        } else {
+            try stmt.items.append(self.arena, .{
+                .column = try self.parseColId(),
+            });
+        }
+        if (!self.eat(.comma)) break;
+    }
+    if (!self.eatKw(.from))
+        return self.fail(.unexpected_token, "FROM");
+    stmt.table = try self.parsePgQualifiedName();
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_statistics = try self.create(
+                ast.CreateStatistics,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER STATISTICS. The ALTER keyword
+/// is current on entry.
+pub fn parseAlterStatistics(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // STATISTICS
+    var stmt: ast.AlterStatistics = .{
+        .span = start.span,
+        .name = try self.parsePgQualifiedName(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatKw(.set)) {
+        if (self.eatWord("schema")) {
+            stmt.action = .{
+                .set_schema = try self.parseColId(),
+            };
+        } else if (self.eatWord("statistics")) {
+            stmt.action = .{
+                .set_statistics = try self.parseSignedNumberText(),
+            };
+        } else {
+            return self.fail(.unexpected_token, "SCHEMA or STATISTICS");
+        }
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, SET SCHEMA, or SET STATISTICS",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_statistics = try self.create(
+                ast.AlterStatistics,
+                stmt,
+            ),
+        },
+    };
+}

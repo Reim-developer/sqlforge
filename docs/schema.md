@@ -447,6 +447,19 @@ so the checker decides them too:
   database cannot drop. Template contents
   and locale compatibility are unchecked, as
   the inventory below states.
+  `CREATE EVENT TRIGGER` registers an event
+  trigger after validating the event name,
+  the `WHEN TAG IN` command tags, and that
+  the function returns `event_trigger`; the
+  owner must be a superuser. `CREATE
+  STATISTICS` registers an extended
+  statistics object after validating the
+  kinds, the table, and the column or
+  expression items, including the single
+  non-virtual column rule; dropping the
+  table drops its statistics. Event trigger
+  function behavior is unchecked, as the
+  inventory below states.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,
@@ -963,8 +976,8 @@ validated:
   `CREATE LANGUAGE` installs from; collation
   locale validity and version; conversion
   function behavior; database template
-  contents and locale compatibility;
-  extension
+  contents and locale compatibility; event
+  trigger function behavior; extension
   availability, versions, and control-file
   target-schema
   constraints, which are properties of the server

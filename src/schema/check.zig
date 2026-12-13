@@ -604,6 +604,26 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             try self.checkAlterSystem(v);
             return &.{};
         },
+        .create_event_trigger => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateEventTrigger(v);
+            return &.{};
+        },
+        .alter_event_trigger => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterEventTrigger(v);
+            return &.{};
+        },
+        .create_statistics => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateStatistics(v);
+            return &.{};
+        },
+        .alter_statistics => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterStatistics(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

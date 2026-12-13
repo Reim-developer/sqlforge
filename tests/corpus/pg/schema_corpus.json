@@ -5429,5 +5429,165 @@
   "sql": "ALTER SYSTEM RESET ALL",
   "autocommit": true,
   "cleanup": []
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_start EXECUTE PROCEDURE etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON sql_drop WHEN TAG IN ('DROP TABLE', 'DROP INDEX') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON table_rewrite EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON login EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON bogus_event EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end WHEN TAG IN ('BOGUS TAG') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON login WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION trgf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION trgf()"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION nosuchf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 RENAME TO et2"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 DISABLE"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "ALTER EVENT TRIGGER et1 ENABLE REPLICA"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf(); CREATE ROLE role1;",
+  "sql": "ALTER EVENT TRIGGER et1 OWNER TO role1"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "DROP FUNCTION etf()"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf();",
+  "sql": "COMMENT ON EVENT TRIGGER et1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON EVENT TRIGGER nosuchet IS 'x'"
+ },
+ {
+  "ddl": "CREATE FUNCTION etf() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; CREATE EVENT TRIGGER et1 ON ddl_command_end EXECUTE FUNCTION etf(); CREATE EVENT TRIGGER et2 ON sql_drop EXECUTE FUNCTION etf();",
+  "sql": "DROP EVENT TRIGGER et1, et2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int, c text);",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 (ndistinct, dependencies, mcv) ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 (bogus) ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON a FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON (a + b) FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int, c text);",
+  "sql": "CREATE STATISTICS stat1 ON (a + b), c FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON a, a FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON (a), (b) FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS stat1 ON nosuchcol, b FROM st"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE STATISTICS stat1 ON a, b FROM nosuchtable"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int);",
+  "sql": "CREATE STATISTICS ON a, b FROM st"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 RENAME TO stat2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS 100"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS -1"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "ALTER STATISTICS stat1 SET STATISTICS -2"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st;",
+  "sql": "COMMENT ON STATISTICS stat1 IS 'x'"
+ },
+ {
+  "ddl": "CREATE TABLE st (a int, b int); CREATE STATISTICS stat1 ON a, b FROM st; CREATE STATISTICS stat2 ON a, b FROM st;",
+  "sql": "DROP STATISTICS stat1, stat2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP STATISTICS IF EXISTS nosuchstat"
  }
 ]

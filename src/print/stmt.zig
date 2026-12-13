@@ -590,6 +590,10 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .create_database => |v| try printCreateDatabase(w, ctx, v),
         .alter_database => |v| try printAlterDatabase(w, ctx, v),
         .alter_system => |v| try printAlterSystem(w, ctx, v),
+        .create_event_trigger => |v| try printCreateEventTrigger(w, ctx, v),
+        .alter_event_trigger => |v| try printAlterEventTrigger(w, ctx, v),
+        .create_statistics => |v| try printCreateStatistics(w, ctx, v),
+        .alter_statistics => |v| try printAlterStatistics(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1451,6 +1455,8 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
         .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1475,6 +1481,8 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
         .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -3438,6 +3446,120 @@ fn printAlterSystem(
     }
 }
 
+fn printCreateEventTrigger(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateEventTrigger,
+) Writer.Error!void {
+    try w.writeAll("CREATE EVENT TRIGGER ");
+    try printName(w, ctx, v.name);
+    try w.writeAll(" ON ");
+    try printName(w, ctx, v.event);
+    if (v.tags_present) {
+        try w.writeAll(" WHEN TAG IN (");
+        for (v.tags.constItems(), 0..) |tag, i| {
+            if (i > 0) try w.writeAll(", ");
+            try printStringLiteral(w, tag);
+        }
+        try w.writeAll(")");
+    }
+    try w.writeAll(if (v.procedure_word)
+        " EXECUTE PROCEDURE "
+    else
+        " EXECUTE FUNCTION ");
+    try printQualifiedName(w, ctx, v.function);
+    try w.writeAll("()");
+}
+
+fn printAlterEventTrigger(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterEventTrigger,
+) Writer.Error!void {
+    try w.writeAll("ALTER EVENT TRIGGER ");
+    try printName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .enable => |mode| try w.writeAll(switch (mode) {
+            .enable => " ENABLE",
+            .disable => " DISABLE",
+            .enable_replica => " ENABLE REPLICA",
+            .enable_always => " ENABLE ALWAYS",
+        }),
+    }
+}
+
+fn printStatisticsItem(
+    w: *Writer,
+    ctx: Ctx,
+    item: ast.CreateStatistics.Item,
+) Writer.Error!void {
+    switch (item) {
+        .column => |name| try printName(w, ctx, name),
+        .expression => |expr| {
+            try w.writeAll("(");
+            try printExpr(w, ctx, expr);
+            try w.writeAll(")");
+        },
+    }
+}
+
+fn printCreateStatistics(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateStatistics,
+) Writer.Error!void {
+    try w.writeAll("CREATE STATISTICS");
+    const parts = v.name.parts.constItems();
+    const anonymous = parts.len == 1 and
+        ctx.interner.str(parts[0].id).len == 0;
+    if (!anonymous) {
+        try w.writeAll(" ");
+        try printQualifiedName(w, ctx, v.name);
+    }
+    if (v.kinds_present) {
+        try printParenList(w, ctx, " (", v.kinds, printName);
+    }
+    try w.writeAll(" ON ");
+    try printCommaList(w, ctx, v.items, ", ", printStatisticsItem);
+    try w.writeAll(" FROM ");
+    try printQualifiedName(w, ctx, v.table);
+}
+
+fn printAlterStatistics(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterStatistics,
+) Writer.Error!void {
+    try w.writeAll("ALTER STATISTICS ");
+    try printQualifiedName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .set_statistics => |value| {
+            try w.writeAll(" SET STATISTICS ");
+            try w.writeAll(value);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3474,6 +3596,8 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .collation = "COLLATION ",
         .conversion = "CONVERSION ",
         .database = "DATABASE ",
+        .event_trigger = "EVENT TRIGGER ",
+        .statistics = "STATISTICS ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");

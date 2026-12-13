@@ -728,6 +728,28 @@ pub const Database = struct {
     tablespace_key: []const u8 = "",
 };
 
+/// One event trigger (PostgreSQL
+/// `CREATE EVENT TRIGGER`).
+pub const EventTrigger = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    function_key: []const u8 = "",
+    function_schema_key: []const u8 = "",
+    event: []const u8 = "",
+};
+
+/// One extended statistics object
+/// (PostgreSQL `CREATE STATISTICS`).
+pub const Statistics = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    table_key: []const u8 = "",
+    table_schema_key: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -785,6 +807,8 @@ pub const Objects = struct {
     collations: []const Collation = &.{},
     conversions: []const Conversion = &.{},
     databases: []const Database = &.{},
+    event_triggers: []const EventTrigger = &.{},
+    statistics: []const Statistics = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -858,6 +882,11 @@ pub const Schema = struct {
     conversions: []const Conversion = &.{},
     /// Modeled databases (PostgreSQL).
     databases: []const Database = &.{},
+    /// Modeled event triggers (PostgreSQL).
+    event_triggers: []const EventTrigger = &.{},
+    /// Modeled extended statistics
+    /// (PostgreSQL).
+    statistics: []const Statistics = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -892,6 +921,8 @@ pub const Schema = struct {
             .collations = self.collations,
             .conversions = self.conversions,
             .databases = self.databases,
+            .event_triggers = self.event_triggers,
+            .statistics = self.statistics,
         };
     }
 
