@@ -106,7 +106,7 @@ test "161: CREATE VIEW WITH options" {
     try roundTrips("CREATE OR REPLACE VIEW v WITH (security_barrier) AS SELECT a FROM t");
     try roundTrips("CREATE VIEW v (x) WITH (check_option = local) AS SELECT a FROM t");
     try roundTrips("CREATE TEMP VIEW v WITH (security_barrier) AS SELECT a FROM t");
-    try rejectsPostgres("CREATE RECURSIVE VIEW v (a) WITH (security_barrier) AS SELECT 1 AS a");
+    try roundTrips("CREATE RECURSIVE VIEW v (a) WITH (security_barrier) AS SELECT 1 AS a");
     try rejectsSqlite("CREATE VIEW v WITH (security_barrier) AS SELECT a FROM t");
 
     try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE VIEW v WITH (security_barrier = true, check_option = local) AS SELECT a FROM t"));
@@ -346,4 +346,12 @@ test "161: column DEFERRABLE placement" {
     try rejectsPostgres("CREATE TABLE t (a int NOT NULL DEFERRABLE)");
     try rejectsPostgres("CREATE TABLE t (a int PRIMARY KEY NOT DEFERRABLE INITIALLY DEFERRED)");
     try rejectsPostgres("CREATE TABLE t (a int PRIMARY KEY CONSTRAINT c2 DEFERRABLE)");
+}
+
+test "161: empty column list with a table tail" {
+    try roundTrips("CREATE TABLE t () WITH (fillfactor=70)");
+    try roundTrips("CREATE TEMP TABLE t () WITHOUT OIDS");
+    try roundTrips("CREATE TABLE t () INHERITS (p)");
+    try rejectsPostgres("CREATE TABLE t WITH (fillfactor=70)");
+    try rejectsPostgres("CREATE TABLE t INHERITS (p)");
 }

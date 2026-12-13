@@ -678,9 +678,9 @@ pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool, recursive: b
     }
     // WITH (security_barrier, security_invoker,
     // check_option) storage options before AS are
-    // a PostgreSQL form; the recursive form does
-    // not admit them.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and !recursive and
+    // a PostgreSQL form, recursive views
+    // included.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and
         self.atKw(.with) and self.peek(1).kind == .lparen)
     {
         _ = self.advance();

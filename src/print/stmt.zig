@@ -1824,13 +1824,12 @@ fn printCreateTable(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable) Writer.Err
         try printQuery(w, ctx, q);
         try printWithData(w, ct.with_data);
         return;
-    } else if (ct.columns.len > 0 or ct.constraints.len > 0 or
-        ct.like_sources.len > 0 or
-        (ct.inherits.len == 0 and ct.access_method == null and
-            !ct.storage_present and !ct.without_oids and
-            ct.on_commit == null and ct.tablespace == null and
-            ct.partition_by == null))
-    {
+    } else {
+        // The parenthesized element list prints
+        // even when empty: a tail clause after an
+        // empty list has no other spelling, since
+        // PostgreSQL rejects a tail with no list
+        // and no AS query.
         try w.writeAll(" (");
         var joiner: Joiner = .{ .sep = ", " };
         for (ct.columns.constItems()) |*def| {
