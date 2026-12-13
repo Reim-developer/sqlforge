@@ -244,6 +244,15 @@ pub fn checkSelectItems(
             .star => try state.addStar(self, scope, item.span),
             .qualified_star => |qn| try state.addQualifiedStar(self, qn, scope, item.span),
             .expr => |aliased| {
+                if (aliased.expr.kind == .row_star) {
+                    try state.addQualifiedStar(self, aliased.expr.kind.row_star, scope, aliased.expr.span);
+                    continue;
+                }
+                if (aliased.expr.kind == .expand) {
+                    const info = try self.checkExpr(aliased.expr.kind.expand, scope, ectx);
+                    try state.addExpand(self, aliased, info);
+                    continue;
+                }
                 const info = try self.checkExpr(aliased.expr, scope, ectx);
                 try state.recordExpr(self, aliased, info);
             },

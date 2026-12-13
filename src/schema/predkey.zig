@@ -310,7 +310,7 @@ fn encodeFunctionActions(self: anytype, e: *Encoder, call: *const ast.FunctionCa
                 try e.pushRaw(";");
                 try e.pushExpr(arg);
             },
-            .named => {
+            .named, .variadic => {
                 e.enc.unknown = true;
                 return;
             },
@@ -371,7 +371,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
                         },
                     }
                 },
-                .abs, .sqrt, .cbrt => {
+                .abs, .sqrt, .cbrt, .qualified, .custom => {
                     enc.unknown = true;
                 },
             }
@@ -478,7 +478,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
             try e.pushRaw("ROW(");
         },
         .default => try raw(enc, "DEF"),
-        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified, .at_time_zone, .overlaps, .row_star, .json, .is_json => {
+        .extract, .substring, .trim, .position, .overlay, .array, .subscript, .field, .typed_literal, .quantified, .at_time_zone, .overlaps, .row_star, .expand, .json, .is_json => {
             // Constructs outside SQLite's expression
             // semantics: no verdict is guessed.
             enc.unknown = true;

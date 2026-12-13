@@ -1465,6 +1465,38 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
         try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
         return;
     }
+    // OPERATOR(schema.op) infix (PostgreSQL)
+    // binds as an other operator, left
+    // associative, and admits a quantified
+    // right operand.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.operator) and
+        self.peek(1).kind == .lparen)
+    {
+        if (ast.bp.other_op <= min_bp) return bpFinish(self, f);
+        _ = self.advance(); // OPERATOR
+        _ = try self.expect(.lparen, "'('");
+        const name = try self.parseOperatorName();
+        _ = try self.expect(.rparen, "')'");
+        f.pending_op = .{ .qualified = try self.create(ast.OperatorName, name) };
+        if (self.cur().kind == .word and self.peek(1).kind == .lparen) {
+            if (expr_mod.quantifierOf(self.cur().text)) |q| {
+                _ = self.advance(); // ANY/ALL/SOME
+                _ = self.advance(); // (
+                f.pending_quantifier = q;
+                if (self.atSubqueryStart()) {
+                    f.stage = .quant_query;
+                    try pushFrame(self, .{ .query = .{} });
+                } else {
+                    f.stage = .quant_expr;
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                }
+                return;
+            }
+        }
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.other_op } });
+        return;
+    }
     // Operator tokens.
     const op = self.tokenBinaryOp(self.cur()) orelse return bpFinish(self, f);
     const bp = self.bindingPower(op);
@@ -1639,6 +1671,7 @@ pub const UnaryFrame = struct {
     op: ast.UnaryOp = .neg,
     op_span: Span = undefined,
     chain_text: []const u8 = "",
+    qualified: ?*ast.OperatorName = null,
 };
 
 fn isUnaryOpChain(text: []const u8) bool {
@@ -1677,6 +1710,40 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 try pushFrame(self, .{ .bp = .{ .min_bp = operand_bp } });
                 return;
             }
+            // OPERATOR(schema.op) prefix
+            // (PostgreSQL): the operand binds
+            // looser than a comparison and tighter
+            // than AND, as in OPERATOR(-) 2^2 = -4
+            // with the operand stopping before a
+            // comparison.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.operator) and
+                self.peek(1).kind == .lparen)
+            {
+                _ = self.advance(); // OPERATOR
+                _ = try self.expect(.lparen, "'('");
+                const name = try self.parseOperatorName();
+                _ = try self.expect(.rparen, "')'");
+                f.op = .qualified;
+                f.op_span = t.span;
+                f.qualified = try self.create(ast.OperatorName, name);
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+                return;
+            }
+            // A custom prefix operator run
+            // (PostgreSQL): -@x is the operator
+            // -@, not negation of an absolute
+            // value. The operand floor matches
+            // the qualified prefix form.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and t.kind == .custom_op) {
+                _ = self.advance();
+                f.op = .custom;
+                f.op_span = t.span;
+                f.chain_text = try self.dupe(t.text);
+                f.stage = .wrap;
+                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.comparison } });
+                return;
+            }
             // The lexer merges operator runs, so SQLite
             // chained unary forms such as ~+x and -~x
             // arrive as one custom operator token. A
@@ -1703,7 +1770,12 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
         },
         .wrap => {
             const operand = self.res_expr.?;
-            self.res_expr = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{ .op = f.op, .expr = operand } });
+            self.res_expr = try self.makeExpr(f.op_span.join(operand.span), .{ .unary = .{
+                .op = f.op,
+                .expr = operand,
+                .qualified = f.qualified,
+                .custom_text = if (f.op == .custom) f.chain_text else "",
+            } });
             popFrame(self);
         },
         .chain => {
@@ -1798,6 +1870,22 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
                 _ = self.advance(); // dot
                 const star = self.advance();
                 f.base = try self.makeExpr(f.base.span.join(star.span), .{ .row_star = f.base.kind.column });
+                f.was_paren = false;
+                return;
+            }
+            // (expr).* row expansion (PostgreSQL)
+            // on a parenthesized composite value.
+            // A bare name took the whole-row path
+            // above; an unparenthesized base such
+            // as ROW(1, 2).* is a syntax error, so
+            // the dot is left for the caller.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and f.was_paren and
+                f.base.kind != .row_star and f.base.kind != .expand and
+                self.at(.dot) and self.peek(1).kind == .star)
+            {
+                _ = self.advance(); // dot
+                const star = self.advance();
+                f.base = try self.makeExpr(f.base.span.join(star.span), .{ .expand = f.base });
                 f.was_paren = false;
                 return;
             }
@@ -2524,7 +2612,11 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
             try pushFrame(self, .{ .arg = .{} });
         },
         .arg_done => {
-            try f.call.args.append(self.arena, self.res_arg.?);
+            const arg = self.res_arg.?;
+            try f.call.args.append(self.arena, arg);
+            if (arg == .variadic and self.at(.comma)) {
+                return self.fail(.unexpected_token, "')' after VARIADIC argument");
+            }
             if (self.eat(.comma)) {
                 f.stage = .arg_item;
                 return;
@@ -2556,7 +2648,7 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
 }
 
 pub const ArgFrame = struct {
-    stage: enum { start, expr_done, named_done } = .start,
+    stage: enum { start, expr_done, named_done, variadic_done } = .start,
     name: Name = undefined,
     fat_arrow: bool = false,
 };
@@ -2564,6 +2656,16 @@ pub const ArgFrame = struct {
 fn stepArg(self: anytype, f: *ArgFrame) Error!void {
     switch (f.stage) {
         .start => {
+            // VARIADIC expr (PostgreSQL): the
+            // array argument of a variadic call.
+            // It must be the last argument; the
+            // call frame rejects a comma after it.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.variadic)) {
+                _ = self.advance(); // VARIADIC
+                f.stage = .variadic_done;
+                try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                return;
+            }
             // Named notation: name := expr or name =>
             // expr. A PostgreSQL form.
             if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atLooseNameStart() and
@@ -2585,6 +2687,10 @@ fn stepArg(self: anytype, f: *ArgFrame) Error!void {
         },
         .named_done => {
             self.res_arg = .{ .named = .{ .name = f.name, .value = self.res_expr.?, .fat_arrow = f.fat_arrow } };
+            popFrame(self);
+        },
+        .variadic_done => {
+            self.res_arg = .{ .variadic = self.res_expr.? };
             popFrame(self);
         },
     }

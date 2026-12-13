@@ -7,6 +7,7 @@ const span_mod = @import("span");
 const mem = @import("mem");
 const model = @import("model.zig");
 const context_mod = @import("context.zig");
+const pg_catalog = @import("pg_catalog.zig");
 const className = context_mod.className;
 const isNullLiteral = context_mod.isNullLiteral;
 
@@ -107,6 +108,182 @@ fn isStringLiteral(info: ExprInfo) bool {
 /// adapt.
 fn operandAdaptable(info: ExprInfo) bool {
     return info.class == .any or info.is_param or isNullLiteral(info) or isStringLiteral(info);
+}
+
+/// True when a catalog operator operand type
+/// (internal pg_type name) can accept a value of
+/// the modeled class. Adaptable values (unknown
+/// literals, parameters, NULL, any) accept every
+/// operand type, as PostgreSQL resolves them
+/// against the operator.
+fn operatorOperandOk(side: []const u8, info: ExprInfo) bool {
+    if (operandAdaptable(info)) return true;
+    if (std.mem.eql(u8, side, "anyarray") or
+        std.mem.eql(u8, side, "anynonarray") or
+        std.mem.eql(u8, side, "anyelement") or
+        std.mem.eql(u8, side, "anycompatible") or
+        std.mem.eql(u8, side, "anycompatiblearray"))
+    {
+        return info.class == .array or std.mem.eql(u8, side, "anyelement") or
+            std.mem.eql(u8, side, "anycompatible");
+    }
+    if (side.len > 1 and side[0] == '_') {
+        // Array type: _int4 and friends.
+        if (info.class != .array) return false;
+        if (info.element_class == .any) return true;
+        return operatorOperandOk(side[1..], .{ .class = info.element_class });
+    }
+    const candidates: []const []const u8 = switch (info.class) {
+        .integer => &.{ "int2", "int4", "int8", "oid", "xid", "cid" },
+        .numeric => &.{"numeric"},
+        .real => &.{ "float4", "float8" },
+        .text => &.{ "text", "bpchar", "varchar", "name", "char" },
+        .boolean => &.{"bool"},
+        .datetime => &.{ "date", "time", "timetz", "timestamp", "timestamptz" },
+        .interval => &.{"interval"},
+        .json => &.{ "json", "jsonb" },
+        .blob => &.{"bytea"},
+        .money => &.{"money"},
+        .uuid => &.{"uuid"},
+        else => &.{},
+    };
+    for (candidates) |candidate| {
+        if (std.mem.eql(u8, side, candidate)) return true;
+    }
+    // Numeric and text families cross-match: the
+    // catalog carries the cross-type operators, and
+    // the class lattice does not split them.
+    if (info.class.isNumericFamily()) {
+        for ([_][]const u8{ "int2", "int4", "int8", "numeric", "float4", "float8", "money" }) |name| {
+            if (std.mem.eql(u8, side, name)) return true;
+        }
+    }
+    if (info.class == .text) {
+        for ([_][]const u8{ "text", "bpchar", "varchar", "name", "char" }) |name| {
+            if (std.mem.eql(u8, side, name)) return true;
+        }
+    }
+    return false;
+}
+
+/// The result class of a resolved operator, by
+/// operator text: comparisons and pattern matches
+/// are boolean, arithmetic joins the operand
+/// classes, concatenation is text or array, and
+/// the rest is any.
+fn operatorResultClass(text: []const u8, left: ?ExprInfo, right: ExprInfo) TypeClass {
+    const boolean_ops = [_][]const u8{
+        "=", "<>", "!=", "<", ">", "<=", ">=", "~", "~*", "!~", "!~*",
+        "~~", "~~*", "!~~", "!~~*", "@>", "<@", "?", "?|", "?&", "@?",
+        "@@", "^@", "&&", "<->", "===", "!==", "||=",
+    };
+    for (boolean_ops) |op| {
+        if (std.mem.eql(u8, text, op)) return .boolean;
+    }
+    if (std.mem.eql(u8, text, "||")) {
+        if ((left != null and left.?.class == .array) or right.class == .array)
+            return .array;
+        return .text;
+    }
+    if (std.mem.eql(u8, text, "+") or std.mem.eql(u8, text, "-") or
+        std.mem.eql(u8, text, "*") or std.mem.eql(u8, text, "/") or
+        std.mem.eql(u8, text, "%") or std.mem.eql(u8, text, "@") or
+        std.mem.eql(u8, text, "^"))
+    {
+        if (left) |l| {
+            if (l.class == .datetime or right.class == .datetime) return .datetime;
+            if (l.class == .interval or right.class == .interval) return .interval;
+            if (l.class.isNumericFamily() and right.class.isNumericFamily())
+                return numericJoin(l.class, right.class);
+            return .any;
+        }
+        return right.class;
+    }
+    if (std.mem.eql(u8, text, "->") or std.mem.eql(u8, text, "#>"))
+        return .json;
+    if (std.mem.eql(u8, text, "->>") or std.mem.eql(u8, text, "#>>"))
+        return .text;
+    return .any;
+}
+
+/// Resolve an OPERATOR(schema.op) or custom
+/// operator against the catalog and the modeled
+/// user operators. An unknown schema and an
+/// operator with no matching operand types
+/// reject, as in PostgreSQL. Returns the result
+/// class.
+pub fn resolveOperator(
+    self: anytype,
+    span: Span,
+    op: ast.OperatorName,
+    left: ?ExprInfo,
+    right: ExprInfo,
+) CheckError!TypeClass {
+    const schema_key = if (op.schema) |schema|
+        try self.nameKey(schema)
+    else
+        "";
+    if (op.schema != null and !self.knownSchema(schema_key) and
+        !self.dialect.isCatalogSchema(schema_key)) {
+        try self.fail(op.span, .unknown_schema, self.nameText(op.schema.?), "schema does not exist: {s}", .{self.nameText(op.schema.?)});
+        return .any;
+    }
+    const catalog_scope = op.schema == null or
+        std.mem.eql(u8, schema_key, "pg_catalog");
+    const user_scope = op.schema == null or
+        !std.mem.eql(u8, schema_key, "pg_catalog");
+    var found = false;
+    if (catalog_scope) {
+        for (pg_catalog.operators) |candidate| {
+            if (!std.mem.eql(u8, candidate.name, op.text)) continue;
+            if (left) |l| {
+                if (candidate.left.len == 0) continue;
+                if (!operatorOperandOk(candidate.left, l)) continue;
+            } else if (candidate.left.len != 0) continue;
+            if (!operatorOperandOk(candidate.right, right)) continue;
+            found = true;
+            break;
+        }
+    }
+    if (!found and user_scope) {
+        for (self.operators) |candidate| {
+            if (!std.mem.eql(u8, candidate.text, op.text)) continue;
+            if (op.schema != null and
+                !std.mem.eql(u8, candidate.schema_key, schema_key) and
+                !(candidate.schema_key.len == 0 and
+                    std.mem.eql(u8, schema_key, self.dialect.main_schema))) continue;
+            if (left) |l| {
+                if (candidate.left_id.len == 0) continue;
+                if (!operatorOperandOk(candidate.left_id, l)) continue;
+            } else if (candidate.left_id.len != 0) continue;
+            if (!operatorOperandOk(candidate.right_id, right)) continue;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        try self.fail(span, .type_mismatch, op.text, "operator does not exist: {s}", .{op.text});
+        return .any;
+    }
+    // A string literal operand adapts to the other
+    // side and is validated against its class.
+    if (left) |l| {
+        if (isStringLiteral(l) and !isStringLiteral(right) and
+            right.class != .text and right.class != .any and !right.is_param)
+        {
+            if (!context_mod.literalValidForClass(right.class, l.literal.?.text, right.element_class)) {
+                try self.fail(span, .invalid_literal, l.literal.?.text, "invalid input syntax for {s}: \"{s}\"", .{ className(right.class), l.literal.?.text });
+            }
+        }
+        if (isStringLiteral(right) and !isStringLiteral(l) and
+            l.class != .text and l.class != .any and !l.is_param)
+        {
+            if (!context_mod.literalValidForClass(l.class, right.literal.?.text, l.element_class)) {
+                try self.fail(span, .invalid_literal, right.literal.?.text, "invalid input syntax for {s}: \"{s}\"", .{ className(l.class), right.literal.?.text });
+            }
+        }
+    }
+    return operatorResultClass(op.text, left, right);
 }
 
 /// Combine a non-comparison binary frame with its
@@ -214,9 +391,19 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             }
             info.class = .boolean;
         },
-        .custom => {
-            try self.noteUnchecked(expr.span, "custom operator");
-            info.class = .any;
+        .custom => |text| {
+            if (strict) {
+                info.class = try self.resolveOperator(expr.span, .{
+                    .span = expr.span,
+                    .text = text,
+                }, a, r);
+            } else {
+                try self.noteUnchecked(expr.span, "custom operator");
+                info.class = .any;
+            }
+        },
+        .qualified => |op| {
+            info.class = try self.resolveOperator(expr.span, op.*, a, r);
         },
         .eq, .ne, .lt, .le, .gt, .ge => unreachable,
     }

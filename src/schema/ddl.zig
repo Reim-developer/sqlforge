@@ -2648,6 +2648,7 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
                     switch (call.args.constItems()[i]) {
                         .expr => |arg| try stack.append(self.alloc, arg),
                         .named => |named| try stack.append(self.alloc, named.value),
+                        .variadic => |arg| try stack.append(self.alloc, arg),
                     }
                 }
             },

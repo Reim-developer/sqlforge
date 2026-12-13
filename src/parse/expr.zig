@@ -137,6 +137,7 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
             }
         },
         .field => |f| child.see(f.base, &h),
+        .expand => |e| child.see(e, &h),
         .collate => |c| child.see(c.expr, &h),
         .quantified => |q| {
             child.see(q.left, &h);
@@ -284,6 +285,7 @@ fn kindHeights(kind: Expr.Kind) Heights {
             break :blk .{ .h = h, .w = maxU(h, w) };
         },
         .field => |f| plus1(f.base),
+        .expand => |e| plus1(e),
         .collate => |c| .{ .h = c.expr.depth, .w = c.expr.wheight },
         .quantified => |q| plus1Pair(q.left, q.right),
         .at_time_zone => |a| if (a.zone) |zone| plus1Pair(a.expr, zone) else plus1(a.expr),
@@ -453,6 +455,7 @@ pub fn callArgW(call: *const ast.FunctionCall) u32 {
         w = maxU(w, switch (arg) {
             .expr => |e| e.wheight,
             .named => |n| n.value.wheight,
+            .variadic => |e| e.wheight,
         });
     }
     return w;
@@ -465,6 +468,7 @@ fn callHeights(call: *const ast.FunctionCall) Heights {
         const e = switch (arg) {
             .expr => |x| x,
             .named => |n| n.value,
+            .variadic => |x| x,
         };
         h = maxU(h, e.depth);
         w = maxU(w, e.wheight);

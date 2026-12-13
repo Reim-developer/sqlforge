@@ -670,6 +670,12 @@ pub const ExprInfo = struct {
     /// empty for a catalog type.
     type_key: []const u8 = "",
     type_schema_key: []const u8 = "",
+    /// The fields of an anonymous record value
+    /// (a ROW constructor), for (expr).*
+    /// expansion. Empty for other values; a
+    /// composite-typed value expands through its
+    /// type instead.
+    record_fields: []const ResultColumn = &.{},
     refs: SmallVector(RefUse, 2) = .{},
 
     pub fn mergeRefs(self: *ExprInfo, alloc: std.mem.Allocator, other: ExprInfo) CheckError!void {
@@ -694,6 +700,7 @@ pub const ExprInfo = struct {
         self.col_ref = null;
         self.type_key = "";
         self.type_schema_key = "";
+        self.record_fields = &.{};
     }
 
     /// Reclassify a computed value. Collation
@@ -850,6 +857,46 @@ pub const ItemsState = struct {
         }
         try ctx.recordResolution(qn.span, .table, .resolved, binding.display, "", binding.id);
         try ctx.expandStar(&self.result, &self.col_refs, &self.col_info, scope, binding, span);
+    }
+
+    /// Expand a (expr).* select item: the fields
+    /// of an anonymous record, or the attributes
+    /// of a composite-typed value. A scalar value
+    /// rejects, as in PostgreSQL; an undecidable
+    /// value reports unchecked.
+    pub fn addExpand(self: *ItemsState, ctx: anytype, aliased: ast.SelectItem.AliasedExpr, info: ExprInfo) CheckError!void {
+        if (info.has_agg) self.has_agg = true;
+        if (info.record_fields.len > 0) {
+            for (info.record_fields) |field| {
+                try self.result.append(ctx.alloc, field);
+                try self.col_info.append(ctx.alloc, null);
+                try self.col_refs.append(ctx.alloc, null);
+            }
+            return;
+        }
+        if (info.type_key.len > 0) {
+            if (ctx.compositeAttrs(info.type_key, info.type_schema_key)) |attrs| {
+                for (attrs) |attr| {
+                    if (attr.hidden) continue;
+                    try self.result.append(ctx.alloc, .{
+                        .name = attr.name,
+                        .class = attr.class,
+                        .nullable = true,
+                        .element_class = attr.element_class,
+                        .type_key = attr.type_key,
+                        .type_schema_key = attr.type_schema_key,
+                    });
+                    try self.col_info.append(ctx.alloc, null);
+                    try self.col_refs.append(ctx.alloc, null);
+                }
+                return;
+            }
+        }
+        if (info.class == .any or info.class == .other or info.is_param) {
+            try ctx.noteUnchecked(aliased.expr.span, "row expansion");
+            return;
+        }
+        try ctx.fail(aliased.expr.span, .type_mismatch, "", "type {s} is not composite", .{className(info.class)});
     }
 
     pub fn recordExpr(self: *ItemsState, ctx: anytype, aliased: ast.SelectItem.AliasedExpr, info: ExprInfo) CheckError!void {
@@ -1649,6 +1696,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const joinCaseResult = expr_mod.joinCaseResult;
         pub const checkWindowSpec = machine_mod.checkWindowSpec;
         pub const checkLikeOperator = expr_mod.checkLikeOperator;
+        pub const resolveOperator = expr_mod.resolveOperator;
         pub const combineDatetimeArithmetic = expr_mod.combineDatetimeArithmetic;
         pub const checkJsonOperand = expr_mod.checkJsonOperand;
         pub const checkTextOperand = expr_mod.checkTextOperand;

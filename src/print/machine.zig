@@ -940,6 +940,13 @@ pub const ExprFrame = struct {
     index: usize = 0,
 };
 
+/// Print an OPERATOR(schema.op) wrapper.
+fn printQualifiedOperator(w: *Writer, ctx: Ctx, op: *const ast.OperatorName) Writer.Error!void {
+    try w.writeAll("OPERATOR(");
+    try stmt_mod.printOperatorName(w, ctx, op.*);
+    try w.writeByte(')');
+}
+
 fn exprClose(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
     if (f.paren) try w.writeByte(')');
     popFrame(ctx);
@@ -954,7 +961,13 @@ fn stepExpr(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .binary_left_done => {
             const b = f.e.kind.binary;
-            try w.print(" {s} ", .{binaryOpText(b.op)});
+            if (b.op == .qualified) {
+                try w.writeByte(' ');
+                try printQualifiedOperator(w, ctx, b.op.qualified);
+                try w.writeByte(' ');
+            } else {
+                try w.print(" {s} ", .{binaryOpText(b.op)});
+            }
             const bp = dialect_mod.bindingPowerForMode(ctx.mode, b.op);
             const right_assoc = b.op == .pow and dialect_mod.powRightAssocForMode(ctx.mode);
             const right_bp = if (right_assoc) bp else bp + 1;
@@ -1026,7 +1039,11 @@ fn stepExpr(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
 fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
     switch (f.e.kind) {
         .unary => |u| {
-            if (u.op == .abs) try w.writeByte(')');
+            if (u.op == .abs or u.op == .custom) try w.writeByte(')');
+            f.stage = .close;
+        },
+        .expand => {
+            try w.writeAll(").*");
             f.stage = .close;
         },
         .is_null => |n| {
@@ -1191,7 +1208,13 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .quantified => |q| {
-            try w.print(" {s} ", .{binaryOpText(q.op)});
+            if (q.op == .qualified) {
+                try w.writeByte(' ');
+                try printQualifiedOperator(w, ctx, q.op.qualified);
+                try w.writeByte(' ');
+            } else {
+                try w.print(" {s} ", .{binaryOpText(q.op)});
+            }
             try w.writeAll(enumText(@TypeOf(q.quantifier), q.quantifier, .{
                 .any = "ANY (",
                 .some = "SOME (",
@@ -1356,15 +1379,24 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
         },
         .unary => |u| {
-            try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
-                .neg = "-",
-                .pos = "+",
-                .not_ = "NOT ",
-                .bit_not = "~",
-                .abs = "@",
-                .sqrt = "|/",
-                .cbrt = "||/",
-            }));
+            if (u.op == .qualified) {
+                try printQualifiedOperator(w, ctx, u.qualified.?);
+                try w.writeByte(' ');
+            } else if (u.op == .custom) {
+                try w.writeAll(u.custom_text);
+            } else {
+                try w.writeAll(enumText(@TypeOf(u.op), u.op, .{
+                    .neg = "-",
+                    .pos = "+",
+                    .not_ = "NOT ",
+                    .bit_not = "~",
+                    .abs = "@",
+                    .sqrt = "|/",
+                    .cbrt = "||/",
+                    .qualified = "",
+                    .custom = "",
+                }));
+            }
             f.stage = .second_done;
             // A unary operator directly before an
             // absolute-value operand would merge
@@ -1374,11 +1406,17 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             {
                 try w.writeByte(' ');
             }
-            if (u.op == .abs) {
-                // "@x" lexes as a parameter, so the
-                // operand always prints parenthesized.
+            if (u.op == .abs or u.op == .custom) {
+                // The operand prints parenthesized:
+                // a bare operand could merge with
+                // the operator run on reparse.
                 try w.writeByte('(');
                 try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = 0 } });
+            } else if (u.op == .qualified) {
+                // The operand reparses at the
+                // comparison floor: a comparison
+                // operand parenthesizes.
+                try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = ast.bp.above_comparison } });
             } else {
                 // Unary operators are
                 // right-associative: a unary operand
@@ -1557,6 +1595,11 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try w.writeAll(".*");
             f.stage = .close;
         },
+        .expand => |base| {
+            try w.writeByte('(');
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = base, .ctx_bp = 0 } });
+        },
         .json => |j| {
             f.stage = .close;
             try pushFrame(ctx, .{ .json = .{ .j = j } });
@@ -1660,6 +1703,10 @@ fn stepArg(w: *Writer, ctx: Ctx, f: *ArgFrame) Writer.Error!void {
                     try printName(w, ctx, n.name);
                     try w.writeAll(if (n.fat_arrow) " => " else " := ");
                     try pushFrame(ctx, .{ .expr = .{ .e = n.value, .ctx_bp = 0 } });
+                },
+                .variadic => |e| {
+                    try w.writeAll("VARIADIC ");
+                    try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
                 },
             }
         },

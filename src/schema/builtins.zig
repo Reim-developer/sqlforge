@@ -447,6 +447,7 @@ pub fn matchPgFunction(
     args: []const ExprInfo,
     arg_names: []const ?[]const u8,
     wg_args: ?[]const ExprInfo,
+    variadic_last: bool,
 ) ?PgFnMatch {
     var best: ?PgFnMatch = null;
     var best_score: i32 = -1;
@@ -481,7 +482,31 @@ pub fn matchPgFunction(
                 idx = positional;
                 positional += 1;
             }
-            if (idx < params.len) {
+            if (variadic_last and i == args.len - 1 and variadic != null and
+                idx >= params.len)
+            {
+                // VARIADIC array argument: the array
+                // itself fills the variadic parameter,
+                // so its element class must match the
+                // variadic element class.
+                const velem = variadic.?;
+                const elem_info: ExprInfo = if (arg.class == .array)
+                    .{ .class = arg.element_class, .nullable = true }
+                else
+                    arg;
+                if (arg.class != .array and !arg.is_param and
+                    !isNullLiteral(arg) and
+                    !(arg.literal != null and arg.literal.?.is_string))
+                {
+                    ok = false;
+                    break;
+                }
+                if (!self.argCompat(velem, .any, elem_info)) {
+                    ok = false;
+                    break;
+                }
+                score += argScore(velem, elem_info);
+            } else if (idx < params.len) {
                 if (seen[idx]) {
                     ok = false;
                     break;

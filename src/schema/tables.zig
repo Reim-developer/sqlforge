@@ -296,6 +296,10 @@ pub fn bindTableFunction(self: anytype, table_expr: *const ast.TableExpr, call: 
                 try arg_names.append(self.alloc, try self.nameKey(n.name));
                 break :blk n.value;
             },
+            .variadic => |x| blk: {
+                try arg_names.append(self.alloc, null);
+                break :blk x;
+            },
         };
         const info = try self.checkExpr(e, scope, .{ .allow_agg = false, .allow_window = false, .allow_set_returning = false });
         try arg_infos.append(self.alloc, info);
@@ -438,11 +442,13 @@ fn bindPgTableFunction(
         (qualifier_schema_key != null and !qualifier_catalog))
         null
     else
-        self.matchPgFunction(fn_name, arg_infos, arg_names, null);
+        self.matchPgFunction(fn_name, arg_infos, arg_names, null, call.args.len > 0 and
+            call.args.constItems()[call.args.len - 1] == .variadic);
     const user_match = if (qualifier_failed or qualifier_catalog)
         .none
     else
-        self.matchUserFunction(name_key, qualifier_schema_key, arg_infos, arg_names);
+        self.matchUserFunction(name_key, qualifier_schema_key, arg_infos, arg_names, call.args.len > 0 and
+            call.args.constItems()[call.args.len - 1] == .variadic);
     switch (user_match) {
         .ambiguous => {
             try self.fail(call.name.span, .constraint_violation, name_text, "function is not unique: {s}", .{name_text});

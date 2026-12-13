@@ -98,6 +98,10 @@ pub const BinaryOp = union(enum) {
     starts_with,
     at_at,
     custom: []const u8,
+    /// OPERATOR(schema.op) infix form
+    /// (PostgreSQL), boxed like OrderItem's
+    /// using_op.
+    qualified: *ast.OperatorName,
 
     const Tag = std.meta.Tag(BinaryOp);
 
@@ -126,6 +130,7 @@ pub const BinaryOp = union(enum) {
                 .starts_with,
                 .at_at,
                 .custom,
+                .qualified,
                 => bp.other_op,
                 .bit_and, .bit_or, .shift_left, .shift_right => bp.bitwise,
                 .add, .sub => bp.additive,
@@ -212,6 +217,12 @@ pub const UnaryOp = enum {
     abs,
     sqrt,
     cbrt,
+    /// OPERATOR(schema.op) prefix form
+    /// (PostgreSQL); the name rides on Unary.
+    qualified,
+    /// A custom prefix operator run
+    /// (PostgreSQL); the text rides on Unary.
+    custom,
 };
 
 /// One expression node.
@@ -316,6 +327,9 @@ pub const Expr = struct {
         overlaps: Overlaps,
         /// Superset variant; never produced by the SQLite parser.
         row_star: QualifiedName,
+        /// (expr).* row expansion (PostgreSQL):
+        /// the base composite value.
+        expand: *Expr,
         /// SQL/JSON special forms (PostgreSQL).
         /// Boxed: the payload is far larger than
         /// every other variant.
@@ -325,7 +339,16 @@ pub const Expr = struct {
     };
 
     /// Payload of `unary`.
-    pub const Unary = struct { op: UnaryOp, expr: *Expr };
+    pub const Unary = struct {
+        op: UnaryOp,
+        expr: *Expr,
+        /// The operator name for the qualified
+        /// prefix form.
+        qualified: ?*ast.OperatorName = null,
+        /// The operator text for the custom
+        /// prefix form.
+        custom_text: []const u8 = "",
+    };
     /// Payload of `binary`.
     pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
     /// Payload of `is_null`; `negated` is true for `IS NOT NULL` and `NOTNULL`.
@@ -659,6 +682,10 @@ pub const FunctionCall = struct {
         /// The ordered expression.
         expr: *Expr,
         named: Named,
+        /// VARIADIC expr (PostgreSQL): the array
+        /// argument of a variadic call, always
+        /// the last argument.
+        variadic: *Expr,
 
         pub const Named = struct {
             name: Name,
