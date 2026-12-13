@@ -490,7 +490,8 @@ test "CREATE ROLE parses, round-trips, and checks" {
 test "CREATE MATERIALIZED VIEW parses, round-trips, and checks" {
     try roundTrips("CREATE MATERIALIZED VIEW mv AS SELECT a FROM t WITH NO DATA");
     try roundTrips("CREATE MATERIALIZED VIEW IF NOT EXISTS mv (x) USING heap WITH (fillfactor = 70) TABLESPACE pg_default AS SELECT a FROM t WITH DATA");
-    try roundTrips("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH NO DATA");
+    try rejectsPostgres("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH NO DATA");
+    try roundTrips("REFRESH MATERIALIZED VIEW CONCURRENTLY mv WITH DATA");
     try roundTrips("ALTER MATERIALIZED VIEW IF EXISTS mv RENAME TO mv2");
     try roundTrips("DROP MATERIALIZED VIEW IF EXISTS mv CASCADE");
     try rejectsSqlite("CREATE MATERIALIZED VIEW mv AS SELECT 1");

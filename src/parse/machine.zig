@@ -1553,7 +1553,11 @@ fn stepInSource(self: anytype, f: *InSourceFrame) Error!void {
                     try pushFrame(self, .{ .query = .{} });
                     return;
                 }
-                if (self.at(.rparen)) {
+                // An empty IN list is a SQLite form;
+                // PostgreSQL rejects IN ().
+                if (self.at(.rparen) and
+                    @TypeOf(self.*).dialect_desc.sqlite_fragments)
+                {
                     _ = try self.expect(.rparen, "')'");
                     self.res_in_source = .{ .list = f.items };
                     popFrame(self);
@@ -3474,7 +3478,11 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
         },
         .first_done => {
             f.first = self.res_expr;
-            if (self.eat(.comma)) {
+            // LIMIT offset, count is a SQLite form;
+            // PostgreSQL rejects LIMIT #,#.
+            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+                self.eat(.comma))
+            {
                 f.limit.offset = f.first;
                 f.stage = .count_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });

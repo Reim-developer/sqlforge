@@ -936,19 +936,26 @@ pub fn parseCreate(self: anytype) Error!Statement {
         _ = try self.expectKw(.replace, "REPLACE");
         or_replace = true;
     }
-    const scoped = self.eatKw(.global) or self.eatKw(.local);
+    // GLOBAL and LOCAL scope a temporary object in
+    // PostgreSQL; SQLite admits neither word here.
+    const scoped = pg and (self.eatKw(.global) or self.eatKw(.local));
     var temp = false;
     if (self.eatKw(.temp) or self.eatKw(.temporary)) temp = true;
-    // UNLOGGED is a PostgreSQL form.
+    if (scoped and !temp) {
+        return self.fail(.unexpected_token, "TEMPORARY");
+    }
+    // UNLOGGED is a PostgreSQL form, and excludes
+    // TEMPORARY: a temporary table or sequence is
+    // never unlogged.
     var unlogged = false;
-    if (pg and self.eatWord("unlogged")) unlogged = true;
+    if (pg and !temp and self.eatWord("unlogged")) unlogged = true;
     if (or_replace) {
         if (pg and self.atKw(.recursive) and self.peekKw(1) == .view and !unlogged) {
             _ = self.advance(); // RECURSIVE
             return try self.parseCreateView(temp, true, true);
         }
         if (self.atKw(.view) and !unlogged) return try self.parseCreateView(temp, true, false);
-        if (self.atKw(.trigger) and !unlogged) return try self.parseCreateTrigger(temp, true);
+        if (self.atKw(.trigger) and !unlogged and !temp) return try self.parseCreateTrigger(temp, true);
         if (temp or unlogged or scoped) {
             return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
         }
@@ -959,12 +966,14 @@ pub fn parseCreate(self: anytype) Error!Statement {
         return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
     }
     if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
-    if (pg and self.atKw(.recursive) and self.peekKw(1) == .view) {
+    if (pg and self.atKw(.recursive) and self.peekKw(1) == .view and !unlogged) {
         _ = self.advance(); // RECURSIVE
         return try self.parseCreateView(temp, false, true);
     }
-    if (self.atKw(.view)) return try self.parseCreateView(temp, false, false);
-    if (self.atKw(.trigger)) return try self.parseCreateTrigger(temp, false);
+    // A view admits TEMPORARY but not UNLOGGED. A
+    // trigger admits TEMPORARY in SQLite only.
+    if (self.atKw(.view) and !unlogged) return try self.parseCreateView(temp, false, false);
+    if (self.atKw(.trigger) and !unlogged and !(pg and temp)) return try self.parseCreateTrigger(temp, false);
     // The remaining CREATE object kinds are
     // PostgreSQL forms. A sequence admits TEMP and
     // UNLOGGED; the rest admit neither. The object
@@ -999,6 +1008,13 @@ pub fn parseCreate(self: anytype) Error!Statement {
         // temp schema qualifier instead.
         if (temp or scoped) return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
         return try self.parseCreateVirtualTable();
+    }
+    // An index admits no CREATE prefix in either
+    // dialect.
+    if ((temp or unlogged or scoped) and
+        (self.atKw(.unique) or self.atKw(.index)))
+    {
+        return self.fail(.unexpected_token, "TABLE, VIEW, or TRIGGER");
     }
     const unique = self.eatKw(.unique);
     if (self.atKw(.index)) return try self.parseCreateIndex(unique);

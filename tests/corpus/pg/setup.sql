@@ -48,3 +48,4 @@ CREATE FUNCTION base_send(base_t) RETURNS bytea LANGUAGE internal AS 'int4send' 
 CREATE TYPE like_t;
 CREATE FUNCTION like_in(cstring) RETURNS like_t LANGUAGE internal AS 'int4in' IMMUTABLE STRICT;
 CREATE FUNCTION like_out(like_t) RETURNS cstring LANGUAGE internal AS 'int4out' IMMUTABLE STRICT;
+CREATE MATERIALIZED VIEW mv AS SELECT a FROM t;

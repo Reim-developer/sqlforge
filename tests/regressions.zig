@@ -157,4 +157,5 @@ comptime {
     _ = @import("regressions/152_PostgresMaintainPrivilege.zig");
     _ = @import("regressions/153_PostgresReturningOldNew.zig");
     _ = @import("regressions/154_PostgresJsonConstructorClauses.zig");
+    _ = @import("regressions/155_PostgresOverAcceptance.zig");
 }
