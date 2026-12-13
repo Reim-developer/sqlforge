@@ -55,7 +55,19 @@ test "parenthesized comma join with join element round-trips" {
         "CREATE VIEW v AS SELECT (SELECT * FROM (x, (a, a, a) JOIN a)) IN ()",
         .sqlite,
     );
-    try expectRoundTrip("SELECT * FROM (a, b JOIN c)", .postgres);
+    // PostgreSQL joined_table admits no comma: the
+    // parenthesized comma form is a syntax error
+    // there, unlike SQLite.
+    var diag: sqlforge.Diagnostic = undefined;
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseWithDiagnostic(
+            testing.allocator,
+            "SELECT * FROM (a, b JOIN c)",
+            .postgres,
+            &diag,
+        ),
+    );
 }
 
 test "plain cross and comma joins round-trip unchanged" {
