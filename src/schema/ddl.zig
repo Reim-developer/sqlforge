@@ -912,6 +912,10 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
         const explicit: ?[]const u8 = if (constraint.name) |n| self.nameText(n) else null;
         switch (constraint.kind) {
             .primary_key => |k| {
+                if (self.dialect.max_index_columns) |cap| {
+                    if (k.columns.len + k.include.len > cap)
+                        try self.fail(constraint.span, .too_many_columns, display, "cannot use more than {d} columns in an index", .{cap});
+                }
                 var cols: SmallVector([]const u8, 4) = .{};
                 for (k.columns.constItems()) |indexed| {
                     if (indexed.kind == .column) try cols.append(self.alloc, try self.nameKey(indexed.kind.column));
@@ -919,6 +923,10 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
                 try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_pkey", .{key}), .primary_key, try self.finish([]const u8, 4, &cols), false, constraint.span);
             },
             .unique => |k| {
+                if (self.dialect.max_index_columns) |cap| {
+                    if (k.columns.len + k.include.len > cap)
+                        try self.fail(constraint.span, .too_many_columns, display, "cannot use more than {d} columns in an index", .{cap});
+                }
                 var cols: SmallVector([]const u8, 4) = .{};
                 var suffix: SmallVector(u8, 32) = .{};
                 for (k.columns.constItems()) |indexed| {
@@ -956,7 +964,6 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
         }
     }
     _ = columns;
-    _ = display;
     return self.finish(model.Constraint, 4, &out);
 }
 
@@ -2661,6 +2668,14 @@ fn validateOpclass(self: anytype, indexed: ast.IndexedColumn, oc: ast.QualifiedN
 }
 
 pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?model.Index {
+    // PostgreSQL caps an index at 32 columns,
+    // INCLUDE columns counted (INDEX_MAX_KEYS).
+    if (self.dialect.max_index_columns) |cap| {
+        if (ci.columns.len + ci.include.len > cap) {
+            try self.fail(ci.span, .too_many_columns, "", "cannot use more than {d} columns in an index", .{cap});
+            return null;
+        }
+    }
     // Index names share the schema namespace with
     // tables, views, and triggers in SQLite. In
     // PostgreSQL the index lives in its table's

@@ -182,6 +182,7 @@ comptime {
     _ = @import("regressions/197_PostgresUnicodeEscapeForms.zig");
     _ = @import("regressions/198_PostgresNulByteRejection.zig");
     _ = @import("regressions/199_PostgresExpressionDepthBound.zig");
+    _ = @import("regressions/200_PostgresIndexColumnBound.zig");
     _ = @import("regressions/201_PostgresAdjacentStringConcat.zig");
     _ = @import("regressions/202_PostgresOperatorLengthBound.zig");
 }
