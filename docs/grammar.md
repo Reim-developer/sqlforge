@@ -466,8 +466,6 @@ promise that unlisted PostgreSQL syntax parses:
 - `DROP` and `ALTER` forms other than the implemented
   set above.
 - Query and expression forms: `AT LOCAL` rejects.
-- Data-manipulation forms: row-star assignment sources
-  (`UPDATE t SET a = v.*`).
 
 ## Dialect differences
 
@@ -486,6 +484,7 @@ schema checker's verdicts (see [schema.md](schema.md)).
 | `DISTINCT ON`, `GROUPING SETS` | Rejected. | Accepted. |
 | `ROLLUP`, `CUBE` in `GROUP BY` | The bare words read as column references; no grouping-set construct. | Accepted as grouping constructs. |
 | `FETCH FIRST`, `LIMIT ALL`, bare `OFFSET` | Rejected. | Accepted. |
+| `LIMIT offset, count`, empty `IN ()` list | Accepted. | Rejected. |
 | `SELECT ... INTO` | Rejected. | Accepted. |
 | Data-modifying CTE bodies | Rejected; CTE bodies are queries. | Accepted. |
 | Dollar-quoted strings, `E'...'` strings | Not recognized as strings; `$name` reads as a parameter, and `E` reads as an identifier. | Accepted as string literals. |
