@@ -61,6 +61,13 @@ describe("wasm boundary", () => {
     expect(result.diagnostic.span).toEqual({ start: 9, len: 4 });
     expect(result.diagnostic.line).toBe(1);
     expect(result.diagnostic.col).toBe(10);
+    expect(result.diagnostic.rendered).toBe(
+      "error: unexpected identifier, expected ';' or end of input\n" +
+        "  --> 1:10\n" +
+        "   |\n" +
+        "1  | SELECT * FORM t;\n" +
+        "   |          ^^^^ expected ';' or end of input\n",
+    );
   });
 
   it("accepts deep nesting within the documented bounds", () => {

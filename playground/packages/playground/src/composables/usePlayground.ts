@@ -36,7 +36,6 @@ export interface Playground {
   readonly printed: ComputedRef<string | null>;
   readonly roundTrip: ComputedRef<boolean | null>;
   readonly diagnostic: ComputedRef<Diagnostic | null>;
-  readonly diagnosticExcerpt: ComputedRef<string>;
   readonly run: () => Promise<void>;
   readonly onDocChanged: (text: string) => void;
   readonly applyDeepLink: (search: string) => void;
@@ -150,14 +149,6 @@ export function usePlayground(
   const diagnostic = computed<Diagnostic | null>(() =>
     result.value?.ok === false ? result.value.diagnostic : null,
   );
-  const diagnosticExcerpt = computed<string>(() => {
-    const current = diagnostic.value;
-    if (current === null) return "";
-    return sqlText.value.slice(
-      current.span.start,
-      current.span.start + current.span.len,
-    );
-  });
 
   return {
     sqlText,
@@ -172,7 +163,6 @@ export function usePlayground(
     printed,
     roundTrip,
     diagnostic,
-    diagnosticExcerpt,
     run,
     onDocChanged,
     applyDeepLink,

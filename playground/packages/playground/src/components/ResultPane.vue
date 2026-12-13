@@ -22,7 +22,6 @@ const props = defineProps<{
   stale: boolean;
   failure: string | null;
   diagnostic: Diagnostic | null;
-  diagnosticExcerpt: string;
   statements: readonly AstNode[];
   printed: string | null;
   roundTrip: boolean | null;
@@ -111,7 +110,6 @@ watch(
     <DiagnosticView
       v-else-if="phase === 'diagnostic' && diagnostic !== null"
       :diagnostic="diagnostic"
-      :excerpt="diagnosticExcerpt"
     />
 
     <template v-else>

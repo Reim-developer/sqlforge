@@ -36,7 +36,6 @@ const {
   printed,
   roundTrip,
   diagnostic,
-  diagnosticExcerpt,
 } = playground;
 
 // The editor dialect follows the selector; the result
@@ -76,7 +75,6 @@ onMounted(() => {
       :stale="stale"
       :failure="failure"
       :diagnostic="diagnostic"
-      :diagnostic-excerpt="diagnosticExcerpt"
       :statements="statements"
       :printed="printed"
       :round-trip="roundTrip"
