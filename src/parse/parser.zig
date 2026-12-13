@@ -457,6 +457,13 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterExtension = catalog_mod.parseAlterExtension;
         pub const parseAlterOperatorClass = catalog_mod.parseAlterOperatorClass;
         pub const parseAlterSchema = catalog_mod.parseAlterSchema;
+        pub const parseCreateTextSearch = catalog_mod.parseCreateTextSearch;
+        pub const parseAlterTextSearch = catalog_mod.parseAlterTextSearch;
+        pub const parseCreateTransform = catalog_mod.parseCreateTransform;
+        pub const parseAlterTrigger = catalog_mod.parseAlterTrigger;
+        pub const parseAlterView = catalog_mod.parseAlterView;
+        pub const parseAlterLargeObject = catalog_mod.parseAlterLargeObject;
+        pub const parseAlterDefaultPrivileges = catalog_mod.parseAlterDefaultPrivileges;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;

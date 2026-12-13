@@ -472,7 +472,36 @@ so the checker decides them too:
   `ALTER ROUTINE` and `DROP ROUTINE` resolve
   a function or a procedure. `ALTER SCHEMA`
   rename carries the modeled objects in the
-  schema with it.
+  schema with it. `CREATE TEXT SEARCH
+  CONFIGURATION`, `DICTIONARY`, `PARSER`, and
+  `TEMPLATE` register text search objects after
+  validating the parser, template, dictionary,
+  and handler function references, the template
+  option names and required options, and the
+  handler signatures; configuration mappings
+  validate token types against the bound parser
+  where the parser is the built-in default, and
+  dictionary existence; configuration names in
+  `to_tsvector`, `to_tsquery`, and `regconfig`
+  literals resolve against the modeled and
+  catalog configurations. `CREATE TRANSFORM`
+  registers a transform after validating the
+  type, the language, and the `FROM SQL` and
+  `TO SQL` function signatures. `ALTER TRIGGER`,
+  `ALTER VIEW`, and `ALTER MATERIALIZED VIEW`
+  validate the relation kind, columns, indexes,
+  tablespaces, and view storage parameters,
+  including the check-option rule for
+  automatically updatable views, and update the
+  derived relation; an unlogged materialized
+  view rejects. `ALTER DEFAULT PRIVILEGES`
+  validates the roles, schemas, and privilege
+  types for the object kind, and `ALTER LARGE
+  OBJECT` validates the new owner. Dictionary
+  option files, handler behavior, token types
+  of a modeled parser, default privileges
+  themselves, and large object existence are
+  unchecked.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,

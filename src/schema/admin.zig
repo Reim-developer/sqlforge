@@ -1000,8 +1000,35 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.fail(qn.span, .constraint_violation, display, "statistics object does not exist: {s}", .{display});
             }
         },
-        .large_object, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
-            try self.noteUnchecked(stmt.span, "installation object");
+        .large_object => {
+            try self.noteUnchecked(stmt.span, "large object");
+        },
+        .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => |qn| {
+            const kind: model.TextSearchObject.Kind = switch (stmt.target) {
+                .text_search_configuration => .configuration,
+                .text_search_dictionary => .dictionary,
+                .text_search_parser => .parser,
+                else => .template,
+            };
+            if ((try self.resolveTextSearch(kind, qn)) == null) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "text search object does not exist: {s}", .{display});
+            }
+        },
+        .transform => |transform| {
+            const type_id = (try self.typeNameInfo(transform.type_name, .cast)).type_id;
+            const language_key = try self.nameKey(transform.language);
+            var found = false;
+            for (self.transforms) |existing| {
+                if (std.mem.eql(u8, existing.type_id, type_id) and
+                    std.mem.eql(u8, existing.language_key, language_key))
+                {
+                    found = true;
+                }
+            }
+            if (!found) {
+                try self.fail(stmt.span, .constraint_violation, type_id, "transform does not exist for type {s} language {s}", .{ type_id, language_key });
+            }
         },
     }
 }
@@ -1141,4 +1168,72 @@ fn isClientEncoding(name: []const u8) bool {
         if (std.mem.eql(u8, known, key)) return true;
     }
     return false;
+}
+
+/// Validate ALTER DEFAULT PRIVILEGES: the
+/// FOR ROLE roles, IN SCHEMA schemas, and
+/// grantees exist, and each privilege is one
+/// PostgreSQL admits for the object kind.
+/// Default privileges themselves are
+/// installation state and are not modeled.
+pub fn checkAlterDefaultPrivileges(
+    self: anytype,
+    stmt: *const ast.AlterDefaultPrivileges,
+) CheckError!void {
+    for (stmt.for_roles.constItems()) |role| {
+        _ = try self.checkRole(role);
+    }
+    for (stmt.schemas.constItems()) |name| {
+        const schema_key = try self.nameKey(name);
+        if (!self.knownSchema(schema_key)) {
+            try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+        }
+    }
+    if (stmt.all) |columns| {
+        if (columns.len > 0) {
+            try self.fail(stmt.span, .constraint_violation, "ALL", "default privileges cannot be set for columns", .{});
+        }
+    }
+    const allowed: []const []const u8 = switch (stmt.target) {
+        .tables => &.{
+            "select",   "insert",     "update",  "delete",
+            "truncate", "references", "trigger", "maintain",
+        },
+        .sequences => &.{ "usage", "select", "update" },
+        .functions, .routines => &.{"execute"},
+        .types => &.{"usage"},
+        .schemas => &.{ "create", "usage" },
+        .large_objects => &.{ "select", "update" },
+    };
+    for (stmt.privileges.constItems()) |privilege| {
+        const key = try self.nameKey(privilege.name);
+        var known = false;
+        for (allowed) |candidate| {
+            if (std.mem.eql(u8, candidate, key)) known = true;
+        }
+        if (!known) {
+            try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "invalid privilege type for default privileges: {s}", .{self.nameText(privilege.name)});
+        }
+        if (privilege.columns.len > 0) {
+            try self.fail(privilege.name.span, .constraint_violation, self.nameText(privilege.name), "default privileges cannot be set for columns", .{});
+        }
+    }
+    for (stmt.grantees.constItems()) |grantee| {
+        switch (grantee.kind) {
+            .role => |name| _ = try self.checkRole(name),
+            else => {},
+        }
+    }
+    try self.noteUnchecked(stmt.span, "default privileges are installation state");
+}
+
+/// Validate ALTER LARGE OBJECT: the new owner
+/// exists; large object existence is
+/// installation state.
+pub fn checkAlterLargeObject(
+    self: anytype,
+    stmt: *const ast.AlterLargeObject,
+) CheckError!void {
+    _ = try self.checkRole(stmt.owner);
+    try self.noteUnchecked(stmt.span, "large object existence is installation state");
 }

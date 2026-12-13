@@ -5821,5 +5821,349 @@
   "cleanup": [
    "DROP DATABASE IF EXISTS db1"
   ]
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION c1 (PARSER = pg_catalog.default)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION c1 (COPY = english)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION c1 (PARSER = nosuchparser)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION c1 (PARSER = default, COPY = english)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION c1 (BOGUS = default)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = default)"
+ },
+ {
+  "ddl": "CREATE TEXT SEARCH CONFIGURATION english (PARSER = default);",
+  "sql": "SELECT to_tsvector('english', 'hello')"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "SELECT to_tsvector('s1.c1', 'hello')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT to_tsvector('nosuchcfg', 'hello')"
+ },
+ {
+  "ddl": "",
+  "sql": "SELECT 'nosuchcfg'::regconfig"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (TEMPLATE = snowball, LANGUAGE = 'english')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (TEMPLATE = snowball)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (LANGUAGE = 'english')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (TEMPLATE = simple, BOGUSOPT = 'x')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (TEMPLATE = simple, ACCEPT = bogus)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH DICTIONARY d1 (TEMPLATE = nosuchtemplate)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH PARSER p1 (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH PARSER p1 (START = prsd_start, END = prsd_end, LEXTYPES = prsd_lextype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH PARSER p1 (START = nosuchfn, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH TEMPLATE t1 (LEXIZE = dsimple_lexize)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH TEMPLATE t1 (INIT = dsimple_init)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TEXT SEARCH TEMPLATE t1 (LEXIZE = nosuchfn)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR asciiword WITH s1.d1"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR bogustoken WITH s1.d1"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR asciiword WITH nosuchdict"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple); ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR asciiword WITH s1.d1;",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 ALTER MAPPING REPLACE s1.d1 WITH simple"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 DROP MAPPING FOR asciiword"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 DROP MAPPING IF EXISTS FOR asciiword"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 OWNER TO app_user"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH CONFIGURATION s1.c1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH DICTIONARY s1.d1 (STOPWORDS = 'french')"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "ALTER TEXT SEARCH DICTIONARY s1.d1 (BOGUSOPT = 'x')"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TEXT SEARCH CONFIGURATION nosuchcfg"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TEXT SEARCH CONFIGURATION IF EXISTS nosuchcfg"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TEXT SEARCH PARSER pg_catalog.default"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TEXT SEARCH TEMPLATE pg_catalog.snowball"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TEXT SEARCH DICTIONARY pg_catalog.english_stem"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple);",
+  "sql": "DROP TEXT SEARCH DICTIONARY s1.d1"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple); ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR asciiword WITH s1.d1;",
+  "sql": "DROP TEXT SEARCH DICTIONARY s1.d1"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TEXT SEARCH CONFIGURATION s1.c1 (PARSER = pg_catalog.default); CREATE TEXT SEARCH DICTIONARY s1.d1 (TEMPLATE = pg_catalog.simple); ALTER TEXT SEARCH CONFIGURATION s1.c1 ADD MAPPING FOR asciiword WITH s1.d1;",
+  "sql": "DROP TEXT SEARCH DICTIONARY s1.d1 CASCADE"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRANSFORM FOR int LANGUAGE plpgsql (FROM SQL WITH FUNCTION int4send(int), TO SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRANSFORM FOR int LANGUAGE plpgsql (FROM SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRANSFORM FOR nosuchtype LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE TRANSFORM FOR int LANGUAGE nosuchlang (TO SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "CREATE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal));",
+  "sql": "CREATE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "CREATE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal));",
+  "sql": "CREATE OR REPLACE TRANSFORM FOR int LANGUAGE plpgsql (TO SQL WITH FUNCTION int4recv(internal))"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TRANSFORM FOR int LANGUAGE plpgsql"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP TRANSFORM IF EXISTS FOR nosuchtype LANGUAGE nosuchlang"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER TRIGGER trg1 ON s1.t RENAME TO trg2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER TRIGGER nosuchtrg ON s1.t RENAME TO trg2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER TRIGGER trg1 ON s1.t DEPENDS ON EXTENSION plpgsql"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER TRIGGER trg1 ON s1.t DEPENDS ON EXTENSION nosuchext"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW IF EXISTS s1.nosuchview RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.t RENAME TO t2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v SET (security_barrier = true)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v SET (check_option = local)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v SET (check_option = bogus)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v SET (bogus_option = true)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v RESET (bogus_option)"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v ALTER COLUMN a SET DEFAULT 5"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v ALTER COLUMN nosuchcol SET DEFAULT 5"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v RENAME COLUMN a TO a2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER VIEW s1.v RENAME COLUMN a TO b"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "CREATE UNLOGGED MATERIALIZED VIEW s1.mv2 AS SELECT a FROM s1.t"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv ALTER COLUMN b SET STORAGE external"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv ALTER COLUMN a SET STORAGE external"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv ALTER COLUMN a SET STORAGE bogus"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv SET WITHOUT CLUSTER"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv CLUSTER ON nosuchindex"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg(); CREATE INDEX mv_a_idx ON s1.mv (a);",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv CLUSTER ON mv_a_idx"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW s1.mv RENAME COLUMN a TO a2"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW ALL IN TABLESPACE pg_default SET TABLESPACE pg_default"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE ROLE app_user; CREATE TABLE s1.t (a int, b text); CREATE VIEW s1.v AS SELECT a, b FROM s1.t; CREATE MATERIALIZED VIEW s1.mv AS SELECT a, b FROM s1.t; CREATE FUNCTION s1.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER trg1 BEFORE INSERT ON s1.t FOR EACH ROW EXECUTE FUNCTION s1.trg();",
+  "sql": "ALTER MATERIALIZED VIEW ALL IN TABLESPACE nosuchtablespace SET TABLESPACE pg_default"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER LARGE OBJECT 12345 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE ROLE app_user; CREATE SCHEMA s1;",
+  "sql": "ALTER DEFAULT PRIVILEGES FOR ROLE app_user IN SCHEMA s1 GRANT SELECT ON TABLES TO app_user WITH GRANT OPTION"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES GRANT USAGE ON TABLES TO app_user"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES GRANT SELECT ON SEQUENCES TO app_user"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES GRANT SELECT (a) ON TABLES TO app_user"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES IN SCHEMA nosuchschema GRANT SELECT ON TABLES TO app_user"
+ },
+ {
+  "ddl": "CREATE ROLE app_user;",
+  "sql": "ALTER DEFAULT PRIVILEGES REVOKE GRANT OPTION FOR ALL ON LARGE OBJECTS FROM app_user CASCADE"
+ },
+ {
+  "ddl": "CREATE TABLESPACE ts1 LOCATION '/tmp/sqlforge-ts-a';",
+  "sql": "ALTER TABLESPACE ts1 RESET (bogus_option)",
+  "autocommit": true,
+  "cleanup": [
+   "DROP TABLESPACE IF EXISTS ts1"
+  ]
  }
 ]

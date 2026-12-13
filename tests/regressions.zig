@@ -173,4 +173,7 @@ comptime {
     _ = @import("regressions/168_PostgresEventTriggerStatistics.zig");
     _ = @import("regressions/169_PostgresAlterExtensionOperatorRoutineSchema.zig");
     _ = @import("regressions/170_PostgresOwnedObjectCoverage.zig");
+    _ = @import("regressions/171_PostgresTextSearchTransform.zig");
+    _ = @import("regressions/172_PostgresAlterViewTriggerMaterialized.zig");
+    _ = @import("regressions/173_PostgresDefaultPrivilegesLargeObject.zig");
 }

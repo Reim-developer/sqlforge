@@ -1538,6 +1538,22 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .statistics;
     } else if (self.eatWord("routine")) {
         drop.kind = .routine;
+    } else if (self.eatWord("text")) {
+        if (!self.eatWord("search"))
+            return self.fail(.unexpected_token, "SEARCH");
+        if (self.eatWord("configuration")) {
+            drop.kind = .text_search_configuration;
+        } else if (self.eatWord("dictionary")) {
+            drop.kind = .text_search_dictionary;
+        } else if (self.eatWord("parser")) {
+            drop.kind = .text_search_parser;
+        } else if (self.eatWord("template")) {
+            drop.kind = .text_search_template;
+        } else {
+            return self.fail(.unexpected_token, "CONFIGURATION, DICTIONARY, PARSER, or TEMPLATE");
+        }
+    } else if (self.eatWord("transform")) {
+        drop.kind = .transform;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1615,7 +1631,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view, .foreign_table, .collation, .conversion, .statistics => {
+        .sequence, .materialized_view, .foreign_table, .collation, .conversion, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1651,6 +1667,16 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 _ = try self.expectKw(.using, "USING");
                 drop.method = try self.parseColId();
             }
+        },
+        .transform => {
+            _ = try self.expectKw(.for_, "FOR");
+            const type_name = try self.parsePgTypeName();
+            if (!self.eatWord("language"))
+                return self.fail(.unexpected_token, "LANGUAGE");
+            drop.transform = .{
+                .type_name = type_name,
+                .language = try self.parseColId(),
+            };
         },
         .table, .index, .view, .trigger => unreachable,
     }
@@ -2435,11 +2461,12 @@ pub fn parseAlterRole(self: anytype, kind: @FieldType(ast.AlterRole, "kind")) Er
 
 /// Parse CREATE MATERIALIZED VIEW (PostgreSQL).
 /// The MATERIALIZED word is current on entry.
-pub fn parseCreateMaterializedView(self: anytype) Error!Statement {
+pub fn parseCreateMaterializedView(self: anytype, unlogged: bool) Error!Statement {
     const start = self.advance();
     _ = try self.expectKw(.view, "VIEW");
     var stmt: ast.CreateMaterializedView = .{
         .span = start.span,
+        .unlogged = unlogged,
         .name = undefined,
         .query = undefined,
     };
@@ -2486,14 +2513,52 @@ pub fn parseAlterMaterializedView(self: anytype) Error!Statement {
     _ = try self.expectKw(.view, "VIEW");
     var stmt: ast.AlterMaterializedView = .{
         .span = start.span,
-        .name = undefined,
+        .name = .{ .span = start.span, .parts = .{} },
         .action = undefined,
     };
+    if (self.eatKw(.all)) {
+        if (!self.eatKw(.in_)) return self.fail(.unexpected_token, "IN TABLESPACE");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        stmt.all_in_tablespace = try self.parseColId();
+        if (self.eatWord("owned")) {
+            _ = try self.expectKw(.by, "BY");
+            stmt.owned_by = try self.parseCommaList(
+                Name,
+                2,
+                @TypeOf(self.*).parseRoleName,
+            );
+        }
+        _ = try self.expectKw(.set, "SET TABLESPACE");
+        if (!self.eatWord("tablespace"))
+            return self.fail(.unexpected_token, "TABLESPACE");
+        stmt.action = .{ .set_tablespace = try self.parseColId() };
+        const boxed_all = try self.create(ast.AlterMaterializedView, stmt);
+        return .{ .span = start.span, .kind = .{ .alter_materialized_view = boxed_all } };
+    }
     stmt.if_exists = try self.eatIfExists();
     stmt.name = try self.parsePgQualifiedName();
     if (self.eatKw(.rename)) {
-        _ = try self.expectKw(.to, "TO");
-        stmt.action = .{ .rename_to = try self.parseColId() };
+        if (self.eatKw(.column)) {
+            const from = try self.parseColId();
+            _ = try self.expectKw(.to, "TO");
+            stmt.action = .{ .rename_column = .{
+                .from = from,
+                .to = try self.parseColId(),
+            } };
+        } else if (self.eatKw(.to)) {
+            stmt.action = .{ .rename_to = try self.parseColId() };
+        } else {
+            const from = try self.parseColId();
+            _ = try self.expectKw(.to, "TO");
+            stmt.action = .{ .rename_column = .{
+                .from = from,
+                .to = try self.parseColId(),
+            } };
+        }
+    } else if (self.eatWord("cluster")) {
+        _ = try self.expectKw(.on, "ON");
+        stmt.action = .{ .cluster_on = try self.parseColId() };
     } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
         _ = self.advance();
         _ = self.advance();
@@ -2512,6 +2577,10 @@ pub fn parseAlterMaterializedView(self: anytype) Error!Statement {
             if (self.eatWord("statistics")) {
                 alter_column.action = .{
                     .set_statistics = try self.parseSignedInt(),
+                };
+            } else if (self.eatWord("storage")) {
+                alter_column.action = .{
+                    .set_storage = try self.parseNameLoose(),
                 };
             } else {
                 _ = try self.expect(.lparen, "'('");
@@ -2535,7 +2604,11 @@ pub fn parseAlterMaterializedView(self: anytype) Error!Statement {
         }
         stmt.action = .{ .alter_column = alter_column };
     } else if (self.eatKw(.set)) {
-        if (self.eatWord("tablespace")) {
+        if (self.eatWord("without")) {
+            if (!self.eatWord("cluster"))
+                return self.fail(.unexpected_token, "CLUSTER");
+            stmt.action = .set_without_cluster;
+        } else if (self.eatWord("tablespace")) {
             stmt.action = .{ .set_tablespace = try self.parseColId() };
         } else if (self.atWord("access")) {
             _ = self.advance();

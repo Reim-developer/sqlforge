@@ -162,6 +162,10 @@ pub const Table = struct {
     /// True for a PostgreSQL auto-updatable view: DML is
     /// permitted, subject to per-column updatability.
     view_updatable: bool = false,
+    /// True when the view carries a check
+    /// option (PostgreSQL WITH CHECK OPTION or
+    /// the check_option storage parameter).
+    check_option: bool = false,
     /// Match key of the schema the relation lives in
     /// (PostgreSQL user schemas); empty for the main
     /// schema. Temporary relations carry `temp` and
@@ -759,6 +763,54 @@ pub const Statistics = struct {
     table_schema_key: []const u8 = "",
 };
 
+/// One text search object (PostgreSQL CREATE
+/// TEXT SEARCH CONFIGURATION, DICTIONARY,
+/// PARSER, or TEMPLATE). The catalog objects
+/// are constants and are not listed here. A
+/// configuration records its parser identity
+/// and its token mappings; a dictionary
+/// records its template identity. Identities
+/// are schema match keys (empty for the main
+/// schema, "pg_catalog" for a catalog object)
+/// paired with the object match key.
+pub const TextSearchObject = struct {
+    kind: Kind,
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    /// Parser identity of a configuration, or
+    /// template identity of a dictionary.
+    bound_key: []const u8 = "",
+    bound_schema_key: []const u8 = "",
+    mappings: []const Mapping = &.{},
+
+    pub const Kind = enum {
+        configuration,
+        dictionary,
+        parser,
+        template,
+    };
+
+    /// One token mapping of a configuration:
+    /// the token type and the dictionary
+    /// identities in written order, each
+    /// "schema.key" with an empty schema part
+    /// for the main schema.
+    pub const Mapping = struct {
+        token: []const u8,
+        dictionaries: []const []const u8 = &.{},
+    };
+};
+
+/// One transform (PostgreSQL CREATE
+/// TRANSFORM): a type identity and a language
+/// match key.
+pub const Transform = struct {
+    type_id: []const u8,
+    language_key: []const u8,
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -818,6 +870,8 @@ pub const Objects = struct {
     databases: []const Database = &.{},
     event_triggers: []const EventTrigger = &.{},
     statistics: []const Statistics = &.{},
+    text_search: []const TextSearchObject = &.{},
+    transforms: []const Transform = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -896,6 +950,11 @@ pub const Schema = struct {
     /// Modeled extended statistics
     /// (PostgreSQL).
     statistics: []const Statistics = &.{},
+    /// Modeled text search objects
+    /// (PostgreSQL).
+    text_search: []const TextSearchObject = &.{},
+    /// Modeled transforms (PostgreSQL).
+    transforms: []const Transform = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -932,6 +991,8 @@ pub const Schema = struct {
             .databases = self.databases,
             .event_triggers = self.event_triggers,
             .statistics = self.statistics,
+            .text_search = self.text_search,
+            .transforms = self.transforms,
         };
     }
 

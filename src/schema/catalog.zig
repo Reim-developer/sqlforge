@@ -32,7 +32,7 @@ const CatalogHandler = struct {
 
 const conversion_args = [_][]const u8{
     "integer",  "integer", "cstring",
-    "internal", "integer", "boolean",
+    "internal", "int4",    "boolean",
 };
 
 const catalog_handlers = [_]CatalogHandler{
@@ -103,6 +103,21 @@ const catalog_handlers = [_]CatalogHandler{
     .{ .name = "win866_to_koi8r", .args = &conversion_args, .returns = "void" },
     .{ .name = "win866_to_win1251", .args = &conversion_args, .returns = "void" },
     .{ .name = "win_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "prsd_start", .args = &.{ "internal", "int4" }, .returns = "internal" },
+    .{ .name = "prsd_nexttoken", .args = &.{ "internal", "internal", "internal" }, .returns = "internal" },
+    .{ .name = "prsd_end", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "prsd_lextype", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "prsd_headline", .args = &.{ "internal", "internal", "tsquery" }, .returns = "internal" },
+    .{ .name = "dsimple_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsimple_lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal" },
+    .{ .name = "dsnowball_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsnowball_lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal" },
+    .{ .name = "dsynonym_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsynonym_lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal" },
+    .{ .name = "dispell_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dispell_lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal" },
+    .{ .name = "thesaurus_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "thesaurus_lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal" },
 };
 
 /// True when the declared type text, spaces
@@ -200,6 +215,71 @@ pub fn checkHandlerFunction(
         }
     }
     try self.fail(name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+}
+
+/// Validate a handler clause written as a
+/// string literal naming the function, as the
+/// definition grammar admits.
+fn checkHandlerFunctionText(
+    self: anytype,
+    span: ast.Span,
+    text: []const u8,
+    args: []const []const u8,
+    returns: []const u8,
+) CheckError!void {
+    var schema_key: []const u8 = "";
+    var key_text = text;
+    if (std.mem.indexOfScalar(u8, text, '.')) |dot| {
+        schema_key = try std.ascii.allocLowerString(self.alloc, text[0..dot]);
+        key_text = text[dot + 1 ..];
+    }
+    const key = try std.ascii.allocLowerString(self.alloc, key_text);
+    if (schema_key.len == 0 or std.mem.eql(u8, schema_key, "pg_catalog")) {
+        for (catalog_handlers) |handler| {
+            if (!std.mem.eql(u8, handler.name, key)) continue;
+            if (handler.args.len != args.len) continue;
+            var same = true;
+            for (handler.args, args) |a, b| {
+                if (!std.mem.eql(u8, a, b)) same = false;
+            }
+            if (!same) continue;
+            if (!std.mem.eql(u8, handler.returns, returns)) {
+                try self.fail(span, .constraint_violation, text, "function must return type {s}: {s}", .{ returns, text });
+                return;
+            }
+            try self.noteUnchecked(span, "text search handler");
+            return;
+        }
+    }
+    for (self.functions) |*function| {
+        if (!std.mem.eql(u8, function.key, key)) continue;
+        if (schema_key.len > 0 and !std.mem.eql(u8, schema_key, "pg_catalog")) {
+            const wanted = if (std.mem.eql(u8, schema_key, self.dialect.main_schema))
+                ""
+            else
+                schema_key;
+            if (!std.mem.eql(u8, function.schema_key, wanted)) continue;
+        }
+        var count: usize = 0;
+        var same = true;
+        for (function.params) |param| {
+            if (param.mode == .out) continue;
+            if (count >= args.len or !declaredIs(param.type_id, args[count])) {
+                same = false;
+            }
+            count += 1;
+        }
+        if (!same or count != args.len) continue;
+        if (!declaredIs(function.return_declared, returns) and
+            !declaredIs(function.return_type_id, returns))
+        {
+            try self.fail(span, .constraint_violation, text, "function must return type {s}: {s}", .{ returns, text });
+            return;
+        }
+        try self.noteUnchecked(span, "text search handler");
+        return;
+    }
+    try self.fail(span, .unknown_function, text, "function does not exist: {s}", .{text});
 }
 
 // -- access methods -----------------------------------
@@ -543,17 +623,10 @@ pub fn alterTablespace(
         .set_options => |options| {
             try checkTablespaceOptions(self, options.constItems());
         },
-        .reset_options => |names| {
-            for (names.constItems()) |name| {
-                const option_key = try self.nameKey(name);
-                const known = std.mem.eql(u8, option_key, "seq_page_cost") or
-                    std.mem.eql(u8, option_key, "random_page_cost") or
-                    std.mem.eql(u8, option_key, "effective_io_concurrency") or
-                    std.mem.eql(u8, option_key, "maintenance_io_concurrency");
-                if (!known) {
-                    try self.fail(name.span, .constraint_violation, self.nameText(name), "unrecognized parameter: {s}", .{self.nameText(name)});
-                }
-            }
+        .reset_options => {
+            // PostgreSQL accepts an unknown
+            // parameter in RESET; only SET
+            // validates parameter names.
         },
     }
     if (index) |i| {
@@ -887,7 +960,7 @@ pub fn checkCreateConversion(
     }
     try self.checkHandlerFunction(cc.function, &.{
         "integer",  "integer", "cstring",
-        "internal", "integer", "boolean",
+        "internal", "int4",    "boolean",
     }, null, "conversion function");
     return .{
         .name = self.nameText(name),
@@ -1980,4 +2053,1123 @@ pub fn alterSchema(
         .owner_to => |role| record.owner_key = try self.nameKey(role),
     }
     return .{ .index = index, .value = record };
+}
+
+// -- text search objects ------------------------------
+
+const ts_configurations = [_][]const u8{
+    "arabic",    "armenian", "basque",     "catalan",
+    "danish",    "dutch",    "english",    "esperanto",
+    "estonian",  "finnish",  "french",     "german",
+    "greek",     "hindi",    "hungarian",  "indonesian",
+    "irish",     "italian",  "lithuanian", "nepali",
+    "norwegian", "polish",   "portuguese", "romanian",
+    "russian",   "serbian",  "simple",     "spanish",
+    "swedish",   "tamil",    "turkish",    "yiddish",
+};
+
+const ts_dictionaries = [_][]const u8{
+    "arabic_stem",     "armenian_stem",   "basque_stem",
+    "catalan_stem",    "danish_stem",     "dutch_stem",
+    "english_stem",    "esperanto_stem",  "estonian_stem",
+    "finnish_stem",    "french_stem",     "german_stem",
+    "greek_stem",      "hindi_stem",      "hungarian_stem",
+    "indonesian_stem", "irish_stem",      "italian_stem",
+    "lithuanian_stem", "nepali_stem",     "norwegian_stem",
+    "polish_stem",     "portuguese_stem", "romanian_stem",
+    "russian_stem",    "serbian_stem",    "simple",
+    "spanish_stem",    "swedish_stem",    "tamil_stem",
+    "turkish_stem",    "yiddish_stem",
+};
+
+const ts_parsers = [_][]const u8{"default"};
+const ts_templates = [_][]const u8{
+    "ispell", "simple", "snowball", "synonym", "thesaurus",
+};
+
+/// Token types of the default parser, as
+/// ts_token_type reports them.
+const ts_default_tokens = [_][]const u8{
+    "asciiword",       "word",   "numword",  "email",         "url",
+    "host",            "sfloat", "version",  "hword_numpart", "hword_part",
+    "hword_asciipart", "blank",  "tag",      "protocol",      "numhword",
+    "asciihword",      "hword",  "url_path", "file",          "float",
+    "int",             "uint",   "entity",
+};
+
+fn tsBuiltinList(kind: model.TextSearchObject.Kind) []const []const u8 {
+    return switch (kind) {
+        .configuration => &ts_configurations,
+        .dictionary => &ts_dictionaries,
+        .parser => &ts_parsers,
+        .template => &ts_templates,
+    };
+}
+
+fn tsKindText(kind: model.TextSearchObject.Kind) []const u8 {
+    return switch (kind) {
+        .configuration => "text search configuration",
+        .dictionary => "text search dictionary",
+        .parser => "text search parser",
+        .template => "text search template",
+    };
+}
+
+pub fn findTextSearch(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    schema_key: []const u8,
+    key: []const u8,
+) ?*const model.TextSearchObject {
+    for (self.text_search) |*object| {
+        if (object.kind == kind and
+            std.mem.eql(u8, object.schema_key, schema_key) and
+            std.mem.eql(u8, object.key, key))
+        {
+            return object;
+        }
+    }
+    return null;
+}
+
+fn textSearchIndex(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    schema_key: []const u8,
+    key: []const u8,
+) ?usize {
+    for (self.text_search, 0..) |*object, i| {
+        if (object.kind == kind and
+            std.mem.eql(u8, object.schema_key, schema_key) and
+            std.mem.eql(u8, object.key, key))
+        {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// One resolved text search identity: the
+/// normalized schema key ("pg_catalog" for a
+/// catalog object, empty for the main schema)
+/// and the object key, with the modeled record
+/// when one exists.
+pub const TextSearchRef = struct {
+    schema_key: []const u8,
+    key: []const u8,
+    record: ?*const model.TextSearchObject = null,
+};
+
+/// Resolve a text search object name without
+/// recording a diagnostic. Null means the name
+/// does not resolve: an unknown schema, or no
+/// modeled or catalog object of the kind.
+pub fn resolveTextSearch(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    qn: ast.QualifiedName,
+) CheckError!?TextSearchRef {
+    const parts = qn.parts.constItems();
+    if (parts.len == 0 or parts.len > 2) return null;
+    const key = try self.nameKey(parts[parts.len - 1]);
+    if (parts.len == 2) {
+        const qualifier = try self.nameKey(parts[0]);
+        if (std.mem.eql(u8, qualifier, "pg_catalog")) {
+            if (pg_catalog.containsName(tsBuiltinList(kind), key)) {
+                return .{ .schema_key = "pg_catalog", .key = key };
+            }
+            return null;
+        }
+        if (!self.knownSchema(qualifier)) return null;
+        const schema_key = self.relationSchemaKey(qualifier);
+        const record = findTextSearch(self, kind, schema_key, key) orelse
+            return null;
+        return .{
+            .schema_key = schema_key,
+            .key = key,
+            .record = record,
+        };
+    }
+    const schema_key = self.default_schema_key;
+    if (findTextSearch(self, kind, schema_key, key)) |record| {
+        return .{
+            .schema_key = schema_key,
+            .key = key,
+            .record = record,
+        };
+    }
+    if (schema_key.len == 0 and
+        pg_catalog.containsName(tsBuiltinList(kind), key))
+    {
+        return .{ .schema_key = "pg_catalog", .key = key };
+    }
+    return null;
+}
+
+/// Resolve a text search name, recording the
+/// existence diagnostic PostgreSQL records.
+fn checkTextSearchRef(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    qn: ast.QualifiedName,
+) CheckError!?TextSearchRef {
+    if (try resolveTextSearch(self, kind, qn)) |ref| return ref;
+    const parts = qn.parts.constItems();
+    if (parts.len == 2) {
+        const qualifier = try self.nameKey(parts[0]);
+        if (!std.mem.eql(u8, qualifier, "pg_catalog") and
+            !self.knownSchema(qualifier))
+        {
+            try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+            return null;
+        }
+    }
+    const display = try self.qualifiedText(qn);
+    try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{ tsKindText(kind), display });
+    return null;
+}
+
+/// Resolve the text search object an option
+/// value names: a name value as written, or a
+/// string value read as a possibly qualified
+/// name.
+fn optionRef(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    option: ast.TextSearchOption,
+) CheckError!?TextSearchRef {
+    switch (option.value) {
+        .name => |name| return checkTextSearchRef(self, kind, name),
+        .string => |text| {
+            var schema_key: []const u8 = self.default_schema_key;
+            var key_text = text;
+            if (std.mem.indexOfScalar(u8, text, '.')) |dot| {
+                const qualifier = try std.ascii.allocLowerString(self.alloc, text[0..dot]);
+                key_text = text[dot + 1 ..];
+                if (std.mem.eql(u8, qualifier, "pg_catalog")) {
+                    schema_key = "pg_catalog";
+                } else if (self.knownSchema(qualifier)) {
+                    schema_key = self.relationSchemaKey(qualifier);
+                } else {
+                    try self.fail(option.span, .unknown_schema, qualifier, "schema does not exist: {s}", .{qualifier});
+                    return null;
+                }
+            }
+            const key = try std.ascii.allocLowerString(self.alloc, key_text);
+            if (findTextSearch(self, kind, schema_key, key)) |record| {
+                return .{ .schema_key = schema_key, .key = key, .record = record };
+            }
+            if ((schema_key.len == 0 or
+                std.mem.eql(u8, schema_key, "pg_catalog")) and
+                pg_catalog.containsName(tsBuiltinList(kind), key))
+            {
+                return .{ .schema_key = "pg_catalog", .key = key };
+            }
+            try self.fail(option.span, .constraint_violation, text, "{s} does not exist: {s}", .{ tsKindText(kind), text });
+            return null;
+        },
+        .boolean => {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "option requires a name value: {s}", .{self.nameText(option.name)});
+            return null;
+        },
+    }
+}
+
+/// Validate the option list of a dictionary
+/// against its template. A catalog template
+/// decides its option names and required
+/// options; a modeled template's init function
+/// decides, which is unchecked.
+fn checkDictionaryOptions(
+    self: anytype,
+    template: TextSearchRef,
+    options: []const ast.TextSearchOption,
+    creating: bool,
+) CheckError!void {
+    if (!std.mem.eql(u8, template.schema_key, "pg_catalog")) {
+        try self.noteUnchecked(options[0].span, "dictionary options");
+        return;
+    }
+    const allowed: []const []const u8 =
+        if (std.mem.eql(u8, template.key, "simple"))
+            &.{ "stopwords", "accept" }
+        else if (std.mem.eql(u8, template.key, "snowball"))
+            &.{ "language", "stopwords" }
+        else if (std.mem.eql(u8, template.key, "synonym"))
+            &.{"synonyms"}
+        else if (std.mem.eql(u8, template.key, "thesaurus"))
+            &.{ "dictfile", "dictionary" }
+        else
+            &.{ "dictfile", "afffile", "stopwords" };
+    var seen: SmallVector([]const u8, 4) = .{};
+    for (options) |option| {
+        const key = try self.nameKey(option.name);
+        if (creating and std.mem.eql(u8, key, "template")) continue;
+        var known = false;
+        for (allowed) |name| {
+            if (std.mem.eql(u8, name, key)) known = true;
+        }
+        if (!known) {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "unrecognized {s} dictionary parameter: {s}", .{ template.key, self.nameText(option.name) });
+            continue;
+        }
+        try seen.append(self.alloc, key);
+        if (std.mem.eql(u8, key, "accept") and
+            option.value != .boolean)
+        {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "accept requires a Boolean value", .{});
+        }
+    }
+    if (!creating) return;
+    const required: []const []const u8 =
+        if (std.mem.eql(u8, template.key, "snowball"))
+            &.{"language"}
+        else if (std.mem.eql(u8, template.key, "synonym"))
+            &.{"synonyms"}
+        else if (std.mem.eql(u8, template.key, "thesaurus"))
+            &.{"dictfile"}
+        else if (std.mem.eql(u8, template.key, "ispell"))
+            &.{ "afffile", "dictfile" }
+        else
+            &.{};
+    for (required) |name| {
+        var found = false;
+        for (seen.constItems()) |key| {
+            if (std.mem.eql(u8, key, name)) found = true;
+        }
+        if (!found) {
+            try self.fail(options[0].span, .constraint_violation, name, "missing {s} parameter", .{name});
+        }
+    }
+}
+
+/// The mappings a COPY of a catalog
+/// configuration carries: every default token
+/// mapped to the configuration's dictionary.
+fn catalogConfigMappings(
+    self: anytype,
+    key: []const u8,
+) CheckError![]const model.TextSearchObject.Mapping {
+    const dict = if (std.mem.eql(u8, key, "simple"))
+        "pg_catalog.simple"
+    else
+        try std.fmt.allocPrint(self.alloc, "pg_catalog.{s}_stem", .{key});
+    var mappings: SmallVector(model.TextSearchObject.Mapping, 4) = .{};
+    for (ts_default_tokens) |token| {
+        var dictionaries: SmallVector([]const u8, 1) = .{};
+        try dictionaries.append(self.alloc, dict);
+        try mappings.append(self.alloc, .{
+            .token = token,
+            .dictionaries = try mem.finishSlice(self.alloc, []const u8, dictionaries.constItems()),
+        });
+    }
+    return mem.finishSlice(self.alloc, model.TextSearchObject.Mapping, mappings.constItems());
+}
+
+/// Validate CREATE TEXT SEARCH and return its
+/// record.
+pub fn checkCreateTextSearch(
+    self: anytype,
+    stmt: *const ast.CreateTextSearch,
+) CheckError!?model.TextSearchObject {
+    const kind: model.TextSearchObject.Kind = switch (stmt.kind) {
+        .configuration => .configuration,
+        .dictionary => .dictionary,
+        .parser => .parser,
+        .template => .template,
+    };
+    const schema_key = (try self.objectSchemaKey(stmt.name)) orelse
+        return null;
+    const parts = stmt.name.parts.constItems();
+    const name = parts[parts.len - 1];
+    const key = try self.nameKey(name);
+    const display = try self.qualifiedText(stmt.name);
+    if (findTextSearch(self, kind, schema_key, key) != null) {
+        try self.fail(stmt.name.span, .duplicate_object, display, "{s} already exists: {s}", .{ tsKindText(kind), display });
+        return null;
+    }
+    var record: model.TextSearchObject = .{
+        .kind = kind,
+        .name = self.nameText(name),
+        .key = key,
+        .schema_key = schema_key,
+    };
+    const options = stmt.options.constItems();
+    switch (kind) {
+        .configuration => {
+            var parser_ref: ?TextSearchRef = null;
+            var copy_ref: ?TextSearchRef = null;
+            for (options) |option| {
+                const option_key = try self.nameKey(option.name);
+                const is_parser = std.mem.eql(u8, option_key, "parser");
+                const is_copy = std.mem.eql(u8, option_key, "copy");
+                if (!is_parser and !is_copy) {
+                    try self.fail(option.span, .constraint_violation, self.nameText(option.name), "text search configuration parameter not recognized: {s}", .{self.nameText(option.name)});
+                    continue;
+                }
+                if (is_parser) {
+                    parser_ref = try optionRef(self, .parser, option);
+                } else {
+                    copy_ref = try optionRef(self, .configuration, option);
+                }
+            }
+            if (parser_ref != null and copy_ref != null) {
+                try self.fail(stmt.span, .constraint_violation, display, "cannot specify both PARSER and COPY options", .{});
+                return null;
+            }
+            if (parser_ref) |ref| {
+                record.bound_key = ref.key;
+                record.bound_schema_key = ref.schema_key;
+            } else if (copy_ref) |ref| {
+                if (ref.record) |source| {
+                    record.bound_key = source.bound_key;
+                    record.bound_schema_key = source.bound_schema_key;
+                    record.mappings = source.mappings;
+                } else {
+                    record.bound_key = "default";
+                    record.bound_schema_key = "pg_catalog";
+                    record.mappings = try catalogConfigMappings(self, ref.key);
+                }
+            } else {
+                try self.fail(stmt.span, .constraint_violation, display, "text search configuration requires a PARSER or COPY option", .{});
+                return null;
+            }
+        },
+        .dictionary => {
+            var template_ref: ?TextSearchRef = null;
+            for (options) |option| {
+                const option_key = try self.nameKey(option.name);
+                if (!std.mem.eql(u8, option_key, "template")) continue;
+                template_ref = try optionRef(self, .template, option);
+            }
+            const template = template_ref orelse {
+                try self.fail(stmt.span, .constraint_violation, display, "text search template is required", .{});
+                return null;
+            };
+            record.bound_key = template.key;
+            record.bound_schema_key = template.schema_key;
+            try checkDictionaryOptions(self, template, options, true);
+        },
+        .parser, .template => {
+            const specs: []const struct {
+                name: []const u8,
+                args: []const []const u8,
+                returns: []const u8,
+                required: bool,
+            } = if (kind == .parser) &.{
+                .{ .name = "start", .args = &.{ "internal", "int4" }, .returns = "internal", .required = true },
+                .{ .name = "gettoken", .args = &.{ "internal", "internal", "internal" }, .returns = "internal", .required = true },
+                .{ .name = "end", .args = &.{"internal"}, .returns = "void", .required = true },
+                .{ .name = "lextypes", .args = &.{"internal"}, .returns = "internal", .required = true },
+                .{ .name = "headline", .args = &.{ "internal", "internal", "tsquery" }, .returns = "internal", .required = false },
+            } else &.{
+                .{ .name = "init", .args = &.{"internal"}, .returns = "internal", .required = false },
+                .{ .name = "lexize", .args = &.{ "internal", "internal", "internal", "internal" }, .returns = "internal", .required = true },
+            };
+            var seen: SmallVector([]const u8, 4) = .{};
+            for (options) |option| {
+                const option_key = try self.nameKey(option.name);
+                var spec: ?@TypeOf(specs[0]) = null;
+                for (specs) |candidate| {
+                    if (std.mem.eql(u8, candidate.name, option_key)) {
+                        spec = candidate;
+                    }
+                }
+                const found = spec orelse {
+                    try self.fail(option.span, .constraint_violation, self.nameText(option.name), "{s} parameter not recognized: {s}", .{ tsKindText(kind), self.nameText(option.name) });
+                    continue;
+                };
+                try seen.append(self.alloc, option_key);
+                switch (option.value) {
+                    .name => |qn| try self.checkHandlerFunction(qn, found.args, found.returns, "text search handler"),
+                    .string => |text| try checkHandlerFunctionText(self, option.span, text, found.args, found.returns),
+                    .boolean => try self.fail(option.span, .constraint_violation, self.nameText(option.name), "handler option requires a function name: {s}", .{self.nameText(option.name)}),
+                }
+            }
+            for (specs) |spec| {
+                if (!spec.required) continue;
+                var found = false;
+                for (seen.constItems()) |seen_key| {
+                    if (std.mem.eql(u8, seen_key, spec.name)) found = true;
+                }
+                if (!found) {
+                    try self.fail(stmt.span, .constraint_violation, display, "{s} {s} method is required", .{ tsKindText(kind), spec.name });
+                    return null;
+                }
+            }
+        },
+    }
+    return record;
+}
+
+/// Validate one mapping action against a
+/// configuration record and return the updated
+/// mappings. A catalog configuration's
+/// mappings are not modeled; the action
+/// validates its tokens and dictionaries and
+/// leaves the record unchanged.
+fn checkTextSearchMapping(
+    self: anytype,
+    record: *model.TextSearchObject,
+    mapping: ast.AlterTextSearch.Mapping,
+    modeled: bool,
+) CheckError!void {
+    const default_parser = std.mem.eql(u8, record.bound_key, "default") and
+        std.mem.eql(u8, record.bound_schema_key, "pg_catalog");
+    var tokens: SmallVector([]const u8, 2) = .{};
+    for (mapping.tokens.constItems()) |token| {
+        const token_key = try self.nameKey(token);
+        try tokens.append(self.alloc, token_key);
+        if (default_parser and
+            !pg_catalog.containsName(&ts_default_tokens, token_key))
+        {
+            try self.fail(token.span, .constraint_violation, self.nameText(token), "token type does not exist: {s}", .{self.nameText(token)});
+        }
+    }
+    if (!default_parser and modeled) {
+        try self.noteUnchecked(mapping.tokens.constItems()[0].span, "parser token types");
+    }
+    var dictionaries: SmallVector([]const u8, 2) = .{};
+    for (mapping.dictionaries.constItems()) |qn| {
+        if (try checkTextSearchRef(self, .dictionary, qn)) |ref| {
+            const identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ ref.schema_key, ref.key });
+            try dictionaries.append(self.alloc, identity);
+        }
+    }
+    if (!modeled) return;
+    var mappings: SmallVector(model.TextSearchObject.Mapping, 4) = .{};
+    for (record.mappings) |existing| {
+        try mappings.append(self.alloc, existing);
+    }
+    switch (mapping.mode) {
+        .add, .alter => {
+            if (mapping.replace_from) |old_qn| {
+                const old = (try checkTextSearchRef(self, .dictionary, old_qn)) orelse return;
+                const old_identity = try std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ old.schema_key, old.key });
+                for (mappings.items()) |*existing| {
+                    if (tokens.len > 0) {
+                        var listed = false;
+                        for (tokens.constItems()) |token| {
+                            if (std.mem.eql(u8, token, existing.token)) listed = true;
+                        }
+                        if (!listed) continue;
+                    }
+                    var replaced: SmallVector([]const u8, 2) = .{};
+                    for (existing.dictionaries) |dict| {
+                        try replaced.append(self.alloc, if (std.mem.eql(u8, dict, old_identity))
+                            dictionaries.constItems()[0]
+                        else
+                            dict);
+                    }
+                    existing.dictionaries = try mem.finishSlice(self.alloc, []const u8, replaced.constItems());
+                }
+            } else {
+                for (tokens.constItems()) |token| {
+                    var replaced = false;
+                    for (mappings.items()) |*existing| {
+                        if (std.mem.eql(u8, existing.token, token)) {
+                            if (mapping.mode == .add) {
+                                var merged: SmallVector([]const u8, 2) = .{};
+                                for (existing.dictionaries) |dict| {
+                                    try merged.append(self.alloc, dict);
+                                }
+                                for (dictionaries.constItems()) |dict| {
+                                    try merged.append(self.alloc, dict);
+                                }
+                                existing.dictionaries = try mem.finishSlice(self.alloc, []const u8, merged.constItems());
+                            } else {
+                                existing.dictionaries = try mem.finishSlice(self.alloc, []const u8, dictionaries.constItems());
+                            }
+                            replaced = true;
+                        }
+                    }
+                    if (!replaced) {
+                        try mappings.append(self.alloc, .{
+                            .token = token,
+                            .dictionaries = try mem.finishSlice(self.alloc, []const u8, dictionaries.constItems()),
+                        });
+                    }
+                }
+            }
+        },
+        .drop => {
+            for (tokens.constItems()) |token| {
+                var found = false;
+                for (mappings.constItems()) |existing| {
+                    if (std.mem.eql(u8, existing.token, token)) found = true;
+                }
+                if (!found and !mapping.if_exists) {
+                    try self.fail(stmtSpan(mapping), .constraint_violation, token, "mapping for token type does not exist: {s}", .{token});
+                }
+            }
+            var kept: SmallVector(model.TextSearchObject.Mapping, 4) = .{};
+            for (mappings.constItems()) |existing| {
+                var dropped = false;
+                for (tokens.constItems()) |token| {
+                    if (std.mem.eql(u8, token, existing.token)) dropped = true;
+                }
+                if (!dropped) try kept.append(self.alloc, existing);
+            }
+            mappings = kept;
+        },
+    }
+    record.mappings = try mem.finishSlice(self.alloc, model.TextSearchObject.Mapping, mappings.constItems());
+}
+
+fn stmtSpan(mapping: ast.AlterTextSearch.Mapping) ast.Span {
+    if (mapping.tokens.len > 0) return mapping.tokens.constItems()[0].span;
+    return .{ .start = 0, .len = 0 };
+}
+
+/// Validate ALTER TEXT SEARCH. Returns the
+/// mutated record and its index when the
+/// object is modeled.
+pub fn alterTextSearch(
+    self: anytype,
+    stmt: *const ast.AlterTextSearch,
+) CheckError!?objects_mod.AlterOutcome(model.TextSearchObject) {
+    const kind: model.TextSearchObject.Kind = switch (stmt.kind) {
+        .configuration => .configuration,
+        .dictionary => .dictionary,
+        .parser => .parser,
+        .template => .template,
+    };
+    const ref = (try checkTextSearchRef(self, kind, stmt.name)) orelse
+        return null;
+    var record: model.TextSearchObject = if (ref.record) |existing|
+        existing.*
+    else
+        .{
+            .kind = kind,
+            .name = ref.key,
+            .key = ref.key,
+            .schema_key = ref.schema_key,
+            .bound_key = if (kind == .configuration) "default" else "",
+            .bound_schema_key = if (kind == .configuration) "pg_catalog" else "",
+        };
+    switch (stmt.action) {
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, ref.key) and
+                findTextSearch(self, kind, ref.schema_key, new_key) != null)
+            {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "{s} already exists: {s}", .{ tsKindText(kind), self.nameText(new_name) });
+            }
+            record.name = self.nameText(new_name);
+            record.key = new_key;
+        },
+        .owner_to => |role| {
+            if (try self.checkRole(role)) {
+                record.owner_key = try self.nameKey(role);
+            }
+        },
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+            } else if (findTextSearch(self, kind, self.relationSchemaKey(target), ref.key) != null) {
+                try self.fail(schema.span, .duplicate_object, ref.key, "{s} already exists in schema: {s}", .{ tsKindText(kind), ref.key });
+            } else {
+                record.schema_key = self.relationSchemaKey(target);
+            }
+        },
+        .dictionary_options => |options| {
+            const template: TextSearchRef = .{
+                .schema_key = record.bound_schema_key,
+                .key = record.bound_key,
+            };
+            if (template.key.len == 0) {
+                // A catalog dictionary: its
+                // template is the snowball or
+                // simple template by name.
+                const catalog_template: TextSearchRef = .{
+                    .schema_key = "pg_catalog",
+                    .key = if (std.mem.eql(u8, ref.key, "simple")) "simple" else "snowball",
+                };
+                try checkDictionaryOptions(self, catalog_template, options.constItems(), false);
+            } else {
+                try checkDictionaryOptions(self, template, options.constItems(), false);
+            }
+        },
+        .mapping => |mapping| {
+            try checkTextSearchMapping(self, &record, mapping, ref.record != null);
+        },
+    }
+    const index = textSearchIndex(self, kind, ref.schema_key, ref.key) orelse {
+        // A catalog object: the action
+        // validated; its mutation is not
+        // modeled, as with catalog collations.
+        try self.noteUnchecked(stmt.span, "catalog text search alter");
+        return null;
+    };
+    return .{ .index = index, .value = record };
+}
+
+/// True when a modeled text search object
+/// depends on the named object, blocking a
+/// plain DROP: configurations depend on their
+/// parser and mapping dictionaries,
+/// dictionaries on their template.
+fn textSearchHasDependents(
+    self: anytype,
+    kind: model.TextSearchObject.Kind,
+    schema_key: []const u8,
+    key: []const u8,
+) bool {
+    const identity = std.fmt.allocPrint(self.alloc, "{s}.{s}", .{ schema_key, key }) catch return false;
+    for (self.text_search) |object| {
+        if (object.kind == .configuration and kind == .parser and
+            std.mem.eql(u8, object.bound_key, key) and
+            std.mem.eql(u8, object.bound_schema_key, schema_key))
+        {
+            return true;
+        }
+        if (object.kind == .dictionary and kind == .template and
+            std.mem.eql(u8, object.bound_key, key) and
+            std.mem.eql(u8, object.bound_schema_key, schema_key))
+        {
+            return true;
+        }
+        if (object.kind == .configuration and kind == .dictionary) {
+            for (object.mappings) |mapping| {
+                for (mapping.dictionaries) |dict| {
+                    if (std.mem.eql(u8, dict, identity)) return true;
+                }
+            }
+        }
+    }
+    // Catalog configurations depend on the
+    // default parser, the snowball and simple
+    // templates, and their stem dictionaries.
+    if (std.mem.eql(u8, schema_key, "pg_catalog")) {
+        if (kind == .parser and std.mem.eql(u8, key, "default")) return true;
+        if (kind == .template and
+            (std.mem.eql(u8, key, "snowball") or
+                std.mem.eql(u8, key, "simple")))
+        {
+            return true;
+        }
+        if (kind == .dictionary) return true;
+    }
+    return false;
+}
+
+/// Validate DROP TEXT SEARCH. Returns true
+/// when the drop kind was handled.
+pub fn checkDropTextSearch(
+    self: anytype,
+    drop: *const ast.Drop,
+) CheckError!bool {
+    const kind: model.TextSearchObject.Kind = switch (drop.kind) {
+        .text_search_configuration => .configuration,
+        .text_search_dictionary => .dictionary,
+        .text_search_parser => .parser,
+        .text_search_template => .template,
+        else => return false,
+    };
+    for (drop.names.constItems()) |qn| {
+        const ref = (try resolveTextSearch(self, kind, qn)) orelse {
+            if (!drop.if_exists) {
+                const parts = qn.parts.constItems();
+                if (parts.len == 2) {
+                    const qualifier = try self.nameKey(parts[0]);
+                    if (!std.mem.eql(u8, qualifier, "pg_catalog") and
+                        !self.knownSchema(qualifier))
+                    {
+                        try self.fail(qn.span, .unknown_schema, self.nameText(parts[0]), "schema does not exist: {s}", .{self.nameText(parts[0])});
+                        continue;
+                    }
+                }
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "{s} does not exist: {s}", .{ tsKindText(kind), display });
+            }
+            continue;
+        };
+        const cascade = drop.behavior == .cascade;
+        if (!cascade and
+            textSearchHasDependents(self, kind, ref.schema_key, ref.key))
+        {
+            const display = try self.qualifiedText(qn);
+            try self.fail(qn.span, .constraint_violation, display, "cannot drop {s} because other objects depend on it: {s}", .{ tsKindText(kind), display });
+        }
+    }
+    return true;
+}
+
+/// Validate a regconfig name in text form, as
+/// a string literal coerced to regconfig or
+/// the first argument of a text search
+/// function resolves at prepare time.
+pub fn checkRegconfigLiteral(
+    self: anytype,
+    span: ast.Span,
+    text: []const u8,
+) CheckError!void {
+    var schema_key: []const u8 = self.default_schema_key;
+    var key_text = text;
+    if (std.mem.indexOfScalar(u8, text, '.')) |dot| {
+        const qualifier = text[0..dot];
+        key_text = text[dot + 1 ..];
+        var buf: [128]u8 = undefined;
+        if (qualifier.len > buf.len) return;
+        const lowered = std.ascii.lowerString(&buf, qualifier);
+        if (std.mem.eql(u8, lowered, "pg_catalog")) {
+            schema_key = "pg_catalog";
+        } else if (self.knownSchema(lowered)) {
+            schema_key = self.relationSchemaKey(lowered);
+        } else {
+            try self.fail(span, .unknown_schema, qualifier, "schema does not exist: {s}", .{qualifier});
+            return;
+        }
+    }
+    var buf: [128]u8 = undefined;
+    if (key_text.len > buf.len) {
+        try self.fail(span, .constraint_violation, text, "text search configuration does not exist: {s}", .{text});
+        return;
+    }
+    const key = std.ascii.lowerString(&buf, key_text);
+    if (findTextSearch(self, .configuration, schema_key, key) != null) return;
+    if ((schema_key.len == 0 or
+        std.mem.eql(u8, schema_key, "pg_catalog")) and
+        pg_catalog.containsName(&ts_configurations, key))
+    {
+        return;
+    }
+    try self.fail(span, .constraint_violation, text, "text search configuration does not exist: {s}", .{text});
+}
+
+// -- transforms ---------------------------------------
+
+/// Catalog functions with one argument where
+/// the argument or the return is internal:
+/// the only catalog signatures a transform
+/// clause can name.
+const transform_catalog_functions = [_]CatalogHandler{
+    .{ .name = "anyarray_recv", .args = &.{"internal"}, .returns = "anyarray" },
+    .{ .name = "anycompatiblearray_recv", .args = &.{"internal"}, .returns = "anycompatiblearray" },
+    .{ .name = "array_agg_array_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "array_agg_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "array_append_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "array_prepend_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "array_subscript_handler", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "array_subscript_handler_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "array_typanalyze", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "array_unnest_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "bernoulli", .args = &.{"internal"}, .returns = "tsm_handler" },
+    .{ .name = "bool_alltrue", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "bool_anytrue", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "boolrecv", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "box_recv", .args = &.{"internal"}, .returns = "box" },
+    .{ .name = "bpchar_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "brin_bloom_opcinfo", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "brin_bloom_options", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "brin_bloom_summary_recv", .args = &.{"internal"}, .returns = "pg_brin_bloom_summary" },
+    .{ .name = "brin_inclusion_opcinfo", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "brin_minmax_multi_opcinfo", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "brin_minmax_multi_options", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "brin_minmax_multi_summary_recv", .args = &.{"internal"}, .returns = "pg_brin_minmax_multi_summary" },
+    .{ .name = "brin_minmax_opcinfo", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "brinhandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "btboolskipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btbpchar_pattern_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btcharskipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btfloat4sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btfloat8sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "bthandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "btint2skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btint2sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btint4skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btint4sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btint8skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btint8sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btnamesortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btoid8skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btoid8sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btoidskipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "btoidsortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "bttext_pattern_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "bttextsortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "bytea_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "bytea_string_agg_finalfn", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "bytearecv", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "cash_recv", .args = &.{"internal"}, .returns = "money" },
+    .{ .name = "charrecv", .args = &.{"internal"}, .returns = "char" },
+    .{ .name = "cidr_recv", .args = &.{"internal"}, .returns = "cidr" },
+    .{ .name = "cidrecv", .args = &.{"internal"}, .returns = "cid" },
+    .{ .name = "circle_recv", .args = &.{"internal"}, .returns = "circle" },
+    .{ .name = "cstring_recv", .args = &.{"internal"}, .returns = "cstring" },
+    .{ .name = "date_recv", .args = &.{"internal"}, .returns = "date" },
+    .{ .name = "date_skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "date_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "dispell_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsimple_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsnowball_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "dsynonym_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "elem_contained_by_range_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "float4recv", .args = &.{"internal"}, .returns = "float4" },
+    .{ .name = "float8recv", .args = &.{"internal"}, .returns = "float8" },
+    .{ .name = "generate_series_int4_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "generate_series_int8_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "generate_series_numeric_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "generate_series_timestamp_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "ginhandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "gist_circle_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gist_point_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gist_point_fetch", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gist_point_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "gist_poly_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gisthandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "gtsquery_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gtsvector_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gtsvector_decompress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "gtsvector_options", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "hashhandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "hashvarlena", .args = &.{"internal"}, .returns = "int4" },
+    .{ .name = "heap_tableam_handler", .args = &.{"internal"}, .returns = "table_am_handler" },
+    .{ .name = "inet_gist_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "inet_gist_fetch", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "inet_recv", .args = &.{"internal"}, .returns = "inet" },
+    .{ .name = "int2recv", .args = &.{"internal"}, .returns = "int2" },
+    .{ .name = "int2vectorrecv", .args = &.{"internal"}, .returns = "int2vector" },
+    .{ .name = "int4recv", .args = &.{"internal"}, .returns = "int4" },
+    .{ .name = "int8_avg_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "int8inc_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "int8recv", .args = &.{"internal"}, .returns = "int8" },
+    .{ .name = "internal_in", .args = &.{"cstring"}, .returns = "internal" },
+    .{ .name = "internal_out", .args = &.{"internal"}, .returns = "cstring" },
+    .{ .name = "interval_avg", .args = &.{"internal"}, .returns = "interval" },
+    .{ .name = "interval_avg_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "interval_sum", .args = &.{"internal"}, .returns = "interval" },
+    .{ .name = "interval_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "json_agg_finalfn", .args = &.{"internal"}, .returns = "json" },
+    .{ .name = "json_object_agg_finalfn", .args = &.{"internal"}, .returns = "json" },
+    .{ .name = "json_recv", .args = &.{"internal"}, .returns = "json" },
+    .{ .name = "jsonb_agg_finalfn", .args = &.{"internal"}, .returns = "jsonb" },
+    .{ .name = "jsonb_object_agg_finalfn", .args = &.{"internal"}, .returns = "jsonb" },
+    .{ .name = "jsonb_recv", .args = &.{"internal"}, .returns = "jsonb" },
+    .{ .name = "jsonb_subscript_handler", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "jsonpath_recv", .args = &.{"internal"}, .returns = "jsonpath" },
+    .{ .name = "line_recv", .args = &.{"internal"}, .returns = "line" },
+    .{ .name = "lseg_recv", .args = &.{"internal"}, .returns = "lseg" },
+    .{ .name = "macaddr8_recv", .args = &.{"internal"}, .returns = "macaddr8" },
+    .{ .name = "macaddr_recv", .args = &.{"internal"}, .returns = "macaddr" },
+    .{ .name = "macaddr_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "multirange_gist_compress", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "multirange_typanalyze", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "namerecv", .args = &.{"internal"}, .returns = "name" },
+    .{ .name = "network_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "network_subset_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "numeric_avg", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_avg_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "numeric_poly_avg", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_poly_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "numeric_poly_stddev_pop", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_poly_stddev_samp", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_poly_sum", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_poly_var_pop", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_poly_var_samp", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "numeric_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "numeric_stddev_pop", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_stddev_samp", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_sum", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "numeric_var_pop", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "numeric_var_samp", .args = &.{"internal"}, .returns = "numeric" },
+    .{ .name = "oid8recv", .args = &.{"internal"}, .returns = "oid8" },
+    .{ .name = "oidrecv", .args = &.{"internal"}, .returns = "oid" },
+    .{ .name = "oidvectorrecv", .args = &.{"internal"}, .returns = "oidvector" },
+    .{ .name = "path_recv", .args = &.{"internal"}, .returns = "path" },
+    .{ .name = "pg_ddl_command_recv", .args = &.{"internal"}, .returns = "pg_ddl_command" },
+    .{ .name = "pg_dependencies_recv", .args = &.{"internal"}, .returns = "pg_dependencies" },
+    .{ .name = "pg_lsn_recv", .args = &.{"internal"}, .returns = "pg_lsn" },
+    .{ .name = "pg_mcv_list_recv", .args = &.{"internal"}, .returns = "pg_mcv_list" },
+    .{ .name = "pg_ndistinct_recv", .args = &.{"internal"}, .returns = "pg_ndistinct" },
+    .{ .name = "pg_node_tree_recv", .args = &.{"internal"}, .returns = "pg_node_tree" },
+    .{ .name = "pg_snapshot_recv", .args = &.{"internal"}, .returns = "pg_snapshot" },
+    .{ .name = "plpgsql_inline_handler", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "point_recv", .args = &.{"internal"}, .returns = "point" },
+    .{ .name = "poly_recv", .args = &.{"internal"}, .returns = "polygon" },
+    .{ .name = "prsd_end", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "prsd_lextype", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "range_contains_elem_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "range_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "range_typanalyze", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "raw_array_subscript_handler", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "regclassrecv", .args = &.{"internal"}, .returns = "regclass" },
+    .{ .name = "regcollationrecv", .args = &.{"internal"}, .returns = "regcollation" },
+    .{ .name = "regconfigrecv", .args = &.{"internal"}, .returns = "regconfig" },
+    .{ .name = "regdatabaserecv", .args = &.{"internal"}, .returns = "regdatabase" },
+    .{ .name = "regdictionaryrecv", .args = &.{"internal"}, .returns = "regdictionary" },
+    .{ .name = "regnamespacerecv", .args = &.{"internal"}, .returns = "regnamespace" },
+    .{ .name = "regoperatorrecv", .args = &.{"internal"}, .returns = "regoperator" },
+    .{ .name = "regoperrecv", .args = &.{"internal"}, .returns = "regoper" },
+    .{ .name = "regprocedurerecv", .args = &.{"internal"}, .returns = "regprocedure" },
+    .{ .name = "regprocrecv", .args = &.{"internal"}, .returns = "regproc" },
+    .{ .name = "regrolerecv", .args = &.{"internal"}, .returns = "regrole" },
+    .{ .name = "regtyperecv", .args = &.{"internal"}, .returns = "regtype" },
+    .{ .name = "spghandler", .args = &.{"internal"}, .returns = "index_am_handler" },
+    .{ .name = "string_agg_finalfn", .args = &.{"internal"}, .returns = "text" },
+    .{ .name = "string_agg_serialize", .args = &.{"internal"}, .returns = "bytea" },
+    .{ .name = "system", .args = &.{"internal"}, .returns = "tsm_handler" },
+    .{ .name = "text_starts_with_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "texticlike_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "texticregexeq_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "textlike_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "textrecv", .args = &.{"internal"}, .returns = "text" },
+    .{ .name = "textregexeq_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "thesaurus_init", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "tidrecv", .args = &.{"internal"}, .returns = "tid" },
+    .{ .name = "time_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "timestamp_skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "timestamp_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "timestamp_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "ts_typanalyze", .args = &.{"internal"}, .returns = "bool" },
+    .{ .name = "tsqueryrecv", .args = &.{"internal"}, .returns = "tsquery" },
+    .{ .name = "tsvectorrecv", .args = &.{"internal"}, .returns = "tsvector" },
+    .{ .name = "txid_snapshot_recv", .args = &.{"internal"}, .returns = "txid_snapshot" },
+    .{ .name = "unknownrecv", .args = &.{"internal"}, .returns = "unknown" },
+    .{ .name = "uuid_recv", .args = &.{"internal"}, .returns = "uuid" },
+    .{ .name = "uuid_skipsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "uuid_sortsupport", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "varbit_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "varchar_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "void_recv", .args = &.{"internal"}, .returns = "void" },
+    .{ .name = "window_cume_dist_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "window_dense_rank_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "window_ntile_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "window_percent_rank_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "window_rank_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "window_row_number_support", .args = &.{"internal"}, .returns = "internal" },
+    .{ .name = "xid8recv", .args = &.{"internal"}, .returns = "xid8" },
+    .{ .name = "xidrecv", .args = &.{"internal"}, .returns = "xid" },
+    .{ .name = "xml_recv", .args = &.{"internal"}, .returns = "xml" },
+};
+
+/// Validate one transform function clause: the
+/// function must exist with the signature
+/// PostgreSQL looks up. A catalog function
+/// resolves through the catalog function
+/// table; a modeled function through its
+/// declared signature.
+fn checkTransformFunction(
+    self: anytype,
+    sig: ast.Grant.FunctionSignature,
+    arg_id: []const u8,
+    return_id: []const u8,
+) CheckError!void {
+    const parts = sig.name.parts.constItems();
+    const display = try self.qualifiedText(sig.name);
+    if (sig.args) |args| {
+        if (args.len != 1) {
+            try self.fail(sig.name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+            return;
+        }
+        const given = (try self.typeNameInfo(args.constItems()[0], .cast)).type_id;
+        if (!std.mem.eql(u8, given, arg_id)) {
+            try self.fail(sig.name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+            return;
+        }
+    }
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const catalog_qualified = parts.len == 1 or
+        std.mem.eql(u8, try self.nameKey(parts[0]), "pg_catalog");
+    for (self.functions) |*function| {
+        if (!std.mem.eql(u8, function.key, key)) continue;
+        if (parts.len == 2) {
+            const qualifier = try self.nameKey(parts[0]);
+            const wanted = if (std.mem.eql(u8, qualifier, self.dialect.main_schema))
+                ""
+            else
+                qualifier;
+            if (!std.mem.eql(u8, function.schema_key, wanted)) continue;
+        }
+        var params: SmallVector(model.FunctionParam, 2) = .{};
+        for (function.params) |param| {
+            if (param.mode != .out) try params.append(self.alloc, param);
+        }
+        if (params.len != 1) continue;
+        if (!declaredIs(params.constItems()[0].type_id, arg_id)) continue;
+        if (!declaredIs(function.return_declared, return_id) and
+            !declaredIs(function.return_type_id, return_id))
+        {
+            try self.fail(sig.name.span, .constraint_violation, display, "transform function must return type {s}: {s}", .{ return_id, display });
+            return;
+        }
+        return;
+    }
+    if (catalog_qualified) {
+        for (transform_catalog_functions) |function| {
+            if (!std.mem.eql(u8, function.name, key)) continue;
+            if (std.mem.eql(u8, function.args[0], arg_id) and
+                std.mem.eql(u8, function.returns, return_id))
+            {
+                return;
+            }
+            try self.fail(sig.name.span, .constraint_violation, display, "transform function must return type {s}: {s}", .{ return_id, display });
+            return;
+        }
+        if (pg_catalog.lookupFunctions(key).len > 0) {
+            try self.fail(sig.name.span, .constraint_violation, display, "transform function must return type {s}: {s}", .{ return_id, display });
+            return;
+        }
+    }
+    try self.fail(sig.name.span, .unknown_function, display, "function does not exist: {s}", .{display});
+}
+
+/// Validate CREATE TRANSFORM and return its
+/// record.
+pub fn checkCreateTransform(
+    self: anytype,
+    stmt: *const ast.CreateTransform,
+) CheckError!?model.Transform {
+    const type_id = (try self.typeNameInfo(stmt.type_name, .cast)).type_id;
+    const language_key = try self.nameKey(stmt.language);
+    if (!self.languageKnown(language_key)) {
+        try self.fail(stmt.language.span, .constraint_violation, self.nameText(stmt.language), "language does not exist: {s}", .{self.nameText(stmt.language)});
+        return null;
+    }
+    for (self.transforms) |existing| {
+        if (std.mem.eql(u8, existing.type_id, type_id) and
+            std.mem.eql(u8, existing.language_key, language_key) and
+            !stmt.or_replace)
+        {
+            try self.fail(stmt.span, .duplicate_object, type_id, "transform already exists for type {s} language {s}", .{ type_id, language_key });
+            return null;
+        }
+    }
+    if (stmt.from_function) |sig| {
+        try checkTransformFunction(self, sig, type_id, "internal");
+    }
+    if (stmt.to_function) |sig| {
+        try checkTransformFunction(self, sig, "internal", type_id);
+    }
+    return .{ .type_id = type_id, .language_key = language_key };
+}
+
+/// Validate DROP TRANSFORM.
+pub fn checkDropTransform(
+    self: anytype,
+    drop: *const ast.Drop,
+) CheckError!void {
+    const transform = drop.transform orelse return;
+    if (drop.if_exists) {
+        // PostgreSQL admits an unknown type or
+        // language under IF EXISTS.
+        return;
+    }
+    const type_id = (try self.typeNameInfo(transform.type_name, .cast)).type_id;
+    const language_key = try self.nameKey(transform.language);
+    if (!self.languageKnown(language_key)) {
+        try self.fail(transform.language.span, .constraint_violation, self.nameText(transform.language), "language does not exist: {s}", .{self.nameText(transform.language)});
+        return;
+    }
+    for (self.transforms) |existing| {
+        if (std.mem.eql(u8, existing.type_id, type_id) and
+            std.mem.eql(u8, existing.language_key, language_key))
+        {
+            return;
+        }
+    }
+    try self.fail(drop.span, .constraint_violation, type_id, "transform does not exist for type {s} language {s}", .{ type_id, language_key });
 }
