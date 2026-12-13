@@ -114,6 +114,37 @@ pub fn parseSet(self: anytype) Error!Statement {
         stmt.kind = .{ .time_zone = try self.parseTimeZoneValue() };
         return boxSet(self, start.span, stmt);
     }
+    // The legacy spellings take a string literal
+    // directly; SET schema TO ... is the ordinary
+    // parameter form and rejects in the checker
+    // as an unrecognized parameter, as in
+    // PostgreSQL.
+    if (self.atWord("schema") and self.peek(1).kind == .string) {
+        _ = self.advance();
+        stmt.kind = .{ .schema = try self.decodeAnyString(self.advance()) };
+        return boxSet(self, start.span, stmt);
+    }
+    if (self.atWord("schema") and
+        !(self.peekKw(1) == .to or self.peek(1).kind == .eq))
+    {
+        return self.fail(.unexpected_token, "SCHEMA string literal");
+    }
+    if (self.atWord("names") and
+        (self.peek(1).kind == .string or self.peekKw(1) == .default))
+    {
+        _ = self.advance();
+        if (self.eatKw(.default)) {
+            stmt.kind = .{ .names = null };
+        } else {
+            stmt.kind = .{ .names = try self.decodeAnyString(self.advance()) };
+        }
+        return boxSet(self, start.span, stmt);
+    }
+    if (self.atWord("names") and
+        !(self.peekKw(1) == .to or self.peek(1).kind == .eq))
+    {
+        return self.fail(.unexpected_token, "NAMES string literal or DEFAULT");
+    }
     stmt.kind = .{ .parameter = try self.parseSetClauseRest(start.span) };
     return boxSet(self, start.span, stmt);
 }
@@ -802,7 +833,18 @@ fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
         return .{ .column = try self.parsePgQualifiedName() };
     }
     if (self.eatKw(.constraint)) {
-        return .{ .constraint_on_table = try parseNamedOnTable(self) };
+        const name = try self.parseColId();
+        _ = try self.expectKw(.on, "ON");
+        if (self.eatWord("domain")) {
+            return .{ .constraint_on_domain = .{
+                .name = name,
+                .domain = try self.parsePgQualifiedName(),
+            } };
+        }
+        return .{ .constraint_on_table = .{
+            .name = name,
+            .table = try self.parsePgQualifiedName(),
+        } };
     }
     if (self.eatWord("conversion")) {
         return .{ .conversion = try self.parsePgQualifiedName() };

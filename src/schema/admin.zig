@@ -101,6 +101,16 @@ pub fn checkSet(self: anytype, stmt: *const ast.SetStmt) CheckError!void {
                 .local, .default_ => {},
             }
         },
+        // SET SCHEMA accepts any string; the
+        // schema need not exist.
+        .schema => {},
+        .names => |encoding| {
+            if (encoding) |name| {
+                if (!isClientEncoding(name)) {
+                    try self.fail(stmt.span, .constraint_violation, name, "invalid value for parameter \"client_encoding\": {s}", .{name});
+                }
+            }
+        },
     }
 }
 
@@ -772,6 +782,31 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
                 try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "constraint does not exist: {s}", .{self.nameText(named.name)});
             }
         },
+        .constraint_on_domain => |named| {
+            const parts = named.domain.parts.constItems();
+            const domain_key = try self.nameKey(parts[parts.len - 1]);
+            const display = try self.qualifiedText(named.domain);
+            const want_schema: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            const ty = self.findTypeIn(domain_key, want_schema, parts.len == 1) orelse {
+                try self.fail(named.domain.span, .constraint_violation, display, "domain does not exist: {s}", .{display});
+                return;
+            };
+            if (ty.kind != .domain) {
+                try self.fail(named.domain.span, .constraint_violation, display, "type is not a domain: {s}", .{display});
+                return;
+            }
+            const key = try self.nameKey(named.name);
+            var found = false;
+            for (ty.constraint_keys) |existing| {
+                if (std.mem.eql(u8, existing, key)) found = true;
+            }
+            if (!found) {
+                try self.fail(named.name.span, .constraint_violation, self.nameText(named.name), "constraint does not exist: {s}", .{self.nameText(named.name)});
+            }
+        },
         .trigger_on_table => |named| {
             const table = try self.resolveTable(named.table) orelse return;
             const key = try self.nameKey(named.name);
@@ -931,4 +966,47 @@ fn checkCommentCast(
     }
     if (pg_catalog.lookupCast(source_id, target_id)) return;
     try self.fail(cast.source.span, .constraint_violation, source_id, "cast does not exist", .{});
+}
+
+/// The client encodings PostgreSQL 19.0 accepts
+/// for SET NAMES, with their aliases. Matching
+/// ignores case, hyphens, underscores, and
+/// spaces, as PostgreSQL encoding lookup does.
+fn isClientEncoding(name: []const u8) bool {
+    var normalized: [24]u8 = undefined;
+    var len: usize = 0;
+    for (name) |c| {
+        if (c == '-' or c == '_' or c == ' ') continue;
+        if (len == normalized.len) return false;
+        normalized[len] = std.ascii.toLower(c);
+        len += 1;
+    }
+    const key = normalized[0..len];
+    const encodings = [_][]const u8{
+        "sqlascii",    "utf8",         "unicode",
+        "latin1",      "latin2",       "latin3",
+        "latin4",      "latin5",       "latin6",
+        "latin7",      "latin8",       "latin9",
+        "latin10",     "iso88591",     "iso88592",
+        "iso88593",    "iso88594",     "iso88595",
+        "iso88596",    "iso88597",     "iso88598",
+        "iso885910",   "win1250",      "win1251",
+        "win1252",     "win1253",      "win1254",
+        "win1255",     "win1256",      "win1257",
+        "win1258",     "windows1250",  "windows1251",
+        "windows1252", "windows1253",  "windows1254",
+        "windows1255", "windows1256",  "windows1257",
+        "windows1258", "win866",       "win874",
+        "koi8",        "koi8r",        "koi8u",
+        "eucjp",       "euccn",        "euckr",
+        "euctw",       "eucjis2004",   "sjis",
+        "shiftjis",    "shiftjis2004", "johab",
+        "uhc",         "big5",         "gbk",
+        "gb18030",     "tcvn",         "vscii",
+        "alt",
+    };
+    for (encodings) |known| {
+        if (std.mem.eql(u8, known, key)) return true;
+    }
+    return false;
 }

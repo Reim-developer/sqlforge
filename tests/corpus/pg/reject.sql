@@ -59,3 +59,6 @@ ALTER TABLE ONLY posts * ADD COLUMN c int;
 CREATE SEQUENCE sequence_dup_type AS bigint START 5 AS smallint;
 GRANT app_user TO app_admin WITH GRANT OPTION;
 REVOKE GRANT OPTION FOR app_user FROM app_admin;
+SET SCHEMA public;
+SET NAMES UTF8;
+COMMENT ON CONSTRAINT ck ON TABLE t IS 'x';

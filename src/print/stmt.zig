@@ -747,6 +747,18 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
                 .default_ => try w.writeAll("DEFAULT"),
             }
         },
+        .schema => |name| {
+            try w.writeAll("SCHEMA ");
+            try printStringLiteral(w, name);
+        },
+        .names => |encoding| {
+            try w.writeAll("NAMES ");
+            if (encoding) |name| {
+                try printStringLiteral(w, name);
+            } else {
+                try w.writeAll("DEFAULT");
+            }
+        },
     }
 }
 
@@ -1028,6 +1040,12 @@ pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error
             try printQualifiedName(w, ctx, name);
         },
         .constraint_on_table => |named| try printNamedOnTable(w, ctx, "CONSTRAINT ", named),
+        .constraint_on_domain => |named| {
+            try w.writeAll("CONSTRAINT ");
+            try printName(w, ctx, named.name);
+            try w.writeAll(" ON DOMAIN ");
+            try printQualifiedName(w, ctx, named.domain);
+        },
         .conversion => |name| {
             try w.writeAll("CONVERSION ");
             try printQualifiedName(w, ctx, name);

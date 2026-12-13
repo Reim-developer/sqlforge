@@ -307,3 +307,30 @@ test "161: role GRANT options and GRANTED BY" {
     try testing.expectEqual(schema.Status.ok, try status(ddl, "GRANT SELECT ON t TO r2 WITH GRANT OPTION GRANTED BY CURRENT_USER"));
     try testing.expectEqual(schema.Status.failed, try status(ddl, "GRANT r1 TO r2 WITH ADMIN OPTION GRANTED BY missing_role"));
 }
+
+test "161: SET SCHEMA, SET NAMES, and COMMENT ON CONSTRAINT ON DOMAIN" {
+    try roundTrips("SET SCHEMA 'probe'");
+    try roundTrips("SET LOCAL SCHEMA 'probe'");
+    try roundTrips("SET NAMES 'UTF8'");
+    try roundTrips("SET SESSION NAMES 'UTF8'");
+    try roundTrips("SET NAMES DEFAULT");
+    try roundTrips("COMMENT ON CONSTRAINT ck ON DOMAIN dom IS 'x'");
+    try roundTrips("COMMENT ON CONSTRAINT ck ON DOMAIN dom IS NULL");
+    try rejectsPostgres("SET SCHEMA probe");
+    try rejectsPostgres("SET SCHEMA DEFAULT");
+    try rejectsPostgres("SET NAMES UTF8");
+    try rejectsPostgres("COMMENT ON CONSTRAINT ck ON TABLE t IS 'x'");
+
+    const ddl =
+        \\CREATE DOMAIN dom AS int CONSTRAINT ck CHECK (VALUE > 0);
+        \\
+    ;
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "SET SCHEMA 'nosuchschema'"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "SET NAMES 'UTF-8'"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "SET NAMES DEFAULT"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "SET NAMES 'nosuchencoding'"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "SET schema TO 'probe'"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "COMMENT ON CONSTRAINT ck ON DOMAIN dom IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "COMMENT ON CONSTRAINT missing ON DOMAIN dom IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(ddl, "COMMENT ON CONSTRAINT ck ON DOMAIN missing IS 'x'"));
+}

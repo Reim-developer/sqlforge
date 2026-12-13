@@ -1896,6 +1896,14 @@ pub const SetStmt = struct {
         /// SET TRANSACTION SNAPSHOT 'snapshot'.
         transaction_snapshot: []const u8,
         time_zone: TimeZone,
+        /// SET SCHEMA 'name', the legacy spelling
+        /// of SET search_path. The schema need not
+        /// exist, as in PostgreSQL.
+        schema: []const u8,
+        /// SET NAMES 'encoding', the legacy
+        /// spelling of SET client_encoding; null
+        /// is SET NAMES DEFAULT.
+        names: ?[]const u8,
     };
 
     /// SET CONSTRAINTS {ALL | name [, ...]}
@@ -2102,6 +2110,7 @@ pub const Comment = struct {
         collation: QualifiedName,
         column: QualifiedName,
         constraint_on_table: NamedOnTable,
+        constraint_on_domain: NamedOnDomain,
         conversion: QualifiedName,
         database: Name,
         domain: QualifiedName,
@@ -2148,6 +2157,11 @@ pub const Comment = struct {
     pub const NamedOnTable = struct {
         name: Name,
         table: QualifiedName,
+    };
+
+    pub const NamedOnDomain = struct {
+        name: Name,
+        domain: QualifiedName,
     };
 
     pub const Transform = struct {
