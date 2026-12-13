@@ -269,8 +269,8 @@ def main() -> int:
             for directory in ("/tmp/sqlforge-ts-a", "/tmp/sqlforge-ts-b"):
                 try:
                     cur.execute(
-                        "COPY (SELECT 1) TO PROGRAM %s",
-                        (f"mkdir -p {directory}",),
+                        "COPY (SELECT 1) TO PROGRAM "
+                        f"'mkdir -p {directory}'"
                     )
                 except Exception:
                     pass
