@@ -1,0 +1,10 @@
+# Classified divergences between sqlforge (postgres mode)
+# and the PostgreSQL oracle on SQLsmith-generated
+# statements. Format: regex :: reason. The regex matches
+# the flattened (single-line) statement text.
+#
+# Reserved for genuine oracle-version or environment skew
+# only, under the same rule as tools/pg_divergences.txt:
+# a form PostgreSQL accepts and sqlforge rejects is a
+# defect to fix, never a classification; classification
+# does not legitimize a divergence.

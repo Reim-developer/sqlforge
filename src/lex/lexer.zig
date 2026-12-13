@@ -758,19 +758,19 @@ const Lexer = struct {
             return;
         }
         var i = self.cursor.position();
-        // A '?' continues a run only as its first
-        // character (the ?| and ?& operators); elsewhere
-        // it starts a parameter, as in a=?. Operator
-        // runs are maximal munch in PostgreSQL, so -@x
-        // is the single operator -@ applied to x, not
-        // negation of the absolute value. A run stops
-        // before a comment start (-- or /*), so ~--1
-        // lexes as ~ and a comment, not a chained operator.
+        // Operator runs are maximal munch in PostgreSQL,
+        // so -@x is the single operator -@ applied to x,
+        // not negation of the absolute value, and '?'
+        // is an ordinary operator character inside a
+        // run: @?, @@?, and =? are single operators,
+        // never an operator followed by a parameter. A
+        // run stops before a comment start (-- or /*),
+        // so ~--1 lexes as ~ and a comment, not a
+        // chained operator.
         while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
             !(i > start and i + 1 < self.cursor.source.len and
                 ((self.cursor.source[i] == '-' and self.cursor.source[i + 1] == '-') or
-                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*'))) and
-            !(self.cursor.source[i] == '?' and i > start)) i += 1;
+                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*')))) i += 1;
         // PostgreSQL rule: a multi-character operator ending in '+' or
         // '-' is only one operator when it also contains one of
         // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.
@@ -879,7 +879,14 @@ const Lexer = struct {
             '?' => {
                 // ?| and ?& are single operators; a bare ? is a
                 // parameter placeholder or the key-exists operator.
-                if (self.cursor.peek(1) == '|' or self.cursor.peek(1) == '&') {
+                // In PostgreSQL a '?' followed by an operator
+                // character starts a maximal-munch operator run
+                // (??, ?@, ...), as in any other position.
+                if (self.cursor.peek(1) == '|' or self.cursor.peek(1) == '&' or
+                    (self.options.pg_operator_runs and
+                        self.cursor.peek(1) != null and
+                        isOpChar(self.cursor.peek(1).?)))
+                {
                     try self.lexOperator(alloc);
                 } else {
                     try self.emit(alloc, .question, start, start + 1);
