@@ -136,3 +136,11 @@ test "155: LIMIT comma form is SQLite only" {
     try roundTripsSqlite("SELECT a FROM t LIMIT 1, 2");
 }
 
+test "155: empty IN list is SQLite only" {
+    try rejectsPostgres("SELECT a FROM t WHERE a IN ()");
+    try rejectsPostgres("SELECT a FROM t WHERE a NOT IN ()");
+    try rejectsPostgres("SELECT a FROM t WHERE (a, b) IN ()");
+    try roundTrips("SELECT a FROM t WHERE a IN (1, 2)");
+    try roundTripsSqlite("SELECT a FROM t WHERE a IN ()");
+    try roundTripsSqlite("SELECT a FROM t WHERE a NOT IN ()");
+}

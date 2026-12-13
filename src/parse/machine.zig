@@ -1553,7 +1553,11 @@ fn stepInSource(self: anytype, f: *InSourceFrame) Error!void {
                     try pushFrame(self, .{ .query = .{} });
                     return;
                 }
-                if (self.at(.rparen)) {
+                // An empty IN list is a SQLite form;
+                // PostgreSQL rejects IN ().
+                if (self.at(.rparen) and
+                    @TypeOf(self.*).dialect_desc.sqlite_fragments)
+                {
                     _ = try self.expect(.rparen, "')'");
                     self.res_in_source = .{ .list = f.items };
                     popFrame(self);
