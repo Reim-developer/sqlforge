@@ -33,6 +33,13 @@ pub const QualifiedName = struct {
     }
 };
 
+/// A collation name, optionally schema-qualified
+/// (PostgreSQL `COLLATE schema.name`).
+pub const CollationName = struct {
+    schema: ?Name = null,
+    name: Name,
+};
+
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
 const stmt_mod = @import("stmt.zig");
@@ -157,6 +164,11 @@ pub const AlterLanguage = stmt_mod.AlterLanguage;
 pub const TablespaceOption = stmt_mod.TablespaceOption;
 pub const CreateTablespace = stmt_mod.CreateTablespace;
 pub const AlterTablespace = stmt_mod.AlterTablespace;
+pub const CollationOption = stmt_mod.CollationOption;
+pub const CreateCollation = stmt_mod.CreateCollation;
+pub const AlterCollation = stmt_mod.AlterCollation;
+pub const CreateConversion = stmt_mod.CreateConversion;
+pub const AlterConversion = stmt_mod.AlterConversion;
 pub const Utility = stmt_mod.Utility;
 pub const Begin = stmt_mod.Begin;
 pub const Commit = stmt_mod.Commit;

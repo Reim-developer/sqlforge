@@ -1070,6 +1070,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("access")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAccessMethod, .{self});
             if (self.atWord("trusted") or self.atWord("procedural") or self.atWord("language")) return try @call(.never_inline, @TypeOf(self.*).parseCreateLanguage, .{ self, false });
             if (self.atWord("tablespace")) return try @call(.never_inline, @TypeOf(self.*).parseCreateTablespace, .{self});
+            if (self.atKw(.collation)) return try @call(.never_inline, @TypeOf(self.*).parseCreateCollation, .{self});
+            if (self.atWord("conversion") or (self.atKw(.default) and self.peekWordIs(1, "conversion"))) return try @call(.never_inline, @TypeOf(self.*).parseCreateConversion, .{self});
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1112,7 +1114,8 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("group") or self.atWord("publication") or
             self.atWord("subscription") or self.atWord("foreign") or
             self.atWord("server") or self.atWord("access") or
-            self.atWord("language") or self.atWord("tablespace")))
+            self.atWord("language") or self.atWord("tablespace") or
+            self.atKw(.collation) or self.atWord("conversion")))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
     }
@@ -1245,6 +1248,12 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "tablespace")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterTablespace, .{self});
+        }
+        if (self.peekKw(1) == .collation) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterCollation, .{self});
+        }
+        if (self.peekWordIs(1, "conversion")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterConversion, .{self});
         }
     }
     return try self.parseAlterTable();
@@ -1813,7 +1822,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
             if (self.eatKw(.data)) {
                 _ = try self.expectKw(.type, "TYPE");
                 const ty = try self.parseTypeName(true, .cast_operator);
-                var collate: ?Name = null;
+                var collate: ?ast.CollationName = null;
                 if (self.eatKw(.collate)) collate = try self.parseCollateName();
                 var using: ?*Expr = null;
                 if (self.eatKw(.using)) using = try self.parseExpr();
@@ -1910,7 +1919,7 @@ pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
         }
         if (self.eatKw(.type)) {
             const ty = try self.parseTypeName(true, .cast_operator);
-            var collate: ?Name = null;
+            var collate: ?ast.CollationName = null;
             if (self.eatKw(.collate)) collate = try self.parseCollateName();
             var using: ?*Expr = null;
             if (self.eatKw(.using)) using = try self.parseExpr();

@@ -308,6 +308,21 @@ pub fn printOptKeywordName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.
     try printOptKeyword(w, ctx, keyword, opt, printName);
 }
 
+/// Print a collation name, schema-qualified when
+/// written that way.
+pub fn printCollationName(w: *Writer, ctx: Ctx, c: ast.CollationName) Writer.Error!void {
+    if (c.schema) |schema| {
+        try printName(w, ctx, schema);
+        try w.writeAll(".");
+    }
+    try printName(w, ctx, c.name);
+}
+
+/// Print a keyword and a collation name when present.
+pub fn printOptKeywordCollation(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.CollationName) Writer.Error!void {
+    try printOptKeyword(w, ctx, keyword, opt, printCollationName);
+}
+
 /// Print a keyword and a qualified name when present.
 pub fn printOptKeywordQualifiedName(w: *Writer, ctx: Ctx, keyword: []const u8, opt: ?ast.QualifiedName) Writer.Error!void {
     try printOptKeyword(w, ctx, keyword, opt, printQualifiedName);

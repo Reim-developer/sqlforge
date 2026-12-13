@@ -10,6 +10,7 @@ const ast = @import("ast.zig");
 const Span = ast.Span;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
+const CollationName = ast.CollationName;
 
 const Expr = ast.Expr;
 const Query = ast.Query;
@@ -48,7 +49,7 @@ pub const IndexedColumn = struct {
     span: Span,
     /// The statement form.
     kind: Kind,
-    collate: ?Name = null,
+    collate: ?CollationName = null,
     opclass: ?QualifiedName = null,
     /// Operator class parameters, the parenthesized
     /// list after the operator class name
@@ -141,7 +142,7 @@ pub const ColumnConstraint = struct {
         check: Check,
         default: *Expr,
         references: ForeignKey,
-        collate: Name,
+        collate: CollationName,
         generated: Generated,
         deferrable: Deferrable,
         /// A bare CONSTRAINT name with no constraint
@@ -682,6 +683,8 @@ pub const Drop = struct {
         access_method,
         language,
         tablespace,
+        collation,
+        conversion,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -980,7 +983,7 @@ pub const AlterTable = struct {
     };
     pub const SetType = struct {
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         using: ?*Expr,
     };
     pub const DropConstraint = struct {
@@ -1115,7 +1118,7 @@ pub const AlterType = struct {
         if_not_exists: bool = false,
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         behavior: ?enum { cascade, restrict } = null,
     };
 
@@ -1124,7 +1127,7 @@ pub const AlterType = struct {
     pub const AlterAttribute = struct {
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
         behavior: ?enum { cascade, restrict } = null,
     };
 
@@ -1735,7 +1738,7 @@ pub const CreateType = struct {
         span: Span,
         name: Name,
         type_name: TypeName,
-        collate: ?Name = null,
+        collate: ?CollationName = null,
     };
 
     /// Range-type options. Each option occurs at
@@ -1749,7 +1752,7 @@ pub const CreateType = struct {
         /// SUBTYPE_OPCLASS = operator class.
         subtype_opclass: ?QualifiedName = null,
         /// COLLATION = collation.
-        collation: ?Name = null,
+        collation: ?CollationName = null,
         /// CANONICAL = function.
         canonical: ?QualifiedName = null,
         /// SUBTYPE_DIFF = function.
@@ -1780,7 +1783,7 @@ pub const CreateDomain = struct {
             null_,
             check: ColumnConstraint.Check,
             default: *Expr,
-            collate: Name,
+            collate: CollationName,
             deferrable: ColumnConstraint.Deferrable,
         };
     };
@@ -2845,6 +2848,71 @@ pub const AlterTablespace = struct {
     };
 };
 
+/// One CREATE COLLATION option (a PostgreSQL
+/// form): `name = value`, where the value is a
+/// string literal, a boolean, or a bare name.
+pub const CollationOption = struct {
+    span: Span,
+    name: Name,
+    value: Value,
+
+    pub const Value = union(enum) {
+        string: []const u8,
+        boolean: bool,
+        name: Name,
+    };
+};
+
+/// CREATE COLLATION (a PostgreSQL form): the
+/// option-list form or the FROM form.
+pub const CreateCollation = struct {
+    span: Span,
+    name: QualifiedName,
+    options: SmallVector(CollationOption, 4) = .{},
+    /// FROM existing collation, when written.
+    from: ?CollationName = null,
+};
+
+/// ALTER COLLATION (a PostgreSQL form).
+pub const AlterCollation = struct {
+    span: Span,
+    name: CollationName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        refresh_version,
+    };
+};
+
+/// CREATE CONVERSION (a PostgreSQL form).
+pub const CreateConversion = struct {
+    span: Span,
+    is_default: bool = false,
+    name: QualifiedName,
+    /// FOR 'source_encoding'.
+    source_encoding: []const u8,
+    /// TO 'target_encoding'.
+    target_encoding: []const u8,
+    /// FROM conversion function.
+    function: QualifiedName,
+};
+
+/// ALTER CONVERSION (a PostgreSQL form).
+pub const AlterConversion = struct {
+    span: Span,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3264,6 +3332,14 @@ pub const Statement = struct {
         create_tablespace: *CreateTablespace,
         /// ALTER TABLESPACE.
         alter_tablespace: *AlterTablespace,
+        /// CREATE COLLATION.
+        create_collation: *CreateCollation,
+        /// ALTER COLLATION.
+        alter_collation: *AlterCollation,
+        /// CREATE CONVERSION.
+        create_conversion: *CreateConversion,
+        /// ALTER CONVERSION.
+        alter_conversion: *AlterConversion,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,

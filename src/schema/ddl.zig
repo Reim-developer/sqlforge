@@ -1650,20 +1650,21 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
             .references => {},
             .collate => |cname| {
                 if (self.dialect.collation_mode == .pg_catalog_immediate) {
-                    try self.validateCollationImmediate(constraint.span, self.nameText(cname), self.nameQuoted(cname));
-                    col.collation = try self.nameKey(cname);
-                    try self.recordResolution(cname.span, .collation, .resolved, self.nameText(cname), "", 0);
+                    try self.validateCollationImmediate(constraint.span, cname);
+                    col.collation = try self.nameKey(cname.name);
+                    col.collation_schema_key = if (cname.schema) |s| try self.nameKey(s) else "";
+                    try self.recordResolution(cname.name.span, .collation, .resolved, self.nameText(cname.name), "", 0);
                 } else {
-                    col.collation = self.nameText(cname);
-                    const text = self.nameText(cname);
+                    col.collation = self.nameText(cname.name);
+                    const text = self.nameText(cname.name);
                     const known = std.ascii.eqlIgnoreCase(text, "binary") or
                         std.ascii.eqlIgnoreCase(text, "nocase") or
                         std.ascii.eqlIgnoreCase(text, "rtrim");
                     if (!known) {
                         try self.fail(constraint.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
-                        try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+                        try self.recordResolution(cname.name.span, .collation, .unresolved, "", "", 0);
                     } else {
-                        try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+                        try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
                     }
                 }
             },
@@ -2732,7 +2733,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
     var all_columns = true;
     for (ci.columns.constItems()) |indexed| {
         try self.checkIndexedColumn(indexed, scope);
-        try collates.append(self.alloc, if (indexed.collate) |c| try self.nameKey(c) else "");
+        try collates.append(self.alloc, if (indexed.collate) |c| try self.nameKey(c.name) else "");
         if (indexed.opclass) |oc| {
             const oc_parts = oc.parts.constItems();
             const oc_name = try std.ascii.allocLowerString(self.alloc, self.nameText(oc_parts[oc_parts.len - 1]));
@@ -2787,7 +2788,7 @@ pub fn checkCreateIndex(self: anytype, ci: *const ast.CreateIndex) CheckError!?m
                 try index_columns.append(self.alloc, "");
                 try expr_texts.append(self.alloc, e.span.slice(self.source));
                 if (e.kind == .collate) {
-                    collates.items()[collates.len - 1] = self.nameText(e.kind.collate.name);
+                    collates.items()[collates.len - 1] = self.nameText(e.kind.collate.name.name);
                 } else {
                     collates.items()[collates.len - 1] = try self.effectiveExprCollation(e, table);
                 }
@@ -2873,7 +2874,7 @@ pub fn effectiveExprCollation(self: anytype, expr: *const Expr, table: *const Ta
         const e = stack.items()[stack.len - 1];
         stack.len -= 1;
         switch (e.kind) {
-            .collate => |c| return self.nameText(c.name),
+            .collate => |c| return self.nameText(c.name.name),
             .column => |qn| {
                 const key = try self.nameKey(qn.last());
                 if (table.column(key)) |col| {
@@ -3336,6 +3337,8 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .access_method,
         .language,
         .tablespace,
+        .collation,
+        .conversion,
         => {
             _ = try self.checkDropObject(drop);
         },
@@ -3379,19 +3382,19 @@ pub fn checkIndexedColumn(self: anytype, indexed: ast.IndexedColumn, scope: *Sco
         },
     }
     if (indexed.collate) |cname| {
-        const text = self.nameText(cname);
+        const text = self.nameText(cname.name);
         if (self.dialect.collation_mode == .pg_catalog_immediate) {
-            try self.validateCollationImmediate(cname.span, text, self.nameQuoted(cname));
-            try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+            try self.validateCollationImmediate(cname.name.span, cname);
+            try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
         } else {
             const known = std.ascii.eqlIgnoreCase(text, "binary") or
                 std.ascii.eqlIgnoreCase(text, "nocase") or
                 std.ascii.eqlIgnoreCase(text, "rtrim");
             if (!known) {
-                try self.fail(cname.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
-                try self.recordResolution(cname.span, .collation, .unresolved, "", "", 0);
+                try self.fail(cname.name.span, .unknown_collation, text, "no such collation sequence: {s}", .{text});
+                try self.recordResolution(cname.name.span, .collation, .unresolved, "", "", 0);
             } else {
-                try self.recordResolution(cname.span, .collation, .resolved, text, "", 0);
+                try self.recordResolution(cname.name.span, .collation, .resolved, text, "", 0);
             }
         }
     }

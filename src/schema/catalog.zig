@@ -30,6 +30,11 @@ const CatalogHandler = struct {
     returns: []const u8,
 };
 
+const conversion_args = [_][]const u8{
+    "integer", "integer", "cstring",
+    "internal", "integer", "boolean",
+};
+
 const catalog_handlers = [_]CatalogHandler{
     .{ .name = "bthandler", .args = &.{"internal"}, .returns = "index_am_handler" },
     .{ .name = "hashhandler", .args = &.{"internal"}, .returns = "index_am_handler" },
@@ -44,6 +49,60 @@ const catalog_handlers = [_]CatalogHandler{
     .{ .name = "fmgr_internal_validator", .args = &.{"oid"}, .returns = "void" },
     .{ .name = "fmgr_c_validator", .args = &.{"oid"}, .returns = "void" },
     .{ .name = "fmgr_sql_validator", .args = &.{"oid"}, .returns = "void" },
+    .{ .name = "big5_to_euc_tw", .args = &conversion_args, .returns = "void" },
+    .{ .name = "big5_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_cn_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_jis_2004_to_shift_jis_2004", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_jis_2004_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_jp_to_sjis", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_jp_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_kr_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_tw_to_big5", .args = &conversion_args, .returns = "void" },
+    .{ .name = "euc_tw_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "gb18030_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "gbk_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "iso8859_1_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "iso8859_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "iso_to_koi8r", .args = &conversion_args, .returns = "void" },
+    .{ .name = "iso_to_win1251", .args = &conversion_args, .returns = "void" },
+    .{ .name = "iso_to_win866", .args = &conversion_args, .returns = "void" },
+    .{ .name = "johab_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "koi8r_to_iso", .args = &conversion_args, .returns = "void" },
+    .{ .name = "koi8r_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "koi8r_to_win1251", .args = &conversion_args, .returns = "void" },
+    .{ .name = "koi8r_to_win866", .args = &conversion_args, .returns = "void" },
+    .{ .name = "koi8u_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "latin2_to_win1250", .args = &conversion_args, .returns = "void" },
+    .{ .name = "shift_jis_2004_to_euc_jis_2004", .args = &conversion_args, .returns = "void" },
+    .{ .name = "shift_jis_2004_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "sjis_to_euc_jp", .args = &conversion_args, .returns = "void" },
+    .{ .name = "sjis_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "uhc_to_utf8", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_big5", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_euc_cn", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_euc_jis_2004", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_euc_jp", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_euc_kr", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_euc_tw", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_gb18030", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_gbk", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_iso8859", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_iso8859_1", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_johab", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_koi8r", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_koi8u", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_shift_jis_2004", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_sjis", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_uhc", .args = &conversion_args, .returns = "void" },
+    .{ .name = "utf8_to_win", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win1250_to_latin2", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win1251_to_iso", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win1251_to_koi8r", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win1251_to_win866", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win866_to_iso", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win866_to_koi8r", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win866_to_win1251", .args = &conversion_args, .returns = "void" },
+    .{ .name = "win_to_utf8", .args = &conversion_args, .returns = "void" },
 };
 
 /// True when the declared type text, spaces
@@ -501,4 +560,400 @@ pub fn alterTablespace(
         return .{ .index = i, .value = record };
     }
     return null;
+}
+
+// -- collations ---------------------------------------
+
+pub fn findCollation(
+    self: anytype,
+    schema_key: []const u8,
+    key: []const u8,
+) ?*const model.Collation {
+    for (self.collations) |*collation| {
+        if (std.mem.eql(u8, collation.schema_key, schema_key) and
+            std.mem.eql(u8, collation.key, key))
+        {
+            return collation;
+        }
+    }
+    return null;
+}
+
+/// True when a collation name resolves: a
+/// modeled collation in the schema, or a
+/// catalog collation for pg_catalog and for
+/// unqualified names.
+fn collationKnown(
+    self: anytype,
+    schema_key: []const u8,
+    key: []const u8,
+) bool {
+    if (findCollation(self, schema_key, key) != null) return true;
+    if (schema_key.len == 0) {
+        return self.dialect.isKnownCollation(key);
+    }
+    return false;
+}
+
+pub fn checkCreateCollation(
+    self: anytype,
+    cc: *const ast.CreateCollation,
+) CheckError!?model.Collation {
+    const schema_key = (try self.objectSchemaKey(cc.name)) orelse
+        return null;
+    const parts = cc.name.parts.constItems();
+    const name = parts[parts.len - 1];
+    const key = try self.nameKey(name);
+    const display = try self.qualifiedText(cc.name);
+    if (findCollation(self, schema_key, key) != null or
+        (schema_key.len == 0 and self.dialect.isKnownCollation(key)))
+    {
+        try self.fail(cc.name.span, .duplicate_object, display, "collation already exists: {s}", .{display});
+        return null;
+    }
+    var record: model.Collation = .{
+        .name = self.nameText(name),
+        .key = key,
+        .schema_key = schema_key,
+    };
+    if (cc.from) |from| {
+        const from_key = try self.nameKey(from.name);
+        const from_schema: []const u8 = if (from.schema) |s|
+            self.relationSchemaKey(try self.nameKey(s))
+        else
+            "";
+        const catalog_from = from.schema != null and
+            std.mem.eql(u8, try self.nameKey(from.schema.?), "pg_catalog");
+        const known = catalog_from and
+            self.dialect.isKnownCollation(from_key) or
+            collationKnown(self, from_schema, from_key);
+        if (!known) {
+            try self.fail(from.name.span, .unknown_collation, self.nameText(from.name), "collation does not exist: {s}", .{self.nameText(from.name)});
+            return null;
+        }
+        if (findCollation(self, from_schema, from_key)) |source| {
+            record.provider = source.provider;
+            record.deterministic = source.deterministic;
+        }
+        return record;
+    }
+    var locale: ?[]const u8 = null;
+    var lc_collate: ?[]const u8 = null;
+    var lc_ctype: ?[]const u8 = null;
+    var provider: ?model.Collation.Provider = null;
+    var deterministic: ?bool = null;
+    var rules = false;
+    var version = false;
+    for (cc.options.constItems()) |option| {
+        const opt_key = try self.nameKey(option.name);
+        const seen = blk: {
+            if (std.mem.eql(u8, opt_key, "locale")) break :blk locale != null;
+            if (std.mem.eql(u8, opt_key, "lc_collate")) break :blk lc_collate != null;
+            if (std.mem.eql(u8, opt_key, "lc_ctype")) break :blk lc_ctype != null;
+            if (std.mem.eql(u8, opt_key, "provider")) break :blk provider != null;
+            if (std.mem.eql(u8, opt_key, "deterministic")) break :blk deterministic != null;
+            if (std.mem.eql(u8, opt_key, "rules")) break :blk rules;
+            if (std.mem.eql(u8, opt_key, "version")) break :blk version;
+            break :blk false;
+        };
+        if (seen) {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "conflicting or redundant options: {s}", .{self.nameText(option.name)});
+            return null;
+        }
+        if (std.mem.eql(u8, opt_key, "locale") or
+            std.mem.eql(u8, opt_key, "lc_collate") or
+            std.mem.eql(u8, opt_key, "lc_ctype") or
+            std.mem.eql(u8, opt_key, "rules") or
+            std.mem.eql(u8, opt_key, "version"))
+        {
+            if (option.value != .string) {
+                try self.fail(option.span, .constraint_violation, self.nameText(option.name), "collation attribute value must be a string: {s}", .{self.nameText(option.name)});
+                return null;
+            }
+            if (std.mem.eql(u8, opt_key, "locale")) locale = option.value.string;
+            if (std.mem.eql(u8, opt_key, "lc_collate")) lc_collate = option.value.string;
+            if (std.mem.eql(u8, opt_key, "lc_ctype")) lc_ctype = option.value.string;
+            if (std.mem.eql(u8, opt_key, "rules")) rules = true;
+            if (std.mem.eql(u8, opt_key, "version")) version = true;
+        } else if (std.mem.eql(u8, opt_key, "provider")) {
+            const text: []const u8 = switch (option.value) {
+                .string => |s| s,
+                .name => |n| self.nameText(n),
+                .boolean => "",
+            };
+            if (std.ascii.eqlIgnoreCase(text, "libc")) {
+                provider = .libc;
+            } else if (std.ascii.eqlIgnoreCase(text, "icu")) {
+                provider = .icu;
+            } else {
+                try self.fail(option.span, .constraint_violation, text, "unrecognized collation provider: {s}", .{text});
+                return null;
+            }
+        } else if (std.mem.eql(u8, opt_key, "deterministic")) {
+            if (option.value != .boolean) {
+                try self.fail(option.span, .constraint_violation, self.nameText(option.name), "collation attribute value must be a boolean: {s}", .{self.nameText(option.name)});
+                return null;
+            }
+            deterministic = option.value.boolean;
+        } else {
+            try self.fail(option.span, .constraint_violation, self.nameText(option.name), "collation attribute not recognized: {s}", .{self.nameText(option.name)});
+            return null;
+        }
+    }
+    record.provider = provider orelse .libc;
+    record.deterministic = deterministic orelse true;
+    if ((lc_collate == null) != (lc_ctype == null)) {
+        try self.fail(cc.span, .constraint_violation, display, "lc_collate and lc_ctype must be specified together: {s}", .{display});
+        return null;
+    }
+    if (locale == null and lc_collate == null) {
+        try self.fail(cc.span, .constraint_violation, display, "parameter \"locale\" must be specified: {s}", .{display});
+        return null;
+    }
+    if (!record.deterministic and record.provider != .icu) {
+        try self.fail(cc.span, .constraint_violation, display, "nondeterministic collations not supported with this provider: {s}", .{display});
+        return null;
+    }
+    if (rules and record.provider != .icu) {
+        try self.fail(cc.span, .constraint_violation, display, "ICU rules cannot be specified unless locale provider is ICU: {s}", .{display});
+        return null;
+    }
+    if (version and record.provider == .libc) {
+        try self.fail(cc.span, .constraint_violation, display, "collation has no actual version, but a version was recorded: {s}", .{display});
+        return null;
+    }
+    // Locale validity and the collation version
+    // are properties of the server installation.
+    try self.noteUnchecked(cc.span, "collation locale");
+    return record;
+}
+
+pub fn alterCollation(
+    self: anytype,
+    ac: *const ast.AlterCollation,
+) CheckError!?objects_mod.AlterOutcome(model.Collation) {
+    const key = try self.nameKey(ac.name.name);
+    const schema_key: []const u8 = if (ac.name.schema) |s|
+        self.relationSchemaKey(try self.nameKey(s))
+    else
+        "";
+    const display = self.nameText(ac.name.name);
+    const index = blk: {
+        for (self.collations, 0..) |*collation, i| {
+            if (std.mem.eql(u8, collation.schema_key, schema_key) and
+                std.mem.eql(u8, collation.key, key))
+            {
+                break :blk i;
+            }
+        }
+        break :blk null;
+    } orelse {
+        if (!collationKnown(self, schema_key, key)) {
+            try self.fail(ac.name.name.span, .unknown_collation, display, "collation does not exist: {s}", .{display});
+        } else {
+            // A catalog collation: validate the
+            // action, but the rename or move of a
+            // catalog collation is not modeled.
+            try validateCollationAlter(self, ac, schema_key, key);
+            try self.noteUnchecked(ac.span, "catalog collation alter");
+        }
+        return null;
+    };
+    try validateCollationAlter(self, ac, schema_key, key);
+    var record = self.collations[index];
+    switch (ac.action) {
+        .rename_to => |name| {
+            record.name = self.nameText(name);
+            record.key = try self.nameKey(name);
+        },
+        .owner_to => |role| record.owner_key = try self.nameKey(role),
+        .set_schema => |schema| {
+            record.schema_key = self.relationSchemaKey(try self.nameKey(schema));
+        },
+        .refresh_version => {},
+    }
+    return .{ .index = index, .value = record };
+}
+
+fn validateCollationAlter(
+    self: anytype,
+    ac: *const ast.AlterCollation,
+    schema_key: []const u8,
+    key: []const u8,
+) CheckError!void {
+    switch (ac.action) {
+        .rename_to => |name| {
+            const new_key = try self.nameKey(name);
+            if (!std.mem.eql(u8, new_key, key) and
+                collationKnown(self, schema_key, new_key))
+            {
+                try self.fail(name.span, .duplicate_object, self.nameText(name), "collation already exists: {s}", .{self.nameText(name)});
+            }
+        },
+        .owner_to => |role| _ = try self.checkRole(role),
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+            } else if (findCollation(self, self.relationSchemaKey(target), key) != null) {
+                try self.fail(schema.span, .duplicate_object, self.nameText(ac.name.name), "collation already exists in schema: {s}", .{self.nameText(ac.name.name)});
+            }
+        },
+        .refresh_version => {},
+    }
+}
+
+// -- conversions --------------------------------------
+
+pub fn findConversion(
+    self: anytype,
+    schema_key: []const u8,
+    key: []const u8,
+) ?*const model.Conversion {
+    for (self.conversions) |*conversion| {
+        if (std.mem.eql(u8, conversion.schema_key, schema_key) and
+            std.mem.eql(u8, conversion.key, key))
+        {
+            return conversion;
+        }
+    }
+    return null;
+}
+
+/// The server encodings PostgreSQL 19.0
+/// accepts, with aliases. Matching ignores
+/// case, hyphens, underscores, and spaces, as
+/// PostgreSQL encoding lookup does.
+fn isServerEncoding(name: []const u8) bool {
+    var normalized: [24]u8 = undefined;
+    var len: usize = 0;
+    for (name) |c| {
+        if (c == '-' or c == '_' or c == ' ') continue;
+        if (len == normalized.len) return false;
+        normalized[len] = std.ascii.toLower(c);
+        len += 1;
+    }
+    const key = normalized[0..len];
+    const encodings = [_][]const u8{
+        "sqlascii",    "utf8",         "unicode",
+        "latin1",      "latin2",       "latin3",
+        "latin4",      "latin5",       "latin6",
+        "latin7",      "latin8",       "latin9",
+        "latin10",     "iso88591",     "iso88592",
+        "iso88593",    "iso88594",     "iso88595",
+        "iso88596",    "iso88597",     "iso88598",
+        "iso885910",   "win1250",      "win1251",
+        "win1252",     "win1253",      "win1254",
+        "win1255",     "win1256",      "win1257",
+        "win1258",     "windows1250",  "windows1251",
+        "windows1252", "windows1253",  "windows1254",
+        "windows1255", "windows1256",  "windows1257",
+        "windows1258", "win866",       "win874",
+        "koi8",        "koi8r",        "koi8u",
+        "eucjp",       "euccn",        "euckr",
+        "euctw",       "eucjis2004",   "sjis",
+        "shiftjis",    "shiftjis2004", "johab",
+        "uhc",         "big5",         "gbk",
+        "gb18030",     "tcvn",         "vscii",
+        "alt",
+    };
+    for (encodings) |known| {
+        if (std.mem.eql(u8, known, key)) return true;
+    }
+    return false;
+}
+
+pub fn checkCreateConversion(
+    self: anytype,
+    cc: *const ast.CreateConversion,
+) CheckError!?model.Conversion {
+    const schema_key = (try self.objectSchemaKey(cc.name)) orelse
+        return null;
+    const parts = cc.name.parts.constItems();
+    const name = parts[parts.len - 1];
+    const key = try self.nameKey(name);
+    const display = try self.qualifiedText(cc.name);
+    if (findConversion(self, schema_key, key) != null) {
+        try self.fail(cc.name.span, .duplicate_object, display, "conversion already exists: {s}", .{display});
+        return null;
+    }
+    if (!isServerEncoding(cc.source_encoding)) {
+        try self.fail(cc.span, .constraint_violation, cc.source_encoding, "invalid encoding name: {s}", .{cc.source_encoding});
+        return null;
+    }
+    if (!isServerEncoding(cc.target_encoding)) {
+        try self.fail(cc.span, .constraint_violation, cc.target_encoding, "invalid encoding name: {s}", .{cc.target_encoding});
+        return null;
+    }
+    try self.checkHandlerFunction(cc.function, &.{
+        "integer", "integer", "cstring",
+        "internal", "integer", "boolean",
+    }, null, "conversion function");
+    return .{
+        .name = self.nameText(name),
+        .key = key,
+        .schema_key = schema_key,
+        .is_default = cc.is_default,
+        .source_encoding = cc.source_encoding,
+        .target_encoding = cc.target_encoding,
+    };
+}
+
+pub fn alterConversion(
+    self: anytype,
+    ac: *const ast.AlterConversion,
+) CheckError!?objects_mod.AlterOutcome(model.Conversion) {
+    const parts = ac.name.parts.constItems();
+    const name = parts[parts.len - 1];
+    const key = try self.nameKey(name);
+    const schema_key: []const u8 = if (parts.len == 2)
+        self.relationSchemaKey(try self.nameKey(parts[0]))
+    else
+        "";
+    const display = try self.qualifiedText(ac.name);
+    const index = blk: {
+        for (self.conversions, 0..) |*conversion, i| {
+            if (std.mem.eql(u8, conversion.schema_key, schema_key) and
+                std.mem.eql(u8, conversion.key, key))
+            {
+                break :blk i;
+            }
+        }
+        break :blk null;
+    } orelse {
+        try self.fail(ac.name.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
+        return null;
+    };
+    var record = self.conversions[index];
+    switch (ac.action) {
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            if (!std.mem.eql(u8, new_key, key) and
+                findConversion(self, schema_key, new_key) != null)
+            {
+                try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "conversion already exists: {s}", .{self.nameText(new_name)});
+                return null;
+            }
+            record.name = self.nameText(new_name);
+            record.key = new_key;
+        },
+        .owner_to => |role| {
+            _ = try self.checkRole(role);
+            record.owner_key = try self.nameKey(role);
+        },
+        .set_schema => |schema| {
+            const target = try self.nameKey(schema);
+            if (!self.knownSchema(target)) {
+                try self.fail(schema.span, .unknown_schema, self.nameText(schema), "schema does not exist: {s}", .{self.nameText(schema)});
+                return null;
+            }
+            const target_key = self.relationSchemaKey(target);
+            if (findConversion(self, target_key, key) != null) {
+                try self.fail(schema.span, .duplicate_object, display, "conversion already exists in schema: {s}", .{display});
+                return null;
+            }
+            record.schema_key = target_key;
+        },
+    }
+    return .{ .index = index, .value = record };
 }

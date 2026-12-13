@@ -249,3 +249,183 @@ pub fn parseAlterTablespace(self: anytype) Error!Statement {
         },
     };
 }
+
+/// Parse CREATE COLLATION. The CREATE keyword
+/// is consumed; COLLATION is current.
+pub fn parseCreateCollation(self: anytype) Error!Statement {
+    const start = self.advance(); // COLLATION
+    var stmt: ast.CreateCollation = .{
+        .span = start.span,
+        .name = try self.parsePgQualifiedName(),
+    };
+    if (self.eatKw(.from)) {
+        stmt.from = try self.parseCollateName();
+    } else {
+        _ = try self.expect(.lparen, "'('");
+        while (true) {
+            const opt_name = try self.parseColId();
+            _ = try self.expect(.eq, "'='");
+            const value: ast.CollationOption.Value = blk: {
+                if (self.atStringLiteral()) {
+                    break :blk .{
+                        .string = try parseStringValue(self),
+                    };
+                }
+                if (self.eatWord("true")) {
+                    break :blk .{ .boolean = true };
+                }
+                if (self.eatWord("false")) {
+                    break :blk .{ .boolean = false };
+                }
+                break :blk .{
+                    .name = try self.parseColId(),
+                };
+            };
+            try stmt.options.append(self.arena, .{
+                .span = opt_name.span,
+                .name = opt_name,
+                .value = value,
+            });
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_collation = try self.create(
+                ast.CreateCollation,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER COLLATION. The ALTER keyword is
+/// consumed; COLLATION is current.
+pub fn parseAlterCollation(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // COLLATION
+    var stmt: ast.AlterCollation = .{
+        .span = start.span,
+        .name = try self.parseCollateName(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatKw(.set)) {
+        if (!self.eatWord("schema"))
+            return self.fail(.unexpected_token, "SCHEMA");
+        stmt.action = .{
+            .set_schema = try self.parseColId(),
+        };
+    } else if (self.eatWord("refresh")) {
+        if (!self.eatWord("version"))
+            return self.fail(.unexpected_token, "VERSION");
+        stmt.action = .refresh_version;
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, SET SCHEMA, or REFRESH VERSION",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_collation = try self.create(
+                ast.AlterCollation,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse CREATE CONVERSION. The CREATE keyword
+/// is consumed; DEFAULT or CONVERSION is
+/// current.
+pub fn parseCreateConversion(self: anytype) Error!Statement {
+    var stmt: ast.CreateConversion = .{
+        .span = self.cur().span,
+        .name = undefined,
+        .source_encoding = undefined,
+        .target_encoding = undefined,
+        .function = undefined,
+    };
+    stmt.is_default = self.eatKw(.default);
+    const start = self.advance(); // CONVERSION
+    stmt.span = start.span;
+    stmt.name = try self.parsePgQualifiedName();
+    if (!self.eatKw(.for_))
+        return self.fail(.unexpected_token, "FOR");
+    stmt.source_encoding = try parseStringValue(self);
+    if (!self.eatKw(.to))
+        return self.fail(.unexpected_token, "TO");
+    stmt.target_encoding = try parseStringValue(self);
+    if (!self.eatKw(.from))
+        return self.fail(.unexpected_token, "FROM");
+    stmt.function = try self.parsePgQualifiedName();
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_conversion = try self.create(
+                ast.CreateConversion,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER CONVERSION. The ALTER keyword
+/// is consumed; CONVERSION is current.
+pub fn parseAlterConversion(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // CONVERSION
+    var stmt: ast.AlterConversion = .{
+        .span = start.span,
+        .name = try self.parsePgQualifiedName(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .rename_to = try self.parseColId(),
+        };
+    } else if (self.eatWord("owner")) {
+        if (!self.eatKw(.to))
+            return self.fail(.unexpected_token, "TO");
+        stmt.action = .{
+            .owner_to = try self.parseRoleName(),
+        };
+    } else if (self.eatKw(.set)) {
+        if (!self.eatWord("schema"))
+            return self.fail(.unexpected_token, "SCHEMA");
+        stmt.action = .{
+            .set_schema = try self.parseColId(),
+        };
+    } else {
+        return self.fail(
+            .unexpected_token,
+            "RENAME TO, OWNER TO, or SET SCHEMA",
+        );
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_conversion = try self.create(
+                ast.AlterConversion,
+                stmt,
+            ),
+        },
+    };
+}

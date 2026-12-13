@@ -420,6 +420,22 @@ so the checker decides them too:
   of the extension a handler-less
   `CREATE LANGUAGE` installs from are
   unchecked, as the inventory below states.
+  `CREATE COLLATION` registers a collation
+  after validating the option names, the
+  provider rules for nondeterministic
+  collations, ICU rules, and a recorded
+  version, and the `lc_collate`/`lc_ctype`
+  pairing; `COLLATE` names, qualified and
+  unqualified, resolve against the modeled
+  and catalog collations, and a collation
+  with a modeled column depending on it
+  cannot drop without `CASCADE`.
+  `CREATE CONVERSION` registers a conversion
+  after validating both encoding names and
+  the conversion function signature. Locale
+  validity, the collation version, and
+  conversion function behavior are unchecked,
+  as the inventory below states.
   `CREATE MATERIALIZED VIEW` registers a relation that
   rejects data manipulation and admits `SELECT`,
   `TRUNCATE`, and `REFRESH`; `CREATE CAST`,
@@ -933,7 +949,9 @@ validated:
   handler, inline handler, and validator
   behavior; the tablespace directory; the
   availability of the extension a handler-less
-  `CREATE LANGUAGE` installs from; extension
+  `CREATE LANGUAGE` installs from; collation
+  locale validity and version; conversion
+  function behavior; extension
   availability, versions, and control-file
   target-schema
   constraints, which are properties of the server

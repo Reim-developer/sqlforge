@@ -168,4 +168,6 @@ comptime {
     _ = @import("regressions/163_PostgresReplicationForeignObjects.zig");
     _ = @import("regressions/164_DiagnosticCaretAlignment.zig");
     _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
+    _ = @import("regressions/165_PostgresAccessMethodLanguageTablespace.zig");
+    _ = @import("regressions/166_PostgresCollationConversion.zig");
 }

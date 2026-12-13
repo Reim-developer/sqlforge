@@ -33,6 +33,7 @@ const Expr = ast.Expr;
 const SmallVector = mem.SmallVector;
 
 const printName = printer_core.printName;
+const printCollationName = printer_core.printCollationName;
 const printQualifiedName = printer_core.printQualifiedName;
 const printTypeName = printer_core.printTypeName;
 const enumText = printer_core.enumText;
@@ -1251,7 +1252,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         },
         .collate => |c| {
             try w.writeAll(" COLLATE ");
-            try printName(w, ctx, c.name);
+            try printCollationName(w, ctx, c.name);
             f.stage = .close;
         },
         .quantified => |q| {

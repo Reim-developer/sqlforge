@@ -802,9 +802,28 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .collation => |qn| {
             const parts = qn.parts.constItems();
             const key = try self.nameKey(parts[parts.len - 1]);
-            if (!pg_catalog.containsName(&pg_catalog.collations, key)) {
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            const known = self.findCollation(schema_key, key) != null or
+                (schema_key.len == 0 and
+                    pg_catalog.containsName(&pg_catalog.collations, key));
+            if (!known) {
                 const display = try self.qualifiedText(qn);
                 try self.fail(qn.span, .constraint_violation, display, "collation does not exist: {s}", .{display});
+            }
+        },
+        .conversion => |qn| {
+            const parts = qn.parts.constItems();
+            const key = try self.nameKey(parts[parts.len - 1]);
+            const schema_key: []const u8 = if (parts.len == 2)
+                self.relationSchemaKey(try self.nameKey(parts[0]))
+            else
+                "";
+            if (self.findConversion(schema_key, key) == null) {
+                const display = try self.qualifiedText(qn);
+                try self.fail(qn.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
             }
         },
         .constraint_on_table => |named| {
@@ -925,7 +944,7 @@ pub fn checkComment(self: anytype, stmt: *const ast.Comment) CheckError!void {
         .server => |name| {
             _ = try self.checkServerName(name);
         },
-        .conversion, .database, .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
+        .database, .event_trigger, .large_object, .statistics, .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template, .transform => {
             try self.noteUnchecked(stmt.span, "installation object");
         },
     }

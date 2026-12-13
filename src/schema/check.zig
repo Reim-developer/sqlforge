@@ -569,6 +569,26 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.alterTablespace(v);
             return &.{};
         },
+        .create_collation => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateCollation(v);
+            return &.{};
+        },
+        .alter_collation => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterCollation(v);
+            return &.{};
+        },
+        .create_conversion => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateConversion(v);
+            return &.{};
+        },
+        .alter_conversion => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterConversion(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

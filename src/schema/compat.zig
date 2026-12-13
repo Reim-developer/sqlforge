@@ -162,13 +162,29 @@ pub fn validateCollationUse(self: anytype, info: ExprInfo) CheckError!void {
 }
 
 /// Validate a collation name where written
-/// (PostgreSQL): the name resolves immediately against
-/// the catalog collation set. An unquoted name folds to
-/// the match key first; a quoted name keeps its case.
-pub fn validateCollationImmediate(self: anytype, span: Span, name: []const u8, quoted: bool) CheckError!void {
+/// (PostgreSQL): the name resolves immediately
+/// against the modeled user collations and the
+/// catalog collation set. A schema-qualified name
+/// resolves in that schema; an unqualified name
+/// resolves in the search path schemas, then
+/// pg_catalog. An unquoted name folds to the
+/// match key first; a quoted name keeps its case.
+pub fn validateCollationImmediate(self: anytype, span: Span, collation: ast.CollationName) CheckError!void {
     if (self.dialect.collation_mode != .pg_catalog_immediate) return;
-    const key = try self.dialect.nameKeyAlloc(self.alloc, name, quoted);
-    if (!self.dialect.isKnownCollation(key)) {
+    const name = self.nameText(collation.name);
+    const key = try self.nameKey(collation.name);
+    const known = blk: {
+        if (collation.schema) |schema| {
+            const schema_key = try self.nameKey(schema);
+            if (std.mem.eql(u8, schema_key, "pg_catalog")) {
+                break :blk self.dialect.isKnownCollation(key);
+            }
+            break :blk self.findCollation(self.relationSchemaKey(schema_key), key) != null;
+        }
+        if (self.findCollation("", key) != null) break :blk true;
+        break :blk self.dialect.isKnownCollation(key);
+    };
+    if (!known) {
         try self.fail(span, .unknown_collation, name, "collation does not exist: {s}", .{name});
         try self.recordResolution(span, .collation, .unresolved, "", "", 0);
     } else {

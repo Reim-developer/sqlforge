@@ -220,6 +220,8 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .access_methods = model.constCopy([]const model.AccessMethod, objects.access_methods),
         .languages = model.constCopy([]const model.Language, objects.languages),
         .tablespaces = model.constCopy([]const model.Tablespace, objects.tablespaces),
+        .collations = model.constCopy([]const model.Collation, objects.collations),
+        .conversions = model.constCopy([]const model.Conversion, objects.conversions),
         .arena = null,
     };
 }

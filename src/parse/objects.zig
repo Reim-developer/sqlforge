@@ -621,7 +621,7 @@ pub fn parseCompositeAttr(self: anytype) Error!ast.CreateType.CompositeAttr {
         .type_name = try self.parsePgTypeName(),
     };
     if (self.eatKw(.collate)) {
-        attr.collate = try self.parseColId();
+        attr.collate = try self.parseCollateName();
     }
     return attr;
 }
@@ -641,7 +641,7 @@ fn parseRangeOption(self: anytype, opts: *ast.CreateType.RangeOptions) Error!voi
         opts.subtype_opclass = try self.parseQualifiedNameLoose();
     } else if (std.ascii.eqlIgnoreCase(text, "collation")) {
         if (opts.collation != null) return optionConflict(self);
-        opts.collation = try self.parseColId();
+        opts.collation = try self.parseCollateName();
     } else if (std.ascii.eqlIgnoreCase(text, "canonical")) {
         if (opts.canonical != null) return optionConflict(self);
         opts.canonical = try self.parseQualifiedNameLoose();
@@ -1040,7 +1040,7 @@ pub fn parseCreateDomain(self: anytype) Error!Statement {
             // binds tighter than AND and OR.
             kind = .{ .default = try self.parseExprBp(ast.bp.and_ + 1) };
         } else if (self.eatKw(.collate)) {
-            kind = .{ .collate = try self.parseColId() };
+            kind = .{ .collate = try self.parseCollateName() };
         } else if (self.atKw(.deferrable) or
             (self.atKw(.not) and self.peekKw(1) == .deferrable))
         {
@@ -1524,6 +1524,10 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
         drop.kind = .language;
     } else if (self.eatWord("tablespace")) {
         drop.kind = .tablespace;
+    } else if (self.eatKw(.collation)) {
+        drop.kind = .collation;
+    } else if (self.eatWord("conversion")) {
+        drop.kind = .conversion;
     } else {
         return self.fail(.unexpected_token, "object kind");
     }
@@ -1587,7 +1591,7 @@ pub fn parseDropObject(self: anytype, start: Token) Error!Statement {
                 @TypeOf(self.*).parseTypeQualifiedName,
             );
         },
-        .sequence, .materialized_view, .foreign_table => {
+        .sequence, .materialized_view, .foreign_table, .collation, .conversion => {
             drop.names = try self.parseCommaList(
                 QualifiedName,
                 2,
@@ -1725,7 +1729,7 @@ fn parseAttributeAction(
         add.if_not_exists = try self.eatIfNotExists();
         add.name = try self.parseColId();
         add.type_name = try self.parsePgTypeName();
-        if (self.eatKw(.collate)) add.collate = try self.parseColId();
+        if (self.eatKw(.collate)) add.collate = try self.parseCollateName();
         self.parseOptBehavior(&add.behavior);
         return .{ .add = add };
     }
@@ -1739,7 +1743,7 @@ fn parseAttributeAction(
         if (self.eatKw(.set)) _ = try self.expectKw(.data, "DATA");
         _ = try self.expectKw(.type, "TYPE");
         alter.type_name = try self.parsePgTypeName();
-        if (self.eatKw(.collate)) alter.collate = try self.parseColId();
+        if (self.eatKw(.collate)) alter.collate = try self.parseCollateName();
         self.parseOptBehavior(&alter.behavior);
         return .{ .alter = alter };
     }

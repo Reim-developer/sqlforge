@@ -26,6 +26,8 @@ const printOptParenList = printer_core.printOptParenList;
 const printOptKeywordExpr = printer_core.printOptKeywordExpr;
 const printOptKeywordList = printer_core.printOptKeywordList;
 const printOptKeywordName = printer_core.printOptKeywordName;
+const printOptKeywordCollation = printer_core.printOptKeywordCollation;
+const printCollationName = printer_core.printCollationName;
 const printOptKeywordQualifiedName = printer_core.printOptKeywordQualifiedName;
 const printParenExpr = printer_core.printParenExpr;
 const printParenQuery = printer_core.printParenQuery;
@@ -87,7 +89,7 @@ pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) W
         .column => |name| try printName(w, ctx, name),
         .expr => |e| try printParenExpr(w, ctx, e),
     }
-    try printOptKeywordName(w, ctx, " COLLATE ", col.collate);
+    try printOptKeywordCollation(w, ctx, " COLLATE ", col.collate);
     try printOptKeywordQualifiedName(w, ctx, " ", col.opclass);
     if (col.opclass_params_present) {
         try printParenList(w, ctx, " (", col.opclass_params, printStorageParam);
@@ -234,7 +236,7 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
             try printForeignKey(w, ctx, fk);
         },
         .empty => {},
-        .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
+        .collate => |name| try printOptKeywordCollation(w, ctx, "COLLATE ", name),
         .generated => |g| {
             // The GENERATED form re-parses only as the
             // first, unnamed constraint; elsewhere the
@@ -581,6 +583,10 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_language => |v| try printAlterLanguage(w, ctx, v),
         .create_tablespace => |v| try printCreateTablespace(w, ctx, v),
         .alter_tablespace => |v| try printAlterTablespace(w, ctx, v),
+        .create_collation => |v| try printCreateCollation(w, ctx, v),
+        .alter_collation => |v| try printAlterCollation(w, ctx, v),
+        .create_conversion => |v| try printCreateConversion(w, ctx, v),
+        .alter_conversion => |v| try printAlterConversion(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1439,6 +1445,8 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .access_method = "ACCESS METHOD ",
         .language = "LANGUAGE ",
         .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1460,6 +1468,8 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .access_method = "ACCESS METHOD ",
         .language = "LANGUAGE ",
         .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -2335,7 +2345,7 @@ fn printCompositeAttr(w: *Writer, ctx: Ctx, attr: *const ast.CreateType.Composit
     try printName(w, ctx, attr.name);
     try w.writeByte(' ');
     try printTypeName(w, ctx, &attr.type_name);
-    try printOptKeywordName(w, ctx, " COLLATE ", attr.collate);
+    try printOptKeywordCollation(w, ctx, " COLLATE ", attr.collate);
 }
 
 fn printEnumLabel(w: *Writer, ctx: Ctx, label: *const []const u8) Writer.Error!void {
@@ -2370,7 +2380,7 @@ fn printCreateType(w: *Writer, ctx: Ctx, ct: *const ast.CreateType) Writer.Error
             if (opts.collation) |name| {
                 try joiner.next(w);
                 try w.writeAll("collation = ");
-                try printName(w, ctx, name);
+                try printCollationName(w, ctx, name);
             }
             if (opts.canonical) |qn| {
                 try joiner.next(w);
@@ -2532,7 +2542,7 @@ fn printDomainConstraint(w: *Writer, ctx: Ctx, c: *const ast.CreateDomain.Domain
             try w.writeAll("DEFAULT ");
             try writeExpr(w, ctx, e, 0);
         },
-        .collate => |name| try printOptKeywordName(w, ctx, "COLLATE ", name),
+        .collate => |name| try printOptKeywordCollation(w, ctx, "COLLATE ", name),
         .deferrable => |d| {
             if (d.not_deferrable) try w.writeAll("NOT ");
             try w.writeAll("DEFERRABLE");
@@ -3229,6 +3239,99 @@ fn printAlterTablespace(
     }
 }
 
+fn printCollationOption(
+    w: *Writer,
+    ctx: Ctx,
+    opt: ast.CollationOption,
+) Writer.Error!void {
+    try printName(w, ctx, opt.name);
+    try w.writeAll(" = ");
+    switch (opt.value) {
+        .string => |text| try printStringLiteral(w, text),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+        .name => |name| try printName(w, ctx, name),
+    }
+}
+
+fn printCreateCollation(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateCollation,
+) Writer.Error!void {
+    try w.writeAll("CREATE COLLATION ");
+    try printQualifiedName(w, ctx, v.name);
+    if (v.from) |from| {
+        try w.writeAll(" FROM ");
+        try printCollationName(w, ctx, from);
+    } else {
+        try printParenList(w, ctx, " (", v.options, printCollationOption);
+    }
+}
+
+fn printAlterCollation(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterCollation,
+) Writer.Error!void {
+    try w.writeAll("ALTER COLLATION ");
+    try printCollationName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+        .refresh_version => try w.writeAll(" REFRESH VERSION"),
+    }
+}
+
+fn printCreateConversion(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.CreateConversion,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (v.is_default) try w.writeAll("DEFAULT ");
+    try w.writeAll("CONVERSION ");
+    try printQualifiedName(w, ctx, v.name);
+    try w.writeAll(" FOR ");
+    try printStringLiteral(w, v.source_encoding);
+    try w.writeAll(" TO ");
+    try printStringLiteral(w, v.target_encoding);
+    try w.writeAll(" FROM ");
+    try printQualifiedName(w, ctx, v.function);
+}
+
+fn printAlterConversion(
+    w: *Writer,
+    ctx: Ctx,
+    v: *const ast.AlterConversion,
+) Writer.Error!void {
+    try w.writeAll("ALTER CONVERSION ");
+    try printQualifiedName(w, ctx, v.name);
+    switch (v.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |role| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, role);
+        },
+        .set_schema => |schema| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, schema);
+        },
+    }
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3262,6 +3365,8 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .access_method = "ACCESS METHOD ",
         .language = "LANGUAGE ",
         .tablespace = "TABLESPACE ",
+        .collation = "COLLATION ",
+        .conversion = "CONVERSION ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3490,7 +3595,7 @@ fn printAttributeAction(
             try printName(w, ctx, add.name);
             try w.writeByte(' ');
             try printTypeName(w, ctx, &add.type_name);
-            try printOptKeywordName(w, ctx, " COLLATE ", add.collate);
+            try printOptKeywordCollation(w, ctx, " COLLATE ", add.collate);
             try printOptBehavior(w, add.behavior);
         },
         .alter => |*alter| {
@@ -3498,7 +3603,7 @@ fn printAttributeAction(
             try printName(w, ctx, alter.name);
             try w.writeAll(" SET DATA TYPE ");
             try printTypeName(w, ctx, &alter.type_name);
-            try printOptKeywordName(w, ctx, " COLLATE ", alter.collate);
+            try printOptKeywordCollation(w, ctx, " COLLATE ", alter.collate);
             try printOptBehavior(w, alter.behavior);
         },
         .drop => |*drop| {
@@ -3830,7 +3935,7 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
                 .set_type => |*st| {
                     try w.writeAll(" SET DATA TYPE ");
                     try printTypeName(w, ctx, &st.type_name);
-                    try printOptKeywordName(w, ctx, " COLLATE ", st.collate);
+                    try printOptKeywordCollation(w, ctx, " COLLATE ", st.collate);
                     try printOptKeywordExpr(w, ctx, " USING ", st.using);
                 },
                 .set_default => |e| {

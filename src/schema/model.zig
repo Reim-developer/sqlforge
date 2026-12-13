@@ -61,6 +61,9 @@ pub const Column = struct {
     /// empty when none was declared (the effective
     /// collation is then BINARY).
     collation: []const u8 = "",
+    /// Schema key of a schema-qualified column
+    /// collation; empty when unqualified.
+    collation_schema_key: []const u8 = "",
     /// Match key of the user-defined type or domain
     /// this column is declared with (PostgreSQL);
     /// empty for a catalog type. `type_schema_key`
@@ -683,6 +686,34 @@ pub const Tablespace = struct {
     owner_key: []const u8 = "",
 };
 
+/// One collation (PostgreSQL
+/// `CREATE COLLATION`). The catalog collations
+/// are constants and are not listed here.
+pub const Collation = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    provider: Provider = .libc,
+    deterministic: bool = true,
+
+    pub const Provider = enum { libc, icu };
+};
+
+/// One conversion (PostgreSQL
+/// `CREATE CONVERSION`). The catalog
+/// conversions are constants and are not
+/// listed here.
+pub const Conversion = struct {
+    name: []const u8,
+    key: []const u8,
+    owner_key: []const u8 = "",
+    schema_key: []const u8 = "",
+    is_default: bool = false,
+    source_encoding: []const u8 = "",
+    target_encoding: []const u8 = "",
+};
+
 /// One prepared statement (PostgreSQL
 /// `PREPARE`), with its parameter type
 /// identities and result columns.
@@ -737,6 +768,8 @@ pub const Objects = struct {
     access_methods: []const AccessMethod = &.{},
     languages: []const Language = &.{},
     tablespaces: []const Tablespace = &.{},
+    collations: []const Collation = &.{},
+    conversions: []const Conversion = &.{},
 };
 
 /// A schema: the tables a checker validates against, under
@@ -804,6 +837,10 @@ pub const Schema = struct {
     languages: []const Language = &.{},
     /// Modeled tablespaces (PostgreSQL).
     tablespaces: []const Tablespace = &.{},
+    /// Modeled collations (PostgreSQL).
+    collations: []const Collation = &.{},
+    /// Modeled conversions (PostgreSQL).
+    conversions: []const Conversion = &.{},
     arena: ?*std.heap.ArenaAllocator = null,
 
     /// Every modeled object, bundled for the
@@ -835,6 +872,8 @@ pub const Schema = struct {
             .access_methods = self.access_methods,
             .languages = self.languages,
             .tablespaces = self.tablespaces,
+            .collations = self.collations,
+            .conversions = self.conversions,
         };
     }
 
@@ -1128,6 +1167,9 @@ pub const Builder = struct {
         hidden: bool = false,
         unique: bool = false,
         collation: []const u8 = "",
+    /// Schema key of a schema-qualified column
+    /// collation; empty when unqualified.
+    collation_schema_key: []const u8 = "",
         element_class: TypeClass = .any,
     };
 

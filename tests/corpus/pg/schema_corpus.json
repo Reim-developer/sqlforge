@@ -4925,5 +4925,225 @@
  {
   "ddl": "",
   "sql": "GRANT USAGE ON LANGUAGE c TO PUBLIC"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C')"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "CREATE COLLATION c1 (locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', deterministic = false)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = libc, locale = 'C', deterministic = false)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', rules = '&a<b')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = libc, locale = 'C', rules = '&a<b')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 FROM \"C\""
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 FROM nosuchcollation"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (lc_collate = 'C', lc_ctype = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (lc_collate = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (deterministic = true)"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (bogus_option = 'x', locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C', locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = bogus, locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (locale = 'C', version = '1.0')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION c1 (provider = icu, locale = 'en', version = '153.121')"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "CREATE COLLATION s1.c1 (locale = 'C')"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE COLLATION nosuchschema.c1 (locale = 'C')"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION s1.c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE s1.c1 FROM t"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION s1.c1 (locale = 'C'); CREATE TABLE t (x text);",
+  "sql": "SELECT x COLLATE c1 FROM t"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "CREATE TABLE t (x text COLLATE c1)"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text COLLATE c1);",
+  "sql": "DROP COLLATION c1"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE TABLE t (x text COLLATE c1);",
+  "sql": "DROP COLLATION c1 CASCADE"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE COLLATION c2 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 OWNER TO nosuchrole"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "ALTER COLLATION c1 SET SCHEMA nosuchschema"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (provider = icu, locale = 'en');",
+  "sql": "ALTER COLLATION c1 REFRESH VERSION"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER COLLATION nosuchcollation RENAME TO c2"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C');",
+  "sql": "COMMENT ON COLLATION c1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON COLLATION nosuchcollation IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP COLLATION \"C\""
+ },
+ {
+  "ddl": "",
+  "sql": "DROP COLLATION IF EXISTS nosuchcollation"
+ },
+ {
+  "ddl": "CREATE COLLATION c1 (locale = 'C'); CREATE COLLATION c2 (locale = 'C');",
+  "sql": "DROP COLLATION c1, c2"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE DEFAULT CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'BOGUSENC' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'BOGUSENC' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF-8' TO 'ISO88591' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "",
+  "sql": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM nosuchfunction"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1;",
+  "sql": "CREATE CONVERSION s1.v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 OWNER TO postgres"
+ },
+ {
+  "ddl": "CREATE SCHEMA s1; CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "ALTER CONVERSION v1 SET SCHEMA s1"
+ },
+ {
+  "ddl": "",
+  "sql": "ALTER CONVERSION nosuchconversion RENAME TO v2"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "COMMENT ON CONVERSION v1 IS 'x'"
+ },
+ {
+  "ddl": "",
+  "sql": "COMMENT ON CONVERSION nosuchconversion IS 'x'"
+ },
+ {
+  "ddl": "CREATE CONVERSION v1 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1; CREATE CONVERSION v2 FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;",
+  "sql": "DROP CONVERSION v1, v2"
+ },
+ {
+  "ddl": "",
+  "sql": "DROP CONVERSION IF EXISTS nosuchconversion"
  }
 ]

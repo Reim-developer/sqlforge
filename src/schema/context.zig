@@ -1058,6 +1058,8 @@ pub fn Ctx(comptime InternerT: type) type {
         access_methods: []const model.AccessMethod = &.{},
         languages: []const model.Language = &.{},
         tablespaces: []const model.Tablespace = &.{},
+        collations: []const model.Collation = &.{},
+        conversions: []const model.Conversion = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1191,6 +1193,8 @@ pub fn Ctx(comptime InternerT: type) type {
                 .access_methods = objs.access_methods,
                 .languages = objs.languages,
                 .tablespaces = objs.tablespaces,
+                .collations = objs.collations,
+                .conversions = objs.conversions,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -2009,6 +2013,13 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkTablespaceName = catalog_mod.checkTablespaceName;
         pub const checkCreateTablespace = catalog_mod.checkCreateTablespace;
         pub const alterTablespace = catalog_mod.alterTablespace;
+        pub const checkHandlerFunction = catalog_mod.checkHandlerFunction;
+        pub const findCollation = catalog_mod.findCollation;
+        pub const checkCreateCollation = catalog_mod.checkCreateCollation;
+        pub const alterCollation = catalog_mod.alterCollation;
+        pub const findConversion = catalog_mod.findConversion;
+        pub const checkCreateConversion = catalog_mod.checkCreateConversion;
+        pub const alterConversion = catalog_mod.alterConversion;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

@@ -1170,7 +1170,7 @@ test "walkCtx: expression spine matches reflective pre-order" {
     var cur = try mk.leaf(arena, 0);
     cur = try mk.wrap(arena, 1, .{ .field = .{ .base = cur, .name = mk.name(1) } });
     cur = try mk.wrap(arena, 2, .{ .subscript = .{ .base = cur, .index = try mk.leaf(arena, 2), .slice = null } });
-    cur = try mk.wrap(arena, 3, .{ .collate = .{ .expr = cur, .name = mk.name(3) } });
+    cur = try mk.wrap(arena, 3, .{ .collate = .{ .expr = cur, .name = .{ .name = mk.name(3) } } });
     cur = try mk.wrap(arena, 4, .{ .is_null = .{ .expr = cur, .negated = true } });
     cur = try mk.wrap(arena, 5, .{ .between = .{ .expr = cur, .negated = false, .low = try mk.leaf(arena, 5), .high = try mk.leaf(arena, 5) } });
     cur = try mk.wrap(arena, 6, .{ .unary = .{ .op = .neg, .expr = cur } });

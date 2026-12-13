@@ -10,6 +10,7 @@ const ast = @import("ast.zig");
 const Span = ast.Span;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
+const CollationName = ast.CollationName;
 const InternedId = ast.InternedId;
 
 const Query = ast.Query;
@@ -434,7 +435,7 @@ pub const Expr = struct {
     /// Payload of `field`.
     pub const Field = struct { base: *Expr, name: Name };
     /// Payload of `collate`.
-    pub const Collate = struct { expr: *Expr, name: Name };
+    pub const Collate = struct { expr: *Expr, name: CollationName };
     /// Payload of `typed_literal`; `value` is the decoded string.
     pub const TypedLiteral = struct { type_name: TypeName, value: []const u8 };
     /// Payload of `at_time_zone`.

@@ -530,7 +530,7 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?Cre
                 }
                 const ti = try self.typeNameInfo(attr.type_name, .column);
                 if (attr.collate) |collate| {
-                    try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                    try self.validateCollationImmediate(collate.name.span, collate);
                 }
                 try columns.append(self.alloc, .{
                     .name = self.nameText(attr.name),
@@ -571,7 +571,7 @@ pub fn checkCreateType(self: anytype, ct: *const ast.CreateType) CheckError!?Cre
             record.base_type_id = ti.type_id;
             record.alignment = ti.alignment;
             if (options.collation) |collate| {
-                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                try self.validateCollationImmediate(collate.name.span, collate);
             }
             if (options.subtype_opclass != null or options.canonical != null or
                 options.subtype_diff != null or options.multirange_type_name != null)
@@ -1016,7 +1016,7 @@ pub fn checkCreateDomain(self: anytype, cd: *const ast.CreateDomain) CheckError!
                 try self.checkAssignable(constraint.span, &target, info, false);
             },
             .collate => |collate| {
-                try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                try self.validateCollationImmediate(collate.name.span, collate);
             },
             .deferrable => try self.noteUnchecked(constraint.span, "domain constraint deferrable"),
         }
@@ -1518,7 +1518,7 @@ pub fn alterType(self: anytype, stmt: *const ast.AlterType) CheckError!?AlterOut
                         }
                         const ti = try self.typeNameInfo(add.type_name, .column);
                         if (add.collate) |collate| {
-                            try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate));
+                            try self.validateCollationImmediate(collate.name.span, collate);
                         }
                         try attrs.append(self.alloc, .{
                             .name = self.nameText(add.name),
@@ -1635,7 +1635,7 @@ pub fn alterDomain(self: anytype, stmt: *const ast.AlterDomain) CheckError!?Alte
                 .not_null => ty.not_null = true,
                 .null_ => ty.not_null = false,
                 .default => ty.has_default = true,
-                .collate => |collate| try self.validateCollationImmediate(collate.span, self.nameText(collate), self.nameQuoted(collate)),
+                .collate => |collate| try self.validateCollationImmediate(collate.name.span, collate),
                 .deferrable => try self.noteUnchecked(stmt.span, "domain constraint deferrable"),
             }
             if (add.not_valid) {
@@ -2109,7 +2109,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2318,6 +2318,60 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                         try self.fail(qn.span, .constraint_violation, display, "tablespace {s} is not empty", .{display});
                         break;
                     }
+                }
+            }
+            return true;
+        },
+        .collation => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findCollation(schema_key, key) == null) {
+                    const catalog = schema_key.len == 0 and
+                        self.dialect.isKnownCollation(key);
+                    if (catalog) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop collation {s} because it is required by the database system", .{display});
+                    } else if (!drop.if_exists) {
+                        try self.fail(qn.span, .unknown_collation, display, "collation does not exist: {s}", .{display});
+                    }
+                    continue;
+                }
+                if (!cascade) {
+                    var dependent = false;
+                    for (self.tables) |table| {
+                        for (table.columns) |column| {
+                            if (std.mem.eql(u8, column.collation, key) and
+                                std.mem.eql(u8, column.collation_schema_key, schema_key))
+                            {
+                                dependent = true;
+                            }
+                        }
+                    }
+                    if (dependent) {
+                        try self.fail(qn.span, .constraint_violation, display, "cannot drop collation {s} because other objects depend on it", .{display});
+                    }
+                }
+            }
+            return true;
+        },
+        .conversion => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try self.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    self.relationSchemaKey(try self.nameKey(parts[0]))
+                else
+                    "";
+                const display = self.nameText(parts[parts.len - 1]);
+                if (self.findConversion(schema_key, key) == null and
+                    !drop.if_exists)
+                {
+                    try self.fail(qn.span, .constraint_violation, display, "conversion does not exist: {s}", .{display});
                 }
             }
             return true;

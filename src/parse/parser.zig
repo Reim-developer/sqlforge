@@ -442,6 +442,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAlterLanguage = catalog_mod.parseAlterLanguage;
         pub const parseCreateTablespace = catalog_mod.parseCreateTablespace;
         pub const parseAlterTablespace = catalog_mod.parseAlterTablespace;
+        pub const parseCreateCollation = catalog_mod.parseCreateCollation;
+        pub const parseAlterCollation = catalog_mod.parseAlterCollation;
+        pub const parseCreateConversion = catalog_mod.parseCreateConversion;
+        pub const parseAlterConversion = catalog_mod.parseAlterConversion;
         pub const parseLock = utility_mod.parseLock;
         pub const parseListen = utility_mod.parseListen;
         pub const parseNotify = utility_mod.parseNotify;
@@ -687,7 +691,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// keywords as collation names except the join-kind
         /// keywords and INDEXED, which its grammar reserves in
         /// this position.
-        pub fn parseCollateName(self: *@This()) Error!Name {
+        pub fn parseCollateName(self: *@This()) Error!ast.CollationName {
             if (self.curKw()) |kw| {
                 switch (kw) {
                     .cross, .full, .indexed, .inner, .left, .natural, .outer, .right => {
@@ -696,7 +700,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     else => {},
                 }
             }
-            return try self.parseNameOrString();
+            const first = try self.parseNameOrString();
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eat(.dot)) {
+                const second = try self.parseNameOrString();
+                return .{ .schema = first, .name = second };
+            }
+            return .{ .name = first };
         }
 
         // -- statement dispatch --------------------------------------------------

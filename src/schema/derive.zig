@@ -214,6 +214,8 @@ fn deriveInto(
         .access_methods = outcome.objects.access_methods,
         .languages = outcome.objects.languages,
         .tablespaces = outcome.objects.tablespaces,
+        .collations = outcome.objects.collations,
+        .conversions = outcome.objects.conversions,
         .arena = arena,
     };
 }
@@ -309,6 +311,8 @@ pub fn deriveCore(
             .create_access_method,
             .create_language,
             .create_tablespace,
+            .create_collation,
+            .create_conversion,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_foreign_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -333,6 +337,8 @@ pub fn deriveCore(
             .alter_user_mapping,
             .alter_language,
             .alter_tablespace,
+            .alter_collation,
+            .alter_conversion,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .drop_user_mapping => |v| {
                 const diags_before = ctx.diags.len;
@@ -400,6 +406,8 @@ pub fn deriveCore(
             .access_methods = try model.deepCopy(alloc, []const model.AccessMethod, state.access_methods.constItems()),
             .languages = try model.deepCopy(alloc, []const model.Language, state.languages.constItems()),
             .tablespaces = try model.deepCopy(alloc, []const model.Tablespace, state.tablespaces.constItems()),
+            .collations = try model.deepCopy(alloc, []const model.Collation, state.collations.constItems()),
+            .conversions = try model.deepCopy(alloc, []const model.Conversion, state.conversions.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -424,6 +432,8 @@ const OwnedCounts = struct {
     foreign_servers: usize,
     languages: usize,
     tablespaces: usize,
+    collations: usize,
+    conversions: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -441,6 +451,8 @@ const OwnedCounts = struct {
             .foreign_servers = state.foreign_servers.len,
             .languages = state.languages.len,
             .tablespaces = state.tablespaces.len,
+            .collations = state.collations.len,
+            .conversions = state.conversions.len,
         };
     }
 
@@ -462,6 +474,12 @@ const OwnedCounts = struct {
             item.owner_key = state.current_owner;
         };
         for (state.tablespaces.items()[self.tablespaces..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
+        for (state.collations.items()[self.collations..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
+        for (state.conversions.items()[self.conversions..]) |*item| if (item.owner_key.len == 0) {
             item.owner_key = state.current_owner;
         };
     }
@@ -495,6 +513,8 @@ const DeriveState = struct {
     access_methods: mem.SmallVector(model.AccessMethod, 2) = .{},
     languages: mem.SmallVector(model.Language, 2) = .{},
     tablespaces: mem.SmallVector(model.Tablespace, 2) = .{},
+    collations: mem.SmallVector(model.Collation, 2) = .{},
+    conversions: mem.SmallVector(model.Conversion, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -1146,6 +1166,61 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .collation => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    ctx.relationSchemaKey(try ctx.nameKey(parts[0]))
+                else
+                    "";
+                if (cascade) {
+                    // Dependent columns drop with
+                    // the collation.
+                    for (state.tables.items()) |*table| {
+                        var kept_columns: mem.SmallVector(model.Column, 4) = .{};
+                        for (table.columns) |column| {
+                            if (!(std.mem.eql(u8, column.collation, key) and
+                                std.mem.eql(u8, column.collation_schema_key, schema_key)))
+                            {
+                                try kept_columns.append(alloc, column);
+                            }
+                        }
+                        table.columns = try mem.finishSlice(alloc, model.Column, kept_columns.constItems());
+                    }
+                }
+                var kept: mem.SmallVector(model.Collation, 2) = .{};
+                for (state.collations.constItems()) |collation| {
+                    if (!(std.mem.eql(u8, collation.key, key) and
+                        std.mem.eql(u8, collation.schema_key, schema_key)))
+                    {
+                        try kept.append(alloc, collation);
+                    }
+                }
+                state.collations = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .conversion => {
+            for (drop.names.constItems()) |qn| {
+                const parts = qn.parts.constItems();
+                const key = try ctx.nameKey(parts[parts.len - 1]);
+                const schema_key: []const u8 = if (parts.len == 2)
+                    ctx.relationSchemaKey(try ctx.nameKey(parts[0]))
+                else
+                    "";
+                var kept: mem.SmallVector(model.Conversion, 2) = .{};
+                for (state.conversions.constItems()) |conversion| {
+                    if (!(std.mem.eql(u8, conversion.key, key) and
+                        std.mem.eql(u8, conversion.schema_key, schema_key)))
+                    {
+                        try kept.append(alloc, conversion);
+                    }
+                }
+                state.conversions = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .aggregate => {
             for (drop.aggregates.constItems()) |sig| {
                 const parts = sig.name.parts.constItems();
@@ -1439,6 +1514,16 @@ fn removeSchemaContents(alloc: std.mem.Allocator, state: *DeriveState, schema_ke
         if (!std.mem.eql(u8, extension.schema_key, schema_key)) try kept_extensions.append(alloc, extension);
     }
     state.extensions = kept_extensions;
+    var kept_collations: mem.SmallVector(model.Collation, 2) = .{};
+    for (state.collations.constItems()) |collation| {
+        if (!std.mem.eql(u8, collation.schema_key, schema_key)) try kept_collations.append(alloc, collation);
+    }
+    state.collations = kept_collations;
+    var kept_conversions: mem.SmallVector(model.Conversion, 2) = .{};
+    for (state.conversions.constItems()) |conversion| {
+        if (!std.mem.eql(u8, conversion.schema_key, schema_key)) try kept_conversions.append(alloc, conversion);
+    }
+    state.conversions = kept_conversions;
     for (state.publications.items()) |*publication| {
         var kept_schemas: mem.SmallVector([]const u8, 2) = .{};
         for (publication.schemas) |schema| {
@@ -1670,6 +1755,8 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.access_methods = state.access_methods.constItems();
     ctx.languages = state.languages.constItems();
     ctx.tablespaces = state.tablespaces.constItems();
+    ctx.collations = state.collations.constItems();
+    ctx.conversions = state.conversions.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -1997,6 +2084,20 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_collation => |v| {
+            if (try ctx.checkCreateCollation(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.collations.append(alloc, record);
+                }
+            }
+        },
+        .create_conversion => |v| {
+            if (try ctx.checkCreateConversion(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.conversions.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -2198,6 +2299,31 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 if (ctx.diags.len == diags_before) state.tablespaces.items()[outcome.index] = outcome.value;
             }
         },
+        .alter_collation => |v| {
+            if (try ctx.alterCollation(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old = state.collations.items()[outcome.index];
+                    state.collations.items()[outcome.index] = outcome.value;
+                    // Column collations follow a
+                    // rename or schema move.
+                    for (state.tables.items()) |*table| {
+                        for (@constCast(table.columns)) |*column| {
+                            if (std.mem.eql(u8, column.collation, old.key) and
+                                std.mem.eql(u8, column.collation_schema_key, old.schema_key))
+                            {
+                                column.collation = outcome.value.key;
+                                column.collation_schema_key = outcome.value.schema_key;
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .alter_conversion => |v| {
+            if (try ctx.alterConversion(v)) |outcome| {
+                if (ctx.diags.len == diags_before) state.conversions.items()[outcome.index] = outcome.value;
+            }
+        },
         else => unreachable,
     }
 }
@@ -2308,7 +2434,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces", "collations", "conversions" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -2353,7 +2479,7 @@ fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cas
             }
         }
     }
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "collations", "conversions" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {

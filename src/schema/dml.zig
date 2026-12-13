@@ -689,7 +689,7 @@ fn columnPart(self: anytype, table: *const Table, key: []const u8) CheckError!Ta
 pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *const Table, cols: []const ColInfo, alias_key: []const u8) CheckError!void {
     var targets: SmallVector(TargetPart, 4) = .{};
     for (target.columns.constItems()) |indexed| {
-        var collate: ?[]const u8 = if (indexed.collate) |c| self.nameText(c) else null;
+        var collate: ?[]const u8 = if (indexed.collate) |c| self.nameText(c.name) else null;
         switch (indexed.kind) {
             .column => |name| {
                 var part = try columnPart(self, table, try self.nameKey(name));
@@ -699,7 +699,7 @@ pub fn checkConflictTarget(self: anytype, target: ast.Insert.Target, table: *con
             .expr => |e| {
                 var inner = e;
                 if (e.kind == .collate) {
-                    collate = self.nameText(e.kind.collate.name);
+                    collate = self.nameText(e.kind.collate.name.name);
                     inner = e.kind.collate.expr;
                 }
                 const key = try self.encodePredicate(inner, table, alias_key);
@@ -820,7 +820,7 @@ fn checkConflictTargetPg(self: anytype, target: ast.Insert.Target, table: *const
     };
     var targets: SmallVector(PgPart, 4) = .{};
     for (target.columns.constItems()) |indexed| {
-        var collate: ?[]const u8 = if (indexed.collate) |c| try self.nameKey(c) else null;
+        var collate: ?[]const u8 = if (indexed.collate) |c| try self.nameKey(c.name) else null;
         const opclass: []const u8 = if (indexed.opclass) |oc| blk: {
             const parts = oc.parts.constItems();
             break :blk try std.ascii.allocLowerString(self.alloc, self.nameText(parts[parts.len - 1]));
@@ -834,7 +834,7 @@ fn checkConflictTargetPg(self: anytype, target: ast.Insert.Target, table: *const
             .expr => |e| {
                 var inner = e;
                 if (e.kind == .collate) {
-                    collate = try self.nameKey(e.kind.collate.name);
+                    collate = try self.nameKey(e.kind.collate.name.name);
                     inner = e.kind.collate.expr;
                 }
                 const key = try self.encodePredicate(inner, table, alias_key);

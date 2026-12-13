@@ -447,7 +447,7 @@ fn encodeExprActions(self: anytype, e: *Encoder, expr: *const Expr) EncodeError!
             try e.pushRaw(")");
             try e.pushExpr(c.expr);
             try e.pushRaw(";");
-            try e.push(.{ .lower_field = self.nameText(c.name) });
+            try e.push(.{ .lower_field = self.nameText(c.name.name) });
             try e.pushRaw("COLL(");
         },
         .subquery, .exists => {
