@@ -302,7 +302,16 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             if (strict and isNullLiteral(a) and isNullLiteral(r)) {
                 try self.fail(expr.span, .type_mismatch, "", "operator is not unique: unknown and unknown", .{});
             }
-            if (strict and (a.class == .money or r.class == .money)) {
+            if (strict and b.op == .sub and
+                ((a.class == .json and
+                    (r.class == .text or r.class == .integer or
+                        r.class == .array or operandAdaptable(r))) or
+                    (isNullLiteral(a) and r.class == .text)))
+            {
+                // jsonb key/index deletion; an unknown
+                // left operand adapts to jsonb.
+                info.class = .json;
+            } else if (strict and (a.class == .money or r.class == .money)) {
                 const ok = ((b.op == .add or b.op == .sub) and a.class == .money and r.class == .money) or
                     (b.op == .mul and ((a.class == .money and r.class.isNumericFamily()) or
                         (r.class == .money and a.class.isNumericFamily()))) or
@@ -330,6 +339,17 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
                 else
                     numericJoin(ac, rc);
                 if (b.op == .div and ac == .integer and rc == .integer) info.class = .integer;
+                if (info.class == .integer) {
+                    // bigint/smallint identity survives
+                    // arithmetic for cast rules.
+                    for ([_]ExprInfo{ a, r }) |side| {
+                        if (std.mem.eql(u8, side.declared, "bigint") or
+                            std.mem.eql(u8, side.declared, "smallint"))
+                        {
+                            info.declared = side.declared;
+                        }
+                    }
+                }
             }
         },
         .pow => {
@@ -362,6 +382,15 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
                     });
                 }
                 if (a.class == .array or r.class == .array) {
+                    const other = if (a.class == .array) r else a;
+                    const elem = if (a.class == .array) a.element_class else r.element_class;
+                    if (other.class != .array and other.class != elem and
+                        !operandAdaptable(other))
+                    {
+                        try self.fail(expr.span, .type_mismatch, "", "no concatenation operator for {s} and {s}", .{
+                            className(a.class), className(r.class),
+                        });
+                    }
                     info.class = .array;
                     info.element_class = if (a.class == .array) a.element_class else r.element_class;
                     return info;
@@ -453,10 +482,17 @@ pub fn combineDatetimeArithmetic(self: anytype, expr: *const Expr, op: @TypeOf(@
     if (add_sub and ((a_dt and r.class == .integer) or
         (r_dt and a.class == .integer and op == .add)))
     {
-        // date +/- integer; timestamp + integer has no
-        // operator, but the lattice does not split them.
-        info.class = .datetime;
-        return true;
+        // date +/- integer only; timestamp and
+        // timestamptz have no integer operator. An
+        // undeclared datetime result keeps the
+        // benefit of the doubt.
+        const dt = if (a_dt) a else r;
+        if (dt.declared.len == 0 or
+            std.mem.eql(u8, dt.declared, "date"))
+        {
+            info.class = .datetime;
+            return true;
+        }
     }
     if ((op == .mul or op == .div) and
         ((a_iv and r.class.isNumericFamily()) or
@@ -465,7 +501,7 @@ pub fn combineDatetimeArithmetic(self: anytype, expr: *const Expr, op: @TypeOf(@
         info.class = .interval;
         return true;
     }
-    if (operandAdaptable(a) or operandAdaptable(r)) {
+    if (add_sub and (operandAdaptable(a) or operandAdaptable(r))) {
         // A literal or parameter adapts to the typed
         // side: date + '1 day', interval + $1.
         info.class = if (a_dt or r_dt) .datetime else .interval;
