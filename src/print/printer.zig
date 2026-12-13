@@ -521,6 +521,24 @@ pub fn printArgTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Er
     try printTypeNameImpl(w, ctx, ty, true);
 }
 
+/// Words that continue a multiword type name after
+/// its first word, matching the parser gate in
+/// parse/types.zig: DOUBLE PRECISION, TIMESTAMP
+/// WITH TIME ZONE, INTERVAL YEAR TO MONTH, BIT
+/// VARYING, NATIONAL CHARACTER.
+fn isTypeContinuationWord(word: []const u8) bool {
+    const words = [_][]const u8{
+        "precision", "varying",   "with",   "without",
+        "time",      "zone",      "year",   "month",
+        "day",       "hour",      "minute", "second",
+        "to",        "character",
+    };
+    for (words) |w| {
+        if (std.ascii.eqlIgnoreCase(word, w)) return true;
+    }
+    return false;
+}
+
 fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: bool) Writer.Error!void {
     if (ty.anchored) {
         for (ty.names.constItems(), 0..) |name, i| {
@@ -531,7 +549,16 @@ fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: 
         return;
     }
     for (ty.names.constItems(), 0..) |name, i| {
-        if (i > 0) try w.writeByte(' ');
+        if (i > 0) {
+            // A word that cannot continue a multiword
+            // type name was dot-qualified (schema.type):
+            // print the dot, or the space form does
+            // not re-parse in typed-literal, cast, and
+            // PostgreSQL type positions, where only
+            // multiword-type words continue the name.
+            const text = ctx.interner.str(name.id);
+            try w.writeByte(if (isTypeContinuationWord(text)) ' ' else '.');
+        }
         try printTypeNameWord(w, ctx, name, bare_setof);
         if (ty.params_at != null and ty.params_at.? == i + 1) {
             try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
