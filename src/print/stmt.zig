@@ -2570,6 +2570,17 @@ fn printBaseTypeOptions(
         try printTypeName(w, ctx, ty);
     }
     try printBaseText(w, &joiner, "DELIMITER", opts.delimiter);
+    for (opts.generic_options.constItems()) |*option| {
+        try joiner.next(w);
+        try printName(w, ctx, option.name);
+        if (option.value) |value| {
+            try w.writeAll(" = ");
+            switch (value.kind) {
+                .string => try printStringLiteral(w, value.text),
+                .number, .name => try w.writeAll(value.text),
+            }
+        }
+    }
     if (opts.collatable) |collatable| {
         try joiner.next(w);
         try w.writeAll(if (collatable)

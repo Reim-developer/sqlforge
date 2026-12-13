@@ -933,6 +933,10 @@ fn parseBaseTypeOption(self: anytype, opts: *ast.CreateType.BaseOptions) Error!v
         if (isBaseTypeOption(text)) {
             return self.failAt(attr.span, .unexpected_token, "option value");
         }
+        try opts.generic_options.append(self.arena, .{
+            .span = attr.span,
+            .name = attr,
+        });
         return;
     }
     const value = try parseBaseOptionValue(self);
@@ -983,8 +987,22 @@ fn parseBaseTypeOption(self: anytype, opts: *ast.CreateType.BaseOptions) Error!v
         try setBaseText(self, opts, "delimiter", value);
     } else if (std.mem.eql(u8, text, "collatable")) {
         try setBaseBoolean(self, opts, "collatable", value);
+    } else {
+        // An unrecognized option is ignored by
+        // PostgreSQL and kept for printing.
+        try opts.generic_options.append(self.arena, .{
+            .span = attr.span,
+            .name = attr,
+            .value = .{
+                .kind = switch (value.kind) {
+                    .string => .string,
+                    .number => .number,
+                    .name => .name,
+                },
+                .text = value.text,
+            },
+        });
     }
-    // An unrecognized option is ignored.
 }
 
 /// True when `text` names a recognized base-type
