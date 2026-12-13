@@ -109,14 +109,12 @@ describe("wasm boundary", () => {
     expect(result.printed).toContain("PARTITION OF events");
   });
 
-  it("reports a positioned diagnostic for an unimplemented PostgreSQL form", () => {
-    const result = wasm.run(
-      "CREATE PUBLICATION p FOR TABLE t;",
-      1,
-    );
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.diagnostic.kind).toBe("unexpected_token");
+  it("parses a PostgreSQL publication with round-trip", () => {
+    const result = wasm.run("CREATE PUBLICATION p FOR TABLE t;", 1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.roundTrip).toBe(true);
+    expect(result.printed).toContain("CREATE PUBLICATION p FOR TABLE t");
   });
 
   it("rejects the PostgreSQL form in SQLite mode", () => {
