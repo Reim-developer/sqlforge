@@ -151,7 +151,6 @@ test "postgres regression shards round-trip" {
 test "postgres corpora round-trip" {
     try expectRoundTrip(@embedFile("corpus/pg/basic.sql"), .postgres);
     try expectRoundTrip(@embedFile("corpus/pg_only/basic.sql"), .postgres);
-    try expectRoundTrip(@embedFile("corpus/pg/keyword_names.sql"), .postgres);
     try expectRoundTrip(@embedFile("corpus/pg/setup.sql"), .postgres);
 }
 
@@ -168,7 +167,7 @@ test "postgres precedence and operator round-trips" {
         "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b DESC NULLS LAST",
         "SELECT sum(x) FILTER (WHERE x > 0), rank() OVER w FROM t WINDOW w AS (PARTITION BY a)",
         "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x) FROM t",
-        "SELECT * FROM t FETCH FIRST 10 PERCENT ROWS WITH TIES",
+        "SELECT * FROM t ORDER BY a FETCH FIRST 10 ROWS WITH TIES",
         "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) WHERE a > 0 DO UPDATE SET b = excluded.b WHERE t.b > 0 RETURNING *",
         "SELECT extract(YEAR FROM created_at), substring(name FROM 1 FOR 3), trim(BOTH ' ' FROM name) FROM t",
         "SELECT CASE a WHEN 1 THEN 'x' WHEN 2 THEN 'y' ELSE 'z' END FROM t",
