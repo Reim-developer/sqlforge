@@ -797,6 +797,18 @@ pub fn printMerge(w: *Writer, ctx: Ctx, merge: *const ast.Merge) Writer.Error!vo
     try printReturning(w, ctx, merge.returning);
 }
 
+/// Print a SET ROLE or SET SESSION AUTHORIZATION
+/// name. The empty name, written as a string
+/// literal in the source, prints in that form: an
+/// empty quoted identifier does not re-parse.
+fn printRoleName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+    if (ctx.interner.str(name.id).len == 0) {
+        try w.writeAll("''");
+        return;
+    }
+    try printName(w, ctx, name);
+}
+
 /// Print SET.
 pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!void {
     try w.writeAll("SET ");
@@ -834,7 +846,7 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         .role => |role| {
             try w.writeAll("ROLE ");
             if (role) |name| {
-                try printName(w, ctx, name);
+                try printRoleName(w, ctx, name);
             } else {
                 try w.writeAll("NONE");
             }
@@ -842,7 +854,7 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         .session_authorization => |role| {
             try w.writeAll("SESSION AUTHORIZATION ");
             if (role) |name| {
-                try printName(w, ctx, name);
+                try printRoleName(w, ctx, name);
             } else {
                 try w.writeAll("DEFAULT");
             }
