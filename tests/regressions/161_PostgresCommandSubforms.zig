@@ -334,3 +334,16 @@ test "161: SET SCHEMA, SET NAMES, and COMMENT ON CONSTRAINT ON DOMAIN" {
     try testing.expectEqual(schema.Status.failed, try status(ddl, "COMMENT ON CONSTRAINT missing ON DOMAIN dom IS 'x'"));
     try testing.expectEqual(schema.Status.failed, try status(ddl, "COMMENT ON CONSTRAINT ck ON DOMAIN missing IS 'x'"));
 }
+
+test "161: column DEFERRABLE placement" {
+    try roundTrips("CREATE TABLE t (a int PRIMARY KEY DEFERRABLE)");
+    try roundTrips("CREATE TABLE t (a int PRIMARY KEY INITIALLY DEFERRED)");
+    try roundTrips("CREATE TABLE t (a int UNIQUE INITIALLY IMMEDIATE)");
+    try roundTrips("CREATE TABLE t (a int CHECK (a > 0) NO INHERIT)");
+    try rejectsPostgres("CREATE TABLE t (a int CHECK (a > 0) DEFERRABLE)");
+    try rejectsPostgres("CREATE TABLE t (a int CHECK (a > 0) NO INHERIT DEFERRABLE)");
+    try rejectsPostgres("CREATE TABLE t (a int DEFERRABLE)");
+    try rejectsPostgres("CREATE TABLE t (a int NOT NULL DEFERRABLE)");
+    try rejectsPostgres("CREATE TABLE t (a int PRIMARY KEY NOT DEFERRABLE INITIALLY DEFERRED)");
+    try rejectsPostgres("CREATE TABLE t (a int PRIMARY KEY CONSTRAINT c2 DEFERRABLE)");
+}

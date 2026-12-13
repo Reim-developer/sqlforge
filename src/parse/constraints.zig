@@ -350,9 +350,12 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             if (self.peekKw(1) == .deferrable) {
                 _ = self.advance(); // NOT
                 _ = self.advance(); // DEFERRABLE
+                const initially = try self.parseDeferrableInitially();
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and initially == true)
+                    return self.fail(.unexpected_token, "INITIALLY DEFERRED must be DEFERRABLE");
                 c.kind = .{ .deferrable = .{
                     .not_deferrable = true,
-                    .initially = try self.parseDeferrableInitially(),
+                    .initially = initially,
                 } };
             } else {
                 _ = self.advance();
@@ -368,6 +371,13 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
         },
         .deferrable => {
             _ = self.advance();
+            c.kind = .{ .deferrable = .{
+                .initially = try self.parseDeferrableInitially(),
+            } };
+        },
+        .initially => {
+            // INITIALLY DEFERRED or IMMEDIATE alone
+            // implies DEFERRABLE (PostgreSQL).
             c.kind = .{ .deferrable = .{
                 .initially = try self.parseDeferrableInitially(),
             } };
@@ -762,7 +772,30 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
             .generated,
             .as,
             .deferrable,
+            .initially,
             => {
+                // In PostgreSQL a DEFERRABLE,
+                // NOT DEFERRABLE, or INITIALLY clause
+                // is an attribute of the preceding
+                // PRIMARY KEY, UNIQUE, or REFERENCES
+                // constraint; anywhere else, or with
+                // its own CONSTRAINT name, it is a
+                // misplaced clause (42601). SQLite
+                // admits DEFERRABLE as a column
+                // constraint in any position.
+                if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                    (kw == .deferrable or kw == .initially or
+                        (kw == .not and self.peekKw(1) == .deferrable)))
+                {
+                    const prev_ok = constraints.len > 0 and switch (constraints.constItems()[constraints.len - 1].kind) {
+                        .primary_key, .unique, .references => true,
+                        else => false,
+                    };
+                    if (!prev_ok or cname != null)
+                        return self.fail(.unexpected_token, "misplaced DEFERRABLE clause");
+                } else if (kw == .initially) {
+                    break;
+                }
                 const c = try self.parseColumnConstraint(cname);
                 try constraints.append(self.arena, c);
                 self.prev_generated_implicit = c.kind == .generated and

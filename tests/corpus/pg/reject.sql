@@ -62,3 +62,4 @@ REVOKE GRANT OPTION FOR app_user FROM app_admin;
 SET SCHEMA public;
 SET NAMES UTF8;
 COMMENT ON CONSTRAINT ck ON TABLE t IS 'x';
+CREATE TABLE check_deferrable (a int CHECK (a > 0) DEFERRABLE);
