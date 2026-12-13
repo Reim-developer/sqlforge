@@ -54,6 +54,12 @@ pub const PgHooks = struct {
             if (ctx.eatKw(.on)) {
                 _ = try ctx.expect(.lparen, "'('");
                 const exprs = try ctx.parseParenExprList(2);
+                // DISTINCT ON () is a syntax error in
+                // PostgreSQL; the empty list also has
+                // no printed form.
+                if (exprs.len == 0) {
+                    return ctx.fail(.expected_expression, "DISTINCT ON expression");
+                }
                 return .{ .distinct_on = exprs };
             }
             return .distinct;

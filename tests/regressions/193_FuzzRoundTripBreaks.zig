@@ -1,0 +1,56 @@
+//! Regression 193: breaks found by the PostgreSQL
+//! mutation fuzzer at seed 0x7067 past 20,000
+//! inputs per shard.
+//!
+//! - SELECT DISTINCT ON () ... parsed with an empty
+//!   expression list and panicked the printer
+//!   (shard 1). PostgreSQL rejects the empty list.
+//! - SET TIME ZONE INTERVAL and SET TIME ZONE
+//!   INTERVAL * '1' parsed as general expressions
+//!   and did not round-trip (shards 0 and 2).
+//!   PostgreSQL admits only the interval literal
+//!   form there.
+//! - CREATE TYPE with STORAGE = 'N' printed the
+//!   value bare, folding its case on re-parse
+//!   (shard 3).
+
+const std = @import("std");
+const sqlforge = @import("sqlforge");
+const testing = std.testing;
+
+fn roundTrip(sql: []const u8) !void {
+    var parsed = try sqlforge.parse(testing.allocator, sql, .postgres);
+    defer parsed.deinit();
+    const printed = try parsed.printStatementsAlloc(testing.allocator);
+    defer testing.allocator.free(printed);
+    var reparsed = try sqlforge.parse(testing.allocator, printed, .postgres);
+    defer reparsed.deinit();
+    try testing.expect(parsed.eqlStatement(
+        &parsed.statements[0],
+        &reparsed,
+        &reparsed.statements[0],
+    ));
+    const reprinted = try reparsed.printStatementsAlloc(testing.allocator);
+    defer testing.allocator.free(reprinted);
+    try testing.expectEqualStrings(printed, reprinted);
+}
+
+fn rejects(sql: []const u8) !void {
+    var diag: sqlforge.Diagnostic = undefined;
+    try testing.expectError(
+        error.ParseError,
+        sqlforge.parseWithDiagnostic(
+            testing.allocator,
+            sql,
+            .postgres,
+            &diag,
+        ),
+    );
+}
+
+test "empty distinct on list rejects" {
+    try rejects(
+        "SELECT DISTINCT ON () id, tags FROM accounts ORDER BY id",
+    );
+    try roundTrip("SELECT DISTINCT ON (id) id, tags FROM accounts");
+}

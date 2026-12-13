@@ -537,6 +537,11 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         },
         .distinct_on => {
             const exprs = f.core.distinct.distinct_on.constItems();
+            if (exprs.len == 0) {
+                try w.writeAll(") ");
+                f.stage = .items;
+                return;
+            }
             if (f.index > 0) try w.writeAll(", ");
             f.stage = .distinct_on_done;
             try pushFrame(ctx, .{ .expr = .{ .e = exprs[f.index], .ctx_bp = 0 } });
