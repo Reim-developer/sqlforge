@@ -42,6 +42,7 @@ pub fn add(b: *std.Build, mods: Modules, target: std.Build.ResolvedTarget, optim
         "tests/schema_test.zig",
         "tests/utils_test.zig",
         "tests/json_test.zig",
+        "tests/postgres_corpus_checker_test.zig",
         "tests/regressions.zig",
         "tests/leak_probe_test.zig",
     };
