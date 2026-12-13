@@ -164,6 +164,30 @@ describe("deployed subpath", () => {
     expect(og.headers.get("content-type")).toContain("image/png");
   });
 
+  it("versions every icon URL by content", async () => {
+    // Browsers cache favicons by URL far beyond the HTTP
+    // cache lifetime: an icon replaced at an unchanged
+    // public path kept rendering the previous artwork
+    // (white corners) in the tab title after the asset
+    // itself was fixed. Every icon link must therefore
+    // carry a content version, hashed file name or hash
+    // query, so an artwork change is a new URL.
+    const home = await (await fetch(`${ORIGIN}${BASE}/`)).text();
+    const iconLinks = [...home.matchAll(/<link[^>]*rel="[^"]*icon"[^>]*>/g)]
+      .map((match) => match[0])
+      .filter((tag) => tag.includes(".png"));
+    expect(iconLinks.length).toBeGreaterThanOrEqual(4);
+    for (const tag of iconLinks) {
+      expect(tag).toMatch(
+        /href="\/sqlforge\/(?:_astro\/[^"]+\.[A-Za-z0-9_-]{8}\.png|favicon-32x32\.png\?v=[0-9a-f]{8})"/,
+      );
+    }
+    const shortcut = iconLinks.find((tag) =>
+      tag.includes('rel="shortcut icon"'),
+    );
+    expect(shortcut).toContain("favicon-32x32.png?v=");
+  });
+
   it("renders highlighted code in guide pages", async () => {
     const api = await (await fetch(`${ORIGIN}${BASE}/reference/api/`)).text();
     expect(api).toContain("expressive-code");
