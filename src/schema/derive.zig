@@ -219,6 +219,8 @@ fn deriveInto(
         .databases = outcome.objects.databases,
         .event_triggers = outcome.objects.event_triggers,
         .statistics = outcome.objects.statistics,
+        .text_search = outcome.objects.text_search,
+        .transforms = outcome.objects.transforms,
         .arena = arena,
     };
 }
@@ -319,6 +321,8 @@ pub fn deriveCore(
             .create_database,
             .create_event_trigger,
             .create_statistics,
+            .create_text_search,
+            .create_transform,
             => try deriveCreateObject(alloc, &ctx, &state, stmt),
             .create_materialized_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_foreign_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -352,6 +356,9 @@ pub fn deriveCore(
             .alter_extension,
             .alter_operator_class,
             .alter_schema,
+            .alter_text_search,
+            .alter_view,
+            .alter_trigger,
             => try deriveAlterObject(alloc, &ctx, &state, stmt),
             .drop_user_mapping => |v| {
                 const diags_before = ctx.diags.len;
@@ -382,6 +389,8 @@ pub fn deriveCore(
             .comment,
             .refresh_materialized_view,
             .utility,
+            .alter_large_object,
+            .alter_default_privileges,
             => try deriveAdmin(alloc, &ctx, &state, stmt),
             .begin, .commit, .rollback, .savepoint, .release => {},
             else => {
@@ -424,6 +433,8 @@ pub fn deriveCore(
             .databases = try model.deepCopy(alloc, []const model.Database, state.databases.constItems()),
             .event_triggers = try model.deepCopy(alloc, []const model.EventTrigger, state.event_triggers.constItems()),
             .statistics = try model.deepCopy(alloc, []const model.Statistics, state.statistics.constItems()),
+            .text_search = try model.deepCopy(alloc, []const model.TextSearchObject, state.text_search.constItems()),
+            .transforms = try model.deepCopy(alloc, []const model.Transform, state.transforms.constItems()),
         },
         .diagnostics = try mem.finishSlice(alloc, Diagnostic, ctx.diags.constItems()),
         .unchecked = try mem.finishSlice(alloc, Unchecked, ctx.unchecked.constItems()),
@@ -453,6 +464,7 @@ const OwnedCounts = struct {
     databases: usize,
     event_triggers: usize,
     statistics: usize,
+    text_search: usize,
 
     fn capture(state: *const DeriveState) OwnedCounts {
         return .{
@@ -475,6 +487,7 @@ const OwnedCounts = struct {
             .databases = state.databases.len,
             .event_triggers = state.event_triggers.len,
             .statistics = state.statistics.len,
+            .text_search = state.text_search.len,
         };
     }
 
@@ -513,6 +526,9 @@ const OwnedCounts = struct {
         for (state.statistics.items()[self.statistics..]) |*item| if (item.owner_key.len == 0) {
             item.owner_key = state.current_owner;
         };
+        for (state.text_search.items()[self.text_search..]) |*item| if (item.owner_key.len == 0) {
+            item.owner_key = state.current_owner;
+        };
     }
 };
 
@@ -549,6 +565,8 @@ const DeriveState = struct {
     databases: mem.SmallVector(model.Database, 2) = .{},
     event_triggers: mem.SmallVector(model.EventTrigger, 2) = .{},
     statistics: mem.SmallVector(model.Statistics, 2) = .{},
+    text_search: mem.SmallVector(model.TextSearchObject, 2) = .{},
+    transforms: mem.SmallVector(model.Transform, 2) = .{},
     /// Match key of the role SET ROLE or SET
     /// SESSION AUTHORIZATION selected; empty for
     /// the default session owner. Objects created
@@ -619,7 +637,12 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
                     .name = ctx.nameText(name_parts[name_parts.len - 1]),
                     .key = try ctx.nameKey(name_parts[name_parts.len - 1]),
                     .table_key = try ctx.nameKey(table_parts[table_parts.len - 1]),
-                    .table_schema_key = if (ctx.findTable(try ctx.nameKey(table_parts[table_parts.len - 1]))) |table| table.schema_key else "",
+                    .table_schema_key = if (table_parts.len == 2)
+                        ctx.relationSchemaKey(try ctx.nameKey(table_parts[0]))
+                    else if (ctx.findTable(try ctx.nameKey(table_parts[table_parts.len - 1]))) |table|
+                        table.schema_key
+                    else
+                        "",
                     .instead_of = ct.timing == .instead_of,
                 };
                 for (ct.events.constItems()) |event| {
@@ -682,6 +705,8 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
         .grant => |grant| try ctx.checkGrant(grant),
         .comment => |comment| try ctx.checkComment(comment),
         .refresh_materialized_view => |v| try ctx.checkRefreshMaterializedView(v),
+        .alter_large_object => |v| try ctx.checkAlterLargeObject(v),
+        .alter_default_privileges => |v| try ctx.checkAlterDefaultPrivileges(v),
         .utility => |utility| switch (utility.kind) {
             .declare_cursor => |*decl| {
                 const diags_before = ctx.diags.len;
@@ -1303,6 +1328,87 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => {
+            const kind: model.TextSearchObject.Kind = switch (drop.kind) {
+                .text_search_configuration => .configuration,
+                .text_search_dictionary => .dictionary,
+                .text_search_parser => .parser,
+                else => .template,
+            };
+            for (drop.names.constItems()) |qn| {
+                const ref = (try ctx.resolveTextSearch(kind, qn)) orelse continue;
+                if (cascade) {
+                    // Dependent configurations and
+                    // dictionaries drop with their
+                    // parser or template; mappings
+                    // naming a dropped dictionary
+                    // drop from their configuration.
+                    const identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ ref.schema_key, ref.key });
+                    var kept: mem.SmallVector(model.TextSearchObject, 2) = .{};
+                    for (state.text_search.constItems()) |object| {
+                        const bound_dependent =
+                            (object.kind == .configuration and kind == .parser and
+                                std.mem.eql(u8, object.bound_key, ref.key) and
+                                std.mem.eql(u8, object.bound_schema_key, ref.schema_key)) or
+                            (object.kind == .dictionary and kind == .template and
+                                std.mem.eql(u8, object.bound_key, ref.key) and
+                                std.mem.eql(u8, object.bound_schema_key, ref.schema_key));
+                        if (bound_dependent) continue;
+                        var kept_object = object;
+                        if (object.kind == .configuration and kind == .dictionary) {
+                            var mappings: mem.SmallVector(model.TextSearchObject.Mapping, 2) = .{};
+                            for (object.mappings) |mapping| {
+                                var dictionaries: mem.SmallVector([]const u8, 2) = .{};
+                                for (mapping.dictionaries) |dict| {
+                                    if (!std.mem.eql(u8, dict, identity)) {
+                                        try dictionaries.append(alloc, dict);
+                                    }
+                                }
+                                if (dictionaries.len > 0) {
+                                    try mappings.append(alloc, .{
+                                        .token = mapping.token,
+                                        .dictionaries = try mem.finishSlice(alloc, []const u8, dictionaries.constItems()),
+                                    });
+                                }
+                            }
+                            kept_object.mappings = try mem.finishSlice(alloc, model.TextSearchObject.Mapping, mappings.constItems());
+                        }
+                        try kept.append(alloc, kept_object);
+                    }
+                    state.text_search = kept;
+                    syncCtx(ctx, state);
+                }
+                var kept: mem.SmallVector(model.TextSearchObject, 2) = .{};
+                for (state.text_search.constItems()) |object| {
+                    if (!(object.kind == kind and
+                        std.mem.eql(u8, object.key, ref.key) and
+                        std.mem.eql(u8, object.schema_key, ref.schema_key)))
+                    {
+                        try kept.append(alloc, object);
+                    }
+                }
+                state.text_search = kept;
+                syncCtx(ctx, state);
+            }
+        },
+        .transform => {
+            if (drop.transform) |transform| {
+                const type_diags_before = ctx.diags.len;
+                const type_id = (try ctx.typeNameInfo(transform.type_name, .cast)).type_id;
+                if (drop.if_exists) ctx.diags.len = type_diags_before;
+                const language_key = try ctx.nameKey(transform.language);
+                var kept: mem.SmallVector(model.Transform, 2) = .{};
+                for (state.transforms.constItems()) |existing| {
+                    if (!(std.mem.eql(u8, existing.type_id, type_id) and
+                        std.mem.eql(u8, existing.language_key, language_key)))
+                    {
+                        try kept.append(alloc, existing);
+                    }
+                }
+                state.transforms = kept;
+                syncCtx(ctx, state);
+            }
+        },
         .aggregate => {
             for (drop.aggregates.constItems()) |sig| {
                 const parts = sig.name.parts.constItems();
@@ -1444,6 +1550,11 @@ fn removeTableCascade(
         if (!drop_it) try kept_statistics.append(alloc, statistics);
     }
     state.statistics = kept_statistics;
+    var kept_text_search: mem.SmallVector(model.TextSearchObject, 2) = .{};
+    for (state.text_search.constItems()) |object| {
+        if (!std.mem.eql(u8, object.schema_key, schema_key)) try kept_text_search.append(alloc, object);
+    }
+    state.text_search = kept_text_search;
     for (state.publications.items()) |*publication| {
         var kept_members: mem.SmallVector(model.Publication.TableMember, 2) = .{};
         for (publication.tables) |member| {
@@ -1857,6 +1968,8 @@ fn syncCtx(ctx: anytype, state: *DeriveState) void {
     ctx.databases = state.databases.constItems();
     ctx.event_triggers = state.event_triggers.constItems();
     ctx.statistics = state.statistics.constItems();
+    ctx.text_search = state.text_search.constItems();
+    ctx.transforms = state.transforms.constItems();
 }
 
 fn stateRelationTaken(state: *DeriveState, key: []const u8, schema_key: []const u8, temp: bool) bool {
@@ -2219,6 +2332,29 @@ fn deriveCreateObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveStat
                 }
             }
         },
+        .create_text_search => |v| {
+            if (try ctx.checkCreateTextSearch(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    try state.text_search.append(alloc, record);
+                }
+            }
+        },
+        .create_transform => |v| {
+            if (try ctx.checkCreateTransform(v)) |record| {
+                if (ctx.diags.len == diags_before) {
+                    var kept: mem.SmallVector(model.Transform, 2) = .{};
+                    for (state.transforms.constItems()) |existing| {
+                        if (!(std.mem.eql(u8, existing.type_id, record.type_id) and
+                            std.mem.eql(u8, existing.language_key, record.language_key)))
+                        {
+                            try kept.append(alloc, existing);
+                        }
+                    }
+                    state.transforms = kept;
+                    try state.transforms.append(alloc, record);
+                }
+            }
+        },
         else => unreachable,
     }
 }
@@ -2271,6 +2407,15 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
             if (try ctx.checkAlterMaterializedView(amv)) |index| {
                 if (ctx.diags.len == diags_before) {
                     switch (amv.action) {
+                        .rename_column => |rename| {
+                            const from_key = try ctx.nameKey(rename.from);
+                            for (@constCast(state.tables.items()[index].columns)) |*column| {
+                                if (std.mem.eql(u8, column.key, from_key)) {
+                                    column.name = ctx.nameText(rename.to);
+                                    column.key = try ctx.nameKey(rename.to);
+                                }
+                            }
+                        },
                         .rename_to => |new_name| {
                             state.tables.items()[index].name = ctx.nameText(new_name);
                             state.tables.items()[index].key = try ctx.nameKey(new_name);
@@ -2473,6 +2618,103 @@ fn deriveAlterObject(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState
                 if (ctx.diags.len == diags_before) state.opclasses.items()[outcome.index] = outcome.value;
             }
         },
+        .alter_view => |v| {
+            if (try ctx.checkAlterView(v)) |index| {
+                if (ctx.diags.len == diags_before) {
+                    var table = &state.tables.items()[index];
+                    switch (v.action) {
+                        .rename_to => |name| {
+                            table.name = ctx.nameText(name);
+                            table.key = try ctx.nameKey(name);
+                        },
+                        .owner_to => |name| {
+                            table.owner_key = try ctx.nameKey(name);
+                        },
+                        .set_schema => |name| {
+                            table.schema_key = ctx.relationSchemaKey(try ctx.nameKey(name));
+                        },
+                        .set_storage_params => |params| {
+                            for (params.constItems()) |param| {
+                                const param_key = try ctx.nameKey(param.name.parts.constItems()[param.name.parts.len - 1]);
+                                if (std.mem.eql(u8, param_key, "check_option")) {
+                                    table.check_option = true;
+                                }
+                            }
+                        },
+                        .reset_storage_params => |names| {
+                            for (names.constItems()) |name| {
+                                const param_key = try ctx.nameKey(name.parts.constItems()[name.parts.len - 1]);
+                                if (std.mem.eql(u8, param_key, "check_option")) {
+                                    table.check_option = false;
+                                }
+                            }
+                        },
+                        .alter_column => |alter_column| {
+                            const column_key = try ctx.nameKey(alter_column.column);
+                            for (@constCast(table.columns)) |*column| {
+                                if (std.mem.eql(u8, column.key, column_key)) {
+                                    column.has_default = alter_column.set_default != null;
+                                }
+                            }
+                        },
+                        .rename_column => |rename| {
+                            const from_key = try ctx.nameKey(rename.from);
+                            for (@constCast(table.columns)) |*column| {
+                                if (std.mem.eql(u8, column.key, from_key)) {
+                                    column.name = ctx.nameText(rename.to);
+                                    column.key = try ctx.nameKey(rename.to);
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        },
+        .alter_trigger => |v| {
+            if (try ctx.checkAlterTrigger(v)) |index| {
+                if (ctx.diags.len == diags_before) {
+                    switch (v.action) {
+                        .rename_to => |name| {
+                            state.triggers.items()[index].name = ctx.nameText(name);
+                            state.triggers.items()[index].key = try ctx.nameKey(name);
+                        },
+                        else => {},
+                    }
+                }
+            }
+        },
+        .alter_text_search => |v| {
+            if (try ctx.alterTextSearch(v)) |outcome| {
+                if (ctx.diags.len == diags_before) {
+                    const old = state.text_search.items()[outcome.index];
+                    state.text_search.items()[outcome.index] = outcome.value;
+                    // Bound identities and mapping
+                    // dictionaries follow a rename
+                    // or schema move.
+                    if (!std.mem.eql(u8, old.key, outcome.value.key) or
+                        !std.mem.eql(u8, old.schema_key, outcome.value.schema_key))
+                    {
+                        const old_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ old.schema_key, old.key });
+                        const new_identity = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ outcome.value.schema_key, outcome.value.key });
+                        for (state.text_search.items()) |*object| {
+                            if (std.mem.eql(u8, object.bound_key, old.key) and
+                                std.mem.eql(u8, object.bound_schema_key, old.schema_key))
+                            {
+                                object.bound_key = outcome.value.key;
+                                object.bound_schema_key = outcome.value.schema_key;
+                            }
+                            for (@constCast(object.mappings)) |*mapping| {
+                                for (@constCast(mapping.dictionaries)) |*dict| {
+                                    if (std.mem.eql(u8, dict.*, old_identity)) {
+                                        dict.* = new_identity;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         .alter_schema => |v| {
             if (try ctx.alterSchema(v)) |outcome| {
                 if (ctx.diags.len == diags_before) {
@@ -2594,7 +2836,7 @@ fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]c
 }
 
 fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics", "text_search" }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.owner_key, from_key)) {
                 item.owner_key = to_key;
@@ -2639,7 +2881,7 @@ fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8, cas
             }
         }
     }
-    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "collations", "conversions", "event_triggers", "statistics" }) |field| {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates", "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "languages", "collations", "conversions", "event_triggers", "statistics", "text_search" }) |field| {
         const vector = &@field(state, field);
         var kept: @TypeOf(vector.*) = .{};
         for (vector.constItems()) |item| {
@@ -2664,7 +2906,7 @@ fn followSchemaRename(
     inline for (.{
         "tables",     "indexes",     "functions",  "sequences",
         "types",      "extensions",  "opclasses",  "aggregates",
-        "collations", "conversions", "statistics",
+        "collations", "conversions", "statistics", "text_search",
     }) |field| {
         for (@field(state, field).items()) |*item| {
             if (std.mem.eql(u8, item.schema_key, old_key)) {

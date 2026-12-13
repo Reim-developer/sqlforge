@@ -1209,3 +1209,565 @@ pub fn parseAlterSchema(self: anytype) Error!Statement {
         },
     };
 }
+
+/// Parse the kind word of a text search object:
+/// CONFIGURATION, DICTIONARY, PARSER, or
+/// TEMPLATE. The TEXT SEARCH words are
+/// consumed; the kind word is current.
+fn parseTextSearchKind(
+    self: anytype,
+) Error!ast.TextSearchKind {
+    if (self.eatWord("configuration")) return .configuration;
+    if (self.eatWord("dictionary")) return .dictionary;
+    if (self.eatWord("parser")) return .parser;
+    if (self.eatWord("template")) return .template;
+    return self.fail(
+        .unexpected_token,
+        "CONFIGURATION, DICTIONARY, PARSER, or TEMPLATE",
+    );
+}
+
+/// Parse one text search option value: a string
+/// literal, a boolean word, or a qualified
+/// name, as PostgreSQL's definition grammar
+/// admits.
+fn parseTextSearchOption(
+    self: anytype,
+) Error!ast.TextSearchOption {
+    const name = try self.parseNameLoose();
+    _ = try self.expect(.eq, "'='");
+    var option: ast.TextSearchOption = .{
+        .span = name.span,
+        .name = name,
+        .value = undefined,
+    };
+    if (self.atStringLiteral()) {
+        option.value = .{ .string = try parseStringValue(self) };
+    } else if (self.atWord("true") or self.atWord("false")) {
+        option.value = .{ .boolean = try self.parseBoolValue() };
+    } else {
+        // Option values are names; a value may
+        // be a keyword spelling (PARSER =
+        // default).
+        var qn: ast.QualifiedName = .{
+            .span = self.cur().span,
+            .parts = .{},
+        };
+        try qn.parts.append(self.arena, try self.parseNameLoose());
+        while (self.eat(.dot)) {
+            try qn.parts.append(self.arena, try self.parseNameLoose());
+        }
+        option.value = .{ .name = qn };
+    }
+    return option;
+}
+
+/// Parse a parenthesized text search option
+/// list. The opening parenthesis is current.
+fn parseTextSearchOptions(
+    self: anytype,
+) Error!SmallVector(ast.TextSearchOption, 4) {
+    _ = try self.expect(.lparen, "'('");
+    const options = try self.parseCommaList(
+        ast.TextSearchOption,
+        4,
+        parseTextSearchOption,
+    );
+    _ = try self.expect(.rparen, "')'");
+    return options;
+}
+
+/// Parse CREATE TEXT SEARCH CONFIGURATION,
+/// DICTIONARY, PARSER, or TEMPLATE. The CREATE
+/// keyword is consumed; TEXT is current.
+pub fn parseCreateTextSearch(self: anytype) Error!Statement {
+    const start = self.advance(); // TEXT
+    if (!self.eatWord("search"))
+        return self.fail(.unexpected_token, "SEARCH");
+    var stmt: ast.CreateTextSearch = .{
+        .span = start.span,
+        .kind = try parseTextSearchKind(self),
+        .name = try self.parsePgQualifiedName(),
+    };
+    stmt.options = try parseTextSearchOptions(self);
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_text_search = try self.create(
+                ast.CreateTextSearch,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse one mapping dictionary list after
+/// WITH.
+fn parseMappingDictionaries(
+    self: anytype,
+) Error!SmallVector(ast.QualifiedName, 2) {
+    return self.parseCommaList(
+        ast.QualifiedName,
+        2,
+        @TypeOf(self.*).parsePgQualifiedName,
+    );
+}
+
+/// Parse ALTER TEXT SEARCH CONFIGURATION,
+/// DICTIONARY, PARSER, or TEMPLATE. The ALTER
+/// keyword is current on entry; TEXT follows.
+pub fn parseAlterTextSearch(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // TEXT
+    if (!self.eatWord("search"))
+        return self.fail(.unexpected_token, "SEARCH");
+    var stmt: ast.AlterTextSearch = .{
+        .span = start.span,
+        .kind = try parseTextSearchKind(self),
+        .name = try self.parsePgQualifiedName(),
+        .action = undefined,
+    };
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .rename_to = try self.parseColId() };
+    } else if (self.eatWord("owner")) {
+        // Parsers and templates carry no owner;
+        // PostgreSQL rejects the form in its
+        // grammar.
+        if (stmt.kind == .parser or stmt.kind == .template) {
+            return self.fail(.unexpected_token, "RENAME TO or SET SCHEMA");
+        }
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.action = .{ .set_schema = try self.parseColId() };
+    } else if (stmt.kind == .dictionary and self.at(.lparen)) {
+        const options = try parseTextSearchOptions(self);
+        var list: SmallVector(ast.TextSearchOption, 2) = .{};
+        for (options.constItems()) |option| {
+            try list.append(self.arena, option);
+        }
+        stmt.action = .{ .dictionary_options = list };
+    } else if (stmt.kind == .configuration and
+        (self.atWord("add") or self.atKw(.alter) or self.atKw(.drop)))
+    {
+        stmt.action = .{ .mapping = try parseTextSearchMapping(self) };
+    } else {
+        return self.fail(.unexpected_token, "text search action");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_text_search = try self.create(
+                ast.AlterTextSearch,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse one configuration mapping action. ADD,
+/// ALTER, or DROP is current.
+fn parseTextSearchMapping(
+    self: anytype,
+) Error!ast.AlterTextSearch.Mapping {
+    var mapping: ast.AlterTextSearch.Mapping = .{
+        .mode = undefined,
+    };
+    if (self.eatWord("add")) {
+        mapping.mode = .add;
+    } else if (self.eatKw(.alter)) {
+        mapping.mode = .alter;
+    } else {
+        _ = try self.expectKw(.drop, "DROP");
+        mapping.mode = .drop;
+    }
+    if (!self.eatWord("mapping"))
+        return self.fail(.unexpected_token, "MAPPING");
+    if (mapping.mode == .drop) {
+        mapping.if_exists = try self.eatIfExists();
+    }
+    if (self.eatKw(.for_)) {
+        mapping.tokens = try self.parseCommaList(
+            ast.Name,
+            2,
+            @TypeOf(self.*).parseNameLoose,
+        );
+    } else if (mapping.mode != .alter) {
+        return self.fail(.unexpected_token, "FOR");
+    }
+    switch (mapping.mode) {
+        .add => {
+            _ = try self.expectKw(.with, "WITH");
+            mapping.dictionaries = try parseMappingDictionaries(self);
+        },
+        .alter => {
+            if (self.eatWord("replace")) {
+                mapping.replace_from = try self.parsePgQualifiedName();
+                _ = try self.expectKw(.with, "WITH");
+                mapping.dictionaries = try parseMappingDictionaries(self);
+                if (mapping.dictionaries.len != 1) {
+                    return self.fail(.unexpected_token, "one dictionary");
+                }
+            } else {
+                if (mapping.tokens.len == 0) {
+                    return self.fail(.unexpected_token, "FOR or REPLACE");
+                }
+                _ = try self.expectKw(.with, "WITH");
+                mapping.dictionaries = try parseMappingDictionaries(self);
+            }
+        },
+        .drop => {},
+    }
+    return mapping;
+}
+
+/// Parse CREATE [OR REPLACE] TRANSFORM. The
+/// CREATE keyword and any OR REPLACE are
+/// consumed; TRANSFORM is current.
+pub fn parseCreateTransform(
+    self: anytype,
+    or_replace: bool,
+) Error!Statement {
+    const start = self.advance(); // TRANSFORM
+    _ = try self.expectKw(.for_, "FOR");
+    var stmt: ast.CreateTransform = .{
+        .span = start.span,
+        .or_replace = or_replace,
+        .type_name = try self.parsePgTypeName(),
+        .language = undefined,
+    };
+    if (!self.eatWord("language"))
+        return self.fail(.unexpected_token, "LANGUAGE");
+    stmt.language = try self.parseColId();
+    _ = try self.expect(.lparen, "'('");
+    while (true) {
+        const from_sql = if (self.eatKw(.from))
+            true
+        else if (self.eatKw(.to))
+            false
+        else
+            return self.fail(.unexpected_token, "FROM SQL or TO SQL");
+        if (!self.eatWord("sql"))
+            return self.fail(.unexpected_token, "SQL");
+        _ = try self.expectKw(.with, "WITH");
+        _ = try self.expectKw(.function, "FUNCTION");
+        var sig: ast.Grant.FunctionSignature = .{
+            .name = try self.parsePgQualifiedName(),
+        };
+        if (self.eat(.lparen)) {
+            var args: SmallVector(ast.TypeName, 2) = .{};
+            if (!self.at(.rparen)) {
+                args = try self.parseCommaList(
+                    ast.TypeName,
+                    2,
+                    @TypeOf(self.*).parsePgTypeName,
+                );
+            }
+            _ = try self.expect(.rparen, "')'");
+            sig.args = args;
+        }
+        if (from_sql) {
+            if (stmt.from_function != null) {
+                return self.fail(.unexpected_token, "one FROM SQL clause");
+            }
+            stmt.from_function = sig;
+        } else {
+            if (stmt.to_function != null) {
+                return self.fail(.unexpected_token, "one TO SQL clause");
+            }
+            stmt.to_function = sig;
+        }
+        if (!self.eat(.comma)) break;
+    }
+    _ = try self.expect(.rparen, "')'");
+    return .{
+        .span = start.span,
+        .kind = .{
+            .create_transform = try self.create(
+                ast.CreateTransform,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER TRIGGER. The ALTER keyword is
+/// current on entry; TRIGGER follows.
+pub fn parseAlterTrigger(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = try self.expectKw(.trigger, "TRIGGER");
+    var stmt: ast.AlterTrigger = .{
+        .span = start.span,
+        .name = try self.parseColId(),
+        .table = undefined,
+        .action = undefined,
+    };
+    _ = try self.expectKw(.on, "ON");
+    stmt.table = try self.parsePgQualifiedName();
+    if (self.eatKw(.rename)) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .rename_to = try self.parseColId() };
+    } else if (self.eatWord("depends")) {
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension"))
+            return self.fail(.unexpected_token, "EXTENSION");
+        stmt.action = .{ .depends_on_extension = try self.parseColId() };
+    } else if (self.atWord("no") and self.peekWordIs(1, "depends")) {
+        _ = self.advance();
+        _ = self.advance();
+        _ = try self.expectKw(.on, "ON");
+        if (!self.eatWord("extension"))
+            return self.fail(.unexpected_token, "EXTENSION");
+        stmt.action = .{ .no_depends_on_extension = try self.parseColId() };
+    } else {
+        return self.fail(.unexpected_token, "RENAME TO or DEPENDS ON EXTENSION");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_trigger = try self.create(ast.AlterTrigger, stmt),
+        },
+    };
+}
+
+/// Parse ALTER VIEW. The ALTER keyword is
+/// current on entry; VIEW follows.
+pub fn parseAlterView(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = try self.expectKw(.view, "VIEW");
+    var stmt: ast.AlterView = .{
+        .span = start.span,
+        .name = undefined,
+        .action = undefined,
+    };
+    stmt.if_exists = try self.eatIfExists();
+    stmt.name = try self.parsePgQualifiedName();
+    if (self.eatKw(.rename)) {
+        if (self.eatKw(.column)) {
+            const from = try self.parseColId();
+            _ = try self.expectKw(.to, "TO");
+            stmt.action = .{ .rename_column = .{
+                .from = from,
+                .to = try self.parseColId(),
+            } };
+        } else if (self.eatKw(.to)) {
+            stmt.action = .{ .rename_to = try self.parseColId() };
+        } else {
+            // RENAME column TO new_column, the
+            // spelling without the COLUMN word.
+            const from = try self.parseColId();
+            _ = try self.expectKw(.to, "TO");
+            stmt.action = .{ .rename_column = .{
+                .from = from,
+                .to = try self.parseColId(),
+            } };
+        }
+    } else if (self.eatWord("owner")) {
+        _ = try self.expectKw(.to, "TO");
+        stmt.action = .{ .owner_to = try self.parseRoleName() };
+    } else if (self.atKw(.set) and self.peekWordIs(1, "schema")) {
+        _ = self.advance();
+        _ = self.advance();
+        stmt.action = .{ .set_schema = try self.parseColId() };
+    } else if (self.eatKw(.set)) {
+        _ = try self.expect(.lparen, "'('");
+        stmt.action = .{ .set_storage_params = try self.parseCommaList(
+            ast.StorageParam,
+            2,
+            @TypeOf(self.*).parseStorageParam,
+        ) };
+        _ = try self.expect(.rparen, "')'");
+    } else if (self.eatWord("reset")) {
+        _ = try self.expect(.lparen, "'('");
+        stmt.action = .{ .reset_storage_params = try self.parseCommaList(
+            ast.QualifiedName,
+            2,
+            @TypeOf(self.*).parsePgQualifiedName,
+        ) };
+        _ = try self.expect(.rparen, "')'");
+    } else if (self.eatKw(.alter)) {
+        _ = self.eatKw(.column);
+        const column = try self.parseColId();
+        if (self.eatKw(.set)) {
+            if (!self.eatKw(.default))
+                return self.fail(.unexpected_token, "DEFAULT");
+            stmt.action = .{ .alter_column = .{
+                .column = column,
+                .set_default = try self.parseExpr(),
+            } };
+        } else if (self.eatKw(.drop)) {
+            _ = try self.expectKw(.default, "DEFAULT");
+            stmt.action = .{ .alter_column = .{
+                .column = column,
+                .set_default = null,
+            } };
+        } else {
+            return self.fail(.unexpected_token, "SET DEFAULT or DROP DEFAULT");
+        }
+    } else {
+        return self.fail(.unexpected_token, "view action");
+    }
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_view = try self.create(ast.AlterView, stmt),
+        },
+    };
+}
+
+/// Parse ALTER LARGE OBJECT. The ALTER keyword
+/// is current on entry; LARGE follows.
+pub fn parseAlterLargeObject(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = self.advance(); // LARGE
+    if (!self.eatWord("object"))
+        return self.fail(.unexpected_token, "OBJECT");
+    const tok = self.cur();
+    if (tok.kind != .number)
+        return self.fail(.unexpected_token, "large object OID");
+    _ = self.advance();
+    var stmt: ast.AlterLargeObject = .{
+        .span = start.span,
+        .oid = try self.dupe(tok.text),
+        .owner = undefined,
+    };
+    if (!self.eatWord("owner"))
+        return self.fail(.unexpected_token, "OWNER TO");
+    _ = try self.expectKw(.to, "TO");
+    stmt.owner = try self.parseRoleName();
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_large_object = try self.create(
+                ast.AlterLargeObject,
+                stmt,
+            ),
+        },
+    };
+}
+
+/// Parse ALTER DEFAULT PRIVILEGES. The ALTER
+/// keyword is current on entry; DEFAULT
+/// follows.
+pub fn parseAlterDefaultPrivileges(self: anytype) Error!Statement {
+    const start = try self.expectKw(.alter, "ALTER");
+    _ = try self.expectKw(.default, "DEFAULT");
+    if (!self.eatWord("privileges"))
+        return self.fail(.unexpected_token, "PRIVILEGES");
+    var stmt: ast.AlterDefaultPrivileges = .{
+        .span = start.span,
+        .target = undefined,
+        .grantees = .{},
+    };
+    if (self.eatKw(.for_)) {
+        if (!self.eatWord("role") and !self.eatWord("user"))
+            return self.fail(.unexpected_token, "ROLE or USER");
+        stmt.for_roles = try self.parseCommaList(
+            ast.Name,
+            2,
+            @TypeOf(self.*).parseRoleName,
+        );
+    }
+    if (self.eatKw(.in_)) {
+        if (!self.eatWord("schema"))
+            return self.fail(.unexpected_token, "SCHEMA");
+        stmt.schemas = try self.parseCommaList(
+            ast.Name,
+            2,
+            @TypeOf(self.*).parseColId,
+        );
+    }
+    if (self.eatKw(.grant)) {
+        stmt.revoke = false;
+    } else if (self.eatWord("revoke")) {
+        stmt.revoke = true;
+        if (self.eatKw(.grant)) {
+            if (!self.eatWord("option"))
+                return self.fail(.unexpected_token, "OPTION");
+            if (!self.eatKw(.for_))
+                return self.fail(.unexpected_token, "FOR");
+            stmt.grant_option_for = true;
+        }
+    } else {
+        return self.fail(.unexpected_token, "GRANT or REVOKE");
+    }
+    if (self.eatKw(.all)) {
+        stmt.privileges_word = self.eatWord("privileges");
+        var columns: SmallVector(ast.Name, 2) = .{};
+        if (self.eat(.lparen)) {
+            columns = try self.parseCommaList(
+                ast.Name,
+                2,
+                @TypeOf(self.*).parseColId,
+            );
+            _ = try self.expect(.rparen, "')'");
+        }
+        stmt.all = columns;
+    } else {
+        while (true) {
+            var privilege: ast.Grant.Privilege = .{
+                .name = try self.parseNameLoose(),
+            };
+            if (self.eat(.lparen)) {
+                privilege.columns = try self.parseCommaList(
+                    ast.Name,
+                    2,
+                    @TypeOf(self.*).parseColId,
+                );
+                _ = try self.expect(.rparen, "')'");
+            }
+            try stmt.privileges.append(self.arena, privilege);
+            if (!self.eat(.comma)) break;
+        }
+    }
+    _ = try self.expectKw(.on, "ON");
+    if (self.eatWord("tables")) {
+        stmt.target = .tables;
+    } else if (self.eatWord("sequences")) {
+        stmt.target = .sequences;
+    } else if (self.eatWord("functions")) {
+        stmt.target = .functions;
+    } else if (self.eatWord("routines")) {
+        stmt.target = .routines;
+    } else if (self.eatWord("types")) {
+        stmt.target = .types;
+    } else if (self.eatWord("schemas")) {
+        stmt.target = .schemas;
+    } else if (self.eatWord("large")) {
+        if (!self.eatWord("objects"))
+            return self.fail(.unexpected_token, "OBJECTS");
+        stmt.target = .large_objects;
+    } else {
+        return self.fail(.unexpected_token, "TABLES, SEQUENCES, FUNCTIONS, ROUTINES, TYPES, SCHEMAS, or LARGE OBJECTS");
+    }
+    if (stmt.revoke) {
+        _ = try self.expectKw(.from, "FROM");
+    } else {
+        _ = try self.expectKw(.to, "TO");
+    }
+    stmt.grantees = try self.parseCommaList(
+        ast.Grant.Grantee,
+        2,
+        @TypeOf(self.*).parseGrantee,
+    );
+    if (!stmt.revoke and self.eatKw(.with)) {
+        if (!self.eatKw(.grant))
+            return self.fail(.unexpected_token, "GRANT OPTION");
+        if (!self.eatWord("option"))
+            return self.fail(.unexpected_token, "OPTION");
+        stmt.with_grant_option = true;
+    }
+    self.parseOptBehavior(&stmt.behavior);
+    return .{
+        .span = start.span,
+        .kind = .{
+            .alter_default_privileges = try self.create(
+                ast.AlterDefaultPrivileges,
+                stmt,
+            ),
+        },
+    };
+}

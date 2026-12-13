@@ -2125,7 +2125,7 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
                 for (self.user_mappings) |mapping| {
                     if (std.mem.eql(u8, mapping.role_key, key)) depends = true;
                 }
-                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics" }) |field| {
+                inline for (.{ "publications", "subscriptions", "foreign_data_wrappers", "foreign_servers", "tables", "languages", "tablespaces", "collations", "conversions", "databases", "event_triggers", "statistics", "text_search" }) |field| {
                     for (@field(self, field)) |item| {
                         if (std.mem.eql(u8, item.owner_key, key)) depends = true;
                     }
@@ -2447,6 +2447,13 @@ pub fn checkDropObject(self: anytype, drop: *const ast.Drop) CheckError!bool {
             }
             return true;
         },
+        .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => {
+            return self.checkDropTextSearch(drop);
+        },
+        .transform => {
+            try self.checkDropTransform(drop);
+            return true;
+        },
         else => return false,
     }
 }
@@ -2754,6 +2761,11 @@ pub fn checkCreateMaterializedView(
     self: anytype,
     stmt: *const ast.CreateMaterializedView,
 ) CheckError!?model.Table {
+    if (stmt.unlogged) {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.span, .constraint_violation, display, "materialized views cannot be unlogged: {s}", .{display});
+        return null;
+    }
     if (stmt.access_method) |method| {
         const key = try self.nameKey(method);
         if (!pg_catalog.containsName(&pg_catalog.access_methods, key)) {
@@ -2785,6 +2797,17 @@ pub fn checkAlterMaterializedView(
     self: anytype,
     stmt: *const ast.AlterMaterializedView,
 ) CheckError!?usize {
+    if (stmt.all_in_tablespace) |tablespace| {
+        try self.checkTablespaceName(tablespace);
+        for (stmt.owned_by.constItems()) |role| {
+            _ = try self.checkRole(role);
+        }
+        switch (stmt.action) {
+            .set_tablespace => |name| try self.checkTablespaceName(name),
+            else => unreachable,
+        }
+        return null;
+    }
     const parts = stmt.name.parts.constItems();
     const key = try self.nameKey(parts[parts.len - 1]);
     const table = if (parts.len == 2)
@@ -2814,13 +2837,52 @@ pub fn checkAlterMaterializedView(
         .owner_to => |name| _ = try self.checkRole(name),
         .alter_column => |alter_column| {
             const column_key = try self.nameKey(alter_column.column);
+            var found_column: ?*const model.Column = null;
+            for (found.columns) |*column| {
+                if (std.mem.eql(u8, column.key, column_key)) found_column = column;
+            }
+            if (found_column == null) {
+                try self.fail(alter_column.column.span, .unknown_column, self.nameText(alter_column.column), "column does not exist: {s}", .{self.nameText(alter_column.column)});
+            } else switch (alter_column.action) {
+                .set_storage => |storage| {
+                    const storage_key = try self.nameKey(storage);
+                    const known = std.mem.eql(u8, storage_key, "plain") or
+                        std.mem.eql(u8, storage_key, "external") or
+                        std.mem.eql(u8, storage_key, "extended") or
+                        std.mem.eql(u8, storage_key, "main");
+                    if (!known) {
+                        try self.fail(storage.span, .constraint_violation, self.nameText(storage), "invalid storage type: {s}", .{self.nameText(storage)});
+                    } else if (!std.mem.eql(u8, storage_key, "plain")) {
+                        // Fixed-size types admit only
+                        // PLAIN storage.
+                        switch (found_column.?.class) {
+                            .integer, .real, .boolean => {
+                                try self.fail(storage.span, .constraint_violation, self.nameText(storage), "column data type can only have storage PLAIN: {s}", .{self.nameText(alter_column.column)});
+                            },
+                            else => {},
+                        }
+                    }
+                },
+                else => {},
+            }
+        },
+        .cluster_on => |name| {
+            const index_key = try self.nameKey(name);
             var exists = false;
-            for (found.columns) |column| {
-                if (std.mem.eql(u8, column.key, column_key)) exists = true;
+            for (self.indexes) |idx| {
+                if (std.mem.eql(u8, idx.key, index_key) and
+                    std.mem.eql(u8, idx.table_key, found.key))
+                {
+                    exists = true;
+                }
             }
             if (!exists) {
-                try self.fail(alter_column.column.span, .unknown_column, self.nameText(alter_column.column), "column does not exist: {s}", .{self.nameText(alter_column.column)});
+                try self.fail(name.span, .unknown_index, self.nameText(name), "index does not exist for relation: {s}", .{self.nameText(name)});
             }
+        },
+        .set_without_cluster => {},
+        .rename_column => |rename| {
+            try checkRenameColumn(self, found, rename);
         },
         .set_access_method => |name| {
             const method_key = try self.nameKey(name);
@@ -2850,6 +2912,155 @@ pub fn checkAlterMaterializedView(
         }
     }
     return null;
+}
+
+/// Validate a RENAME COLUMN against a
+/// relation record.
+fn checkRenameColumn(
+    self: anytype,
+    table: *const model.Table,
+    rename: ast.AlterMaterializedView.RenameColumn,
+) CheckError!void {
+    const from_key = try self.nameKey(rename.from);
+    const to_key = try self.nameKey(rename.to);
+    var found = false;
+    for (table.columns) |column| {
+        if (std.mem.eql(u8, column.key, from_key)) found = true;
+        if (std.mem.eql(u8, column.key, to_key) and
+            !std.mem.eql(u8, to_key, from_key))
+        {
+            try self.fail(rename.to.span, .duplicate_column, self.nameText(rename.to), "column already exists: {s}", .{self.nameText(rename.to)});
+        }
+    }
+    if (!found) {
+        try self.fail(rename.from.span, .unknown_column, self.nameText(rename.from), "column does not exist: {s}", .{self.nameText(rename.from)});
+    }
+}
+
+/// Validate ALTER VIEW. Returns the relation
+/// index when the action mutates the record.
+pub fn checkAlterView(
+    self: anytype,
+    stmt: *const ast.AlterView,
+) CheckError!?usize {
+    const parts = stmt.name.parts.constItems();
+    const key = try self.nameKey(parts[parts.len - 1]);
+    const table = if (parts.len == 2)
+        self.findTableInSchema(key, try self.nameKey(parts[0]))
+    else
+        self.findTable(key);
+    const found = table orelse {
+        if (!stmt.if_exists) {
+            const display = try self.qualifiedText(stmt.name);
+            try self.fail(stmt.name.span, .unknown_table, display, "relation does not exist: {s}", .{display});
+        }
+        return null;
+    };
+    if (!found.is_view or found.is_materialized_view) {
+        const display = try self.qualifiedText(stmt.name);
+        try self.fail(stmt.name.span, .constraint_violation, display, "relation is not a view: {s}", .{display});
+        return null;
+    }
+    switch (stmt.action) {
+        .rename_to => {},
+        .set_schema => |name| {
+            const schema_key = try self.nameKey(name);
+            if (!self.knownSchema(schema_key)) {
+                try self.fail(name.span, .unknown_schema, self.nameText(name), "schema does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+        .owner_to => |name| _ = try self.checkRole(name),
+        .set_storage_params => |params| {
+            const has_check_option = try self.validateViewStorageParams(params.constItems());
+            if (has_check_option) {
+                var any_updatable = false;
+                for (found.columns) |column| {
+                    if (column.updatable) any_updatable = true;
+                }
+                if (!any_updatable) {
+                    const display = try self.qualifiedText(stmt.name);
+                    try self.fail(stmt.span, .constraint_violation, display, "WITH CHECK OPTION is supported only on automatically updatable views: {s}", .{display});
+                }
+            }
+        },
+        .reset_storage_params => {
+            // PostgreSQL accepts an unknown
+            // parameter in RESET, as in ALTER
+            // TABLESPACE RESET.
+        },
+        .alter_column => |alter_column| {
+            const column_key = try self.nameKey(alter_column.column);
+            var exists = false;
+            for (found.columns) |column| {
+                if (std.mem.eql(u8, column.key, column_key)) exists = true;
+            }
+            if (!exists) {
+                try self.fail(alter_column.column.span, .unknown_column, self.nameText(alter_column.column), "column does not exist: {s}", .{self.nameText(alter_column.column)});
+            }
+            if (alter_column.set_default) |expr| {
+                const scope = try self.tableScope(found, found.key, found.name);
+                _ = try self.checkExpr(expr, scope, .{ .allow_agg = false, .allow_window = false });
+            }
+        },
+        .rename_column => |rename| {
+            try checkRenameColumn(self, found, rename);
+        },
+    }
+    for (self.tables, 0..) |candidate, i| {
+        if (std.mem.eql(u8, candidate.key, found.key) and
+            std.mem.eql(u8, candidate.schema_key, found.schema_key) and
+            candidate.temp == found.temp)
+        {
+            return i;
+        }
+    }
+    return null;
+}
+
+/// Validate ALTER TRIGGER. Returns the
+/// trigger index when the action mutates the
+/// record.
+pub fn checkAlterTrigger(
+    self: anytype,
+    stmt: *const ast.AlterTrigger,
+) CheckError!?usize {
+    const table = (try self.resolveTable(stmt.table)) orelse
+        return null;
+    const key = try self.nameKey(stmt.name);
+    var index: ?usize = null;
+    for (self.triggers, 0..) |trigger, i| {
+        if (std.mem.eql(u8, trigger.key, key) and
+            std.mem.eql(u8, trigger.table_key, table.key) and
+            std.mem.eql(u8, trigger.table_schema_key, table.schema_key))
+        {
+            index = i;
+        }
+    }
+    if (index == null) {
+        try self.fail(stmt.name.span, .unknown_trigger, self.nameText(stmt.name), "trigger does not exist for relation: {s}", .{self.nameText(stmt.name)});
+        return null;
+    }
+    switch (stmt.action) {
+        .rename_to => |new_name| {
+            const new_key = try self.nameKey(new_name);
+            for (self.triggers) |trigger| {
+                if (std.mem.eql(u8, trigger.key, new_key) and
+                    !std.mem.eql(u8, new_key, key) and
+                    std.mem.eql(u8, trigger.table_key, table.key) and
+                    std.mem.eql(u8, trigger.table_schema_key, table.schema_key))
+                {
+                    try self.fail(new_name.span, .duplicate_object, self.nameText(new_name), "trigger already exists for relation: {s}", .{self.nameText(new_name)});
+                }
+            }
+        },
+        .depends_on_extension, .no_depends_on_extension => |name| {
+            const extension_key = try self.nameKey(name);
+            if (self.findExtension(extension_key) == null) {
+                try self.fail(name.span, .constraint_violation, self.nameText(name), "extension does not exist: {s}", .{self.nameText(name)});
+            }
+        },
+    }
+    return index;
 }
 
 /// Validate REFRESH MATERIALIZED VIEW.

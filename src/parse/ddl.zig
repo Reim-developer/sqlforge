@@ -225,7 +225,21 @@ pub fn parseStorageParam(self: anytype) Error!ast.StorageParam {
     const name = try self.parseQualifiedNameLoose();
     var param: ast.StorageParam = .{ .span = name.span, .name = name };
     if (self.eat(.eq)) {
-        param.value = try self.parseExpr();
+        // A bare keyword value (check_option =
+        // local) is a name, not an expression.
+        const saved = self.saveState();
+        if (self.parseExpr()) |expr| {
+            param.value = expr;
+        } else |_| {
+            self.restoreState(saved);
+            const value_name = try self.parseNameLoose();
+            var qn: ast.QualifiedName = .{
+                .span = value_name.span,
+                .parts = .{},
+            };
+            try qn.parts.append(self.arena, value_name);
+            param.value = try self.makeExpr(value_name.span, .{ .column = qn });
+        }
     }
     return param;
 }
@@ -1025,6 +1039,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
         if (self.atWord("trusted") or self.atWord("procedural") or self.atWord("language")) return try @call(.never_inline, @TypeOf(self.*).parseCreateLanguage, .{ self, true });
         if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, false });
         if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, true, true });
+        if (self.atWord("transform")) return try @call(.never_inline, @TypeOf(self.*).parseCreateTransform, .{ self, true });
         return self.fail(.unexpected_token, "FUNCTION, PROCEDURE, VIEW, or TRIGGER");
     }
     if (self.atKw(.table)) return try self.parseCreateTable(temp, unlogged);
@@ -1044,6 +1059,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
     // whose size the small-stack regression bounds.
     if (pg) {
         if (self.atWord("sequence")) return try @call(.never_inline, @TypeOf(self.*).parseCreateSequence, .{ self, temp, unlogged });
+        if (unlogged and self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{ self, true });
         if (!temp and !unlogged and !scoped) {
             if (self.atKw(.function)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, false, false });
             if (self.atKw(.procedure)) return try @call(.never_inline, @TypeOf(self.*).parseCreateFunction, .{ self, false, true });
@@ -1059,7 +1075,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("user") and self.peekWordIs(1, "mapping")) return try @call(.never_inline, @TypeOf(self.*).parseCreateUserMapping, .{self});
             if (self.atWord("user")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .user });
             if (self.atWord("group")) return try @call(.never_inline, @TypeOf(self.*).parseCreateRole, .{ self, .group });
-            if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{self});
+            if (self.atWord("materialized")) return try @call(.never_inline, @TypeOf(self.*).parseCreateMaterializedView, .{ self, false });
             if (self.atWord("cast")) return try @call(.never_inline, @TypeOf(self.*).parseCreateCast, .{self});
             if (self.atWord("aggregate")) return try @call(.never_inline, @TypeOf(self.*).parseCreateAggregate, .{ self, false });
             if (self.atWord("publication")) return try @call(.never_inline, @TypeOf(self.*).parseCreatePublication, .{self});
@@ -1075,6 +1091,8 @@ pub fn parseCreate(self: anytype) Error!Statement {
             if (self.atWord("database")) return try @call(.never_inline, @TypeOf(self.*).parseCreateDatabase, .{self});
             if (self.atWord("event") and self.peekKw(1) == .trigger) return try @call(.never_inline, @TypeOf(self.*).parseCreateEventTrigger, .{self});
             if (self.atWord("statistics")) return try @call(.never_inline, @TypeOf(self.*).parseCreateStatistics, .{self});
+            if (self.atWord("text")) return try @call(.never_inline, @TypeOf(self.*).parseCreateTextSearch, .{self});
+            if (self.atWord("transform")) return try @call(.never_inline, @TypeOf(self.*).parseCreateTransform, .{ self, false });
         }
     }
     // CREATE VIRTUAL TABLE is a SQLite form.
@@ -1120,7 +1138,8 @@ pub fn parseDrop(self: anytype) Error!Statement {
             self.atWord("language") or self.atWord("tablespace") or
             self.atKw(.collation) or self.atWord("conversion") or
             self.atWord("database") or self.atWord("statistics") or
-            self.atWord("routine") or
+            self.atWord("routine") or self.atWord("text") or
+            self.atWord("transform") or
             (self.atWord("event") and self.peekKw(1) == .trigger)))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseDropObject, .{ self, start });
@@ -1278,6 +1297,21 @@ pub fn parseAlter(self: anytype) Error!Statement {
         }
         if (self.peekWordIs(1, "schema")) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterSchema, .{self});
+        }
+        if (self.peekWordIs(1, "text")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterTextSearch, .{self});
+        }
+        if (self.peekKw(1) == .trigger) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterTrigger, .{self});
+        }
+        if (self.peekKw(1) == .view) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterView, .{self});
+        }
+        if (self.peekWordIs(1, "large")) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterLargeObject, .{self});
+        }
+        if (self.peekKw(1) == .default) {
+            return try @call(.never_inline, @TypeOf(self.*).parseAlterDefaultPrivileges, .{self});
         }
     }
     return try self.parseAlterTable();

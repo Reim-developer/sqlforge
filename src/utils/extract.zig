@@ -321,6 +321,8 @@ fn dropRole(drop: *const Drop) Role {
         .event_trigger => .trigger_reference,
         .statistics => .statistics_name,
         .routine => .function_reference,
+        .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => .text_search_name,
+        .transform => .type_name,
     };
 }
 
@@ -662,6 +664,30 @@ fn nameRole(
     if (P == ast.CreateStatistics and isField(field, "items") and isVariant(variant, "column")) return .{ .role = .column_reference };
     if (P == ast.DatabaseOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
 
+    if (P == ast.TextSearchOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterTextSearch and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .text_search_name };
+    if (P == ast.AlterTextSearch and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterTextSearch and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == ast.AlterTextSearch.Mapping and isField(field, "tokens")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateTransform and isField(field, "language")) return .{ .role = .language_name };
+    if (P == ast.AlterTrigger and isField(field, "name")) return .{ .role = .trigger_reference };
+    if (P == ast.AlterTrigger and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .trigger_definition };
+    if (P == ast.AlterTrigger and isField(field, "action") and (isVariant(variant, "depends_on_extension") or isVariant(variant, "no_depends_on_extension"))) return .{ .role = .extension_name };
+    if (P == ast.AlterView and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .table_definition };
+    if (P == ast.AlterView and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
+    if (P == ast.AlterView and isField(field, "action") and isVariant(variant, "set_schema")) return .{ .role = .schema_reference };
+    if (P == ast.AlterView.AlterColumn and isField(field, "column")) return .{ .role = .column_reference };
+    if (P == ast.AlterMaterializedView.RenameColumn and isField(field, "from")) return .{ .role = .column_reference };
+    if (P == ast.AlterMaterializedView.RenameColumn and isField(field, "to")) return .{ .role = .column_definition };
+    if (P == AlterMaterializedView and isField(field, "all_in_tablespace")) return .{ .role = .tablespace_name };
+    if (P == AlterMaterializedView and isField(field, "owned_by")) return .{ .role = .role_reference };
+    if (P == AlterMaterializedView and isField(field, "action") and isVariant(variant, "cluster_on")) return .{ .role = .index_reference };
+    if (P == AlterMaterializedView.AlterColumn and isField(field, "action") and isVariant(variant, "set_storage")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterLargeObject and isField(field, "owner")) return .{ .role = .role_reference };
+    if (P == ast.AlterDefaultPrivileges and isField(field, "for_roles")) return .{ .role = .role_reference };
+    if (P == ast.AlterDefaultPrivileges and isField(field, "schemas")) return .{ .role = .schema_reference };
+    if (P == ast.AlterDefaultPrivileges and isField(field, "all")) return .{ .role = .column_reference };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -820,6 +846,15 @@ fn qnRole(
     if (P == ast.CreateStatistics and isField(field, "name")) return .{ .definition = .statistics_name };
     if (P == ast.CreateStatistics and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == ast.AlterCollation and isField(field, "name")) return .{ .plain = .collation_reference };
+
+    if (P == ast.CreateTextSearch and isField(field, "name")) return .{ .definition = .text_search_name };
+    if (P == ast.AlterTextSearch and isField(field, "name")) return .{ .plain = .text_search_name };
+    if (P == ast.TextSearchOption and isField(field, "value") and isVariant(variant, "name")) return .{ .plain = .text_search_name };
+    if (P == ast.AlterTextSearch.Mapping and isField(field, "dictionaries")) return .{ .plain = .text_search_name };
+    if (P == ast.AlterTextSearch.Mapping and isField(field, "replace_from")) return .{ .plain = .text_search_name };
+    if (P == ast.AlterTrigger and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.AlterView and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.AlterView and isField(field, "action") and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

@@ -597,6 +597,13 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_extension => |v| try printAlterExtension(w, ctx, v),
         .alter_operator_class => |v| try printAlterOperatorClass(w, ctx, v),
         .alter_schema => |v| try printAlterSchema(w, ctx, v),
+        .create_text_search => |v| try printCreateTextSearch(w, ctx, v),
+        .alter_text_search => |v| try printAlterTextSearch(w, ctx, v),
+        .create_transform => |v| try printCreateTransform(w, ctx, v),
+        .alter_trigger => |v| try printAlterTrigger(w, ctx, v),
+        .alter_view => |v| try printAlterView(w, ctx, v),
+        .alter_large_object => |v| try printAlterLargeObject(w, ctx, v),
+        .alter_default_privileges => |v| try printAlterDefaultPrivileges(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
     }
 }
@@ -1461,6 +1468,11 @@ pub fn printCreateRole(w: *Writer, ctx: Ctx, stmt: *const ast.CreateRole) Writer
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
         .routine = "ROUTINE ",
+        .text_search_configuration = "TEXT SEARCH CONFIGURATION ",
+        .text_search_dictionary = "TEXT SEARCH DICTIONARY ",
+        .text_search_parser = "TEXT SEARCH PARSER ",
+        .text_search_template = "TEXT SEARCH TEMPLATE ",
+        .transform = "TRANSFORM ",
     }));
     try printName(w, ctx, stmt.name);
     if (stmt.with_word) try w.writeAll(" WITH");
@@ -1488,6 +1500,11 @@ pub fn printAlterRole(w: *Writer, ctx: Ctx, stmt: *const ast.AlterRole) Writer.E
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
         .routine = "ROUTINE ",
+        .text_search_configuration = "TEXT SEARCH CONFIGURATION ",
+        .text_search_dictionary = "TEXT SEARCH DICTIONARY ",
+        .text_search_parser = "TEXT SEARCH PARSER ",
+        .text_search_template = "TEXT SEARCH TEMPLATE ",
+        .transform = "TRANSFORM ",
     }));
     if (stmt.name) |name| {
         try printName(w, ctx, name);
@@ -1543,7 +1560,7 @@ fn printWithData(w: *Writer, with_data: ?bool) Writer.Error!void {
 
 /// Print CREATE MATERIALIZED VIEW.
 pub fn printCreateMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.CreateMaterializedView) Writer.Error!void {
-    try w.writeAll("CREATE MATERIALIZED VIEW ");
+    try w.writeAll(if (stmt.unlogged) "CREATE UNLOGGED MATERIALIZED VIEW " else "CREATE MATERIALIZED VIEW ");
     if (stmt.if_not_exists) try w.writeAll("IF NOT EXISTS ");
     try printQualifiedName(w, ctx, stmt.name);
     try printOptParenList(w, ctx, " (", stmt.columns, printName);
@@ -1560,8 +1577,14 @@ pub fn printCreateMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.Create
 /// Print ALTER MATERIALIZED VIEW.
 pub fn printAlterMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.AlterMaterializedView) Writer.Error!void {
     try w.writeAll("ALTER MATERIALIZED VIEW ");
-    if (stmt.if_exists) try w.writeAll("IF EXISTS ");
-    try printQualifiedName(w, ctx, stmt.name);
+    if (stmt.all_in_tablespace) |tablespace| {
+        try w.writeAll("ALL IN TABLESPACE ");
+        try printName(w, ctx, tablespace);
+        try printOptKeywordList(w, ctx, " OWNED BY ", stmt.owned_by, printName);
+    } else {
+        if (stmt.if_exists) try w.writeAll("IF EXISTS ");
+        try printQualifiedName(w, ctx, stmt.name);
+    }
     switch (stmt.action) {
         .rename_to => |name| {
             try w.writeAll(" RENAME TO ");
@@ -1582,7 +1605,22 @@ pub fn printAlterMaterializedView(w: *Writer, ctx: Ctx, stmt: *const ast.AlterMa
                 .set_statistics => |value| try w.print(" SET STATISTICS {d}", .{value}),
                 .set_options => |params| try printParenList(w, ctx, " SET (", params, printStorageParam),
                 .reset_options => |names| try printParenList(w, ctx, " RESET (", names, printQualifiedName),
+                .set_storage => |name| {
+                    try w.writeAll(" SET STORAGE ");
+                    try printName(w, ctx, name);
+                },
             }
+        },
+        .cluster_on => |name| {
+            try w.writeAll(" CLUSTER ON ");
+            try printName(w, ctx, name);
+        },
+        .set_without_cluster => try w.writeAll(" SET WITHOUT CLUSTER"),
+        .rename_column => |rename| {
+            try w.writeAll(" RENAME COLUMN ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
         },
         .set_storage_params => |params| try printParenList(w, ctx, " SET (", params, printStorageParam),
         .reset_storage_params => |names| try printParenList(w, ctx, " RESET (", names, printQualifiedName),
@@ -3756,6 +3794,220 @@ fn printAlterSchema(
     }
 }
 
+/// Print the kind words of a text search
+/// object.
+fn printTextSearchKind(w: *Writer, kind: ast.TextSearchKind) Writer.Error!void {
+    try w.writeAll(enumText(ast.TextSearchKind, kind, .{
+        .configuration = "TEXT SEARCH CONFIGURATION ",
+        .dictionary = "TEXT SEARCH DICTIONARY ",
+        .parser = "TEXT SEARCH PARSER ",
+        .template = "TEXT SEARCH TEMPLATE ",
+    }));
+}
+
+/// Print one text search option.
+pub fn printTextSearchOption(
+    w: *Writer,
+    ctx: Ctx,
+    option: *const ast.TextSearchOption,
+) Writer.Error!void {
+    try printName(w, ctx, option.name);
+    try w.writeAll(" = ");
+    switch (option.value) {
+        .name => |name| try printQualifiedName(w, ctx, name),
+        .string => |value| try printStringLiteral(w, value),
+        .boolean => |value| try w.writeAll(if (value) "true" else "false"),
+    }
+}
+
+/// Print CREATE TEXT SEARCH.
+pub fn printCreateTextSearch(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.CreateTextSearch,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    try printTextSearchKind(w, stmt.kind);
+    try printQualifiedName(w, ctx, stmt.name);
+    try printParenList(w, ctx, " (", stmt.options, printTextSearchOption);
+}
+
+/// Print ALTER TEXT SEARCH.
+pub fn printAlterTextSearch(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.AlterTextSearch,
+) Writer.Error!void {
+    try w.writeAll("ALTER ");
+    try printTextSearchKind(w, stmt.kind);
+    try printQualifiedName(w, ctx, stmt.name);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .dictionary_options => |options| {
+            try printParenList(w, ctx, " (", options, printTextSearchOption);
+        },
+        .mapping => |mapping| {
+            switch (mapping.mode) {
+                .add => try w.writeAll(" ADD MAPPING"),
+                .alter => try w.writeAll(" ALTER MAPPING"),
+                .drop => {
+                    try w.writeAll(" DROP MAPPING");
+                    if (mapping.if_exists) try w.writeAll(" IF EXISTS");
+                },
+            }
+            if (mapping.tokens.len > 0) {
+                try w.writeAll(" FOR ");
+                try printCommaList(w, ctx, mapping.tokens, ", ", printName);
+            }
+            if (mapping.replace_from) |old| {
+                try w.writeAll(" REPLACE ");
+                try printQualifiedName(w, ctx, old);
+            }
+            if (mapping.dictionaries.len > 0) {
+                try w.writeAll(" WITH ");
+                try printCommaList(w, ctx, mapping.dictionaries, ", ", printQualifiedName);
+            }
+        },
+    }
+}
+
+/// Print CREATE TRANSFORM.
+pub fn printCreateTransform(
+    w: *Writer,
+    ctx: Ctx,
+    stmt: *const ast.CreateTransform,
+) Writer.Error!void {
+    try w.writeAll("CREATE ");
+    if (stmt.or_replace) try w.writeAll("OR REPLACE ");
+    try w.writeAll("TRANSFORM FOR ");
+    try printTypeName(w, ctx, &stmt.type_name);
+    try w.writeAll(" LANGUAGE ");
+    try printName(w, ctx, stmt.language);
+    try w.writeAll(" (");
+    var joiner: Joiner = .{ .sep = ", " };
+    if (stmt.from_function) |sig| {
+        try joiner.next(w);
+        try w.writeAll("FROM SQL WITH FUNCTION ");
+        try printGrantFunctionSignature(w, ctx, &sig);
+    }
+    if (stmt.to_function) |sig| {
+        try joiner.next(w);
+        try w.writeAll("TO SQL WITH FUNCTION ");
+        try printGrantFunctionSignature(w, ctx, &sig);
+    }
+    try w.writeByte(')');
+}
+
+/// Print ALTER TRIGGER.
+pub fn printAlterTrigger(w: *Writer, ctx: Ctx, stmt: *const ast.AlterTrigger) Writer.Error!void {
+    try w.writeAll("ALTER TRIGGER ");
+    try printName(w, ctx, stmt.name);
+    try w.writeAll(" ON ");
+    try printQualifiedName(w, ctx, stmt.table);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .depends_on_extension => |name| {
+            try w.writeAll(" DEPENDS ON EXTENSION ");
+            try printName(w, ctx, name);
+        },
+        .no_depends_on_extension => |name| {
+            try w.writeAll(" NO DEPENDS ON EXTENSION ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+/// Print ALTER VIEW.
+pub fn printAlterView(w: *Writer, ctx: Ctx, stmt: *const ast.AlterView) Writer.Error!void {
+    try w.writeAll("ALTER VIEW ");
+    if (stmt.if_exists) try w.writeAll("IF EXISTS ");
+    try printQualifiedName(w, ctx, stmt.name);
+    switch (stmt.action) {
+        .rename_to => |name| {
+            try w.writeAll(" RENAME TO ");
+            try printName(w, ctx, name);
+        },
+        .owner_to => |name| {
+            try w.writeAll(" OWNER TO ");
+            try printName(w, ctx, name);
+        },
+        .set_schema => |name| {
+            try w.writeAll(" SET SCHEMA ");
+            try printName(w, ctx, name);
+        },
+        .set_storage_params => |params| try printParenList(w, ctx, " SET (", params, printStorageParam),
+        .reset_storage_params => |names| try printParenList(w, ctx, " RESET (", names, printQualifiedName),
+        .alter_column => |alter_column| {
+            try w.writeAll(" ALTER COLUMN ");
+            try printName(w, ctx, alter_column.column);
+            if (alter_column.set_default) |expr| {
+                try w.writeAll(" SET DEFAULT ");
+                try writeExpr(w, ctx, expr, 0);
+            } else {
+                try w.writeAll(" DROP DEFAULT");
+            }
+        },
+        .rename_column => |rename| {
+            try w.writeAll(" RENAME COLUMN ");
+            try printName(w, ctx, rename.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rename.to);
+        },
+    }
+}
+
+/// Print ALTER LARGE OBJECT.
+pub fn printAlterLargeObject(w: *Writer, ctx: Ctx, stmt: *const ast.AlterLargeObject) Writer.Error!void {
+    try w.writeAll("ALTER LARGE OBJECT ");
+    try w.writeAll(stmt.oid);
+    try w.writeAll(" OWNER TO ");
+    try printName(w, ctx, stmt.owner);
+}
+
+/// Print ALTER DEFAULT PRIVILEGES.
+pub fn printAlterDefaultPrivileges(w: *Writer, ctx: Ctx, stmt: *const ast.AlterDefaultPrivileges) Writer.Error!void {
+    try w.writeAll("ALTER DEFAULT PRIVILEGES");
+    try printOptKeywordList(w, ctx, " FOR ROLE ", stmt.for_roles, printName);
+    try printOptKeywordList(w, ctx, " IN SCHEMA ", stmt.schemas, printName);
+    try w.writeAll(if (stmt.revoke) " REVOKE " else " GRANT ");
+    if (stmt.grant_option_for) try w.writeAll("GRANT OPTION FOR ");
+    if (stmt.all) |columns| {
+        try w.writeAll("ALL");
+        if (stmt.privileges_word) try w.writeAll(" PRIVILEGES");
+        try printOptParenList(w, ctx, " (", columns, printName);
+    } else {
+        try printCommaList(w, ctx, stmt.privileges, ", ", printPrivilege);
+    }
+    try w.writeAll(" ON ");
+    try w.writeAll(enumText(ast.AlterDefaultPrivileges.Target, stmt.target, .{
+        .tables = "TABLES",
+        .sequences = "SEQUENCES",
+        .functions = "FUNCTIONS",
+        .routines = "ROUTINES",
+        .types = "TYPES",
+        .schemas = "SCHEMAS",
+        .large_objects = "LARGE OBJECTS",
+    }));
+    try w.writeAll(if (stmt.revoke) " FROM " else " TO ");
+    try printCommaList(w, ctx, stmt.grantees, ", ", printGrantee);
+    if (stmt.with_grant_option) try w.writeAll(" WITH GRANT OPTION");
+    try printOptBehavior(w, stmt.behavior);
+}
+
 fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
     try w.writeAll("DROP ");
     try w.writeAll(enumText(@TypeOf(d.kind), d.kind, .{
@@ -3795,6 +4047,11 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         .event_trigger = "EVENT TRIGGER ",
         .statistics = "STATISTICS ",
         .routine = "ROUTINE ",
+        .text_search_configuration = "TEXT SEARCH CONFIGURATION ",
+        .text_search_dictionary = "TEXT SEARCH DICTIONARY ",
+        .text_search_parser = "TEXT SEARCH PARSER ",
+        .text_search_template = "TEXT SEARCH TEMPLATE ",
+        .transform = "TRANSFORM ",
     }));
     if (d.concurrently) try w.writeAll("CONCURRENTLY ");
     if (d.if_exists) try w.writeAll("IF EXISTS ");
@@ -3807,6 +4064,13 @@ fn printDrop(w: *Writer, ctx: Ctx, d: *const ast.Drop) Writer.Error!void {
         },
         .operator => {
             try printCommaList(w, ctx, d.operators, ", ", printOperatorSignature);
+        },
+        .transform => {
+            const transform = d.transform.?;
+            try w.writeAll("FOR ");
+            try printTypeName(w, ctx, &transform.type_name);
+            try w.writeAll(" LANGUAGE ");
+            try printName(w, ctx, transform.language);
         },
         .cast => {
             const cast = d.cast.?;

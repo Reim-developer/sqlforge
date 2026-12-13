@@ -639,6 +639,41 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             _ = try self.alterSchema(v);
             return &.{};
         },
+        .create_text_search => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateTextSearch(v);
+            return &.{};
+        },
+        .alter_text_search => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.alterTextSearch(v);
+            return &.{};
+        },
+        .create_transform => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkCreateTransform(v);
+            return &.{};
+        },
+        .alter_view => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterView(v);
+            return &.{};
+        },
+        .alter_trigger => |v| {
+            self.statement_kind = .ddl;
+            _ = try self.checkAlterTrigger(v);
+            return &.{};
+        },
+        .alter_large_object => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterLargeObject(v);
+            return &.{};
+        },
+        .alter_default_privileges => |v| {
+            self.statement_kind = .ddl;
+            try self.checkAlterDefaultPrivileges(v);
+            return &.{};
+        },
         .utility => |utility| {
             self.statement_kind = .other;
             return self.checkUtility(utility);

@@ -225,6 +225,8 @@ fn materializeSchema(comptime objects: model.Objects, comptime dialect: Dialect)
         .databases = model.constCopy([]const model.Database, objects.databases),
         .event_triggers = model.constCopy([]const model.EventTrigger, objects.event_triggers),
         .statistics = model.constCopy([]const model.Statistics, objects.statistics),
+        .text_search = model.constCopy([]const model.TextSearchObject, objects.text_search),
+        .transforms = model.constCopy([]const model.Transform, objects.transforms),
         .arena = null,
     };
 }

@@ -1637,6 +1637,8 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     const ti = try self.typeNameInfo(t.type_name, .cast);
                     if (std.mem.eql(u8, ti.declared, "regclass")) {
                         try self.checkRegclassLiteral(f.expr.span, t.value, false);
+                    } else if (std.mem.eql(u8, ti.declared, "regconfig")) {
+                        try self.checkRegconfigLiteral(f.expr.span, t.value);
                     } else if (ti.type_key.len > 0) {
                         if (self.findTypeIn(ti.type_key, ti.type_schema_key, false)) |ty| {
                             if (!self.userTypeLiteralValid(ty, t.value)) {
@@ -1966,6 +1968,8 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                     const string_literal = if (f.a.literal) |lit| if (lit.is_string) lit.text else null else null;
                     if (string_literal != null and std.mem.eql(u8, ti.declared, "regclass")) {
                         try self.checkRegclassLiteral(frame.span, string_literal.?, false);
+                    } else if (string_literal != null and std.mem.eql(u8, ti.declared, "regconfig")) {
+                        try self.checkRegconfigLiteral(frame.span, string_literal.?);
                     } else if (string_literal != null and ti.type_key.len > 0) {
                         if (self.findTypeIn(ti.type_key, ti.type_schema_key, false)) |ty| {
                             if (!self.userTypeLiteralValid(ty, string_literal.?)) {
@@ -3452,6 +3456,22 @@ fn pgFuncTail(self: anytype, f: *FuncFrame) CheckError!void {
             const first = f.arg_infos.constItems()[0];
             if (first.literal != null and first.literal.?.is_string) {
                 try self.checkRegclassLiteral(f.span, first.literal.?.text, sequence_family);
+            }
+        }
+        // The text search functions taking a
+        // configuration name resolve a string
+        // literal first argument at prepare
+        // time, as the regconfig coercion does.
+        const ts_config_family = std.mem.eql(u8, f.fn_name, "to_tsvector") or
+            std.mem.eql(u8, f.fn_name, "to_tsquery") or
+            std.mem.eql(u8, f.fn_name, "plainto_tsquery") or
+            std.mem.eql(u8, f.fn_name, "phraseto_tsquery") or
+            std.mem.eql(u8, f.fn_name, "websearch_to_tsquery") or
+            std.mem.eql(u8, f.fn_name, "ts_headline");
+        if (ts_config_family and f.arg_infos.len > 1) {
+            const first = f.arg_infos.constItems()[0];
+            if (first.literal != null and first.literal.?.is_string) {
+                try self.checkRegconfigLiteral(f.span, first.literal.?.text);
             }
         }
     } else {

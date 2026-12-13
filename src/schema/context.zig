@@ -1063,6 +1063,8 @@ pub fn Ctx(comptime InternerT: type) type {
         databases: []const model.Database = &.{},
         event_triggers: []const model.EventTrigger = &.{},
         statistics: []const model.Statistics = &.{},
+        text_search: []const model.TextSearchObject = &.{},
+        transforms: []const model.Transform = &.{},
         /// OVERRIDING SYSTEM VALUE is in force for
         /// the INSERT or MERGE action being checked:
         /// identity-always columns accept explicit
@@ -1201,6 +1203,8 @@ pub fn Ctx(comptime InternerT: type) type {
                 .databases = objs.databases,
                 .event_triggers = objs.event_triggers,
                 .statistics = objs.statistics,
+                .text_search = objs.text_search,
+                .transforms = objs.transforms,
                 .interner = interner,
                 .source = source,
                 .options = options,
@@ -1908,6 +1912,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const validateColumnDefExprs = ddl_mod.validateColumnDefExprs;
 
         pub const deriveCreateView = ddl_mod.deriveCreateView;
+        pub const validateViewStorageParams = ddl_mod.validateViewStorageParams;
 
         /// Derive the table shape of a CREATE VIRTUAL
         /// TABLE: present, with module-defined columns
@@ -2042,6 +2047,18 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const alterExtension = catalog_mod.alterExtension;
         pub const alterOperatorClass = catalog_mod.alterOperatorClass;
         pub const alterSchema = catalog_mod.alterSchema;
+        pub const findTextSearch = catalog_mod.findTextSearch;
+        pub const resolveTextSearch = catalog_mod.resolveTextSearch;
+        pub const checkCreateTextSearch = catalog_mod.checkCreateTextSearch;
+        pub const alterTextSearch = catalog_mod.alterTextSearch;
+        pub const checkDropTextSearch = catalog_mod.checkDropTextSearch;
+        pub const checkRegconfigLiteral = catalog_mod.checkRegconfigLiteral;
+        pub const checkCreateTransform = catalog_mod.checkCreateTransform;
+        pub const checkAlterView = objects_mod.checkAlterView;
+        pub const checkAlterTrigger = objects_mod.checkAlterTrigger;
+        pub const checkAlterDefaultPrivileges = admin_mod.checkAlterDefaultPrivileges;
+        pub const checkAlterLargeObject = admin_mod.checkAlterLargeObject;
+        pub const checkDropTransform = catalog_mod.checkDropTransform;
         pub const typeHasDependents = objects_mod.typeHasDependents;
 
         // -- user functions (functions.zig) ---------------------------

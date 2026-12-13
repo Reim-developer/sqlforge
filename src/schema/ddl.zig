@@ -1932,7 +1932,10 @@ fn viewUpdatableFlags(self: anytype, query: *const ast.Query, col_count: usize) 
     const tref = from.kind.table;
     const parts = tref.name.parts.constItems();
     const tkey = try self.nameKey(parts[parts.len - 1]);
-    const base = self.findTable(tkey) orelse return &.{};
+    const base = (if (parts.len == 2)
+        self.findTableInSchema(tkey, self.relationSchemaKey(try self.nameKey(parts[0])))
+    else
+        self.findTable(tkey)) orelse return &.{};
     if (base.virtual) return &.{};
     if (base.is_view and !base.view_updatable) return &.{};
     var flags: SmallVector(bool, 8) = .{};
@@ -2021,11 +2024,23 @@ fn isBoolOptionText(text: []const u8) bool {
 /// Returns true when a check_option option was
 /// written, so the auto-updatable rule applies to
 /// it as it does to the trailing clause.
-fn validateViewOptions(self: anytype, cv: *const ast.CreateView, display: []const u8) CheckError!bool {
+pub fn validateViewOptions(self: anytype, cv: *const ast.CreateView, display: []const u8) CheckError!bool {
+    const has_check_option = try validateViewStorageParams(self, cv.storage_params.constItems());
+    if (has_check_option and cv.check_option != null) {
+        try self.fail(cv.span, .constraint_violation, display, "parameter specified more than once: check_option", .{});
+    }
+    return has_check_option;
+}
+
+/// Validate view storage parameters (CREATE
+/// VIEW WITH (...) and ALTER VIEW SET (...)).
+/// Returns true when a check_option parameter
+/// was written.
+pub fn validateViewStorageParams(self: anytype, params: []const ast.StorageParam) CheckError!bool {
     if (self.dialect.object_namespace != .postgres) return false;
     var seen: SmallVector([]const u8, 2) = .{};
     var has_check_option = false;
-    for (cv.storage_params.constItems()) |param| {
+    for (params) |param| {
         const name = try std.ascii.allocLowerString(self.alloc, try self.qualifiedText(param.name));
         for (seen.constItems()) |prev| {
             if (std.mem.eql(u8, prev, name)) {
@@ -2055,9 +2070,6 @@ fn validateViewOptions(self: anytype, cv: *const ast.CreateView, display: []cons
                 try self.fail(param.span, .constraint_violation, name, "invalid value for enum option: {s}", .{name});
             }
         }
-    }
-    if (has_check_option and cv.check_option != null) {
-        try self.fail(cv.span, .constraint_violation, display, "parameter specified more than once: check_option", .{});
     }
     return has_check_option;
 }
@@ -2203,6 +2215,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
         .columns = try self.finish(Column, 8, &columns),
         .is_view = true,
         .view_updatable = updatable_flags.len > 0,
+        .check_option = cv.check_option != null or option_check,
         .unknown_columns = col_count == 0,
         .view_error = view_error,
         .view_error_diag = view_error_diag,
@@ -3343,6 +3356,11 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .event_trigger,
         .statistics,
         .routine,
+        .text_search_configuration,
+        .text_search_dictionary,
+        .text_search_parser,
+        .text_search_template,
+        .transform,
         => {
             _ = try self.checkDropObject(drop);
         },

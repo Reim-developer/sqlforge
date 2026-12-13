@@ -689,6 +689,11 @@ pub const Drop = struct {
         event_trigger,
         statistics,
         routine,
+        text_search_configuration,
+        text_search_dictionary,
+        text_search_parser,
+        text_search_template,
+        transform,
     },
     /// True when IF EXISTS was written.
     if_exists: bool,
@@ -717,6 +722,8 @@ pub const Drop = struct {
     operators: SmallVector(OperatorSignature, 1) = .{},
     /// DROP OPERATOR CLASS / FAMILY USING method.
     method: ?Name = null,
+    /// DROP TRANSFORM FOR type LANGUAGE language.
+    transform: ?Comment.Transform = null,
 
     /// A function or procedure signature. The
     /// argument list is absent when no parentheses
@@ -2362,6 +2369,10 @@ pub const AlterRole = struct {
 /// CREATE MATERIALIZED VIEW (a PostgreSQL form).
 pub const CreateMaterializedView = struct {
     span: Span,
+    /// True for CREATE UNLOGGED MATERIALIZED
+    /// VIEW, which PostgreSQL parses and
+    /// rejects semantically.
+    unlogged: bool = false,
     if_not_exists: bool = false,
     name: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
@@ -2380,7 +2391,16 @@ pub const CreateMaterializedView = struct {
 pub const AlterMaterializedView = struct {
     span: Span,
     if_exists: bool = false,
+    /// The relation name; empty parts for the
+    /// ALL IN TABLESPACE form.
     name: QualifiedName,
+    /// ALL IN TABLESPACE tablespace, when
+    /// written; the action is then SET
+    /// TABLESPACE.
+    all_in_tablespace: ?Name = null,
+    /// OWNED BY roles of the ALL IN TABLESPACE
+    /// form.
+    owned_by: SmallVector(Name, 2) = .{},
     action: Action,
 
     pub const Action = union(enum) {
@@ -2394,6 +2414,14 @@ pub const AlterMaterializedView = struct {
         set_access_method: Name,
         depends_on_extension: Name,
         no_depends_on_extension: Name,
+        cluster_on: Name,
+        set_without_cluster,
+        rename_column: RenameColumn,
+    };
+
+    pub const RenameColumn = struct {
+        from: Name,
+        to: Name,
     };
 
     pub const AlterColumn = struct {
@@ -2402,6 +2430,7 @@ pub const AlterMaterializedView = struct {
             set_statistics: i64,
             set_options: SmallVector(StorageParam, 2),
             reset_options: SmallVector(QualifiedName, 2),
+            set_storage: Name,
         },
     };
 };
@@ -3147,6 +3176,172 @@ pub const AlterSchema = struct {
     };
 };
 
+/// The kind of a text search object
+/// (PostgreSQL).
+pub const TextSearchKind = enum {
+    configuration,
+    dictionary,
+    parser,
+    template,
+};
+
+/// One option of a CREATE TEXT SEARCH or ALTER
+/// TEXT SEARCH DICTIONARY statement: a name and
+/// a value, which PostgreSQL's grammar admits
+/// as a qualified name, a string literal, or a
+/// boolean.
+pub const TextSearchOption = struct {
+    span: Span,
+    name: Name,
+    value: Value,
+
+    pub const Value = union(enum) {
+        name: QualifiedName,
+        string: []const u8,
+        boolean: bool,
+    };
+};
+
+/// CREATE TEXT SEARCH CONFIGURATION, DICTIONARY,
+/// PARSER, or TEMPLATE (PostgreSQL forms). The
+/// option list is the parenthesized list as
+/// written; the checker validates it against
+/// the kind.
+pub const CreateTextSearch = struct {
+    span: Span,
+    kind: TextSearchKind,
+    name: QualifiedName,
+    options: SmallVector(TextSearchOption, 4) = .{},
+};
+
+/// ALTER TEXT SEARCH CONFIGURATION, DICTIONARY,
+/// PARSER, or TEMPLATE (PostgreSQL forms).
+pub const AlterTextSearch = struct {
+    span: Span,
+    kind: TextSearchKind,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        /// ALTER TEXT SEARCH DICTIONARY name
+        /// (options).
+        dictionary_options: SmallVector(TextSearchOption, 2),
+        mapping: Mapping,
+    };
+
+    /// One configuration mapping action: ADD
+    /// MAPPING FOR tokens WITH dictionaries,
+    /// ALTER MAPPING FOR tokens WITH
+    /// dictionaries, ALTER MAPPING [FOR tokens]
+    /// REPLACE old WITH new, or DROP MAPPING
+    /// [IF EXISTS] FOR tokens.
+    pub const Mapping = struct {
+        mode: enum { add, alter, drop },
+        if_exists: bool = false,
+        tokens: SmallVector(Name, 2) = .{},
+        dictionaries: SmallVector(QualifiedName, 2) = .{},
+        replace_from: ?QualifiedName = null,
+    };
+};
+
+/// CREATE [OR REPLACE] TRANSFORM FOR type
+/// LANGUAGE language (PostgreSQL form).
+pub const CreateTransform = struct {
+    span: Span,
+    or_replace: bool = false,
+    type_name: TypeName,
+    language: Name,
+    from_function: ?Grant.FunctionSignature = null,
+    to_function: ?Grant.FunctionSignature = null,
+};
+
+/// ALTER TRIGGER name ON table (a PostgreSQL
+/// form).
+pub const AlterTrigger = struct {
+    span: Span,
+    name: Name,
+    table: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        depends_on_extension: Name,
+        no_depends_on_extension: Name,
+    };
+};
+
+/// ALTER VIEW (a PostgreSQL form).
+pub const AlterView = struct {
+    span: Span,
+    if_exists: bool = false,
+    name: QualifiedName,
+    action: Action,
+
+    pub const Action = union(enum) {
+        rename_to: Name,
+        owner_to: Name,
+        set_schema: Name,
+        set_storage_params: SmallVector(StorageParam, 2),
+        reset_storage_params: SmallVector(QualifiedName, 2),
+        alter_column: AlterColumn,
+        rename_column: AlterMaterializedView.RenameColumn,
+    };
+
+    pub const AlterColumn = struct {
+        column: Name,
+        /// SET DEFAULT expression, or null for
+        /// DROP DEFAULT.
+        set_default: ?*Expr,
+    };
+};
+
+/// ALTER LARGE OBJECT oid OWNER TO role (a
+/// PostgreSQL form). Large objects are
+/// installation state; the checker validates
+/// the role and reports the object unchecked.
+pub const AlterLargeObject = struct {
+    span: Span,
+    oid: []const u8,
+    owner: Name,
+};
+
+/// ALTER DEFAULT PRIVILEGES (a PostgreSQL
+/// form): a privilege grant or revoke over an
+/// object kind, for future objects.
+pub const AlterDefaultPrivileges = struct {
+    span: Span,
+    revoke: bool = false,
+    /// REVOKE GRANT OPTION FOR.
+    grant_option_for: bool = false,
+    /// FOR ROLE / FOR USER roles; empty is the
+    /// current role.
+    for_roles: SmallVector(Name, 2) = .{},
+    /// IN SCHEMA schemas; empty is global.
+    schemas: SmallVector(Name, 2) = .{},
+    /// ALL [PRIVILEGES], with the column list
+    /// PostgreSQL rejects semantically.
+    all: ?SmallVector(Name, 2) = null,
+    privileges_word: bool = false,
+    privileges: SmallVector(Grant.Privilege, 2) = .{},
+    target: Target,
+    grantees: SmallVector(Grant.Grantee, 2),
+    with_grant_option: bool = false,
+    behavior: ?enum { cascade, restrict } = null,
+
+    pub const Target = enum {
+        tables,
+        sequences,
+        functions,
+        routines,
+        types,
+        schemas,
+        large_objects,
+    };
+};
+
 /// A PostgreSQL utility statement: transaction
 /// control beyond BEGIN, CALL, DO, cursors, COPY,
 /// LOCK, notifications, maintenance, and the
@@ -3594,6 +3789,20 @@ pub const Statement = struct {
         alter_operator_class: *AlterOperatorClass,
         /// ALTER SCHEMA.
         alter_schema: *AlterSchema,
+        /// CREATE TEXT SEARCH object.
+        create_text_search: *CreateTextSearch,
+        /// ALTER TEXT SEARCH object.
+        alter_text_search: *AlterTextSearch,
+        /// CREATE TRANSFORM.
+        create_transform: *CreateTransform,
+        /// ALTER TRIGGER.
+        alter_trigger: *AlterTrigger,
+        /// ALTER VIEW.
+        alter_view: *AlterView,
+        /// ALTER LARGE OBJECT.
+        alter_large_object: *AlterLargeObject,
+        /// ALTER DEFAULT PRIVILEGES.
+        alter_default_privileges: *AlterDefaultPrivileges,
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,
