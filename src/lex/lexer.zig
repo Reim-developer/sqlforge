@@ -1017,7 +1017,7 @@ test "lexer prefixed literals and dollar quoting" {
     defer testing.allocator.free(ks);
     try testing.expectEqualSlices(Kind, &.{
         .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
-        .dollar_param, .colon_param, .custom_op,  .word, .eof,
+        .dollar_param, .colon_param, .custom_op,  .word,          .eof,
     }, ks);
 }
 

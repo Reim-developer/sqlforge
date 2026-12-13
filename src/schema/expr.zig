@@ -173,9 +173,9 @@ fn operatorOperandOk(side: []const u8, info: ExprInfo) bool {
 /// the rest is any.
 fn operatorResultClass(text: []const u8, left: ?ExprInfo, right: ExprInfo) TypeClass {
     const boolean_ops = [_][]const u8{
-        "=", "<>", "!=", "<", ">", "<=", ">=", "~", "~*", "!~", "!~*",
-        "~~", "~~*", "!~~", "!~~*", "@>", "<@", "?", "?|", "?&", "@?",
-        "@@", "^@", "&&", "<->", "===", "!==", "||=",
+        "=",  "<>",  "!=",  "<",    ">",   "<=",  ">=", "~",  "~*", "!~", "!~*",
+        "~~", "~~*", "!~~", "!~~*", "@>",  "<@",  "?",  "?|", "?&", "@?", "@@",
+        "^@", "&&",  "<->", "===",  "!==", "||=",
     };
     for (boolean_ops) |op| {
         if (std.mem.eql(u8, text, op)) return .boolean;
@@ -224,7 +224,8 @@ pub fn resolveOperator(
     else
         "";
     if (op.schema != null and !self.knownSchema(schema_key) and
-        !self.dialect.isCatalogSchema(schema_key)) {
+        !self.dialect.isCatalogSchema(schema_key))
+    {
         try self.fail(op.span, .unknown_schema, self.nameText(op.schema.?), "schema does not exist: {s}", .{self.nameText(op.schema.?)});
         return .any;
     }
