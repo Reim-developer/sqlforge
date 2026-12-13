@@ -61,3 +61,15 @@ test "set time zone interval form" {
     try roundTrip("SET TIME ZONE INTERVAL '1' HOUR");
     try roundTrip("SET TIME ZONE INTERVAL '1' HOUR TO MINUTE");
 }
+
+test "base type name option case round-trips" {
+    try roundTrip(
+        "CREATE TYPE base_t (INPUT = base_in, " ++
+            "OUTPUT = base_out, STORAGE = 'N')",
+    );
+    try roundTrip(
+        "CREATE TYPE base_t (INPUT = base_in, " ++
+            "OUTPUT = base_out, ALIGNMENT = int4, " ++
+            "STORAGE = plain)",
+    );
+}

@@ -2524,10 +2524,15 @@ fn printBaseName(
         try joiner.next(w);
         try w.writeAll(keyword);
         try w.writeAll(" = ");
+        // Bare only for a lowercase identifier: an
+        // uppercase value written as a string
+        // (STORAGE = 'N') would fold to lower case
+        // on re-parse.
         const bare = value.len > 0 and
-            (std.ascii.isAlphabetic(value[0]) or value[0] == '_') and
+            (std.ascii.isLower(value[0]) or value[0] == '_') and
             for (value) |c| {
-                if (!std.ascii.isAlphanumeric(c) and c != '_') break false;
+                if (!std.ascii.isLower(c) and
+                    !std.ascii.isDigit(c) and c != '_') break false;
             } else true;
         if (bare) {
             try w.writeAll(value);
