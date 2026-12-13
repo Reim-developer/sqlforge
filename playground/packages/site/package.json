@@ -14,17 +14,15 @@
     "@types/node": "^24.10.1",
     "linkinator": "^8.1.0",
     "serve": "^14.2.8",
-    "sharp": "^0.34.5",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
   },
   "name": "@sqlforge/site",
   "private": true,
   "scripts": {
-    "build": "npm run build:wasm && npm run build:api && npm run build:content && npm run build:og && astro build",
+    "build": "npm run build:wasm && npm run build:api && npm run build:content && astro build",
     "build:api": "node scripts/generate-api.mjs",
     "build:content": "node scripts/sync-content.mjs",
-    "build:og": "node scripts/make-og.mjs",
     "build:wasm": "cd ../../.. && zig build playground-wasm",
     "dev": "npm run build:wasm && npm run build:api && npm run build:content && astro dev",
     "test": "vitest run",
