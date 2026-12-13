@@ -679,6 +679,17 @@ fn stepSelectList(w: *Writer, ctx: Ctx, f: *SelectListFrame) Writer.Error!void {
                     f.index += 1;
                 },
                 .expr => |ae| {
+                    // A whole-row expression item with
+                    // no alias parenthesizes: bare
+                    // name.* re-parses as the
+                    // qualified-star expansion item.
+                    if (ae.expr.kind == .row_star and ae.alias == null) {
+                        try w.writeByte('(');
+                        try printQualifiedName(w, ctx, ae.expr.kind.row_star);
+                        try w.writeAll(".*)");
+                        f.index += 1;
+                        return;
+                    }
                     f.stage = .item_done;
                     try pushFrame(ctx, .{ .expr = .{ .e = ae.expr, .ctx_bp = 0 } });
                 },
