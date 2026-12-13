@@ -1088,6 +1088,9 @@ pub fn parseDrop(self: anytype) Error!Statement {
     // PostgreSQL forms, never inlined into this
     // dispatch for the same frame-size reason as
     // the CREATE object parsers.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("owned")) {
+        return try @call(.never_inline, @TypeOf(self.*).parseDropOwned, .{ self, start });
+    }
     if (@TypeOf(self.*).dialect_desc.pg_fragments and
         (self.atKw(.function) or self.atKw(.procedure) or self.atKw(.type) or
             self.atWord("domain") or self.atWord("schema") or

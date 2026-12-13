@@ -560,6 +560,11 @@ fn nameRole(
     if (P == Utility.Notify and isField(field, "channel")) return .{ .role = .notify_channel };
     if (P == Utility.Cluster and isField(field, "index")) return .{ .role = .index_reference };
     if (P == ast.Statement.MaintenanceTable and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == Utility.SecurityLabel and isField(field, "provider")) return .{ .role = .storage_parameter };
+    if (P == Utility.ImportForeignSchema and isField(field, "remote")) return .{ .role = .schema_reference };
+    if (P == Utility.ImportForeignSchema and isField(field, "server")) return .{ .role = .storage_parameter };
+    if (P == Utility.ImportForeignSchema and isField(field, "local")) return .{ .role = .schema_reference };
+    if (P == Utility.ImportForeignSchema and isField(field, "tables")) return .{ .role = .table_reference };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "listen")) return .{ .role = .notify_channel };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "unlisten")) return .{ .role = .notify_channel };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };

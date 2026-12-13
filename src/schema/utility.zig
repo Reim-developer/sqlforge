@@ -53,6 +53,51 @@ pub fn checkUtility(
         .cluster => |*cluster| return checkCluster(self, cluster, false),
         .repack => |*repack| return checkCluster(self, repack, true),
         .wait_for_lsn => |*wait| return checkWait(self, stmt.span, wait),
+        .security_label => |*label| {
+            const comment: ast.Comment = .{
+                .span = stmt.span,
+                .target = label.target,
+                .text = label.label,
+            };
+            try self.checkComment(&comment);
+            // No security label provider is modeled;
+            // provider existence is installation
+            // state.
+            try self.noteUnchecked(stmt.span, "security label provider");
+            return &.{};
+        },
+        .reassign_owned => |*reassign| {
+            for (reassign.from.constItems()) |*role| {
+                try checkOwnedRole(self, role);
+            }
+            try checkOwnedRole(self, &reassign.to);
+            return &.{};
+        },
+        .drop_owned => |*drop| {
+            for (drop.roles.constItems()) |*role| {
+                try checkOwnedRole(self, role);
+            }
+            return &.{};
+        },
+        .import_foreign_schema => |*import| {
+            // Foreign servers are not modeled yet;
+            // the seam is the unchecked note.
+            try self.noteUnchecked(import.server.span, "foreign server");
+            const local_key = try self.nameKey(import.local);
+            if (!self.knownSchema(local_key)) {
+                try self.fail(import.local.span, .unknown_schema, self.nameText(import.local), "no such schema: {s}", .{self.nameText(import.local)});
+            }
+            for (import.options.constItems()) |*option| {
+                const value = option.value orelse {
+                    try failOption(self, option, "IMPORT FOREIGN SCHEMA option requires a string value");
+                    continue;
+                };
+                if (value != .string) {
+                    try failOption(self, option, "IMPORT FOREIGN SCHEMA option requires a string value");
+                }
+            }
+            return &.{};
+        },
         .declare_cursor => |*decl| {
             _ = try checkDeclareCursor(self, decl);
             return &.{};
@@ -847,4 +892,18 @@ pub fn checkAnalyzePg(
 ) CheckError![]const ResultColumn {
     try checkMaintenance(self, analyze.options.constItems(), analyze.tables.constItems(), true);
     return &.{};
+}
+
+/// Validate one role specification of REASSIGN
+/// OWNED BY and DROP OWNED BY. PUBLIC is not a
+/// role here, as PostgreSQL rejects it.
+fn checkOwnedRole(
+    self: anytype,
+    grantee: *const ast.Grant.Grantee,
+) CheckError!void {
+    switch (grantee.kind) {
+        .role => |name| _ = try self.checkRole(name),
+        .public => try self.fail(grantee.span, .constraint_violation, "public", "role does not exist: public", .{}),
+        .current_role, .current_user, .session_user => {},
+    }
 }

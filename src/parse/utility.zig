@@ -694,3 +694,129 @@ pub fn parseAnalyzePg(self: anytype) Error!Statement {
     }
     return .{ .span = start.span, .kind = .{ .analyze = analyze } };
 }
+
+/// Parse SECURITY LABEL (PostgreSQL). The
+/// SECURITY keyword is current on entry. The
+/// object kinds PostgreSQL admits here are a
+/// subset of the COMMENT ON kinds.
+pub fn parseSecurityLabel(self: anytype) Error!Statement {
+    const start = try self.expectKw(.security, "SECURITY");
+    if (!self.eatWord("label")) {
+        return self.fail(.unexpected_token, "LABEL");
+    }
+    var label: ast.Utility.SecurityLabel = .{
+        .target = undefined,
+        .label = null,
+    };
+    if (self.eatKw(.for_)) {
+        label.provider = try self.parseColId();
+    }
+    _ = try self.expectKw(.on, "ON");
+    label.target = try self.parseCommentTarget();
+    switch (label.target) {
+        .cast,
+        .constraint_on_table,
+        .constraint_on_domain,
+        .operator,
+        .operator_class,
+        .operator_family,
+        .policy_on_table,
+        .rule_on_table,
+        .transform,
+        .trigger_on_table,
+        => return self.fail(.unexpected_token, "object kind"),
+        else => {},
+    }
+    _ = try self.expectKw(.is, "IS");
+    if (!self.eatKw(.null)) {
+        label.label = try parseStringValue(self);
+    }
+    return boxUtility(self, start.span, .{ .security_label = label });
+}
+
+/// Parse a comma-separated role list.
+fn parseOwnedRoles(
+    self: anytype,
+) Error!mem.SmallVector(ast.Grant.Grantee, 2) {
+    var roles: mem.SmallVector(ast.Grant.Grantee, 2) = .{};
+    while (true) {
+        try roles.append(self.arena, try self.parseGrantee());
+        if (!self.eat(.comma)) break;
+    }
+    return roles;
+}
+
+/// Parse REASSIGN OWNED BY (PostgreSQL).
+pub fn parseReassignOwned(self: anytype) Error!Statement {
+    const start = try self.expectKw(.reassign, "REASSIGN");
+    if (!self.eatWord("owned")) {
+        return self.fail(.unexpected_token, "OWNED");
+    }
+    _ = try self.expectKw(.by, "BY");
+    const from = try parseOwnedRoles(self);
+    _ = try self.expectKw(.to, "TO");
+    const to = try self.parseGrantee();
+    return boxUtility(self, start.span, .{ .reassign_owned = .{
+        .from = from,
+        .to = to,
+    } });
+}
+
+/// Parse DROP OWNED BY (PostgreSQL). The DROP
+/// keyword is consumed and OWNED is current.
+pub fn parseDropOwned(self: anytype, start: Token) Error!Statement {
+    if (!self.eatWord("owned")) {
+        return self.fail(.unexpected_token, "OWNED");
+    }
+    _ = try self.expectKw(.by, "BY");
+    var drop: ast.Utility.DropOwned = .{
+        .roles = try parseOwnedRoles(self),
+    };
+    if (self.eatKw(.cascade)) {
+        drop.cascade = true;
+    } else {
+        _ = self.eatKw(.restrict);
+    }
+    return boxUtility(self, start.span, .{ .drop_owned = drop });
+}
+
+/// Parse IMPORT FOREIGN SCHEMA (PostgreSQL).
+pub fn parseImportForeignSchema(self: anytype) Error!Statement {
+    const start = try self.expectKw(.import, "IMPORT");
+    if (!self.eatWord("foreign")) {
+        return self.fail(.unexpected_token, "FOREIGN");
+    }
+    if (!self.eatWord("schema")) {
+        return self.fail(.unexpected_token, "SCHEMA");
+    }
+    var import: ast.Utility.ImportForeignSchema = .{
+        .remote = try self.parseColId(),
+        .server = undefined,
+        .local = undefined,
+    };
+    if (self.eatWord("limit")) {
+        _ = try self.expectKw(.to, "TO");
+        import.limit = .limit_to;
+    } else if (self.eatWord("except")) {
+        import.limit = .except;
+    }
+    if (import.limit != .none) {
+        _ = try self.expect(.lparen, "'('");
+        while (true) {
+            try import.tables.append(self.arena, try self.parseColId());
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    _ = try self.expectKw(.from, "FROM");
+    if (!self.eatWord("server")) {
+        return self.fail(.unexpected_token, "SERVER");
+    }
+    import.server = try self.parseColId();
+    _ = try self.expectKw(.into, "INTO");
+    import.local = try self.parseColId();
+    if (self.eatWord("options")) {
+        import.options = try parseOptionList(self);
+    }
+    return boxUtility(self, start.span, .{ .import_foreign_schema = import });
+}

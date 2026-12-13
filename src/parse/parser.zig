@@ -429,6 +429,11 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseWait = utility_mod.parseWait;
         pub const parseVacuumPg = utility_mod.parseVacuumPg;
         pub const parseAnalyzePg = utility_mod.parseAnalyzePg;
+        pub const parseSecurityLabel = utility_mod.parseSecurityLabel;
+        pub const parseReassignOwned = utility_mod.parseReassignOwned;
+        pub const parseDropOwned = utility_mod.parseDropOwned;
+        pub const parseImportForeignSchema = utility_mod.parseImportForeignSchema;
+        pub const parseCommentTarget = admin_mod.parseCommentTarget;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -736,6 +741,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .repack, &stmtRepack },
                     .{ .wait, &stmtWait },
                     .{ .analyse, &stmtAnalyze },
+                    .{ .security, &stmtSecurityLabel },
+                    .{ .reassign, &stmtReassignOwned },
+                    .{ .import, &stmtImportForeignSchema },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -905,6 +913,18 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtWait(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseWait, .{self});
+        }
+
+        fn stmtSecurityLabel(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseSecurityLabel, .{self});
+        }
+
+        fn stmtReassignOwned(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseReassignOwned, .{self});
+        }
+
+        fn stmtImportForeignSchema(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseImportForeignSchema, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

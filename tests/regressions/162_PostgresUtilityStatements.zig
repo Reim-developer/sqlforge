@@ -304,3 +304,38 @@ test "VACUUM and ANALYZE option lists and table lists" {
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "VACUUM (BUFFER_USAGE_LIMIT 'bogus')"));
     try testing.expectEqual(schema.Status.ok, try status(base_ddl, "VACUUM (VERBOSE, VERBOSE) t"));
 }
+
+test "SECURITY LABEL, OWNED BY, and IMPORT FOREIGN SCHEMA" {
+    try roundTrips("SECURITY LABEL ON TABLE t IS 'label'");
+    try roundTrips("SECURITY LABEL FOR selinux ON COLUMN t.a IS NULL");
+    try roundTrips("SECURITY LABEL ON FUNCTION f(int) IS 'x'");
+    try roundTrips("REASSIGN OWNED BY app_user TO CURRENT_USER");
+    try roundTrips("DROP OWNED BY app_user CASCADE");
+    try roundTrips("IMPORT FOREIGN SCHEMA remote LIMIT TO (t1, t2) FROM SERVER srv INTO public OPTIONS (import_default 'true')");
+    try roundTrips("IMPORT FOREIGN SCHEMA remote EXCEPT (t1) FROM SERVER srv INTO public");
+    try rejectsPostgres("SECURITY LABEL ON CAST (int AS text) IS 'x'");
+    try rejectsPostgres("SECURITY LABEL ON TRIGGER trg ON t IS 'x'");
+    try rejectsPostgres("IMPORT FOREIGN SCHEMA remote LIMIT TO () FROM SERVER srv INTO public");
+    try rejectsSqlite("SECURITY LABEL ON TABLE t IS 'x'");
+    try rejectsSqlite("DROP OWNED BY app_user");
+
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "SECURITY LABEL ON TABLE t IS 'x'"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "SECURITY LABEL ON TABLE nosuch IS 'x'"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "REASSIGN OWNED BY app_user TO CURRENT_USER"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "REASSIGN OWNED BY nosuch TO app_user"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "DROP OWNED BY PUBLIC"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO public"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "IMPORT FOREIGN SCHEMA remote FROM SERVER srv INTO nosuchschema"));
+
+    // Ownership derivation: objects created under
+    // SET ROLE drop with DROP OWNED BY.
+    const owned = base_ddl ++ "SET ROLE app_user; CREATE TABLE owned_t (a int); SET ROLE NONE;";
+    try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, owned ++ " DROP OWNED BY app_user; SELECT a FROM owned_t;", schema.postgres));
+    var kept = try schema.fromDdl(testing.allocator, owned ++ " REASSIGN OWNED BY app_user TO CURRENT_USER; DROP OWNED BY app_user;", schema.postgres);
+    defer kept.deinit();
+    var found = false;
+    for (kept.objects.tables) |table| {
+        if (std.mem.eql(u8, table.name, "owned_t")) found = true;
+    }
+    try testing.expect(found);
+}

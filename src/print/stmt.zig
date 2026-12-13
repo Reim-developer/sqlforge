@@ -1025,7 +1025,18 @@ fn printGrantFunctionSignature(w: *Writer, ctx: Ctx, sig: *const ast.Grant.Funct
 /// Print COMMENT ON.
 pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error!void {
     try w.writeAll("COMMENT ON ");
-    switch (stmt.target) {
+    try printCommentTarget(w, ctx, stmt.target);
+    try w.writeAll(" IS ");
+    if (stmt.text) |text| {
+        try printStringLiteral(w, text);
+    } else {
+        try w.writeAll("NULL");
+    }
+}
+
+/// Print a COMMENT ON or SECURITY LABEL object.
+pub fn printCommentTarget(w: *Writer, ctx: Ctx, target: ast.Comment.Target) Writer.Error!void {
+    switch (target) {
         .access_method => |name| {
             try w.writeAll("ACCESS METHOD ");
             try printName(w, ctx, name);
@@ -1197,12 +1208,6 @@ pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error
             try w.writeAll("VIEW ");
             try printQualifiedName(w, ctx, name);
         },
-    }
-    try w.writeAll(" IS ");
-    if (stmt.text) |text| {
-        try printStringLiteral(w, text);
-    } else {
-        try w.writeAll("NULL");
     }
 }
 
@@ -3625,6 +3630,61 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             if (wait.options.len != 0) {
                 try w.writeAll(" WITH ");
                 try printOptionList(w, ctx, wait.options.constItems());
+            }
+        },
+        .security_label => |*label| {
+            try w.writeAll("SECURITY LABEL");
+            if (label.provider) |provider| {
+                try w.writeAll(" FOR ");
+                try printName(w, ctx, provider);
+            }
+            try w.writeAll(" ON ");
+            try printCommentTarget(w, ctx, label.target);
+            try w.writeAll(" IS ");
+            if (label.label) |text| {
+                try printStringLiteral(w, text);
+            } else {
+                try w.writeAll("NULL");
+            }
+        },
+        .reassign_owned => |*reassign| {
+            try w.writeAll("REASSIGN OWNED BY ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (reassign.from.constItems()) |*role| {
+                try joiner.next(w);
+                try printGrantee(w, ctx, role);
+            }
+            try w.writeAll(" TO ");
+            try printGrantee(w, ctx, &reassign.to);
+        },
+        .drop_owned => |*drop| {
+            try w.writeAll("DROP OWNED BY ");
+            var joiner: Joiner = .{ .sep = ", " };
+            for (drop.roles.constItems()) |*role| {
+                try joiner.next(w);
+                try printGrantee(w, ctx, role);
+            }
+            if (drop.cascade) try w.writeAll(" CASCADE");
+        },
+        .import_foreign_schema => |*import| {
+            try w.writeAll("IMPORT FOREIGN SCHEMA ");
+            try printName(w, ctx, import.remote);
+            if (import.limit != .none) {
+                try w.writeAll(if (import.limit == .limit_to) " LIMIT TO (" else " EXCEPT (");
+                var joiner: Joiner = .{ .sep = ", " };
+                for (import.tables.constItems()) |table| {
+                    try joiner.next(w);
+                    try printName(w, ctx, table);
+                }
+                try w.writeByte(')');
+            }
+            try w.writeAll(" FROM SERVER ");
+            try printName(w, ctx, import.server);
+            try w.writeAll(" INTO ");
+            try printName(w, ctx, import.local);
+            if (import.options.len != 0) {
+                try w.writeAll(" OPTIONS ");
+                try printOptionList(w, ctx, import.options.constItems());
             }
         },
         .do_ => |*do_stmt| {

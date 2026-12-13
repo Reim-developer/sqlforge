@@ -2526,6 +2526,45 @@ pub const Utility = struct {
         repack: Cluster,
         /// WAIT FOR LSN lsn [WITH (options)].
         wait_for_lsn: Wait,
+        /// SECURITY LABEL [FOR provider] ON
+        /// object IS label.
+        security_label: SecurityLabel,
+        /// REASSIGN OWNED BY roles TO role.
+        reassign_owned: ReassignOwned,
+        /// DROP OWNED BY roles [CASCADE].
+        drop_owned: DropOwned,
+        /// IMPORT FOREIGN SCHEMA remote FROM
+        /// SERVER server INTO local.
+        import_foreign_schema: ImportForeignSchema,
+    };
+
+    /// SECURITY LABEL.
+    pub const SecurityLabel = struct {
+        provider: ?Name = null,
+        target: Comment.Target,
+        label: ?[]const u8,
+    };
+
+    /// REASSIGN OWNED BY.
+    pub const ReassignOwned = struct {
+        from: SmallVector(Grant.Grantee, 2),
+        to: Grant.Grantee,
+    };
+
+    /// DROP OWNED BY.
+    pub const DropOwned = struct {
+        roles: SmallVector(Grant.Grantee, 2),
+        cascade: bool = false,
+    };
+
+    /// IMPORT FOREIGN SCHEMA.
+    pub const ImportForeignSchema = struct {
+        remote: Name,
+        limit: enum { none, limit_to, except } = .none,
+        tables: SmallVector(Name, 2) = .{},
+        server: Name,
+        local: Name,
+        options: SmallVector(Option, 2) = .{},
     };
 
     /// LOCK.

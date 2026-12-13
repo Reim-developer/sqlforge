@@ -852,7 +852,7 @@ fn parseOperatorClassName(self: anytype) Error!ast.Comment.OperatorClassName {
 }
 
 /// Parse the object kind and name of COMMENT ON.
-fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
+pub fn parseCommentTarget(self: anytype) Error!ast.Comment.Target {
     if (self.eatWord("access")) {
         if (!self.eatWord("method")) {
             return self.fail(.unexpected_token, "METHOD");

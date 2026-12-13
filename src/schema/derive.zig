@@ -272,6 +272,7 @@ pub fn deriveCore(
     }
     for (statements) |*stmt| {
         syncCtx(&ctx, &state);
+        const owned_before = OwnedCounts.capture(&state);
         switch (stmt.kind) {
             .create_table => try deriveCreateRelation(alloc, &ctx, &state, stmt),
             .create_view => try deriveCreateRelation(alloc, &ctx, &state, stmt),
@@ -326,6 +327,7 @@ pub fn deriveCore(
                 try ctx.noteUnchecked(stmt.span, "non-DDL statement ignored during derivation");
             },
         }
+        owned_before.stamp(&state);
     }
     // Deep-copy strings so the schema does not borrow from
     // the parse's interner.
@@ -354,6 +356,45 @@ pub fn deriveCore(
     };
 }
 
+/// Counts of the owned-object collections before
+/// one statement, so objects it creates can be
+/// stamped with the current owner.
+const OwnedCounts = struct {
+    tables: usize,
+    functions: usize,
+    sequences: usize,
+    types: usize,
+    schemas: usize,
+    extensions: usize,
+    opclasses: usize,
+    aggregates: usize,
+
+    fn capture(state: *const DeriveState) OwnedCounts {
+        return .{
+            .tables = state.tables.len,
+            .functions = state.functions.len,
+            .sequences = state.sequences.len,
+            .types = state.types.len,
+            .schemas = state.schemas.len,
+            .extensions = state.extensions.len,
+            .opclasses = state.opclasses.len,
+            .aggregates = state.aggregates.len,
+        };
+    }
+
+    fn stamp(self: OwnedCounts, state: *DeriveState) void {
+        if (state.current_owner.len == 0) return;
+        for (state.tables.items()[self.tables..]) |*item| item.owner_key = state.current_owner;
+        for (state.functions.items()[self.functions..]) |*item| item.owner_key = state.current_owner;
+        for (state.sequences.items()[self.sequences..]) |*item| item.owner_key = state.current_owner;
+        for (state.types.items()[self.types..]) |*item| item.owner_key = state.current_owner;
+        for (state.schemas.items()[self.schemas..]) |*item| item.owner_key = state.current_owner;
+        for (state.extensions.items()[self.extensions..]) |*item| item.owner_key = state.current_owner;
+        for (state.opclasses.items()[self.opclasses..]) |*item| item.owner_key = state.current_owner;
+        for (state.aggregates.items()[self.aggregates..]) |*item| item.owner_key = state.current_owner;
+    }
+};
+
 /// The schema state one derivation threads through
 /// its statements.
 const DeriveState = struct {
@@ -374,6 +415,11 @@ const DeriveState = struct {
     aggregates: mem.SmallVector(model.Aggregate, 2) = .{},
     prepared: mem.SmallVector(model.Prepared, 2) = .{},
     cursors: mem.SmallVector(model.Cursor, 2) = .{},
+    /// Match key of the role SET ROLE or SET
+    /// SESSION AUTHORIZATION selected; empty for
+    /// the default session owner. Objects created
+    /// under it carry it as their owner.
+    current_owner: []const u8 = "",
 };
 
 /// Derive one CREATE TABLE, VIEW, or VIRTUAL
@@ -455,9 +501,31 @@ fn deriveCreateIndexTrigger(alloc: std.mem.Allocator, ctx: anytype, state: *Deri
 /// object.
 fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt: *const ast.Statement) DeriveError!void {
     switch (stmt.kind) {
-        .set_stmt => |set_stmt| try ctx.checkSet(set_stmt),
+        .set_stmt => |set_stmt| {
+            const diags_before = ctx.diags.len;
+            try ctx.checkSet(set_stmt);
+            if (ctx.diags.len == diags_before) {
+                switch (set_stmt.kind) {
+                    .role => |role| state.current_owner = if (role) |name|
+                        try ctx.nameKey(name)
+                    else
+                        "",
+                    .session_authorization => |role| state.current_owner = if (role) |name|
+                        try ctx.nameKey(name)
+                    else
+                        "",
+                    else => {},
+                }
+            }
+        },
         .show_stmt => |show_stmt| _ = try ctx.checkShow(show_stmt),
-        .reset_stmt => |reset_stmt| try ctx.checkReset(reset_stmt),
+        .reset_stmt => |reset_stmt| {
+            try ctx.checkReset(reset_stmt);
+            switch (reset_stmt.kind) {
+                .role, .session_authorization => state.current_owner = "",
+                else => {},
+            }
+        },
         .truncate => |truncate| try ctx.checkTruncate(truncate),
         .prepare => |prepare| {
             const diags_before = ctx.diags.len;
@@ -495,6 +563,27 @@ fn deriveAdmin(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt
                     state.cursors = kept;
                 } else {
                     state.cursors = .{};
+                }
+            },
+            .reassign_owned => |*reassign| {
+                const diags_before = ctx.diags.len;
+                _ = try ctx.checkUtility(utility);
+                if (ctx.diags.len == diags_before) {
+                    const to_key = try ownedRoleKey(ctx, &reassign.to);
+                    for (reassign.from.constItems()) |*role| {
+                        const from_key = try ownedRoleKey(ctx, role);
+                        reassignOwned(state, from_key, to_key);
+                    }
+                }
+            },
+            .drop_owned => |*drop| {
+                const diags_before = ctx.diags.len;
+                _ = try ctx.checkUtility(utility);
+                if (ctx.diags.len == diags_before) {
+                    for (drop.roles.constItems()) |*role| {
+                        const key = try ownedRoleKey(ctx, role);
+                        try dropOwned(alloc, state, key);
+                    }
                 }
             },
             .discard => |target| {
@@ -1746,4 +1835,37 @@ fn deriveSelectInto(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState,
         .temp = into.temp,
         .schema_key = schema_key,
     });
+}
+
+/// The owner match key of a REASSIGN or DROP
+/// OWNED role specification. The session-role
+/// specifications name the current owner.
+fn ownedRoleKey(ctx: anytype, grantee: *const ast.Grant.Grantee) DeriveError![]const u8 {
+    return switch (grantee.kind) {
+        .role => |name| try ctx.nameKey(name),
+        else => "",
+    };
+}
+
+fn reassignOwned(state: *DeriveState, from_key: []const u8, to_key: []const u8) void {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates" }) |field| {
+        for (@field(state, field).items()) |*item| {
+            if (std.mem.eql(u8, item.owner_key, from_key)) {
+                item.owner_key = to_key;
+            }
+        }
+    }
+}
+
+fn dropOwned(alloc: std.mem.Allocator, state: *DeriveState, key: []const u8) DeriveError!void {
+    inline for (.{ "tables", "functions", "sequences", "types", "schemas", "extensions", "opclasses", "aggregates" }) |field| {
+        const vector = &@field(state, field);
+        var kept: @TypeOf(vector.*) = .{};
+        for (vector.constItems()) |item| {
+            if (!std.mem.eql(u8, item.owner_key, key) or key.len == 0) {
+                try kept.append(alloc, item);
+            }
+        }
+        vector.* = kept;
+    }
 }

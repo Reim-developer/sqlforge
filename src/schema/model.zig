@@ -92,6 +92,10 @@ pub const Identity = struct {
 pub const Table = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     columns: []const Column,
     without_rowid: bool = false,
     strict: bool = false,
@@ -302,6 +306,10 @@ pub const Trigger = struct {
 pub const UserSchema = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
 };
 
 /// One installed extension (PostgreSQL
@@ -309,6 +317,10 @@ pub const UserSchema = struct {
 pub const Extension = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     /// Match key of the schema its objects were
     /// installed into; empty for the main schema.
     schema_key: []const u8 = "",
@@ -322,6 +334,10 @@ pub const Extension = struct {
 pub const Sequence = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     /// Match key of its schema; empty for the main
     /// schema. Temporary sequences carry `temp`.
     schema_key: []const u8 = "",
@@ -360,6 +376,10 @@ pub const FunctionParam = struct {
 pub const UserFunction = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     /// Match key of its schema; empty for the main
     /// schema.
     schema_key: []const u8 = "",
@@ -391,6 +411,10 @@ pub const UserFunction = struct {
 pub const UserType = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     /// Match key of its schema; empty for the main
     /// schema.
     schema_key: []const u8 = "",
@@ -434,6 +458,10 @@ pub const UserType = struct {
 pub const OperatorClass = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     schema_key: []const u8 = "",
     /// Access method match key (`btree`, `hash`,
     /// and the rest).
@@ -502,6 +530,10 @@ pub const Operator = struct {
 pub const Aggregate = struct {
     name: []const u8,
     key: []const u8,
+    /// Match key of the owning role when
+    /// derivation recorded one (SET ROLE);
+    /// empty for the default session owner.
+    owner_key: []const u8 = "",
     schema_key: []const u8 = "",
     arg_ids: []const []const u8 = &.{},
     ordered_ids: []const []const u8 = &.{},
