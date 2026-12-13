@@ -15,6 +15,7 @@ const Interner = interner_mod.Interner;
 const Expr = ast.Expr;
 
 const printName = printer_core.printName;
+const printNameQuoted = printer_core.printNameQuoted;
 const printQualifiedName = printer_core.printQualifiedName;
 const printCommaList = printer_core.printCommaList;
 const printTypeName = printer_core.printTypeName;
@@ -2675,7 +2676,28 @@ fn printBaseTypeOptions(
     try printBaseText(w, &joiner, "DELIMITER", opts.delimiter);
     for (opts.generic_options.constItems()) |*option| {
         try joiner.next(w);
-        try printName(w, ctx, option.name);
+        // A generic option named like a recognized
+        // option ("INPUT") prints quoted: bare, it
+        // would fold to the recognized option on
+        // re-parse.
+        const opt_text = ctx.interner.str(option.name.id);
+        const recognized = for ([_][]const u8{
+            "input",         "output",    "receive",
+            "send",          "typmod_in", "typmod_out",
+            "analyze",       "subscript", "internallength",
+            "passedbyvalue", "alignment", "storage",
+            "like",          "category",  "preferred",
+            "default",       "element",   "delimiter",
+            "collatable",
+        }) |word| {
+            if (std.ascii.eqlIgnoreCase(opt_text, word))
+                break true;
+        } else false;
+        if (recognized) {
+            try printNameQuoted(w, ctx, option.name);
+        } else {
+            try printName(w, ctx, option.name);
+        }
         if (option.value) |value| {
             try w.writeAll(" = ");
             switch (value.kind) {
