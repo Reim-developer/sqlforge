@@ -554,6 +554,9 @@ fn nameRole(
     if (P == Utility.Do and isField(field, "language")) return .{ .role = .language_name };
     if (P == Utility.DeclareCursor and isField(field, "name")) return .{ .role = .cursor_definition };
     if (P == Utility.Fetch and isField(field, "cursor")) return .{ .role = .cursor_reference };
+    if (P == Utility.Copy.Table and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == Utility.Option and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == Utility.Option.Value and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == Utility and isField(field, "kind") and U == Utility.Kind and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
@@ -688,6 +691,7 @@ fn qnRole(
     if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
     if (P == AlterMaterializedView.AlterColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
     if (P == Utility.Call and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == Utility.Copy.Table and isField(field, "name")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

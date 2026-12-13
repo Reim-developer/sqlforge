@@ -38,6 +38,7 @@ pub fn checkUtility(
             return &.{};
         },
         .call => |*call| return checkCall(self, stmt, call),
+        .copy => |*copy| return checkCopy(self, stmt, copy),
         .declare_cursor => |*decl| {
             _ = try checkDeclareCursor(self, decl);
             return &.{};
@@ -208,4 +209,324 @@ pub fn checkDeclareCursor(
         .hold = decl.hold orelse false,
         .result_columns = outcome.cols,
     };
+}
+
+/// The lower-case name of an option, for table
+/// dispatch.
+fn optionKey(self: anytype, option: *const ast.Utility.Option) CheckError![]const u8 {
+    return self.nameKey(option.name);
+}
+
+/// Find an option by lower-case name.
+fn findOption(
+    self: anytype,
+    options: []const ast.Utility.Option,
+    name: []const u8,
+) CheckError!?*const ast.Utility.Option {
+    for (options) |*option| {
+        if (std.mem.eql(u8, try optionKey(self, option), name)) return option;
+    }
+    return null;
+}
+
+/// The word or string value of an option,
+/// lower-cased, or null for other shapes.
+fn optionWord(self: anytype, option: *const ast.Utility.Option) CheckError!?[]const u8 {
+    const value = option.value orelse return null;
+    return switch (value) {
+        .word => |word| try self.rawKey(word),
+        .string => |string| try self.rawKey(string),
+        else => null,
+    };
+}
+
+/// The Boolean value of an option: true when the
+/// option is present without a value, the parsed
+/// value for true/false/on/off/1/0 forms, and
+/// null for a value PostgreSQL rejects.
+fn optionBool(self: anytype, option: *const ast.Utility.Option) CheckError!?bool {
+    const value = option.value orelse return true;
+    return switch (value) {
+        .word, .string => blk: {
+            const word = (try optionWord(self, option)).?;
+            if (std.mem.eql(u8, word, "true") or std.mem.eql(u8, word, "on")) break :blk true;
+            if (std.mem.eql(u8, word, "false") or std.mem.eql(u8, word, "off")) break :blk false;
+            break :blk null;
+        },
+        .number => |number| blk: {
+            const parsed = std.fmt.parseInt(i64, number, 10) catch break :blk null;
+            break :blk parsed != 0;
+        },
+        .columns, .star => null,
+    };
+}
+
+/// Reject an option with a diagnostic.
+fn failOption(
+    self: anytype,
+    option: *const ast.Utility.Option,
+    message: []const u8,
+) CheckError!void {
+    try self.fail(option.name.span, .constraint_violation, self.nameText(option.name), "{s}: {s}", .{ message, self.nameText(option.name) });
+}
+
+/// Check COPY: the relation and columns resolve,
+/// the query form checks, and every option is
+/// recognized and applicable to the direction
+/// and format, as PostgreSQL validates at
+/// prepare.
+fn checkCopy(
+    self: anytype,
+    stmt: *const ast.Utility,
+    copy: *const ast.Utility.Copy,
+) CheckError![]const ResultColumn {
+    _ = stmt;
+    var table: ?*const model.Table = null;
+    var copy_columns: SmallVector([]const u8, 4) = .{};
+    switch (copy.target) {
+        .statement => |inner| {
+            switch (inner.kind) {
+                .query => |query| _ = try self.checkQuery(query, null),
+                .insert => |*insert| _ = try self.checkInsert(insert),
+                .update => |*update| _ = try self.checkUpdate(update),
+                .delete => |*delete| _ = try self.checkDelete(delete),
+                .merge => |merge| _ = try self.checkMerge(merge),
+                else => try self.fail(inner.span, .constraint_violation, "", "COPY query must be a SELECT, VALUES, TABLE, or data-modifying statement with RETURNING", .{}),
+            }
+        },
+        .table => |*target| {
+            table = try self.resolveTable(target.name);
+            if (table) |resolved| {
+                if (resolved.is_view or resolved.is_sequence or
+                    (resolved.is_materialized_view and copy.direction == .from))
+                {
+                    try self.fail(target.name.span, .constraint_violation, resolved.name, "cannot copy {s} relation: {s}", .{ if (copy.direction == .to) "from" else "to", resolved.name });
+                }
+                if (target.columns.len != 0) {
+                    for (target.columns.constItems()) |column| {
+                        const key = try self.nameKey(column);
+                        for (copy_columns.constItems()) |seen| {
+                            if (std.mem.eql(u8, seen, key)) {
+                                try self.fail(column.span, .duplicate_object, self.nameText(column), "column specified more than once: {s}", .{self.nameText(column)});
+                            }
+                        }
+                        if (!resolved.unknown_columns and resolved.column(key) == null) {
+                            try self.fail(column.span, .unknown_column, self.nameText(column), "column does not exist: {s}", .{self.nameText(column)});
+                        }
+                        try copy_columns.append(self.alloc, key);
+                    }
+                } else {
+                    for (resolved.columns) |column| {
+                        try copy_columns.append(self.alloc, column.key);
+                    }
+                }
+            }
+        },
+    }
+    if (copy.where) |where| {
+        if (copy.direction == .to) {
+            try self.fail(where.span, .constraint_violation, "", "WHERE clause not allowed with COPY TO", .{});
+        } else if (table) |resolved| {
+            var scope: context_mod.Scope = .{};
+            try scope.bindings.append(self.alloc, self.makeBinding(resolved.key, resolved.name, try self.tableCols(resolved), resolved));
+            _ = try self.checkExpr(where, &scope, .{ .allow_agg = false, .allow_window = false });
+        }
+    }
+    try checkCopyOptions(self, copy, table, copy_columns.constItems());
+    return &.{};
+}
+
+/// Validate the COPY option list.
+fn checkCopyOptions(
+    self: anytype,
+    copy: *const ast.Utility.Copy,
+    table: ?*const model.Table,
+    copy_columns: []const []const u8,
+) CheckError!void {
+    const options = copy.options.constItems();
+    const known = [_][]const u8{
+        "format",         "freeze",        "delimiter", "null",
+        "header",         "quote",         "escape",    "force_quote",
+        "force_not_null", "force_null",    "encoding",  "on_error",
+        "reject_limit",   "log_verbosity", "default",
+    };
+    for (options, 0..) |*option, i| {
+        const key = try optionKey(self, option);
+        var recognized = false;
+        for (known) |name| {
+            if (std.mem.eql(u8, key, name)) recognized = true;
+        }
+        if (!recognized) {
+            try failOption(self, option, "COPY option not recognized");
+        }
+        for (options[0..i]) |*earlier| {
+            if (std.mem.eql(u8, try optionKey(self, earlier), key)) {
+                try failOption(self, option, "conflicting or redundant COPY options");
+            }
+        }
+    }
+    var format: []const u8 = "text";
+    if (try findOption(self, options, "format")) |option| {
+        const word = try optionWord(self, option);
+        if (word == null or !(std.mem.eql(u8, word.?, "text") or
+            std.mem.eql(u8, word.?, "csv") or std.mem.eql(u8, word.?, "binary")))
+        {
+            try failOption(self, option, "COPY format not recognized");
+        } else {
+            format = word.?;
+        }
+    }
+    const csv = std.mem.eql(u8, format, "csv");
+    const binary = std.mem.eql(u8, format, "binary");
+    const to = copy.direction == .to;
+    if (try findOption(self, options, "freeze")) |option| {
+        const value = try optionBool(self, option);
+        if (value == null) {
+            try failOption(self, option, "freeze requires a Boolean value");
+        } else if (value.? and to) {
+            try failOption(self, option, "FREEZE cannot be used with COPY TO");
+        }
+    }
+    if (try findOption(self, options, "header")) |option| {
+        const word = try optionWord(self, option);
+        if (word != null and std.mem.eql(u8, word.?, "match")) {
+            if (to) try failOption(self, option, "HEADER MATCH cannot be used with COPY TO");
+            if (binary) try failOption(self, option, "HEADER MATCH cannot be used with binary format");
+        } else {
+            const value = try optionBool(self, option);
+            if (value == null) {
+                try failOption(self, option, "header requires a Boolean value or match");
+            } else if (value.? and binary) {
+                try failOption(self, option, "HEADER cannot be used with binary format");
+            }
+        }
+    }
+    for ([_][]const u8{ "delimiter", "quote", "escape" }) |name| {
+        if (try findOption(self, options, name)) |option| {
+            const value = option.value orelse {
+                try failOption(self, option, "COPY option requires a string value");
+                continue;
+            };
+            switch (value) {
+                .string => |string| {
+                    if (string.len != 1) {
+                        try failOption(self, option, "COPY character option must be a single one-byte character");
+                    }
+                },
+                else => try failOption(self, option, "COPY option requires a string value"),
+            }
+            if (binary and std.mem.eql(u8, name, "delimiter")) {
+                try failOption(self, option, "cannot specify DELIMITER in BINARY mode");
+            }
+            if (!csv and !std.mem.eql(u8, name, "delimiter")) {
+                try failOption(self, option, "COPY option requires CSV mode");
+            }
+        }
+    }
+    for ([_][]const u8{ "null", "default" }) |name| {
+        if (try findOption(self, options, name)) |option| {
+            const value = option.value orelse {
+                try failOption(self, option, "COPY option requires a string value");
+                continue;
+            };
+            if (value != .string) {
+                try failOption(self, option, "COPY option requires a string value");
+            }
+            if (std.mem.eql(u8, name, "default") and to) {
+                try failOption(self, option, "DEFAULT cannot be used with COPY TO");
+            }
+        }
+    }
+    if (try findOption(self, options, "encoding")) |option| {
+        const value = option.value orelse {
+            try failOption(self, option, "encoding requires a string value");
+            return;
+        };
+        if (value != .string) {
+            try failOption(self, option, "encoding requires a valid encoding name");
+        } else {
+            // Encoding-name validity is installation
+            // state the modeled schema does not carry.
+            try self.noteUnchecked(option.name.span, "COPY encoding");
+        }
+    }
+    for ([_][]const u8{ "force_quote", "force_not_null", "force_null" }) |name| {
+        if (try findOption(self, options, name)) |option| {
+            if (!csv) try failOption(self, option, "COPY option requires CSV mode");
+            if (std.mem.eql(u8, name, "force_quote") and !to) {
+                try failOption(self, option, "FORCE_QUOTE cannot be used with COPY FROM");
+            }
+            if (!std.mem.eql(u8, name, "force_quote") and to) {
+                try failOption(self, option, "COPY option cannot be used with COPY TO");
+            }
+            const value = option.value orelse {
+                try failOption(self, option, "COPY option requires a column list");
+                continue;
+            };
+            switch (value) {
+                .star => {
+                    if (!std.mem.eql(u8, name, "force_quote")) {
+                        try failOption(self, option, "COPY option requires a column list");
+                    }
+                },
+                .columns => |columns| {
+                    for (columns.constItems()) |column| {
+                        const key = try self.nameKey(column);
+                        if (table) |resolved| {
+                            if (!resolved.unknown_columns and resolved.column(key) == null) {
+                                try self.fail(column.span, .unknown_column, self.nameText(column), "column does not exist: {s}", .{self.nameText(column)});
+                                continue;
+                            }
+                        }
+                        var referenced = false;
+                        for (copy_columns) |copy_column| {
+                            if (std.mem.eql(u8, copy_column, key)) referenced = true;
+                        }
+                        if (table != null and !referenced) {
+                            try self.fail(column.span, .constraint_violation, self.nameText(column), "COPY option column not referenced by COPY: {s}", .{self.nameText(column)});
+                        }
+                    }
+                },
+                else => try failOption(self, option, "COPY option requires a column list"),
+            }
+        }
+    }
+    var on_error: ?[]const u8 = null;
+    if (try findOption(self, options, "on_error")) |option| {
+        if (to) try failOption(self, option, "ON_ERROR cannot be used with COPY TO");
+        const word = try optionWord(self, option);
+        if (word == null or !(std.mem.eql(u8, word.?, "stop") or
+            std.mem.eql(u8, word.?, "ignore") or std.mem.eql(u8, word.?, "set_null")))
+        {
+            try failOption(self, option, "COPY ON_ERROR value not recognized");
+        } else {
+            on_error = word.?;
+        }
+    }
+    if (try findOption(self, options, "reject_limit")) |option| {
+        if (on_error == null or !std.mem.eql(u8, on_error.?, "ignore")) {
+            try failOption(self, option, "REJECT_LIMIT requires ON_ERROR ignore");
+        }
+        const value = option.value orelse {
+            try failOption(self, option, "REJECT_LIMIT requires a positive integer");
+            return;
+        };
+        switch (value) {
+            .number => |number| {
+                const parsed = std.fmt.parseInt(i64, number, 10) catch 0;
+                if (parsed <= 0) {
+                    try failOption(self, option, "REJECT_LIMIT requires a positive integer");
+                }
+            },
+            else => try failOption(self, option, "REJECT_LIMIT requires a positive integer"),
+        }
+    }
+    if (try findOption(self, options, "log_verbosity")) |option| {
+        const word = try optionWord(self, option);
+        if (word == null or !(std.mem.eql(u8, word.?, "default") or
+            std.mem.eql(u8, word.?, "verbose") or std.mem.eql(u8, word.?, "silent")))
+        {
+            try failOption(self, option, "COPY LOG_VERBOSITY value not recognized");
+        }
+    }
 }

@@ -3498,6 +3498,46 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
                 try w.writeAll("ALL");
             }
         },
+        .copy => |*copy| {
+            try w.writeAll("COPY ");
+            switch (copy.target) {
+                .table => |*table| {
+                    try printQualifiedName(w, ctx, table.name);
+                    if (table.columns.len != 0) {
+                        try w.writeAll(" (");
+                        var joiner: Joiner = .{ .sep = ", " };
+                        for (table.columns.constItems()) |column| {
+                            try joiner.next(w);
+                            try printName(w, ctx, column);
+                        }
+                        try w.writeByte(')');
+                    }
+                },
+                .statement => |inner| {
+                    try w.writeByte('(');
+                    try printStatement(w, ctx, inner);
+                    try w.writeByte(')');
+                },
+            }
+            try w.writeAll(if (copy.direction == .to) " TO " else " FROM ");
+            switch (copy.endpoint) {
+                .stdin => try w.writeAll("STDIN"),
+                .stdout => try w.writeAll("STDOUT"),
+                .file => |path| try printStringLiteral(w, path),
+                .program => |command| {
+                    try w.writeAll("PROGRAM ");
+                    try printStringLiteral(w, command);
+                },
+            }
+            if (copy.options.len != 0) {
+                try w.writeAll(" WITH ");
+                try printOptionList(w, ctx, copy.options.constItems());
+            }
+            if (copy.where) |where| {
+                try w.writeAll(" WHERE ");
+                try printExpr(w, ctx, where);
+            }
+        },
         .do_ => |*do_stmt| {
             try w.writeAll("DO ");
             if (do_stmt.language) |language| {
@@ -3508,4 +3548,37 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             try printStringLiteral(w, do_stmt.body);
         },
     }
+}
+
+/// Print a parenthesized option list.
+pub fn printOptionList(
+    w: *Writer,
+    ctx: Ctx,
+    options: []const ast.Utility.Option,
+) Writer.Error!void {
+    try w.writeByte('(');
+    var joiner: Joiner = .{ .sep = ", " };
+    for (options) |option| {
+        try joiner.next(w);
+        try printName(w, ctx, option.name);
+        if (option.value) |value| {
+            try w.writeByte(' ');
+            switch (value) {
+                .word => |word| try w.writeAll(word),
+                .string => |string| try printStringLiteral(w, string),
+                .number => |number| try w.writeAll(number),
+                .star => try w.writeByte('*'),
+                .columns => |columns| {
+                    try w.writeByte('(');
+                    var inner: Joiner = .{ .sep = ", " };
+                    for (columns.constItems()) |column| {
+                        try inner.next(w);
+                        try printName(w, ctx, column);
+                    }
+                    try w.writeByte(')');
+                },
+            }
+        }
+    }
+    try w.writeByte(')');
 }

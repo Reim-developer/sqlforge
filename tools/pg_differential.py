@@ -104,6 +104,17 @@ ANALYSIS_42601 = (
     "each INTERSECT query must have the same number of columns",
     "each EXCEPT query must have the same number of columns",
     "columns available but",
+    "WHERE clause not allowed with COPY TO",
+    "cannot specify DELIMITER in BINARY mode",
+    "conflicting or redundant options",
+    "positional argument cannot follow named argument",
+    "requires a Boolean value",
+    "COPY option",
+    "unrecognized VACUUM option",
+    "unrecognized ANALYZE option",
+    "unrecognized REPACK option",
+    "unrecognized CLUSTER option",
+    "unrecognized WAIT option",
 )
 
 

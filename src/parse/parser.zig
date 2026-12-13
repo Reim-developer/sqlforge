@@ -415,6 +415,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDeclareCursor = utility_mod.parseDeclareCursor;
         pub const parseFetch = utility_mod.parseFetch;
         pub const parseCloseCursor = utility_mod.parseCloseCursor;
+        pub const parseCopy = utility_mod.parseCopy;
+        pub const parseOptionList = utility_mod.parseOptionList;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -710,6 +712,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .fetch, &stmtFetch },
                     .{ .move, &stmtFetch },
                     .{ .close, &stmtCloseCursor },
+                    .{ .copy, &stmtCopy },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -835,6 +838,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtCloseCursor(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseCloseCursor, .{self});
+        }
+
+        fn stmtCopy(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCopy, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {

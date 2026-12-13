@@ -239,3 +239,193 @@ pub fn parseCloseCursor(self: anytype) Error!Statement {
     const name = try self.parseColId();
     return boxUtility(self, start.span, .{ .close_cursor = name });
 }
+
+/// Parse a string literal value.
+fn parseStringValue(self: anytype) Error![]const u8 {
+    if (!self.atStringLiteral()) {
+        return self.fail(.expected_expression, "string literal");
+    }
+    return self.decodeAnyString(self.advance());
+}
+
+/// Parse one parenthesized option list, the
+/// opening parenthesis current on entry:
+/// `(name [value], ...)`. Shared by COPY,
+/// VACUUM, ANALYZE, WAIT, REPACK, and IMPORT
+/// FOREIGN SCHEMA.
+pub fn parseOptionList(
+    self: anytype,
+) Error!mem.SmallVector(ast.Utility.Option, 2) {
+    var options: mem.SmallVector(ast.Utility.Option, 2) = .{};
+    _ = try self.expect(.lparen, "(");
+    while (true) {
+        var option: ast.Utility.Option = .{
+            .name = try self.parseNameLoose(),
+        };
+        if (self.at(.lparen)) {
+            _ = self.advance();
+            var columns: mem.SmallVector(ast.Name, 2) = .{};
+            while (true) {
+                try columns.append(self.arena, try self.parseColId());
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, ")");
+            option.value = .{ .columns = columns };
+        } else if (self.eat(.star)) {
+            option.value = .star;
+        } else if (self.atStringLiteral()) {
+            option.value = .{ .string = try parseStringValue(self) };
+        } else if (self.at(.number) or self.at(.minus) or self.at(.plus)) {
+            option.value = .{ .number = try parseSignedNumberText(self) };
+        } else if (self.cur().kind == .word or self.cur().kind == .quoted_ident) {
+            option.value = .{ .word = self.advance().text };
+        }
+        try options.append(self.arena, option);
+        if (!self.eat(.comma)) break;
+    }
+    _ = try self.expect(.rparen, ")");
+    return options;
+}
+
+/// Parse a possibly signed numeric literal and
+/// return its text with the sign.
+fn parseSignedNumberText(self: anytype) Error![]const u8 {
+    var sign: []const u8 = "";
+    if (self.eat(.minus)) {
+        sign = "-";
+    } else {
+        _ = self.eat(.plus);
+    }
+    const tok = self.cur();
+    if (tok.kind != .number) {
+        return self.fail(.unexpected_token, "number");
+    }
+    _ = self.advance();
+    if (sign.len == 0) return tok.text;
+    return std.mem.concat(self.arena, u8, &.{ sign, tok.text }) catch error.OutOfMemory;
+}
+
+/// Append one normalized legacy COPY option.
+fn appendCopyOption(
+    self: anytype,
+    options: *mem.SmallVector(ast.Utility.Option, 2),
+    span: Span,
+    name: []const u8,
+    value: ?ast.Utility.Option.Value,
+) Error!void {
+    try options.append(self.arena, .{
+        .name = try self.internName(span, name),
+        .value = value,
+    });
+}
+
+/// Parse COPY (PostgreSQL). The COPY keyword is
+/// current on entry. Legacy options normalize
+/// into the WITH option list.
+pub fn parseCopy(self: anytype) Error!Statement {
+    const start = try self.expectKw(.copy, "COPY");
+    var copy: ast.Utility.Copy = .{
+        .target = undefined,
+        .direction = .to,
+        .endpoint = .stdout,
+    };
+    if (self.at(.lparen)) {
+        _ = self.advance();
+        const inner = try self.create(Statement, undefined);
+        inner.* = try self.parseStatement();
+        _ = try self.expect(.rparen, ")");
+        copy.target = .{ .statement = inner };
+        _ = try self.expectKw(.to, "TO");
+        copy.direction = .to;
+    } else {
+        var table: ast.Utility.Copy.Table = .{
+            .name = try self.parsePgQualifiedName(),
+        };
+        if (self.eat(.lparen)) {
+            while (true) {
+                try table.columns.append(self.arena, try self.parseColId());
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, ")");
+        }
+        copy.target = .{ .table = table };
+        if (self.eatKw(.to)) {
+            copy.direction = .to;
+        } else if (self.eatKw(.from)) {
+            copy.direction = .from;
+        } else {
+            return self.fail(.unexpected_token, "TO or FROM");
+        }
+    }
+    if (self.eatWord("stdin")) {
+        copy.endpoint = .stdin;
+    } else if (self.eatWord("stdout")) {
+        copy.endpoint = .stdout;
+    } else if (self.eatWord("program")) {
+        copy.endpoint = .{ .program = try parseStringValue(self) };
+    } else if (self.atStringLiteral()) {
+        copy.endpoint = .{ .file = try parseStringValue(self) };
+    } else {
+        return self.fail(.unexpected_token, "STDIN, STDOUT, PROGRAM, or file");
+    }
+    if (self.eatKw(.with)) {
+        copy.options = try parseOptionList(self);
+    } else {
+        // Legacy option forms.
+        while (true) {
+            const span = self.cur().span;
+            if (self.eatKw(.binary)) {
+                try appendCopyOption(self, &copy.options, span, "format", .{ .word = "binary" });
+            } else if (self.eatWord("csv")) {
+                try appendCopyOption(self, &copy.options, span, "format", .{ .word = "csv" });
+            } else if (self.eatWord("freeze")) {
+                try appendCopyOption(self, &copy.options, span, "freeze", null);
+            } else if (self.eatWord("header")) {
+                try appendCopyOption(self, &copy.options, span, "header", null);
+            } else if (self.eatWord("delimiter")) {
+                _ = self.eatKw(.as);
+                try appendCopyOption(self, &copy.options, span, "delimiter", .{ .string = try parseStringValue(self) });
+            } else if (self.eatKw(.null)) {
+                _ = self.eatKw(.as);
+                try appendCopyOption(self, &copy.options, span, "null", .{ .string = try parseStringValue(self) });
+            } else if (self.eatWord("quote")) {
+                _ = self.eatKw(.as);
+                try appendCopyOption(self, &copy.options, span, "quote", .{ .string = try parseStringValue(self) });
+            } else if (self.eatWord("escape")) {
+                _ = self.eatKw(.as);
+                try appendCopyOption(self, &copy.options, span, "escape", .{ .string = try parseStringValue(self) });
+            } else if (self.eatWord("encoding")) {
+                try appendCopyOption(self, &copy.options, span, "encoding", .{ .string = try parseStringValue(self) });
+            } else if (self.atWord("force")) {
+                _ = self.advance();
+                if (self.eatWord("quote")) {
+                    if (self.eat(.star)) {
+                        try appendCopyOption(self, &copy.options, span, "force_quote", .star);
+                    } else {
+                        var columns: mem.SmallVector(ast.Name, 2) = .{};
+                        while (true) {
+                            try columns.append(self.arena, try self.parseColId());
+                            if (!self.eat(.comma)) break;
+                        }
+                        try appendCopyOption(self, &copy.options, span, "force_quote", .{ .columns = columns });
+                    }
+                } else {
+                    const not_null = self.eatKw(.not);
+                    if (!self.eatKw(.null)) {
+                        return self.fail(.unexpected_token, "QUOTE, NOT NULL, or NULL");
+                    }
+                    var columns: mem.SmallVector(ast.Name, 2) = .{};
+                    while (true) {
+                        try columns.append(self.arena, try self.parseColId());
+                        if (!self.eat(.comma)) break;
+                    }
+                    try appendCopyOption(self, &copy.options, span, if (not_null) "force_not_null" else "force_null", .{ .columns = columns });
+                }
+            } else break;
+        }
+    }
+    if (self.eatKw(.where)) {
+        copy.where = try self.parseExpr();
+    }
+    return boxUtility(self, start.span, .{ .copy = copy });
+}

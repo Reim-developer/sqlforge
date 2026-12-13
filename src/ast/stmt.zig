@@ -2500,6 +2500,58 @@ pub const Utility = struct {
         fetch: Fetch,
         /// CLOSE cursor, or CLOSE ALL (null).
         close_cursor: ?Name,
+        /// COPY table or query TO or FROM an
+        /// endpoint with options.
+        copy: Copy,
+    };
+
+    /// One name-value option of a parenthesized
+    /// option list (COPY, VACUUM, ANALYZE, WAIT,
+    /// REPACK, IMPORT FOREIGN SCHEMA).
+    pub const Option = struct {
+        name: Name,
+        value: ?Value = null,
+
+        pub const Value = union(enum) {
+            /// A bare word (true, csv, match).
+            word: []const u8,
+            /// A string literal, unescaped.
+            string: []const u8,
+            /// A numeric literal, with sign.
+            number: []const u8,
+            /// A parenthesized column list.
+            columns: SmallVector(Name, 2),
+            /// The `*` form.
+            star,
+        };
+    };
+
+    /// COPY.
+    pub const Copy = struct {
+        target: Target,
+        direction: enum { to, from },
+        endpoint: Endpoint,
+        options: SmallVector(Option, 2) = .{},
+        /// The COPY FROM row filter.
+        where: ?*Expr = null,
+
+        pub const Target = union(enum) {
+            table: Table,
+            /// COPY (statement) TO.
+            statement: *Statement,
+        };
+
+        pub const Table = struct {
+            name: QualifiedName,
+            columns: SmallVector(Name, 2) = .{},
+        };
+
+        pub const Endpoint = union(enum) {
+            stdin,
+            stdout,
+            file: []const u8,
+            program: []const u8,
+        };
     };
 
     /// DECLARE CURSOR.

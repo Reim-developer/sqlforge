@@ -185,3 +185,41 @@ test "DECLARE CURSOR, FETCH, MOVE, and CLOSE" {
     // CLOSE in derivation removes the cursor.
     try testing.expectError(error.DeriveFailed, schema.fromDdl(testing.allocator, ddl ++ " CLOSE c; FETCH c;", schema.postgres));
 }
+
+test "COPY forms, options, and checker verdicts" {
+    try roundTrips("COPY t TO STDOUT");
+    try roundTrips("COPY t (a, b) FROM STDIN");
+    try roundTrips("COPY t TO '/tmp/out.txt'");
+    try roundTrips("COPY t FROM PROGRAM 'cat /tmp/in.txt'");
+    try roundTrips("COPY (SELECT a FROM t) TO STDOUT");
+    try roundTrips("COPY (INSERT INTO t VALUES (1, 'x') RETURNING a) TO STDOUT");
+    try roundTrips("COPY t FROM STDIN WITH (FORMAT csv, HEADER match, FORCE_NOT_NULL (a), ON_ERROR ignore, REJECT_LIMIT 3) WHERE a > 1");
+    try roundTrips("COPY t TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *)");
+    try roundTrips("COPY t TO STDOUT CSV HEADER DELIMITER ','");
+    try rejectsPostgres("COPY (SELECT 1) FROM STDIN");
+    try rejectsPostgres("COPY t TO");
+    try rejectsSqlite("COPY t TO STDOUT");
+
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY t TO STDOUT"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY t (a) FROM STDIN WHERE a > 1"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY (SELECT a FROM t) TO STDOUT WITH (FORMAT csv, HEADER)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY nosuch TO STDOUT"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t (nosuch) TO STDOUT"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t (a, a) TO STDOUT"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY v TO STDOUT"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY seq TO STDOUT"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WHERE a > 1"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t FROM STDIN WHERE nosuch > 1"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (FORMAT bogus)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (BOGUS)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (HEADER, HEADER)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (FREEZE)"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY t TO STDOUT WITH (FREEZE off)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (FORMAT binary, DELIMITER ',')"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (QUOTE '\"')"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t (a) TO STDOUT WITH (FORMAT csv, FORCE_QUOTE (b))"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t FROM STDIN WITH (REJECT_LIMIT 3)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t FROM STDIN WITH (ON_ERROR ignore, REJECT_LIMIT 0)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "COPY t TO STDOUT WITH (HEADER match)"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "COPY t FROM STDIN WITH (HEADER match)"));
+}

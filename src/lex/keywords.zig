@@ -203,6 +203,7 @@ pub const Keyword = enum {
     concurrently,
     conflict,
     constraint,
+    copy,
     create,
     cross,
     cube,
