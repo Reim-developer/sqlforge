@@ -2745,7 +2745,6 @@ pub const DropUserMapping = struct {
     server: Name,
 };
 
-
 /// CREATE FOREIGN TABLE (a PostgreSQL form).
 /// The relation definition reuses the CREATE
 /// TABLE payload: column definitions (with
