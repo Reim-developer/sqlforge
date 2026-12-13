@@ -247,7 +247,7 @@ const fragments = [_][]const u8{
     " REFERENCES u (id) ON DELETE CASCADE",   " CHECK (a > 0)",                " UNIQUE NULLS NOT DISTINCT",
     " INCLUDE (b)",                           " WHERE a > 0",                  " USING gin (meta)",
     " WITH (fillfactor = 70)",                " ON COMMIT DROP",               " FETCH FIRST 10 ROWS ONLY",
-    " FETCH FIRST 10 PERCENT ROWS WITH TIES", " WINDOW w AS (PARTITION BY a)",
+    " FETCH FIRST 10 ROWS WITH TIES", " WINDOW w AS (PARTITION BY a)",
 };
 
 fn insertBytes(buf: []u8, len: *usize, at: usize, bytes: []const u8) void {
