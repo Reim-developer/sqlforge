@@ -441,8 +441,29 @@ so the checker decides them too:
   records object ownership under `SET ROLE` and
   applies reassignment and dropping to modeled
   objects. `IMPORT FOREIGN SCHEMA` validates the
-  local schema and reports the foreign server
-  unchecked. Prepared-transaction existence and
+  modeled foreign server and the local schema; the
+  remote schema and its tables are unchecked, and
+  import options pass to the foreign data wrapper
+  handler. Publications validate member tables,
+  columns, schemas, row-filter scope and type, and
+  the publication options; subscriptions validate
+  the connection string shape, the modeled server,
+  and the subscription options, and report the
+  remote publications and the publisher connection
+  unchecked. Foreign data wrappers validate the
+  handler, validator, and connection function
+  signatures and report their behavior unchecked;
+  servers validate the foreign data wrapper;
+  foreign tables derive as relations with server
+  existence, column and table options, and
+  partition bounds, and report the remote table
+  unchecked; user mappings validate the role and
+  the server. `DROP OWNED BY` and
+  `REASSIGN OWNED BY` cover owned publications,
+  subscriptions, foreign data wrappers, servers,
+  and foreign tables, and `DROP ROLE` rejects while
+  modeled objects depend on the role.
+  Prepared-transaction existence and
   the `LOAD` library are unchecked.
   `SET` assignment targets resolve their root column
   under the plain and indirection duplicate rule (a
@@ -857,6 +878,15 @@ validated:
   the operator surface of `other`-class types unchecked
   as stated below.
 - `EXTRACT` under SQLite, which has no such construct.
+- Remote replication and foreign-data properties:
+  the publications a subscription names on the
+  publisher, the publisher connection itself, the
+  remote schema and tables of `IMPORT FOREIGN
+  SCHEMA`, the remote table behind a foreign table,
+  and foreign data wrapper handler, validator, and
+  connection function behavior. The modeled local
+  objects, options, and signatures validate as
+  stated above.
 - Under PostgreSQL: `pg_catalog` and
   `information_schema` relation columns; the operator
   and cast surface of types in the `other` class,
@@ -886,9 +916,10 @@ validated:
   OPERATOR`, and `DROP AGGREGATE` targets; `REINDEX
   DATABASE` and `REINDEX SYSTEM` targets, and
   transaction-context verdicts (`CREATE INDEX
-  CONCURRENTLY` and `REINDEX SCHEMA` inside a
-  transaction block, using a newly added enum value
-  before commit); record-returning table function
+  CONCURRENTLY`, `REINDEX SCHEMA`, and
+  `DROP SUBSCRIPTION` with a replication slot
+  inside a transaction block, using a newly added
+  enum value before commit); record-returning table function
   columns without a column definition list; trigger
   procedure bodies; partition bound overlap and index
   propagation to partitions; `ON CONFLICT` inference

@@ -634,6 +634,16 @@ pub fn alterPublication(
                 try self.fail(stmt.span, .constraint_violation, display, "publication is defined as FOR ALL TABLES or ALL SEQUENCES: {s}", .{display});
                 return null;
             }
+            for (entries.constItems()) |entry| {
+                if (entry == .table) {
+                    if (entry.table.columns.len != 0) {
+                        try self.fail(stmt.span, .constraint_violation, display, "column list must not be specified in ALTER PUBLICATION DROP: {s}", .{display});
+                    }
+                    if (entry.table.where != null) {
+                        try self.fail(stmt.span, .constraint_violation, display, "cannot use a WHERE clause when removing a table from a publication: {s}", .{display});
+                    }
+                }
+            }
             var state = try resolvePublicationEntries(self, entries.constItems());
             var tables: SmallVector(model.Publication.TableMember, 2) = .{};
             for (record.tables) |member| try tables.append(self.alloc, member);
@@ -1074,4 +1084,3 @@ fn validLsn(text: []const u8) bool {
     if (high > 0xFFFF_FFFF or low > 0xFFFF_FFFF) return false;
     return high != 0 or low != 0;
 }
-

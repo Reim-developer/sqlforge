@@ -38,12 +38,14 @@ comptime {
 /// name [*] [(columns)] [WHERE (expression)].
 /// The TABLE keyword is already consumed, or the
 /// entry continues a TABLE list. With
-/// `drop_form`, the column list and WHERE clause
-/// are not admitted, as in ALTER PUBLICATION
-/// DROP.
+/// `except_form`, the column list and WHERE
+/// clause are not admitted, as in the EXCEPT
+/// list of FOR ALL TABLES; ALTER PUBLICATION
+/// DROP admits them grammatically and rejects
+/// them in analysis.
 fn parsePublicationTable(
     self: anytype,
-    drop_form: bool,
+    except_form: bool,
 ) Error!ast.PublicationEntry.TableEntry {
     var entry: ast.PublicationEntry.TableEntry = .{
         .name = undefined,
@@ -61,7 +63,7 @@ fn parsePublicationTable(
         entry.name = try self.parsePgQualifiedName();
     }
     if (!entry.only) entry.star = self.eat(.star);
-    if (drop_form) return entry;
+    if (except_form) return entry;
     if (self.eat(.lparen)) {
         entry.columns = try self.parseCommaList(
             Name,
@@ -92,12 +94,9 @@ fn parsePublicationSchema(self: anytype) Error!?Name {
 /// SEQUENCES forms are admitted and exclude the
 /// TABLE and TABLES IN SCHEMA forms, as
 /// PostgreSQL's grammar separates the two lists.
-/// With `drop_form`, table entries carry no
-/// column list or WHERE clause.
 fn parsePublicationEntries(
     self: anytype,
     allow_all: bool,
-    drop_form: bool,
 ) Error!SmallVector(ast.PublicationEntry, 2) {
     var entries: SmallVector(ast.PublicationEntry, 2) = .{};
     var group: enum { none, table, schema, all } = .none;
@@ -137,7 +136,7 @@ fn parsePublicationEntries(
             _ = self.advance();
             group = .table;
             try entries.append(self.arena, .{
-                .table = try parsePublicationTable(self, drop_form),
+                .table = try parsePublicationTable(self, false),
             });
         } else if (self.atWord("tables")) {
             if (group == .all) {
@@ -154,7 +153,7 @@ fn parsePublicationEntries(
             });
         } else if (group == .table) {
             try entries.append(self.arena, .{
-                .table = try parsePublicationTable(self, drop_form),
+                .table = try parsePublicationTable(self, false),
             });
         } else if (group == .schema) {
             try entries.append(self.arena, .{
@@ -193,7 +192,7 @@ pub fn parseCreatePublication(self: anytype) Error!Statement {
         .name = try self.parseColId(),
     };
     if (self.eatWord("for")) {
-        stmt.entries = try parsePublicationEntries(self, true, false);
+        stmt.entries = try parsePublicationEntries(self, true);
     }
     try parseWithOptions(self, &stmt.options, &stmt.options_present);
     return .{
@@ -216,18 +215,18 @@ pub fn parseAlterPublication(self: anytype) Error!Statement {
     };
     if (self.eatKw(.add)) {
         stmt.action = .{
-            .add = try parsePublicationEntries(self, false, false),
+            .add = try parsePublicationEntries(self, false),
         };
     } else if (self.eatKw(.drop)) {
         stmt.action = .{
-            .drop = try parsePublicationEntries(self, false, true),
+            .drop = try parsePublicationEntries(self, false),
         };
     } else if (self.eatKw(.set)) {
         if (self.at(.lparen)) {
             stmt.action = .{ .set_options = try self.parseOptionList() };
         } else {
             stmt.action = .{
-                .set_entries = try parsePublicationEntries(self, true, false),
+                .set_entries = try parsePublicationEntries(self, true),
             };
         }
     } else if (self.eatKw(.rename)) {

@@ -105,7 +105,8 @@ test "publication forms parse and round-trip" {
     try rejectsPostgres("CREATE PUBLICATION p FOR ALL TABLES, TABLE t");
     try rejectsPostgres("CREATE PUBLICATION p FOR TABLE t, ALL SEQUENCES");
     try rejectsPostgres("ALTER PUBLICATION p ADD ALL TABLES");
-    try rejectsPostgres("ALTER PUBLICATION p DROP TABLE t (a)");
+    try roundTrips("ALTER PUBLICATION p DROP TABLE t (a)");
+    try roundTrips("ALTER PUBLICATION p DROP TABLE t WHERE (a > 0)");
     try rejectsSqlite("CREATE PUBLICATION p FOR TABLE t");
 }
 
@@ -130,6 +131,8 @@ test "publication checker verdicts" {
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub ADD TABLE t"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub DROP TABLE u"));
     try testing.expectEqual(schema.Status.ok, try status(base_ddl, "ALTER PUBLICATION pub DROP TABLE t"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub DROP TABLE t (a)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub DROP TABLE t WHERE (a > 0)"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION nosuch RENAME TO q"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub RENAME TO pub"));
     try testing.expectEqual(schema.Status.failed, try status(base_ddl, "ALTER PUBLICATION pub OWNER TO nosuchrole"));
