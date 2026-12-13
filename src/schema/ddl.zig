@@ -1818,12 +1818,107 @@ fn viewUpdatableFlags(self: anytype, query: *const ast.Query, col_count: usize) 
     return self.finish(bool, 8, &flags);
 }
 
+/// The written text of a storage parameter value:
+/// a literal, a bare word, or a signed number.
+/// Null for any other expression shape, which
+/// PostgreSQL rejects as an invalid option value.
+fn storageParamValueText(self: anytype, value: ?*const Expr) CheckError!?[]const u8 {
+    const expr = value orelse return null;
+    switch (expr.kind) {
+        .literal => |lit| switch (lit) {
+            .true_ => return "true",
+            .false_ => return "false",
+            .number, .string => |text| return text,
+            else => return null,
+        },
+        .column => |col| {
+            if (col.parts.len != 1) return null;
+            return self.nameText(col.parts.constItems()[0]);
+        },
+        .unary => |u| {
+            if (u.op == .neg and u.expr.kind == .literal and
+                u.expr.kind.literal == .number)
+            {
+                return try std.fmt.allocPrint(self.alloc, "-{s}", .{u.expr.kind.literal.number});
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
+/// True when the text is a PostgreSQL Boolean
+/// option value: true, false, yes, no, on, off,
+/// their prefixes, t, f, y, n, 1, or 0.
+fn isBoolOptionText(text: []const u8) bool {
+    const values = [_][]const u8{
+        "t", "tr", "tru", "true", "f",  "fa", "fal", "fals", "false",
+        "y", "ye", "yes", "n",    "no", "on", "off", "1",    "0",
+    };
+    for (values) |v| {
+        if (std.ascii.eqlIgnoreCase(text, v)) return true;
+    }
+    return false;
+}
+
+/// Validate the WITH (...) options of CREATE VIEW
+/// against the PostgreSQL view options:
+/// security_barrier and security_invoker take
+/// Boolean values, check_option takes local or
+/// cascaded, and any other name, a repeated
+/// option, or a check_option also spelled as the
+/// trailing WITH CHECK OPTION clause rejects.
+/// Returns true when a check_option option was
+/// written, so the auto-updatable rule applies to
+/// it as it does to the trailing clause.
+fn validateViewOptions(self: anytype, cv: *const ast.CreateView, display: []const u8) CheckError!bool {
+    if (self.dialect.object_namespace != .postgres) return false;
+    var seen: SmallVector([]const u8, 2) = .{};
+    var has_check_option = false;
+    for (cv.storage_params.constItems()) |param| {
+        const name = try std.ascii.allocLowerString(self.alloc, try self.qualifiedText(param.name));
+        for (seen.constItems()) |prev| {
+            if (std.mem.eql(u8, prev, name)) {
+                try self.fail(param.span, .constraint_violation, name, "parameter specified more than once: {s}", .{name});
+            }
+        }
+        try seen.append(self.alloc, name);
+        const is_bool = std.mem.eql(u8, name, "security_barrier") or
+            std.mem.eql(u8, name, "security_invoker");
+        if (!is_bool and !std.mem.eql(u8, name, "check_option")) {
+            try self.fail(param.span, .constraint_violation, name, "unrecognized parameter: {s}", .{name});
+            continue;
+        }
+        // A bare Boolean option means true; a bare
+        // check_option is the invalid value true.
+        const text = (try storageParamValueText(self, param.value)) orelse
+            if (param.value == null) "true" else "";
+        if (is_bool) {
+            if (!isBoolOptionText(text)) {
+                try self.fail(param.span, .constraint_violation, name, "invalid value for boolean option: {s}", .{name});
+            }
+        } else {
+            has_check_option = true;
+            if (!std.ascii.eqlIgnoreCase(text, "local") and
+                !std.ascii.eqlIgnoreCase(text, "cascaded"))
+            {
+                try self.fail(param.span, .constraint_violation, name, "invalid value for enum option: {s}", .{name});
+            }
+        }
+    }
+    if (has_check_option and cv.check_option != null) {
+        try self.fail(cv.span, .constraint_violation, display, "parameter specified more than once: check_option", .{});
+    }
+    return has_check_option;
+}
+
 pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Table {
     const dup_msg = try std.fmt.allocPrint(self.alloc, "relation already exists: {s}", .{self.nameText(cv.name.parts.constItems()[cv.name.parts.len - 1])});
     const target = (try resolveCreateTarget(self, cv.name, cv.span, cv.temp, cv.if_not_exists, "CREATE VIEW IF NOT EXISTS on an existing relation", dup_msg)) orelse return null;
     const display = target.display;
     const key = target.key;
     const temp_ns = target.temp_ns;
+    const option_check = try validateViewOptions(self, cv, display);
     // SQLite defers view-body validation to use: the
     // CREATE succeeds even when the body does not
     // resolve, and the error surfaces when the view is
@@ -1891,7 +1986,7 @@ pub fn deriveCreateView(self: anytype, cv: *const ast.CreateView) CheckError!?Ta
     var columns: SmallVector(Column, 8) = .{};
     const col_count = if (pg_naming) outcome.cols.len else if (cv.columns.len > 0) cv.columns.len else outcome.cols.len;
     const updatable_flags = try viewUpdatableFlags(self, cv.query, outcome.cols.len);
-    if (cv.check_option != null) {
+    if (cv.check_option != null or option_check) {
         var any_updatable = false;
         for (updatable_flags) |flag| {
             if (flag) any_updatable = true;

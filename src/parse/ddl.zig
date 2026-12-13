@@ -676,6 +676,23 @@ pub fn parseCreateView(self: anytype, temp: bool, or_replace: bool, recursive: b
         // name list in PostgreSQL.
         return self.fail(.unexpected_token, "column name list");
     }
+    // WITH (security_barrier, security_invoker,
+    // check_option) storage options before AS are
+    // a PostgreSQL form; the recursive form does
+    // not admit them.
+    if (@TypeOf(self.*).dialect_desc.pg_fragments and !recursive and
+        self.atKw(.with) and self.peek(1).kind == .lparen)
+    {
+        _ = self.advance();
+        _ = self.advance();
+        cv.storage_present = true;
+        cv.storage_params = try self.parseCommaList(
+            ast.StorageParam,
+            2,
+            @TypeOf(self.*).parseStorageParam,
+        );
+        _ = try self.expect(.rparen, "')'");
+    }
     _ = try self.expectKw(.as, "AS");
     cv.query = try self.parseQuery();
     // WITH [LOCAL | CASCADED] CHECK OPTION is a

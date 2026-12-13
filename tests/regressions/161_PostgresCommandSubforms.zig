@@ -96,3 +96,27 @@ test "161: CREATE TABLE AS WITH DATA and WITH NO DATA" {
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE ct AS SELECT nosuch FROM t WITH NO DATA"));
     try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE TABLE ct WITH (nosuchparam = 1) AS SELECT a FROM t WITH NO DATA"));
 }
+
+test "161: CREATE VIEW WITH options" {
+    try roundTrips("CREATE VIEW v WITH (security_barrier = true) AS SELECT a FROM t");
+    try roundTrips("CREATE VIEW v WITH (security_invoker) AS SELECT a FROM t");
+    try roundTrips("CREATE VIEW v WITH (check_option = local) AS SELECT a FROM t WHERE a > 0");
+    try roundTrips("CREATE VIEW v WITH (check_option = cascaded) AS SELECT a FROM t");
+    try roundTrips("CREATE VIEW v WITH (security_barrier = false, security_invoker = true, check_option = local) AS SELECT a FROM t");
+    try roundTrips("CREATE OR REPLACE VIEW v WITH (security_barrier) AS SELECT a FROM t");
+    try roundTrips("CREATE VIEW v (x) WITH (check_option = local) AS SELECT a FROM t");
+    try roundTrips("CREATE TEMP VIEW v WITH (security_barrier) AS SELECT a FROM t");
+    try rejectsPostgres("CREATE RECURSIVE VIEW v (a) WITH (security_barrier) AS SELECT 1 AS a");
+    try rejectsSqlite("CREATE VIEW v WITH (security_barrier) AS SELECT a FROM t");
+
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE VIEW v WITH (security_barrier = true, check_option = local) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE VIEW v WITH (security_invoker = 'yes') AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (fillfactor = 70) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (check_option) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (check_option = foo) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (security_barrier = foo) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (security_barrier, security_barrier) AS SELECT a FROM t"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (check_option = local) AS SELECT a FROM t WITH CHECK OPTION"));
+    try testing.expectEqual(schema.Status.failed, try status(setup_ddl, "CREATE VIEW v WITH (check_option = local) AS SELECT a + 1 AS x FROM t"));
+    try testing.expectEqual(schema.Status.ok, try status(setup_ddl, "CREATE VIEW v WITH (check_option = cascaded) AS SELECT a, b + 1 AS x FROM t"));
+}

@@ -503,6 +503,12 @@ pub const CreateView = struct {
     if_not_exists: bool,
     name: QualifiedName,
     columns: SmallVector(Name, 4) = .{},
+    /// Storage parameters from WITH (...)
+    /// (PostgreSQL security_barrier,
+    /// security_invoker, and check_option).
+    storage_params: SmallVector(StorageParam, 2) = .{},
+    /// True when a WITH (...) clause was written.
+    storage_present: bool = false,
     /// A query statement.
     /// The view query.
     query: *Query,

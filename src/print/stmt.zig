@@ -1924,6 +1924,9 @@ fn printCreateView(w: *Writer, ctx: Ctx, cv: *const ast.CreateView) Writer.Error
     try printCreateHead(w, cv.or_replace, cv.temp, if (cv.recursive) "RECURSIVE VIEW " else "VIEW ", cv.if_not_exists);
     try printQualifiedName(w, ctx, cv.name);
     try printOptParenList(w, ctx, " (", cv.columns, printName);
+    if (cv.storage_present) {
+        try printParenList(w, ctx, " WITH (", cv.storage_params, printStorageParam);
+    }
     try w.writeAll(" AS ");
     try printQuery(w, ctx, cv.query);
     if (cv.check_option) |check_option| {

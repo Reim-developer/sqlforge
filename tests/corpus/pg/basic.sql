@@ -456,3 +456,8 @@ CREATE TABLE ctas_cols (y) AS SELECT a FROM t WITH NO DATA;
 CREATE TABLE ctas_table AS TABLE t WITH NO DATA;
 CREATE TABLE ctas_exec AS EXECUTE p1 WITH NO DATA;
 CREATE TABLE ctas_tail (y) USING heap WITH (fillfactor = 70) TABLESPACE pg_default AS SELECT a FROM t WITH NO DATA;
+CREATE VIEW view_opts_sb WITH (security_barrier = true) AS SELECT a FROM t;
+CREATE VIEW view_opts_si WITH (security_invoker) AS SELECT a FROM t;
+CREATE VIEW view_opts_co WITH (check_option = local) AS SELECT a FROM t WHERE a > 0;
+CREATE VIEW view_opts_all (x) WITH (security_barrier = false, security_invoker = true, check_option = cascaded) AS SELECT a FROM t;
+CREATE OR REPLACE VIEW view_opts_sb WITH (security_barrier) AS SELECT a FROM t;
