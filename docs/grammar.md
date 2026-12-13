@@ -727,11 +727,20 @@ schema checker's verdicts (see [schema.md](schema.md)).
   holds at most 200 terms and a join at most 64 tables,
   reported as `too_many_from_terms`. Only the expression
   height bound is a parse-stage rejection (`too_deep`).
-  PostgreSQL mode bounds expression trees at the same
-  height, 1000, with plain tree-height accounting; the
-  SQLite compound-arm and `FROM` bounds do not apply
-  there, and the PostgreSQL column and argument bounds
-  are schema-checking limits (see [schema.md](schema.md)).
+  PostgreSQL has no grammar-level height bound; its
+  parser rejects only through the stack-depth resource
+  limit. PostgreSQL mode therefore carries a resource
+  guard at height 8192 with plain tree-height
+  accounting, calibrated above the nesting a default
+  `max_stack_depth` prepares. The SQLite compound-arm
+  and `FROM` bounds do not apply there, and the
+  PostgreSQL column, index, and argument bounds are
+  schema-checking limits (see [schema.md](schema.md)).
+  PostgreSQL identifiers truncate to 63 bytes at a
+  character boundary, quoted and unquoted alike;
+  empty quoted identifiers and NUL bytes reject, and
+  the `U&'...'` and `U&"..."` Unicode escape forms
+  lex with their `UESCAPE` clause.
 - Call-stack use in parsing, printing, schema checking,
   and AST comparison is constant in nesting depth; the
   bounds above are the only nesting limits. A default

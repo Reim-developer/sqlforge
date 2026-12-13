@@ -187,7 +187,9 @@ renders a parse diagnostic and a schema diagnostic.
 
 The parser never panics and never loops on hostile input:
 expression trees beyond the dialect height bound (1000 in
-both shipped dialects) are a `too_deep` error, and every
+SQLite, matching `SQLITE_MAX_EXPR_DEPTH`; a resource
+guard at 8192 in PostgreSQL, whose own bound is the
+stack-depth limit) are a `too_deep` error, and every
 other malformed input produces a positioned diagnostic.
 Query nesting has no separate cap: call-stack use is
 constant in nesting depth (see docs/grammar.md,
