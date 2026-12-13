@@ -202,3 +202,23 @@ test "161: CREATE TRIGGER TRUNCATE" {
     try testing.expectEqual(schema.Status.failed, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON t REFERENCING OLD TABLE AS o FOR EACH STATEMENT EXECUTE FUNCTION tf()"));
     try testing.expectEqual(schema.Status.failed, try status(ddl, "CREATE TRIGGER trg AFTER TRUNCATE ON v FOR EACH STATEMENT EXECUTE FUNCTION tf()"));
 }
+
+test "161: EXTERNAL SECURITY DEFINER and INVOKER" {
+    try roundTrips("CREATE FUNCTION f() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'");
+    try roundTrips("CREATE FUNCTION f() RETURNS int LANGUAGE sql EXTERNAL SECURITY INVOKER AS 'SELECT 1'");
+    try roundTrips("CREATE PROCEDURE pr() LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'");
+    try roundTrips("ALTER FUNCTION f() EXTERNAL SECURITY DEFINER");
+    try roundTrips("ALTER PROCEDURE pr() EXTERNAL SECURITY INVOKER");
+    try rejectsPostgres("CREATE FUNCTION f() RETURNS int LANGUAGE sql SECURITY DEFINER EXTERNAL SECURITY INVOKER AS 'SELECT 1'");
+    try rejectsPostgres("CREATE FUNCTION f() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER SECURITY DEFINER AS 'SELECT 1'");
+    try rejectsPostgres("ALTER FUNCTION f() EXTERNAL SECURITY DEFINER EXTERNAL SECURITY INVOKER");
+
+    const ddl =
+        \\CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+        \\CREATE PROCEDURE pr() LANGUAGE sql AS 'SELECT 1';
+        \\
+    ;
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER FUNCTION f() EXTERNAL SECURITY DEFINER"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "ALTER PROCEDURE pr() EXTERNAL SECURITY INVOKER"));
+    try testing.expectEqual(schema.Status.ok, try status(ddl, "CREATE FUNCTION g() RETURNS int LANGUAGE sql EXTERNAL SECURITY DEFINER AS 'SELECT 1'"));
+}

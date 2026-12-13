@@ -1487,6 +1487,10 @@ pub const FunctionOptions = struct {
     strictness: ?enum { strict, called_on_null_input } = null,
     /// SECURITY DEFINER or SECURITY INVOKER.
     security: ?enum { definer, invoker } = null,
+    /// True when the EXTERNAL SECURITY spelling
+    /// was written. The two spellings conflict in
+    /// one option list, as in PostgreSQL.
+    security_external: bool = false,
     /// LEAKPROOF (true) or NOT LEAKPROOF (false).
     leakproof: ?bool = null,
     /// PARALLEL SAFE, RESTRICTED, or UNSAFE.

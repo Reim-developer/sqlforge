@@ -455,6 +455,20 @@ fn parseFunctionOptions(self: anytype, opts: *ast.FunctionOptions, alter: bool) 
             opts.strictness = .called_on_null_input;
             continue;
         }
+        if (self.atWord("external") and self.peekWordIs(1, "security")) {
+            if (opts.security != null) return optionConflict(self);
+            _ = self.advance();
+            _ = self.advance();
+            opts.security_external = true;
+            if (self.eatWord("definer")) {
+                opts.security = .definer;
+            } else if (self.eatWord("invoker")) {
+                opts.security = .invoker;
+            } else {
+                return self.fail(.unexpected_token, "DEFINER or INVOKER");
+            }
+            continue;
+        }
         if (self.eatWord("security")) {
             if (opts.security != null) return optionConflict(self);
             if (self.eatWord("definer")) {

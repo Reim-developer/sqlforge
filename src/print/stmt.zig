@@ -2177,6 +2177,7 @@ fn printFunctionOptions(
         }));
     }
     if (opts.security) |s| {
+        if (opts.security_external) try w.writeAll(" EXTERNAL");
         try w.writeAll(enumText(@TypeOf(s), s, .{
             .definer = " SECURITY DEFINER",
             .invoker = " SECURITY INVOKER",
