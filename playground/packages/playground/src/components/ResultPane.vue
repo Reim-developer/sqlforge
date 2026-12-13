@@ -8,7 +8,7 @@
  * success state and follows the printed form.
  */
 import type { AstNode, Diagnostic, DialectId } from "@sqlforge/wasm-bridge";
-import { nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useMonaco } from "@/composables/useMonaco";
 import type { PlaygroundPhase } from "@/composables/usePlayground";
 import AstTree from "@/components/AstTree.vue";
@@ -27,6 +27,27 @@ const props = defineProps<{
   roundTrip: boolean | null;
   dialectId: DialectId;
 }>();
+
+// The pane carries no visible head: the diagnostic
+// panel and the AST already state the outcome. The
+// status line keeps that outcome announced to screen
+// readers through the live region below.
+const statusText = computed<string>(() => {
+  switch (props.phase) {
+    case "success":
+      return `${String(props.statements.length)} statement(s) parsed`;
+    case "diagnostic":
+      return props.diagnostic === null
+        ? "Syntax error"
+        : `Syntax error: ${props.diagnostic.kind} at line ${String(props.diagnostic.line)}, column ${String(props.diagnostic.col)}`;
+    case "failure":
+      return "The parser module could not run";
+    case "empty":
+      return props.stale
+        ? "The input changed since the last run"
+        : "No result yet";
+  }
+});
 
 const astHost = ref<HTMLElement | null>(null);
 const printHostComponent = ref<EditorHostHandle | null>(null);
@@ -83,15 +104,15 @@ watch(
 </script>
 
 <template>
-  <PaneShell title="Result" label="Result" live>
-    <template #summary>
-      <span v-if="phase === 'success'" class="result-summary">
-        {{ statements.length }} statement(s) parsed
-      </span>
-      <span v-else-if="phase === 'diagnostic'" class="result-summary">
-        syntax error
-      </span>
-    </template>
+  <PaneShell label="Result">
+    <p
+      class="visually-hidden"
+      role="status"
+      aria-live="polite"
+      data-testid="result-status"
+    >
+      {{ statusText }}
+    </p>
 
     <div
       v-if="phase === 'empty'"
@@ -170,9 +191,16 @@ watch(
 </template>
 
 <style scoped>
-.result-summary {
-  font-size: 0.85rem;
-  color: var(--sl-color-gray-3, #8a8a8a);
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .empty-state {
