@@ -263,6 +263,17 @@ def main() -> int:
 
     with psycopg.connect(dsn, autocommit=True) as con:
         with con.cursor() as cur:
+            # Tablespace corpus cases name server
+            # directories; create them on the
+            # server filesystem when absent.
+            for directory in ("/tmp/sqlforge-ts-a", "/tmp/sqlforge-ts-b"):
+                try:
+                    cur.execute(
+                        "COPY (SELECT 1) TO PROGRAM %s",
+                        (f"mkdir -p {directory}",),
+                    )
+                except Exception:
+                    pass
             cur.execute("SHOW server_version")
             version = cur.fetchone()[0]
             if isinstance(version, bytes):

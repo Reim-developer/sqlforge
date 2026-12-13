@@ -617,7 +617,6 @@ fn nameRole(
     if (P == ast.CreateForeignTable and isField(field, "server")) return .{ .role = .foreign_server_name };
     if (P == TableConstraint and isField(field, "kind") and isVariant(variant, "not_null")) return .{ .role = .column_reference };
 
-
     if (P == ast.CollationName and isField(field, "schema")) return .{ .role = .schema_reference };
     if (P == ast.CollationName and isField(field, "name")) return .{ .role = .collation_reference };
     if (P == ast.CreateAccessMethod and isField(field, "name")) return .{ .role = .access_method };
@@ -656,7 +655,6 @@ fn nameRole(
     if (P == ast.AlterSchema and isField(field, "action") and isVariant(variant, "rename_to")) return .{ .role = .schema_definition };
     if (P == ast.AlterSchema and isField(field, "action") and isVariant(variant, "owner_to")) return .{ .role = .role_reference };
     if (P == ast.CreateStatistics and isField(field, "kinds")) return .{ .role = .storage_parameter };
-
 
     if (P == ast.AlterTablespace and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .role = .storage_parameter };
     if (P == ast.CollationOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
@@ -803,7 +801,6 @@ fn qnRole(
     if (P == ast.PublicationEntry.TableEntry and isField(field, "name")) return .{ .plain = .table_reference };
 
     if ((P == ast.CreateForeignDataWrapper or P == ast.AlterForeignDataWrapper.Clauses) and isVariant(variant, "function")) return .{ .plain = .function_reference };
-
 
     if (P == ast.AlterConversion and isField(field, "name")) return .{ .plain = .conversion_name };
     if (P == ast.AlterDatabase and isField(field, "action") and isVariant(variant, "reset_parameter")) return .{ .plain = .configuration_parameter };

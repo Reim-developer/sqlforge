@@ -1225,9 +1225,9 @@ pub const Builder = struct {
         hidden: bool = false,
         unique: bool = false,
         collation: []const u8 = "",
-    /// Schema key of a schema-qualified column
-    /// collation; empty when unqualified.
-    collation_schema_key: []const u8 = "",
+        /// Schema key of a schema-qualified column
+        /// collation; empty when unqualified.
+        collation_schema_key: []const u8 = "",
         element_class: TypeClass = .any,
     };
 

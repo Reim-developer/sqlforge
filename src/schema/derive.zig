@@ -2662,8 +2662,8 @@ fn followSchemaRename(
 ) void {
     _ = alloc;
     inline for (.{
-        "tables",     "indexes",    "functions",  "sequences",
-        "types",      "extensions", "opclasses",  "aggregates",
+        "tables",     "indexes",     "functions",  "sequences",
+        "types",      "extensions",  "opclasses",  "aggregates",
         "collations", "conversions", "statistics",
     }) |field| {
         for (@field(state, field).items()) |*item| {
