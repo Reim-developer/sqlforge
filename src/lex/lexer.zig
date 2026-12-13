@@ -1156,9 +1156,13 @@ test "lexer basic tokens" {
 test "lexer prefixed literals and dollar quoting" {
     const ks = try kindsOfOpts("E'a\\n' X'0A' B'101' $$body$$ $tag$x$tag$ $1 :nm @nm", pg_options);
     defer testing.allocator.free(ks);
+    // PostgreSQL has no colon or at-sign parameter:
+    // :nm lexes as the slice colon and a word, @nm
+    // as the prefix operator and a word.
     try testing.expectEqualSlices(Kind, &.{
-        .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
-        .dollar_param, .colon_param, .custom_op,  .word,          .eof,
+        .e_string,     .blob,  .bit_string, .dollar_string, .dollar_string,
+        .dollar_param, .colon, .word,       .custom_op,     .word,
+        .eof,
     }, ks);
 }
 
