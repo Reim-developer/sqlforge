@@ -2,13 +2,28 @@
 import starlight from "@astrojs/starlight";
 import vue from "@astrojs/vue";
 import { defineConfig } from "astro/config";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const siteSrc = join(here, "src");
 const playgroundSrc = join(here, "..", "playground", "src");
+
+// Browsers cache favicons by URL far beyond the HTTP
+// cache lifetime, so a replaced icon at an unchanged
+// public path keeps rendering the old artwork in the
+// tab title. The Starlight favicon option only accepts
+// a public path, so the URL carries a content hash
+// query: any artwork change produces a new URL and
+// busts the favicon cache. The remaining icon sizes
+// are imported in Head.astro, where the asset pipeline
+// hashes their file names the same way.
+const faviconVersion = createHash("sha256")
+  .update(readFileSync(join(here, "public", "favicon-32x32.png")))
+  .digest("hex")
+  .slice(0, 8);
 
 // The site deploys to GitHub Pages under the repository
 // path; every internal URL is built from the configured
@@ -26,7 +41,7 @@ export default defineConfig({
       title: "sqlforge",
       description:
         "sqlforge is a SQL parser library for Zig: a typed AST with a source span on every node, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking that mirrors SQLite prepare verdicts.",
-      favicon: "/favicon-32x32.png",
+      favicon: `/favicon-32x32.png?v=${faviconVersion}`,
       // Header logo: a 128px rendering of the project
       // icon (assets/icon.png at the repository root is
       // the 512px master), sized for the header instead
@@ -141,6 +156,13 @@ export default defineConfig({
     vue(),
   ],
   vite: {
+    build: {
+      // The 16px favicon is small enough for Vite to
+      // inline as a data URI in every page; emit it as
+      // a content-hashed file like the other icons.
+      assetsInlineLimit: (file) =>
+        file.includes("favicon-16x16") ? false : undefined,
+    },
     resolve: {
       alias: [
         {

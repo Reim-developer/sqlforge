@@ -1,6 +1,9 @@
 ---
 import Default from "@astrojs/starlight/components/Head.astro";
 import jetBrainsMonoLatin from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
+import appleTouchIcon from "@/assets/apple-touch-icon.png?url";
+import favicon16 from "@/assets/favicon-16x16.png?url";
+import icon192 from "@/assets/icon-192.png?url";
 
 // Preload the latin subset of JetBrains Mono, the subset
 // every code surface uses; the remaining unicode-range
@@ -8,10 +11,15 @@ import jetBrainsMonoLatin from "@fontsource-variable/jetbrains-mono/files/jetbra
 // The URL comes from the build asset pipeline, so it
 // carries the deployed base path and content hash.
 //
-// Icon links are built from the configured base path for
-// the same reason: the site deploys under a subpath, so
-// a root-absolute href would point outside the site.
-const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+// Icon links use the same pipeline for the same reason,
+// plus one more: browsers cache favicons by URL far
+// beyond the HTTP cache lifetime, so an icon replaced
+// at an unchanged public path keeps rendering the old
+// artwork. Imported icons get content-hashed file
+// names, so any artwork change is a new URL. The 32px
+// shortcut icon is the Starlight favicon option in
+// astro.config.mjs, versioned there by content hash
+// because that option only accepts a public path.
 ---
 
 <Default><slot /></Default>
@@ -22,26 +30,6 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
   type="font/woff2"
   crossorigin
 />
-<link
-  rel="icon"
-  type="image/png"
-  sizes="16x16"
-  href={`${base}/favicon-16x16.png`}
-/>
-<link
-  rel="icon"
-  type="image/png"
-  sizes="32x32"
-  href={`${base}/favicon-32x32.png`}
-/>
-<link
-  rel="apple-touch-icon"
-  sizes="180x180"
-  href={`${base}/apple-touch-icon.png`}
-/>
-<link
-  rel="icon"
-  type="image/png"
-  sizes="192x192"
-  href={`${base}/icon-192.png`}
-/>
+<link rel="icon" type="image/png" sizes="16x16" href={favicon16} />
+<link rel="apple-touch-icon" sizes="180x180" href={appleTouchIcon} />
+<link rel="icon" type="image/png" sizes="192x192" href={icon192} />
