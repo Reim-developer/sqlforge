@@ -84,7 +84,7 @@ pub fn scanIdents(alloc: std.mem.Allocator, dialect: Dialect, text: []const u8) 
     for (result.tokens, 0..) |token, i| {
         const quoted = switch (token.kind) {
             .word => false,
-            .quoted_ident, .bracket_ident, .backtick_ident => true,
+            .quoted_ident, .u_ident, .bracket_ident, .backtick_ident => true,
             else => continue,
         };
         const followed = i + 1 < result.tokens.len and result.tokens[i + 1].kind == .lparen;
@@ -145,7 +145,7 @@ pub fn normalize(alloc: std.mem.Allocator, dialect: Dialect, text: []const u8) S
         if (!first) try out.append(alloc, ' ');
         first = false;
         switch (token.kind) {
-            .string, .e_string, .dollar_string, .blob, .bit_string => {
+            .string, .e_string, .u_string, .dollar_string, .blob, .bit_string => {
                 for (token.text) |c| try out.append(alloc, c);
             },
             else => {

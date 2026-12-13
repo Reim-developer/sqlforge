@@ -1458,7 +1458,15 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     if (form_kw) |fk| {
         switch (fk) {
             .between => {
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                // PostgreSQL binds BETWEEN, IN, and the
+                // LIKE family above comparison
+                // operators; SQLite binds them at the
+                // comparison level.
+                const form_bp = if (@TypeOf(self.*).dialect_desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // BETWEEN
                 // BETWEEN SYMMETRIC and BETWEEN
@@ -1486,7 +1494,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 return;
             },
             .in_ => {
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                const form_bp = if (@TypeOf(self.*).dialect_desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 if (negated) _ = self.advance();
                 _ = self.advance(); // IN
                 f.pending_negated = negated;
@@ -1505,7 +1517,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
                 if ((is_pg_op and !desc.pg_fragments) or
                     (is_sqlite_op and !desc.sqlite_fragments)) return bpFinish(self, f);
-                if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
+                const form_bp = if (desc.pg_fragments)
+                    ast.bp.above_comparison
+                else
+                    ast.bp.comparison;
+                if (form_bp <= min_bp) return bpFinish(self, f);
                 // ILIKE and SIMILAR are PostgreSQL
                 // operators; SQLite reads them as
                 // identifiers. When no operand follows,
@@ -1542,7 +1558,13 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                     else => unreachable,
                 };
                 f.stage = .like_pattern;
-                try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
+                // The pattern is a b_expr: it stops
+                // before comparison operators, which
+                // then apply to the LIKE result.
+                try pushFrame(self, .{ .bp = .{ .min_bp = if (desc.pg_fragments)
+                    ast.bp.relational
+                else
+                    ast.bp.above_comparison } });
                 return;
             },
             else => {},
@@ -2182,7 +2204,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return;
             }
             _ = self.advance();
-            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeString(t) } });
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeStringConcat(t) } });
             popFrame(self);
         },
         .e_string => {
@@ -2190,6 +2212,11 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
                 return self.fail(.expected_expression, "");
             _ = self.advance();
             self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeEString(t) } });
+            popFrame(self);
+        },
+        .u_string => {
+            _ = self.advance();
+            self.res_expr = try self.makeExpr(t.span, .{ .literal = .{ .string = try self.decodeUString(t) } });
             popFrame(self);
         },
         .dollar_string => {
@@ -2280,7 +2307,7 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
         },
-        .quoted_ident, .backtick_ident, .bracket_ident => {
+        .quoted_ident, .u_ident, .backtick_ident, .bracket_ident => {
             const name = try self.parseName();
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
@@ -2708,6 +2735,23 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 !self.at(.rparen))
             {
                 return self.fail(.unexpected_token, "')'");
+            }
+            // PostgreSQL special forms with a
+            // required argument list reject the
+            // empty call as a syntax error.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.name.parts.len == 1 and self.at(.rparen))
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                const required = [_][]const u8{
+                    "coalesce",  "greatest", "least",
+                    "xmlconcat", "grouping", "nullif",
+                };
+                for (required) |name| {
+                    if (std.ascii.eqlIgnoreCase(called, name)) {
+                        return self.fail(.unexpected_token, "expression");
+                    }
+                }
             }
             if (self.eat(.star)) {
                 f.call.star = true;
@@ -3365,7 +3409,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident => {},
                         else => {
                             ok = false;
                             break;
@@ -3400,7 +3444,7 @@ fn stepSelectItem(self: anytype, f: *SelectItemFrame) Error!void {
                 scan: while (true) {
                     const t = self.peek(i);
                     switch (t.kind) {
-                        .word, .quoted_ident, .backtick_ident, .bracket_ident, .string => {},
+                        .word, .quoted_ident, .u_ident, .backtick_ident, .bracket_ident, .string, .u_string => {},
                         else => break :scan,
                     }
                     i += 1;

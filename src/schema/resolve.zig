@@ -263,6 +263,7 @@ pub fn colInfosFrom(self: anytype, cols: []const model.ResultColumn) CheckError!
             .key = try self.rawKey(rc.name),
             .class = rc.class,
             .nullable = rc.nullable,
+            .declared = rc.declared,
             .element_class = rc.element_class,
             .type_key = rc.type_key,
             .type_schema_key = rc.type_schema_key,
@@ -333,6 +334,17 @@ pub const Lookup = union(enum) {
 /// reference when a collector is active (view-body
 /// dependency collection for ALTER DROP COLUMN).
 pub fn collectRef(self: anytype, scope: *Scope, r: Resolved) CheckError!void {
+    for (self.outer_collectors.items()) |*outer| {
+        for (outer.binding_ids) |id| {
+            if (id != r.binding_id) continue;
+            var seen = false;
+            for (outer.refs.constItems()) |existing| {
+                if (existing.binding_id == r.binding_id and
+                    existing.col_index == r.col_index) seen = true;
+            }
+            if (!seen) try outer.refs.append(self.alloc, r);
+        }
+    }
     const collector = self.ref_collector orelse return;
     var cur: ?*Scope = scope;
     while (cur) |s| : (cur = s.parent) {

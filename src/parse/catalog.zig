@@ -455,7 +455,7 @@ fn parseDatabaseOption(
     option.equals = self.eat(.eq);
     const t = self.cur();
     option.value = switch (t.kind) {
-        .string, .e_string, .dollar_string => .{
+        .string, .e_string, .u_string, .dollar_string => .{
             .string = try parseStringValue(self),
         },
         .number, .minus, .plus => .{

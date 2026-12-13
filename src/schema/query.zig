@@ -50,6 +50,7 @@ pub fn registerCteCols(self: anytype, scope: *Scope, cte: ast.Cte, key: []const 
                 .key = try self.nameKey(col),
                 .class = src.class,
                 .nullable = src.nullable,
+                .declared = src.declared,
                 .element_class = src.element_class,
             });
         }

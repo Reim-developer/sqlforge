@@ -315,14 +315,32 @@ pub fn argCompat(self: anytype, param: TypeClass, param_element: TypeClass, arg:
     if (stringLiteral(arg)) |text| {
         return literalValidForClass(param, text, param_element);
     }
+    // A user-typed value (enum, composite, range)
+    // has no implicit cast to a catalog type, so it
+    // matches no catalog parameter class: length of
+    // an enum rejects although length(point) exists.
+    // A domain value casts implicitly to its base
+    // type, so it keeps the base class behavior.
+    if (arg.type_key.len > 0) {
+        const ty = self.findTypeIn(arg.type_key, arg.type_schema_key, false);
+        if (ty == null or ty.?.kind != .domain) return false;
+    }
     if (param == .array and arg.class == .array) {
         return elementCompat(param_element, arg.element_class);
     }
     if (arg.class == param) return true;
-    if (arg.class.isNumericFamily() and param.isNumericFamily()) return true;
+    // Numeric implicit casts run one way:
+    // integer to numeric and real, numeric to
+    // real. Numeric or real arguments never match
+    // an integer parameter (round(numeric,
+    // numeric) does not exist), and a real
+    // argument never matches a numeric parameter
+    // (round(double precision, integer) does not
+    // exist).
+    if (arg.class == .integer and param.isNumericFamily()) return true;
+    if (arg.class == .numeric and param == .real) return true;
     if ((param == .money and arg.class.isNumericFamily()) or
         (arg.class == .money and param.isNumericFamily())) return true;
-    _ = self;
     return false;
 }
 
@@ -356,6 +374,29 @@ pub fn castCompatDeclared(self: anytype, src: ExprInfo, target: TypeClass, targe
         const src_date = std.mem.eql(u8, src.declared, "date");
         if (src_time and !target_time) return false;
         if (src_date and target_time) return false;
+    }
+    // Only integer (not bigint or smallint) casts
+    // to boolean among the numeric types.
+    if (target_declared.len > 0 and
+        std.mem.eql(u8, target_declared, "boolean") and
+        src.class == .integer and src.declared.len > 0 and
+        !std.mem.eql(u8, src.declared, "int") and
+        !std.mem.eql(u8, src.declared, "integer"))
+    {
+        return false;
+    }
+    // Boolean casts only to boolean, integer (not
+    // bigint, smallint, or numeric), and text-family
+    // types in PostgreSQL.
+    if (src.class == .boolean and target_declared.len > 0) {
+        const allowed = [_][]const u8{
+            "boolean",           "int",  "integer",   "text",   "varchar",
+            "character varying", "char", "character", "bpchar", "name",
+        };
+        for (allowed) |name| {
+            if (std.mem.eql(u8, target_declared, name)) return true;
+        }
+        return false;
     }
     return classCastCompat(src.class, target);
 }
@@ -403,7 +444,7 @@ fn classCastCompat(src: TypeClass, target: TypeClass) bool {
         .real, .numeric => target == .json or target == .money,
         .datetime, .interval => target == .json,
         .json => target.isNumericFamily() or target == .boolean or
-            target == .datetime or target == .interval or target == .json,
+            target == .json,
         .uuid => target == .blob,
         .blob => target == .integer or target == .uuid,
         .array, .other, .money => false,
