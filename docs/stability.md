@@ -29,8 +29,8 @@ The API surface is:
 
 - The public declarations reachable from the `sqlforge`
   root module (`src/root.zig`), including the `ast`,
-  `schema`, `utils`, `walk`, `span`, `diag`, and `interner`
-  submodules it re-exports: type names, field names and
+  `schema`, `utils`, `walk`, `span`, `diag`, `diagnostic`,
+  and `interner` submodules it re-exports: type names, field names and
   types, function signatures, and error sets.
 - The diagnostic kinds: parse `Diagnostic.Kind` values and
   schema `DiagnosticKind` values, and the verdict each kind

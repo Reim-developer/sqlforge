@@ -5,7 +5,17 @@ description: "Every sqlforge parse diagnostic kind: its meaning, a minimal trigg
 
 import { DIAGNOSTIC_CATALOG } from "@sqlforge/wasm-bridge";
 
-A parse failure returns `error.ParseError` and, through the `WithDiagnostic` entry points, a positioned diagnostic: a kind, a source span, and expected/found descriptions. The catalog below lists every kind. Examples are minimal inputs that produce the kind in SQLite mode; each example is verified against the parser. Reserved kinds have no emitter in the shipped dialects; PostgreSQL-only lexical kinds are produced in PostgreSQL mode.
+A parse failure returns `error.ParseError` and, through the `WithDiagnostic` entry points, a positioned diagnostic: a kind, a source span, and expected/found descriptions. `sqlforge.diagnostic` renders a diagnostic as plain text against its source - the message, the span-start position, the source line, and a caret label under the span:
+
+```text
+error: unexpected identifier, expected ';' or end of input
+  --> 1:10
+   |
+1  | SELECT * FORM people;
+   |          ^^^^ expected ';' or end of input
+```
+
+Caret alignment is by display width, not bytes: tabs expand to tab stops, wide code points take two cells, and combining marks take none. Long lines window around the span, and a span covering many lines elides its middle lines. The CLI prints this rendering to stderr under `--format text`, and the playground shows it under the diagnostic. The catalog below lists every kind. Examples are minimal inputs that produce the kind in SQLite mode; each example is verified against the parser. Reserved kinds have no emitter in the shipped dialects; PostgreSQL-only lexical kinds are produced in PostgreSQL mode.
 
 <table>
   <thead>

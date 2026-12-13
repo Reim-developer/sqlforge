@@ -34,6 +34,7 @@ const NAMED_MODULES = new Map([
   ["utils", "src/utils/utils.zig"],
   ["json", "src/json/json.zig"],
   ["dialect", "src/dialect/dialect.zig"],
+  ["diagnostic", "src/diagnostic/render.zig"],
 ]);
 
 // Reference pages, one per public module. The
@@ -59,6 +60,7 @@ export const MODULES = [
   { id: "mem", title: "mem", entry: "src/mem/mem.zig" },
   { id: "span", title: "span", entry: "src/ast/span.zig" },
   { id: "interner", title: "interner", entry: "src/lex/interner.zig" },
+  { id: "diagnostic", title: "diagnostic", entry: "src/diagnostic/render.zig" },
 ];
 
 // Zig is resolved from PATH, with the ZIG environment

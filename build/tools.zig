@@ -90,7 +90,25 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
                 .imports = &.{.{ .name = "sqlforge", .module = mod }},
             }),
         });
-        examples_step.dependOn(&b.addRunArtifact(exe).step);
+        const run = b.addRunArtifact(exe);
+        if (std.mem.eql(u8, name, "error_report")) {
+            // The diagnostic rendering example: its
+            // stdout is pinned exactly, so the expected
+            // output in its header cannot drift.
+            run.expectStdOutEqual(
+                "error: expected expression, found ';'\n" ++
+                    "  --> 1:41\n" ++
+                    "   |\n" ++
+                    "1  | SELECT id, name FROM people WHERE age > ;\n" ++
+                    "   |                                         ^ expected expression\n" ++
+                    "error: no such column: nme\n" ++
+                    "  --> 1:8\n" ++
+                    "   |\n" ++
+                    "1  | SELECT nme FROM people\n" ++
+                    "   |        ^^^ no such column\n",
+            );
+        }
+        examples_step.dependOn(&run.step);
     }
 
     const check_tool = b.addExecutable(.{

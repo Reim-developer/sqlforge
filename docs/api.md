@@ -139,8 +139,51 @@ writer)` renders `line:col: message`.
 `sqlforge.span.lineCol(source, offset)` converts a byte
 offset to a 1-based line and column.
 
+### Diagnostic rendering
+
+`sqlforge.diagnostic` renders a parse or schema
+diagnostic as plain text against its source: the
+message, the span-start position, the source line, and
+a caret label under the span. The output carries no
+ANSI color; color is a caller concern.
+
+```text
+error: unexpected identifier, expected ';' or end of input
+  --> 1:10
+   |
+1  | SELECT * FORM people;
+   |          ^^^^ expected ';' or end of input
+```
+
+| Function | Behavior |
+| --- | --- |
+| `diagnostic.renderParse(writer, source, diag)` | Render a parse diagnostic. The message carries the expected and found detail the parser recorded; the label names what the grammar admits at the span. |
+| `diagnostic.renderSchema(writer, source, diag)` | Render a schema diagnostic. The message is the checker description; the label names the failure class. |
+| `diagnostic.render(writer, source, span, message, label)` | Render one span with a caller-supplied message and label. An empty label prints carets alone. |
+| `diagnostic.renderParseAlloc(allocator, source, diag)` and `diagnostic.renderSchemaAlloc(allocator, source, diag)` | The allocating forms, returning a string the caller owns. |
+| `diagnostic.displayWidth(text, tab_width)` | Display width of text in terminal cells, with tabs expanded against tab stops. |
+
+Each render function has an `Options` form
+(`renderParseOptions`, `renderSchemaOptions`,
+`renderOptions`) taking `diagnostic.Options`:
+`tab_width` (default 4) and `max_line_width` (default
+80). The header position is the span start under the
+shared line-break definition (CRLF, LF, and CR each
+count as one break) and the byte-column convention of
+`span.lineCol`. Caret alignment is by display width,
+not bytes: tabs expand to tab stops, East Asian wide
+code points take two cells, and combining marks take
+none. A line wider than `max_line_width` is windowed
+around the span with `...` marking each cut; a span
+covering many lines elides its middle lines; a span at
+the end of input, or over an empty source, renders a
+single caret. Control characters and invalid UTF-8 in
+the source render as the replacement character. Every
+render ends with a newline. Rendering is presentation
+only: it changes no verdict.
+
 Example: [examples/error_report.zig](../examples/error_report.zig)
-renders a diagnostic with a source caret.
+renders a parse diagnostic and a schema diagnostic.
 
 The parser never panics and never loops on hostile input:
 expression trees beyond the dialect height bound (1000 in
@@ -531,7 +574,8 @@ Source is grouped by subsystem under `src/`:
 | `src/schema/` | Schema model, dialect rules, validation core, derivation, and the comptime API (`schema.zig`, `model.zig`, `dialect.zig`, `check.zig`, `derive.zig`, `comptime_api.zig`). |
 | `src/json/` | JSON AST model and reflective builder (`json.zig`). |
 | `src/utils/` | Identifier extraction: occurrence types and API (`utils.zig`), syntactic extraction (`extract.zig`), checker-resolved extraction (`resolve.zig`). |
-| `src/diag/` | Diagnostic types and rendering (`errors.zig`). |
+| `src/diag/` | Parse diagnostic types (`errors.zig`). |
+| `src/diagnostic/` | Human-readable diagnostic rendering (`render.zig`, `width.zig`). |
 | `src/mem/` | `SmallVector` and `SsoString` small-buffer primitives (`small_vector.zig`, `sso_string.zig`, barrel `mem.zig`). |
 | `src/root.zig` | Public barrel re-exporting the API. |
 
@@ -540,6 +584,6 @@ The root module re-exports each subsystem as
 `sqlforge.lex`, `sqlforge.interner`, `sqlforge.ast`,
 `sqlforge.dialect`, `sqlforge.parse_mod`,
 `sqlforge.print_mod`, `sqlforge.schema`, `sqlforge.utils`,
-`sqlforge.json`,
+`sqlforge.json`, `sqlforge.diagnostic`,
 and `sqlforge.walk`, with `errors`, `lexer`, `parser`, and
 `printer` as aliases.
