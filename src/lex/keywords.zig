@@ -184,6 +184,7 @@ pub const Keyword = enum {
     both,
     breadth,
     by,
+    call,
     cascade,
     case,
     cast,

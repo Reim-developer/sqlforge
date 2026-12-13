@@ -37,5 +37,120 @@ pub fn checkUtility(
             try self.noteUnchecked(stmt.span, "prepared transaction");
             return &.{};
         },
+        .call => |*call| return checkCall(self, stmt, call),
+        .do_ => |*do_stmt| {
+            if (do_stmt.language) |language| {
+                const key = try self.nameKey(language);
+                if (!pg_catalog.containsName(&pg_catalog.languages, key)) {
+                    try self.fail(language.span, .constraint_violation, self.nameText(language), "language does not exist: {s}", .{self.nameText(language)});
+                }
+            }
+            try self.noteUnchecked(stmt.span, "DO body");
+            return &.{};
+        },
     }
+}
+
+/// Check CALL: the name resolves to a modeled
+/// procedure accepting the arguments; a function
+/// match rejects, as PostgreSQL rejects CALL of
+/// a function. Result columns are the OUT and
+/// INOUT parameters.
+fn checkCall(
+    self: anytype,
+    stmt: *const ast.Utility,
+    call: *const ast.Utility.Call,
+) CheckError![]const ResultColumn {
+    const parts = call.name.parts.constItems();
+    const display = self.nameText(parts[parts.len - 1]);
+    const key = try self.nameKey(parts[parts.len - 1]);
+    var schema_key: ?[]const u8 = null;
+    var qualifier_catalog = false;
+    if (parts.len >= 2) {
+        const qualifier = try self.nameKey(parts[parts.len - 2]);
+        if (std.mem.eql(u8, qualifier, "pg_catalog")) {
+            qualifier_catalog = true;
+            schema_key = qualifier;
+        } else if (self.knownSchema(qualifier)) {
+            schema_key = self.relationSchemaKey(qualifier);
+        } else {
+            try self.fail(call.name.span, .unknown_schema, self.nameText(parts[parts.len - 2]), "schema does not exist: {s}", .{self.nameText(parts[parts.len - 2])});
+            return &.{};
+        }
+    }
+    var infos: SmallVector(context_mod.ExprInfo, 4) = .{};
+    var names: SmallVector(?[]const u8, 4) = .{};
+    const scope = try self.newScope(null);
+    for (call.args.constItems()) |arg| {
+        switch (arg) {
+            .expr, .variadic => |expr| {
+                try infos.append(self.alloc, try self.checkExpr(expr, scope, .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .allow_set_returning = false,
+                }));
+                try names.append(self.alloc, null);
+            },
+            .named => |named| {
+                try infos.append(self.alloc, try self.checkExpr(named.value, scope, .{
+                    .allow_agg = false,
+                    .allow_window = false,
+                    .allow_set_returning = false,
+                }));
+                try names.append(self.alloc, try self.nameKey(named.name));
+            },
+        }
+    }
+    const variadic_last = call.args.len > 0 and
+        call.args.constItems()[call.args.len - 1] == .variadic;
+    const match = if (qualifier_catalog)
+        .none
+    else
+        self.matchProcedure(key, schema_key, infos.constItems(), names.constItems(), variadic_last);
+    switch (match) {
+        .matched => |matched| {
+            const procedure = matched.function;
+            try self.recordResolution(call.name.span, .function, .resolved, procedure.name, "", 0);
+            var cols: SmallVector(ResultColumn, 4) = .{};
+            for (procedure.params) |param| {
+                if (param.mode != .out and param.mode != .inout) continue;
+                try cols.append(self.alloc, .{
+                    .name = if (param.name.len > 0) param.name else "?column?",
+                    .class = param.class,
+                    .nullable = true,
+                });
+            }
+            return self.finish(ResultColumn, 4, &cols);
+        },
+        .ambiguous => {
+            try self.fail(call.name.span, .constraint_violation, display, "procedure is not unique: {s}", .{display});
+            try self.recordResolution(call.name.span, .function, .ambiguous, "", "", 0);
+            return &.{};
+        },
+        .procedure => |function| {
+            try self.fail(call.name.span, .constraint_violation, display, "{s} is not a procedure: {s}", .{ function.name, display });
+            try self.recordResolution(call.name.span, .function, .resolved, function.name, "", 0);
+            return &.{};
+        },
+        .none => {},
+    }
+    // A catalog function match is a function, not
+    // a procedure.
+    if (schema_key == null or qualifier_catalog) {
+        const fn_key = try self.rawKey(display);
+        if (self.matchPgFunction(fn_key, infos.constItems(), names.constItems(), null, variadic_last) != null) {
+            try self.fail(call.name.span, .constraint_violation, display, "{s} is not a procedure: {s}", .{ display, display });
+            return &.{};
+        }
+    }
+    if (self.options.unknown_functions == .unchecked and
+        !self.userFunctionNameVisible(key, schema_key))
+    {
+        try self.noteUnchecked(stmt.span, "unknown procedure");
+        try self.recordResolution(call.name.span, .function, .unchecked, "", "", 0);
+        return &.{};
+    }
+    try self.fail(call.name.span, .unknown_function, display, "procedure does not exist: {s}", .{display});
+    try self.recordResolution(call.name.span, .function, .unresolved, "", "", 0);
+    return &.{};
 }

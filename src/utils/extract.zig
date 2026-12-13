@@ -179,6 +179,7 @@ const CreateOperator = ast.CreateOperator;
 const AlterOperator = ast.AlterOperator;
 const CreateAggregate = ast.CreateAggregate;
 const AlterAggregate = ast.AlterAggregate;
+const Utility = ast.Utility;
 const AggregateOptions = CreateAggregate.Options;
 
 const Ref = utils.Ref;
@@ -550,6 +551,7 @@ fn nameRole(
     if (P == AggregateOptions and isField(field, "finalfunc_modify")) return .{ .role = .storage_parameter };
     if (P == AggregateOptions and isField(field, "mfinalfunc_modify")) return .{ .role = .storage_parameter };
     if (P == AggregateOptions and isField(field, "parallel")) return .{ .role = .storage_parameter };
+    if (P == Utility.Do and isField(field, "language")) return .{ .role = .language_name };
 
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
@@ -682,6 +684,7 @@ fn qnRole(
     if (P == AggregateOptions and isField(field, "mfinalfunc")) return .{ .plain = .function_reference };
     if (P == AlterMaterializedView and isField(field, "action") and U == AlterMaterializedView.Action and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
     if (P == AlterMaterializedView.AlterColumn and isField(field, "action") and isVariant(variant, "reset_options")) return .{ .plain = .storage_parameter };
+    if (P == Utility.Call and isField(field, "name")) return .{ .plain = .function_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

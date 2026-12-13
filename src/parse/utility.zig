@@ -74,3 +74,51 @@ pub fn parsePreparedTransactionId(self: anytype) Error![]const u8 {
     }
     return self.decodeAnyString(self.advance());
 }
+
+/// Parse CALL (PostgreSQL). The CALL keyword is
+/// current on entry.
+pub fn parseCall(self: anytype) Error!Statement {
+    const start = try self.expectKw(.call, "CALL");
+    var call: ast.Utility.Call = .{ .name = try self.parseFuncName() };
+    _ = try self.expect(.lparen, "'('");
+    if (!self.eat(.rparen)) {
+        var saw_named = false;
+        while (true) {
+            const arg = try self.parseFunctionArg();
+            switch (arg) {
+                .named => saw_named = true,
+                .expr, .variadic => {
+                    // A positional argument cannot
+                    // follow a named argument.
+                    if (saw_named) {
+                        return self.fail(.unexpected_token, "named argument");
+                    }
+                },
+            }
+            try call.args.append(self.arena, arg);
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return boxUtility(self, start.span, .{ .call = call });
+}
+
+/// Parse DO (PostgreSQL). The DO keyword is
+/// current on entry. The body is an opaque
+/// string; the language clause may precede or
+/// follow it.
+pub fn parseDo(self: anytype) Error!Statement {
+    const start = try self.expectKw(.do, "DO");
+    var stmt: ast.Utility.Do = .{ .body = undefined };
+    if (self.eatWord("language")) {
+        stmt.language = try self.parseNonReservedName();
+    }
+    if (!self.atStringLiteral()) {
+        return self.fail(.expected_expression, "string literal");
+    }
+    stmt.body = try self.decodeAnyString(self.advance());
+    if (stmt.language == null and self.eatWord("language")) {
+        stmt.language = try self.parseNonReservedName();
+    }
+    return boxUtility(self, start.span, .{ .do_ = stmt });
+}

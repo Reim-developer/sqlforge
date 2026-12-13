@@ -1953,6 +1953,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const findFunctionIndex = functions_mod.findFunctionIndex;
         pub const checkCreateFunction = functions_mod.checkCreateFunction;
         pub const matchUserFunction = functions_mod.matchUserFunction;
+        pub const matchProcedure = functions_mod.matchProcedure;
         pub const resolveFunctionSignature = functions_mod.resolveFunctionSignature;
         pub const alterFunction = functions_mod.alterFunction;
         pub const userFunctionNameVisible = functions_mod.userFunctionNameVisible;

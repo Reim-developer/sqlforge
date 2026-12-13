@@ -120,3 +120,27 @@ test "EXPLAIN VERBOSE keyword forms" {
     try roundTrips("EXPLAIN CREATE TABLE x1 AS SELECT 1");
     try rejectsSqlite("EXPLAIN VERBOSE SELECT 1");
 }
+
+test "CALL and DO parse, round-trip, and check" {
+    try roundTrips("CALL p(1, 2)");
+    try roundTrips("CALL public.p(x => 1, y => 2)");
+    try roundTrips("CALL p(1, y := 2)");
+    try roundTrips("CALL p()");
+    try rejectsPostgres("CALL p");
+    try rejectsPostgres("CALL p(y => 2, 1)");
+    try rejectsSqlite("CALL p(1)");
+    try roundTrips("DO $$ BEGIN END $$");
+    try roundTrips("DO LANGUAGE plpgsql $$ BEGIN END $$");
+    try roundTrips("DO $$ BEGIN END $$ LANGUAGE plpgsql");
+    try rejectsSqlite("DO $$ BEGIN END $$");
+
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "CALL p(1, 2)"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "CALL p(1)"));
+    try testing.expectEqual(schema.Status.ok, try status(base_ddl, "CALL p(x => 1, y => 2)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CALL f(1)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CALL nosuch(1)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CALL p(1, 2, 3)"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "CALL p(y => 2)"));
+    try testing.expectEqual(schema.Status.ok_with_unchecked, try status(base_ddl, "DO $$ BEGIN END $$"));
+    try testing.expectEqual(schema.Status.failed, try status(base_ddl, "DO LANGUAGE nosuchlang $$ BEGIN END $$"));
+}

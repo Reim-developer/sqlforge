@@ -2489,6 +2489,24 @@ pub const Utility = struct {
         rollback_prepared: []const u8,
         /// PREPARE TRANSACTION 'identifier'.
         prepare_transaction: []const u8,
+        /// CALL procedure (arguments).
+        call: Call,
+        /// DO [LANGUAGE language] body.
+        do_: Do,
+    };
+
+    /// CALL: a procedure name and call arguments
+    /// in positional, named, and VARIADIC form.
+    pub const Call = struct {
+        name: QualifiedName,
+        args: SmallVector(ast.FunctionCall.Arg, 4) = .{},
+    };
+
+    /// DO: an optional language name and the
+    /// opaque body string, never parsed.
+    pub const Do = struct {
+        language: ?Name = null,
+        body: []const u8,
     };
 };
 

@@ -3446,6 +3446,23 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             try w.writeAll("PREPARE TRANSACTION ");
             try printStringLiteral(w, id);
         },
+        .call => |*call| {
+            try w.writeAll("CALL ");
+            const fn_call: ast.FunctionCall = .{
+                .span = stmt.span,
+                .name = call.name,
+                .args = call.args,
+            };
+            try printFunctionCall(w, ctx, &fn_call);
+        },
+        .do_ => |*do_stmt| {
+            try w.writeAll("DO ");
+            if (do_stmt.language) |language| {
+                try w.writeAll("LANGUAGE ");
+                try printName(w, ctx, language);
+                try w.writeByte(' ');
+            }
+            try printStringLiteral(w, do_stmt.body);
+        },
     }
-    _ = ctx;
 }

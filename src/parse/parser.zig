@@ -410,6 +410,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseAbort = utility_mod.parseAbort;
         pub const parseStartTransaction = utility_mod.parseStartTransaction;
         pub const parsePreparedTransactionId = utility_mod.parsePreparedTransactionId;
+        pub const parseCall = utility_mod.parseCall;
+        pub const parseDo = utility_mod.parseDo;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -699,6 +701,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .refresh, &stmtRefresh },
                     .{ .abort, &stmtAbort },
                     .{ .start, &stmtStartTransaction },
+                    .{ .call, &stmtCall },
+                    .{ .do, &stmtDo },
                 };
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -804,6 +808,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtStartTransaction(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseStartTransaction, .{self});
+        }
+
+        fn stmtCall(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseCall, .{self});
+        }
+
+        fn stmtDo(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseDo, .{self});
         }
 
         fn stmtCreate(self: *@This(), _: ?ast.With) Error!Statement {
