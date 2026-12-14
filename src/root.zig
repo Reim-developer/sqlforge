@@ -215,6 +215,7 @@ fn parseMode(
     const alloc = arena.allocator();
     var interner_state = Interner.init(allocator);
     errdefer interner_state.deinit();
+    try interner_state.reserveForSource(source.len);
     const lexed = try lexer.lexWithOptions(alloc, source, lexer.Options.fromDesc(desc));
     // Comment texts borrow the source; copy them into
     // the arena so the parse outlives the source text.
