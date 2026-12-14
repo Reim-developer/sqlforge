@@ -226,8 +226,12 @@ const Cursor = struct {
     /// is crossed, so line starts are exact.
     fn recordBreaks(self: *Cursor, from: usize, to: usize) !void {
         var i = from;
-        while (std.mem.indexOfAnyPos(u8, self.source, i, "\r\n")) |hit| {
-            if (hit >= to) break;
+        // The search is bounded to the span: an
+        // unbounded search would scan past `to` to
+        // the next break in the source on every
+        // advance, which is quadratic on long lines.
+        while (std.mem.indexOfAny(u8, self.source[i..to], "\r\n")) |rel| {
+            const hit = i + rel;
             const len = span_mod.linebreak.breakLenAt(self.source, hit);
             // A CRLF split by the boundary defers its
             // line start to the advance that crosses
@@ -1116,8 +1120,8 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
             errdefer starts.deinit(allocator);
             try starts.append(allocator, 0);
             var i: usize = 0;
-            while (std.mem.indexOfAnyPos(u8, source, i, "\r\n")) |hit| {
-                if (hit >= nul) break;
+            while (std.mem.indexOfAny(u8, source[i..nul], "\r\n")) |rel| {
+                const hit = i + rel;
                 const len = span_mod.linebreak.breakLenAt(source, hit);
                 if (hit + len > nul) break;
                 try starts.append(allocator, @intCast(hit + len));
@@ -1296,6 +1300,26 @@ test "lexer comment attachment across repeated comments" {
         try testing.expectEqual(side, comment.side);
         try testing.expectEqual(owner, comment.token_index);
     }
+}
+
+test "lexer long single line stays linear" {
+    const alloc = testing.allocator;
+    // One line with no break at all: the break scan
+    // for each whitespace span must stay inside the
+    // span, not run to end of input per token.
+    var source: mem.SmallVector(u8, 64) = .{};
+    defer source.deinit(alloc);
+    try source.appendSlice(alloc, "SELECT ");
+    for (0..60_000) |_| try source.appendSlice(alloc, "a, ");
+    try source.appendSlice(alloc, "b FROM t");
+    const res = try lex(alloc, source.constItems());
+    defer alloc.free(res.tokens);
+    defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
+    try testing.expect(res.diag == null);
+    try testing.expectEqualSlices(u32, &.{0}, res.line_starts);
+    // SELECT, then a/comma pairs, then b, FROM, t, eof.
+    try testing.expectEqual(@as(usize, 1 + 120_000 + 4), res.tokens.len);
 }
 
 test "lexer basic tokens" {
