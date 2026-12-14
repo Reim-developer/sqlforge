@@ -64,10 +64,10 @@ The following count as vulnerabilities:
 
 The following do not count:
 
-- Constructs outside the implemented surface that fail
-  with a positioned not-implemented diagnostic, as
-  inventoried for PostgreSQL in
-  `tools/pg_known_gaps.txt`.
+- Constructs outside a partial dialect's implemented
+  surface that fail with a positioned diagnostic, as
+  inventoried for MySQL in
+  `tools/mysql_known_gaps.txt`.
 - Constructs the schema checker reports as unchecked,
   as inventoried in [docs/schema.md](docs/schema.md).
   Unchecked is a reported outcome, not a silent pass;

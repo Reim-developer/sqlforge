@@ -27,31 +27,36 @@
   failure, exit 2 on usage errors). CLI 0.1.0
   supports SQLite only, the first stabilized CLI
   surface; any other `--type` value fails with an
-  unsupported diagnostic document. PostgreSQL CLI
-  support follows when the PostgreSQL surface
-  completes. Argument parsing is zig-clap, a lazy
+  unsupported diagnostic document; this restricts
+  the CLI surface only and does not limit the
+  library PostgreSQL support below. Argument
+  parsing is zig-clap, a lazy
   dependency library consumers never fetch. Release
   binaries: statically linked musl builds for Linux,
   system-linked builds for macOS and Windows.
 
-- PostgreSQL dialect (partial): `.postgres` parses and
-  prints the implemented PostgreSQL surface - queries
-  (including `DISTINCT ON`, grouping sets, `FETCH FIRST`,
-  `SELECT INTO`, data-modifying CTEs, and the `TABLE`
-  command), `INSERT`/`UPDATE`/`DELETE` with `RETURNING`
-  and `ON CONFLICT`, and `CREATE TABLE`, `CREATE INDEX`,
-  `CREATE VIEW`, `CREATE TRIGGER`, `ALTER TABLE`, and
-  `DROP` forms including declarative partitioning,
-  `IDENTITY` columns, inheritance, access methods, and
-  storage parameters - with PostgreSQL lexical rules
-  (dollar-quoted and `E'...'` strings, dollar parameters,
-  nested block comments) and operator precedence. Forms
-  outside the implemented surface (for example `MERGE`,
-  `CREATE CAST`, `GRANT`/`REVOKE`, and `SET`/`SHOW`)
-  fail with positioned diagnostics; the implemented and
-  not-implemented inventories are specified in
-  docs/grammar.md. This supersedes the 0.2.0 note that
-  `.postgres` is reserved.
+- PostgreSQL dialect: `.postgres` fully supports
+  PostgreSQL 19.0 at the parse and prepare-stage
+  verdict boundary. Every PostgreSQL 19.0 statement
+  form parses and round-trips through the canonical
+  printer - queries (including `DISTINCT ON`,
+  grouping sets, `FETCH FIRST`, `SELECT INTO`,
+  data-modifying CTEs, and the `TABLE` command),
+  `INSERT`/`UPDATE`/`DELETE`/`MERGE` with
+  `RETURNING` and `ON CONFLICT`, the `CREATE`,
+  `ALTER`, and `DROP` forms for every PostgreSQL
+  object kind (including declarative partitioning,
+  `IDENTITY` columns, inheritance, access methods,
+  and storage parameters), and the administrative
+  and utility forms (including `GRANT`/`REVOKE` and
+  `SET`/`SHOW`/`RESET`) - with PostgreSQL lexical
+  rules (dollar-quoted and `E'...'` strings, dollar
+  parameters, nested block comments) and operator
+  precedence. Runtime behavior and installation
+  state are out of scope by design. The supported
+  grammar is specified in docs/grammar.md. This
+  supersedes the 0.2.0 note that `.postgres` is
+  reserved.
 - PostgreSQL schema checking: `schema.postgres` derives
   schemas from PostgreSQL DDL (partitioning, inheritance,
   identity, temporary and unlogged tables) and checks
@@ -62,10 +67,11 @@
   key validation, auto-updatable views, and unique-index
   inference for `ON CONFLICT` - at runtime and at compile
   time (`comptimeSchemaWith` with
-  `.dialect = schema.postgres`). Constructs outside the
-  modeled surface are reported unchecked, never silently
-  passed; the modeled and unchecked surfaces are
-  specified in docs/schema.md.
+  `.dialect = schema.postgres`). Runtime and
+  installation-state constructs are reported
+  unchecked, never silently passed; the checked and
+  unchecked surfaces are specified in
+  docs/schema.md.
 - PostgreSQL DDL completeness: `CREATE FUNCTION` and
   `CREATE PROCEDURE`, `CREATE TYPE` (composite, enum,
   range, shell, and the base-type form with its full
@@ -89,8 +95,9 @@
   literals resolve against modeled and catalog
   relations; column types resolve to user types and
   domains, with enum label validation; qualified names
-  resolve against created schemas. The modeled and
-  unchecked surfaces are specified in docs/schema.md.
+  resolve against created schemas. The checked and
+  unchecked surfaces are specified in
+  docs/schema.md.
 - PostgreSQL SQL/JSON and statement forms: the
   `JSON_OBJECT`, `JSON_ARRAY`, `JSON_OBJECTAGG`, and
   `JSON_ARRAYAGG` special forms, the `IS JSON`
@@ -102,10 +109,8 @@
   (`OF type`), `CREATE RECURSIVE VIEW`, `WITH CHECK
   OPTION`, trigger `REFERENCING`, data-modifying CTE
   `INSERT ... ON CONFLICT`, and `MERGE` as a `WITH`
-  body
-  complete the harvested PostgreSQL regression
-  surface; the empty select list (`SELECT FROM t`)
-  parses in PostgreSQL mode.
+  body parse and print; the empty select list
+  (`SELECT FROM t`) parses in PostgreSQL mode.
 - PostgreSQL `RETURNING` extensions: `MERGE ...
   RETURNING` with `MERGE_ACTION()`, the `RETURNING
   WITH (OLD AS ..., NEW AS ...)` alias clause, and
@@ -141,9 +146,9 @@
   CONSTRAINT ... ON DOMAIN` parse, print, and
   schema-check their decidable rules.
 - The playground enables PostgreSQL: the dialect selector
-  offers SQLite and PostgreSQL (partial), with
-  PostgreSQL presets and editor highlighting and
-  completion following the selected dialect.
+  offers SQLite and PostgreSQL, with PostgreSQL
+  presets and editor highlighting and completion
+  following the selected dialect.
 
 ### Changed
 
@@ -160,10 +165,7 @@
   PostgreSQL 17 `JSON_TABLE`, `JSON_EXISTS`,
   `JSON_VALUE`, and `JSON_QUERY` forms and the
   `MERGE` `BY SOURCE` / `BY TARGET` qualifiers are
-  now oracle-verified. Every harvested statement from
-  the pinned regression files agrees with the oracle;
-  the known-gap inventory in tools/pg_known_gaps.txt
-  is empty. Verdicts that changed with
+  now oracle-verified. Verdicts that changed with
   the oracle: `JSON`, `JSON_EXISTS`, `JSON_QUERY`,
   `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`,
   `JSON_VALUE`, and `MERGE_ACTION` are col-name

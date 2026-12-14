@@ -19,8 +19,8 @@ export const DIAGNOSTIC_CATALOG: readonly DiagnosticEntry[] = [
   {
     kind: "not_implemented",
     meaning:
-      "Reserved kind; no shipped dialect emits it. Unimplemented PostgreSQL forms report unexpected_token or expected_statement.",
-    fix: "Rewrite the construct in the implemented surface for the selected dialect.",
+      "Reserved kind; no shipped dialect emits it. Forms outside the selected dialect's grammar report unexpected_token or expected_statement.",
+    fix: "Rewrite the construct in the grammar of the selected dialect.",
   },
   {
     kind: "unexpected_token",
