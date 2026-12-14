@@ -235,7 +235,8 @@ utility and administrative group:
   `GROUP BY ... WITH ROLLUP`, `SELECT ... INTO`
   variables, `OUTFILE`, and `DUMPFILE`, locking clauses
   after `LIMIT`, index hints, partition selection, and
-  `FROM DUAL`.
+  `FROM DUAL`, and `JSON_TABLE` with nested
+  `COLUMNS` and `FOR ORDINALITY`.
 - DML: `INSERT` and `REPLACE` with priority and
   `IGNORE` modifiers, the `SET` source form, row alias
   with `ON DUPLICATE KEY UPDATE`, multi-table `UPDATE`
@@ -308,8 +309,10 @@ support stays partial until that inventory is
 empty. Schema checking under
 `schema.mysql` is likewise partial: coercive typing,
 `ONLY_FULL_GROUP_BY`, derived-table aliases, and
-catalog function resolution are modeled; charset and
-collation validation and table functions are not.
+catalog function resolution, character set and
+collation name validation against the server
+catalog, and `JSON_TABLE` column derivation are
+modeled; the remaining harvest tail is not.
 
 ## PostgreSQL status
 
