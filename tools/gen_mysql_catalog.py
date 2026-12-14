@@ -21,15 +21,22 @@ verified against the oracle.
 Usage:
     python3 tools/gen_mysql_catalog.py [--mysql-bin PATH]
         [--socket PATH] [--out PATH]
+
+Connection: --mysql-bin / SQLFORGE_MYSQL_BIN and
+--socket / SQLFORGE_MYSQL_SOCKET; there are no implicit
+defaults.
 """
 
 import argparse
-import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import env_default, require  # noqa: E402
 
 FUNCTION_CATEGORIES = {
     "Aggregate Functions and Modifiers": "aggregate",
@@ -128,18 +135,18 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--mysql-bin",
-        default=os.environ.get(
-            "SQLFORGE_MYSQL_BIN",
-            str(Path.home() / "workspace/mysql-oracle/"
-                "mysql-9.7.4.1-linux-glibc2.28-x86_64-minimal/bin/mysql"),
-        ),
+default=env_default("SQLFORGE_MYSQL_BIN"),
     )
     parser.add_argument(
         "--socket",
-        default=os.environ.get("SQLFORGE_MYSQL_SOCKET", "/tmp/mysql97.sock"),
+        default=env_default("SQLFORGE_MYSQL_SOCKET"),
     )
     parser.add_argument("--out", default=str(ROOT / "src/schema/mysql_catalog.zig"))
     args = parser.parse_args()
+    args.mysql_bin = require(
+        parser, args.mysql_bin, "--mysql-bin", "SQLFORGE_MYSQL_BIN")
+    args.socket = require(
+        parser, args.socket, "--socket", "SQLFORGE_MYSQL_SOCKET")
 
     query = (
         "SELECT c.name, t.name, "

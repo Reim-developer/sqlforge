@@ -33,6 +33,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import check_bin_default  # noqa: E402
 
 SYNTAX_MARKERS = (
     "syntax error",
@@ -245,7 +248,7 @@ def classify(stmt: str, divergences: list[tuple[re.Pattern[str], str]]) -> str |
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
+    parser.add_argument("--check-bin", default=check_bin_default())
     parser.add_argument("--full", action="store_true", help="use the full SQLLogicTest shard set")
     parser.add_argument("--dialect", choices=("sqlite", "postgres"), default="sqlite", help="sqlforge dialect mode")
     args = parser.parse_args()

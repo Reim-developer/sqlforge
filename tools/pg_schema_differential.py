@@ -38,10 +38,18 @@ Usage:
   uv run --python 3.12 --with 'psycopg[binary]' \
       python3 tools/pg_schema_differential.py [--check-bin PATH]
 
-The oracle DSN defaults to the local PostgreSQL 19.0
-instance (socket /tmp, port 55432) and can be overridden
-with the SQLFORGE_PG_DSN environment variable
-(PG_DSN is accepted as a fallback).
+The oracle DSN comes from --dsn or the SQLFORGE_PG_DSN
+environment variable; there is no implicit default.
+
+Tablespace corpus cases name the server directories
+/tmp/sqlforge-ts-a and /tmp/sqlforge-ts-b: those are
+Unix-server corpus cases. On a server without those
+paths (for example a Windows server), pass
+--tablespace-dirs DIR_A,DIR_B (or set
+SQLFORGE_PG_TABLESPACE_DIRS) naming two empty
+server-side directories; the harness substitutes them
+into the corpus statements and creates them on the
+server filesystem when absent.
 """
 
 import argparse
@@ -57,7 +65,13 @@ from pathlib import Path
 import psycopg
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DSN = "host=/tmp port=55432 user=postgres dbname=postgres"
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
+
+# Corpus tablespace locations (Unix-server corpus cases;
+# override with --tablespace-dirs / SQLFORGE_PG_TABLESPACE_DIRS).
+CORPUS_TABLESPACE_DIRS = ("/tmp/sqlforge-ts-a", "/tmp/sqlforge-ts-b")
 
 EXECUTE_PREFIXES = (
     "CREATE", "ALTER", "DROP", "ANALYZE", "VACUUM",
@@ -245,18 +259,42 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--check-bin",
-        default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"),
+        default=check_bin_default(),
     )
     parser.add_argument(
         "--corpus",
         default=str(ROOT / "tests" / "corpus" / "pg" / "schema_corpus.json"),
     )
+    parser.add_argument("--dsn", default=env_default("SQLFORGE_PG_DSN"))
+    parser.add_argument(
+        "--tablespace-dirs",
+        default=env_default("SQLFORGE_PG_TABLESPACE_DIRS"),
+        help="two comma-separated empty server-side directories "
+             "substituted for the corpus tablespace locations "
+             f"{CORPUS_TABLESPACE_DIRS[0]} and {CORPUS_TABLESPACE_DIRS[1]}",
+    )
     args = parser.parse_args()
+    dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
+    if args.tablespace_dirs:
+        tablespace_dirs = tuple(
+            d.strip() for d in args.tablespace_dirs.split(",") if d.strip()
+        )
+        if len(tablespace_dirs) != 2:
+            parser.error(
+                "--tablespace-dirs / SQLFORGE_PG_TABLESPACE_DIRS "
+                "must name exactly two directories: DIR_A,DIR_B"
+            )
+    else:
+        tablespace_dirs = CORPUS_TABLESPACE_DIRS
 
     cases = json.loads(Path(args.corpus).read_text())
-    dsn = os.environ.get(
-        "SQLFORGE_PG_DSN", os.environ.get("PG_DSN", DEFAULT_DSN)
-    )
+    if tablespace_dirs != CORPUS_TABLESPACE_DIRS:
+        for case in cases:
+            for field in ("ddl", "sql"):
+                for corpus_dir, server_dir in zip(
+                    CORPUS_TABLESPACE_DIRS, tablespace_dirs
+                ):
+                    case[field] = case[field].replace(corpus_dir, server_dir)
     divergences = []
     unchecked_counter: Counter = Counter()
     agree = 0
@@ -266,7 +304,7 @@ def main() -> int:
             # Tablespace corpus cases name server
             # directories; create them on the
             # server filesystem when absent.
-            for directory in ("/tmp/sqlforge-ts-a", "/tmp/sqlforge-ts-b"):
+            for directory in tablespace_dirs:
                 try:
                     cur.execute(
                         "COPY (SELECT 1) TO PROGRAM "

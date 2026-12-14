@@ -23,9 +23,14 @@ Usage:
     python3 tools/sqlancer_harvest.py
         [--sqlancer-dir DIR] [--java PATH]
         [--seed N] [--seconds N] [--shard-dir DIR]
+
+The SQLancer directory (the fetched jars) comes from
+--sqlancer-dir or SQLFORGE_SQLANCER_DIR; there is no
+implicit default.
 """
 
 import argparse
+import os
 import re
 import sqlite3
 import subprocess
@@ -34,6 +39,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import env_default, require  # noqa: E402
 
 CLASSPATH_JARS = (
     "sqlancer.jar",
@@ -104,15 +112,18 @@ def write_shards(stmts: list[str], shard_dir: Path, shard_size: int = 4000) -> N
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sqlancer-dir", default=str(Path.home() / "workspace" / "sqlancer"))
+    parser.add_argument("--sqlancer-dir",
+                        default=env_default("SQLFORGE_SQLANCER_DIR"))
     parser.add_argument("--java", default="java")
     parser.add_argument("--seed", type=int, default=20261211)
     parser.add_argument("--seconds", type=int, default=600)
     parser.add_argument("--shard-dir", default=str(ROOT / "tests" / "corpus" / "sqlancer"))
     args = parser.parse_args()
+    args.sqlancer_dir = require(
+        parser, args.sqlancer_dir, "--sqlancer-dir", "SQLFORGE_SQLANCER_DIR")
 
     sqlancer_dir = Path(args.sqlancer_dir)
-    classpath = ":".join(str(sqlancer_dir / jar) for jar in CLASSPATH_JARS)
+    classpath = os.pathsep.join(str(sqlancer_dir / jar) for jar in CLASSPATH_JARS)
     for jar in CLASSPATH_JARS:
         if not (sqlancer_dir / jar).exists():
             print(f"missing {sqlancer_dir / jar} (see docs/testing.md)", file=sys.stderr)

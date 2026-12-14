@@ -46,6 +46,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from corpus_differential import load_divergences, sqlforge_batch  # noqa: E402
 from differential import classify, sqlite_verdict_multi  # noqa: E402
+from oracle_env import check_bin_default  # noqa: E402
 
 SCHEMA = [
     "CREATE TABLE t (a INTEGER, b TEXT, c REAL, d BLOB)",
@@ -164,7 +165,7 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=200000)
     parser.add_argument("--shard-dir", default="")
     parser.add_argument(
-        "--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check")
+        "--check-bin", default=check_bin_default()
     )
     parser.add_argument(
         "--divergences", default=str(ROOT / "tools" / "sqlsmith_divergences.txt")
