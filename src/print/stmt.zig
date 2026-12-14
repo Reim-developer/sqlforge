@@ -2337,8 +2337,44 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
     try printMysqlOptions(w, ctx, ci.mysql_options);
 }
 
+pub fn printMysqlViewHeader(
+    w: *Writer,
+    ctx: Ctx,
+    algorithm: ?ast.Name,
+    definer: ?ast.MysqlAccount,
+    sql_security: @FieldType(ast.CreateView, "sql_security"),
+) Writer.Error!void {
+    if (algorithm) |name| {
+        try w.writeAll("ALGORITHM = ");
+        try printName(w, ctx, name);
+        try w.writeByte(' ');
+    }
+    if (definer) |account| {
+        try w.writeAll("DEFINER = ");
+        try mysql_mod.printMysqlAccount(w, ctx, account);
+        try w.writeByte(' ');
+    }
+    if (sql_security) |security| {
+        try w.writeAll(switch (security) {
+            .definer => "SQL SECURITY DEFINER ",
+            .invoker => "SQL SECURITY INVOKER ",
+        });
+    }
+}
+
 fn printCreateView(w: *Writer, ctx: Ctx, cv: *const ast.CreateView) Writer.Error!void {
-    try printCreateHead(w, cv.or_replace, cv.temp, if (cv.recursive) "RECURSIVE VIEW " else "VIEW ", cv.if_not_exists);
+    if (cv.algorithm != null or cv.definer != null or
+        cv.sql_security != null)
+    {
+        try w.writeAll(if (cv.or_replace)
+            "CREATE OR REPLACE "
+        else
+            "CREATE ");
+        try printMysqlViewHeader(w, ctx, cv.algorithm, cv.definer, cv.sql_security);
+        try w.writeAll("VIEW ");
+    } else {
+        try printCreateHead(w, cv.or_replace, cv.temp, if (cv.recursive) "RECURSIVE VIEW " else "VIEW ", cv.if_not_exists);
+    }
     try printQualifiedName(w, ctx, cv.name);
     try printOptParenList(w, ctx, " (", cv.columns, printName);
     if (cv.storage_present) {
@@ -4872,12 +4908,81 @@ pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) W
     }
 }
 
+fn printColumnDefPtr(
+    w: *Writer,
+    ctx: Ctx,
+    def: *const ast.ColumnDef,
+) Writer.Error!void {
+    try printColumnDef(w, ctx, def);
+}
+
+fn printColumnPosition(
+    w: *Writer,
+    ctx: Ctx,
+    position: ?ast.AlterTable.ColumnPosition,
+) Writer.Error!void {
+    if (position) |pos| {
+        switch (pos) {
+            .first => try w.writeAll(" FIRST"),
+            .after => |name| {
+                try w.writeAll(" AFTER ");
+                try printName(w, ctx, name);
+            },
+        }
+    }
+}
+
+fn printMysqlPartitionAction(
+    w: *Writer,
+    ctx: Ctx,
+    pa: *const ast.AlterTable.MysqlPartitionAction,
+) Writer.Error!void {
+    try w.writeAll(switch (pa.kind) {
+        .add => "ADD PARTITION",
+        .drop => "DROP PARTITION ",
+        .coalesce => "COALESCE PARTITION ",
+        .reorganize => "REORGANIZE PARTITION ",
+        .analyze => "ANALYZE PARTITION ",
+        .check => "CHECK PARTITION ",
+        .optimize => "OPTIMIZE PARTITION ",
+        .rebuild => "REBUILD PARTITION ",
+        .repair => "REPAIR PARTITION ",
+        .truncate => "TRUNCATE PARTITION ",
+        .exchange => "EXCHANGE PARTITION ",
+    });
+    if (pa.all) try w.writeAll("ALL");
+    if (pa.names.len > 0) {
+        try printCommaList(w, ctx, pa.names, ", ", printName);
+    }
+    if (pa.count) |count| try writeExpr(w, ctx, count, 0);
+    if (pa.kind == .reorganize) try w.writeAll(" INTO");
+    if (pa.definitions.len > 0) {
+        try w.writeAll(" (");
+        for (pa.definitions, 0..) |option, idx| {
+            if (idx > 0) try w.writeAll(", ");
+            try printMysqlOption(w, ctx, option);
+        }
+        try w.writeByte(')');
+    }
+    if (pa.table) |table| {
+        try w.writeAll(" WITH TABLE ");
+        try printQualifiedName(w, ctx, table);
+    }
+    if (pa.validation) |validation| {
+        try w.writeAll(if (validation)
+            " WITH VALIDATION"
+        else
+            " WITHOUT VALIDATION");
+    }
+}
+
 pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Action) Writer.Error!void {
     switch (action.*) {
         .add_column => |*ac| {
             try w.writeAll("ADD COLUMN ");
             if (ac.if_not_exists) try w.writeAll("IF NOT EXISTS ");
             try printColumnDef(w, ctx, &ac.column);
+            try printColumnPosition(w, ctx, ac.position);
         },
         .drop_column => |*dc| {
             try w.writeAll("DROP COLUMN ");
@@ -5098,6 +5203,107 @@ pub fn printAlterAction(w: *Writer, ctx: Ctx, action: *const ast.AlterTable.Acti
             try printQualifiedName(w, ctx, name);
         },
         .not_of => try w.writeAll("NOT OF"),
+        .mysql_add_columns => |columns| {
+            try printParenList(w, ctx, "ADD (", columns, printColumnDefPtr);
+        },
+        .mysql_add_index => |*def| {
+            try w.writeAll("ADD ");
+            try printIndexDef(w, ctx, def);
+        },
+        .mysql_alter_column => |*ac| {
+            try w.writeAll("ALTER COLUMN ");
+            try printName(w, ctx, ac.name);
+            switch (ac.action) {
+                .set_default => |e| {
+                    try w.writeAll(" SET DEFAULT ");
+                    try writeExpr(w, ctx, e, 0);
+                },
+                .drop_default => try w.writeAll(" DROP DEFAULT"),
+                .set_visible => try w.writeAll(" SET VISIBLE"),
+                .set_invisible => try w.writeAll(" SET INVISIBLE"),
+            }
+        },
+        .mysql_change_column => |*cc| {
+            try w.writeAll("CHANGE COLUMN ");
+            try printName(w, ctx, cc.from);
+            try w.writeByte(' ');
+            try printColumnDef(w, ctx, &cc.column);
+            try printColumnPosition(w, ctx, cc.position);
+        },
+        .mysql_modify_column => |*mc| {
+            try w.writeAll("MODIFY COLUMN ");
+            try printColumnDef(w, ctx, &mc.column);
+            try printColumnPosition(w, ctx, mc.position);
+        },
+        .mysql_drop_index => |name| {
+            try w.writeAll("DROP INDEX ");
+            try printName(w, ctx, name);
+        },
+        .mysql_drop_primary_key => try w.writeAll("DROP PRIMARY KEY"),
+        .mysql_drop_foreign_key => |name| {
+            try w.writeAll("DROP FOREIGN KEY ");
+            try printName(w, ctx, name);
+        },
+        .mysql_drop_check => |name| {
+            try w.writeAll("DROP CHECK ");
+            try printName(w, ctx, name);
+        },
+        .mysql_rename_to => |name| {
+            try w.writeAll("RENAME TO ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .mysql_rename_index => |*rc| {
+            try w.writeAll("RENAME INDEX ");
+            try printName(w, ctx, rc.from);
+            try w.writeAll(" TO ");
+            try printName(w, ctx, rc.to);
+        },
+        .mysql_convert_charset => |*cc| {
+            try w.writeAll("CONVERT TO CHARACTER SET ");
+            try printName(w, ctx, cc.charset);
+            if (cc.collate) |collate| {
+                try w.writeAll(" COLLATE ");
+                try printName(w, ctx, collate);
+            }
+        },
+        .mysql_table_options => |options| {
+            for (options, 0..) |option, idx| {
+                if (idx > 0) try w.writeAll(", ");
+                try printMysqlOption(w, ctx, option);
+            }
+        },
+        .mysql_force => try w.writeAll("FORCE"),
+        .mysql_order_by => |names| {
+            try w.writeAll("ORDER BY ");
+            try printCommaList(w, ctx, names, ", ", printName);
+        },
+        .mysql_discard_tablespace => try w.writeAll("DISCARD TABLESPACE"),
+        .mysql_import_tablespace => try w.writeAll("IMPORT TABLESPACE"),
+        .mysql_algorithm => |name| {
+            try w.writeAll("ALGORITHM = ");
+            try printName(w, ctx, name);
+        },
+        .mysql_lock => |name| {
+            try w.writeAll("LOCK = ");
+            try printName(w, ctx, name);
+        },
+        .mysql_partition => |*pa| try printMysqlPartitionAction(w, ctx, pa),
+        .mysql_remove_partitioning => try w.writeAll("REMOVE PARTITIONING"),
+        .mysql_partition_by => |options| {
+            for (options, 0..) |option, idx| {
+                if (idx > 0) try w.writeByte(' ');
+                try printMysqlOption(w, ctx, option);
+            }
+        },
+        .mysql_alter_index => |*ai| {
+            try w.writeAll("ALTER INDEX ");
+            try printName(w, ctx, ai.name);
+            try w.writeAll(if (ai.visible) " VISIBLE" else " INVISIBLE");
+        },
+        .mysql_secondary => |kind| try w.writeAll(switch (kind) {
+            .load => "SECONDARY_LOAD",
+            .unload => "SECONDARY_UNLOAD",
+        }),
         .fdw_options => |options| {
             try printParenList(w, ctx, "OPTIONS (", options, printFdwOption);
         },

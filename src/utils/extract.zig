@@ -739,6 +739,25 @@ fn nameRole(
     if (P == ast.MysqlUtility.Privilege and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "db_star")) return .{ .role = .database_name };
 
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_algorithm")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_drop_check")) return .{ .role = .constraint_reference };
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_drop_foreign_key")) return .{ .role = .constraint_reference };
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_drop_index")) return .{ .role = .index_reference };
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_lock")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_order_by")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.AddColumn and isField(field, "position") and isVariant(variant, "after")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.MysqlAlterColumn and isField(field, "name")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.MysqlAlterIndex and isField(field, "name")) return .{ .role = .index_reference };
+    if (P == ast.AlterTable.MysqlChangeColumn and isField(field, "from")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.MysqlChangeColumn and isField(field, "position") and isVariant(variant, "after")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.MysqlConvertCharset and isField(field, "charset")) return .{ .role = .storage_parameter };
+    if (P == ast.AlterTable.MysqlConvertCharset and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == ast.AlterTable.MysqlModifyColumn and isField(field, "position") and isVariant(variant, "after")) return .{ .role = .column_reference };
+    if (P == ast.AlterTable.MysqlPartitionAction and isField(field, "names")) return .{ .role = .storage_parameter };
+    if (P == ast.CreateView and isField(field, "algorithm")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.AlterView and isField(field, "algorithm")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.AlterView and isField(field, "columns")) return .{ .role = .column_definition };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -938,6 +957,10 @@ fn qnRole(
     if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "name")) return .{ .plain = .table_reference };
     if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "procedure")) return .{ .plain = .function_reference };
     if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "table")) return .{ .plain = .table_reference };
+
+    if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_rename_to")) return .{ .definition = .table_definition };
+    if (P == ast.AlterTable.MysqlPartitionAction and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.AlterView and isField(field, "name")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

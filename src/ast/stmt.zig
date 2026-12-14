@@ -632,6 +632,12 @@ pub const CreateIndex = struct {
 };
 
 /// CREATE VIEW.
+/// SQL SECURITY DEFINER or INVOKER (MySQL).
+pub const MysqlSqlSecurity = enum { definer, invoker };
+
+/// WITH [LOCAL | CASCADED] CHECK OPTION.
+pub const MysqlCheckOption = enum { plain, local, cascaded };
+
 pub const CreateView = struct {
     span: Span,
     /// True for TEMP/TEMPORARY.
@@ -655,7 +661,15 @@ pub const CreateView = struct {
     recursive: bool = false,
     /// WITH [LOCAL | CASCADED] CHECK OPTION
     /// (PostgreSQL), if present.
-    check_option: ?enum { plain, local, cascaded } = null,
+    check_option: ?MysqlCheckOption = null,
+    /// ALGORITHM = UNDEFINED, MERGE, or TEMPTABLE
+    /// (MySQL).
+    algorithm: ?Name = null,
+    /// DEFINER = account (MySQL); a null user is
+    /// CURRENT_USER.
+    definer: ?MysqlAccount = null,
+    /// SQL SECURITY DEFINER or INVOKER (MySQL).
+    sql_security: ?MysqlSqlSecurity = null,
 };
 
 /// CREATE VIRTUAL TABLE. The module arguments are an
@@ -936,6 +950,61 @@ pub const AlterTable = struct {
         /// OPTIONS (...) foreign-data options
         /// (PostgreSQL foreign tables).
         fdw_options: SmallVector(FdwOption, 2),
+        /// ADD (column definitions) (MySQL).
+        mysql_add_columns: SmallVector(ColumnDef, 2),
+        /// ADD INDEX, UNIQUE, FULLTEXT, or SPATIAL
+        /// (MySQL).
+        mysql_add_index: IndexDef,
+        /// ALTER COLUMN SET or DROP DEFAULT, SET
+        /// VISIBLE or INVISIBLE (MySQL).
+        mysql_alter_column: MysqlAlterColumn,
+        /// CHANGE COLUMN old new definition
+        /// (MySQL).
+        mysql_change_column: MysqlChangeColumn,
+        /// MODIFY COLUMN definition (MySQL).
+        mysql_modify_column: MysqlModifyColumn,
+        /// DROP INDEX or KEY (MySQL).
+        mysql_drop_index: Name,
+        /// DROP PRIMARY KEY (MySQL).
+        mysql_drop_primary_key,
+        /// DROP FOREIGN KEY (MySQL).
+        mysql_drop_foreign_key: Name,
+        /// DROP CHECK (MySQL).
+        mysql_drop_check: Name,
+        /// RENAME TO qualified name (MySQL).
+        mysql_rename_to: QualifiedName,
+        /// RENAME INDEX or KEY (MySQL).
+        mysql_rename_index: RenameColumn,
+        /// CONVERT TO CHARACTER SET (MySQL).
+        mysql_convert_charset: MysqlConvertCharset,
+        /// Table options as an action: ENGINE,
+        /// CHARACTER SET, COLLATE, COMMENT, and
+        /// the rest (MySQL).
+        mysql_table_options: []MysqlOption,
+        /// FORCE (MySQL).
+        mysql_force,
+        /// ORDER BY columns (MySQL).
+        mysql_order_by: SmallVector(Name, 2),
+        /// DISCARD TABLESPACE (MySQL).
+        mysql_discard_tablespace,
+        /// IMPORT TABLESPACE (MySQL).
+        mysql_import_tablespace,
+        /// ALGORITHM = name (MySQL).
+        mysql_algorithm: Name,
+        /// LOCK = name (MySQL).
+        mysql_lock: Name,
+        /// Partition actions (MySQL).
+        mysql_partition: MysqlPartitionAction,
+        /// REMOVE PARTITIONING (MySQL).
+        mysql_remove_partitioning,
+        /// PARTITION BY ... (MySQL).
+        mysql_partition_by: []MysqlOption,
+        /// ALTER INDEX name VISIBLE or INVISIBLE
+        /// (MySQL).
+        mysql_alter_index: MysqlAlterIndex,
+        /// SECONDARY_LOAD or SECONDARY_UNLOAD
+        /// (MySQL).
+        mysql_secondary: enum { load, unload },
         /// SET WITHOUT OIDS (PostgreSQL).
         set_without_oids,
     };
@@ -1004,7 +1073,72 @@ pub const AlterTable = struct {
         mode: enum { plain, concurrently, finalize } = .plain,
     };
 
-    pub const AddColumn = struct { if_not_exists: bool, column: ColumnDef };
+    pub const MysqlAlterColumn = struct {
+        name: Name,
+        action: union(enum) {
+            set_default: *Expr,
+            drop_default,
+            set_visible,
+            set_invisible,
+        },
+    };
+
+    pub const MysqlChangeColumn = struct {
+        from: Name,
+        column: ColumnDef,
+        position: ?ColumnPosition = null,
+    };
+
+    pub const MysqlModifyColumn = struct {
+        column: ColumnDef,
+        position: ?ColumnPosition = null,
+    };
+
+    pub const MysqlConvertCharset = struct {
+        charset: Name,
+        collate: ?Name = null,
+    };
+
+    pub const MysqlPartitionAction = struct {
+        kind: enum {
+            add,
+            drop,
+            coalesce,
+            reorganize,
+            analyze,
+            check,
+            optimize,
+            rebuild,
+            repair,
+            truncate,
+            exchange,
+        },
+        names: SmallVector(Name, 2) = .{},
+        all: bool = false,
+        count: ?*Expr = null,
+        /// Partition definitions for ADD and
+        /// REORGANIZE, as option entries.
+        definitions: []MysqlOption = &.{},
+        table: ?QualifiedName = null,
+        validation: ?bool = null,
+    };
+
+    pub const MysqlAlterIndex = struct {
+        name: Name,
+        visible: bool,
+    };
+
+    pub const AddColumn = struct {
+        if_not_exists: bool,
+        column: ColumnDef,
+        /// FIRST or AFTER name (MySQL).
+        position: ?ColumnPosition = null,
+    };
+
+    pub const ColumnPosition = union(enum) {
+        first,
+        after: Name,
+    };
     pub const DropColumn = struct {
         /// True when IF EXISTS was written.
         if_exists: bool,
@@ -3828,6 +3962,7 @@ pub const MysqlUtility = struct {
         create_role: MysqlUtility.CreateRole,
         drop_role: MysqlUtility.DropAccount,
         rename_user: MysqlUtility.RenameUser,
+        alter_view: MysqlUtility.AlterView,
     };
 
     /// A LIMIT clause in SHOW and HANDLER forms:
@@ -4236,6 +4371,16 @@ pub const MysqlUtility = struct {
             from: MysqlAccount,
             to: MysqlAccount,
         };
+    };
+
+    pub const AlterView = struct {
+        algorithm: ?Name = null,
+        definer: ?MysqlAccount = null,
+        sql_security: ?MysqlSqlSecurity = null,
+        name: QualifiedName,
+        columns: SmallVector(Name, 4) = .{},
+        query: *Query,
+        check_option: ?MysqlCheckOption = null,
     };
 
     pub const Flush = struct {

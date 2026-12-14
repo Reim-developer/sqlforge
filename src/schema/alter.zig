@@ -171,6 +171,14 @@ pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form:
         }
         switch (action) {
             .add_column => |add| try alterAddColumn(self, table, alter, &state, add),
+            .mysql_add_columns => |columns| {
+                for (columns.constItems()) |column| {
+                    try alterAddColumn(self, table, alter, &state, .{
+                        .if_not_exists = false,
+                        .column = column,
+                    });
+                }
+            },
             .drop_column => |drop_col| try alterDropColumn(self, table, alter, &state, drop_col),
             .rename_to => |new_name| try alterRenameTo(self, table, alter, &state, new_name),
             .rename_column => |rename| try alterRenameColumn(self, table, alter, &state, rename),
@@ -318,6 +326,29 @@ pub fn applyAlterForm(self: anytype, alter: *const ast.AlterTable, foreign_form:
                     }
                 }
             },
+            .mysql_add_index,
+            .mysql_alter_column,
+            .mysql_change_column,
+            .mysql_modify_column,
+            .mysql_drop_index,
+            .mysql_drop_primary_key,
+            .mysql_drop_foreign_key,
+            .mysql_drop_check,
+            .mysql_rename_to,
+            .mysql_rename_index,
+            .mysql_convert_charset,
+            .mysql_table_options,
+            .mysql_force,
+            .mysql_order_by,
+            .mysql_discard_tablespace,
+            .mysql_import_tablespace,
+            .mysql_algorithm,
+            .mysql_lock,
+            .mysql_partition,
+            .mysql_remove_partitioning,
+            .mysql_partition_by,
+            .mysql_alter_index,
+            .mysql_secondary,
             .row_level_security,
             .cluster_on,
             .set_without_cluster,

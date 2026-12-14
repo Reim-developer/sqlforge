@@ -11,6 +11,7 @@ const printer_core = @import("printer.zig");
 const Ctx = printer_core.Ctx;
 const expr_mod = @import("expr.zig");
 const stmt_mod = @import("stmt.zig");
+const query_mod = @import("query.zig");
 
 const Writer = std.Io.Writer;
 const Utility = ast.MysqlUtility;
@@ -961,6 +962,26 @@ pub fn printMysqlUtility(
             try w.writeAll("DROP ROLE ");
             if (drop.if_exists) try w.writeAll("IF EXISTS ");
             try printCommaList(w, ctx, drop.accounts, ", ", printMysqlAccount);
+        },
+        .alter_view => |view| {
+            try w.writeAll("ALTER ");
+            try stmt_mod.printMysqlViewHeader(w, ctx, view.algorithm, view.definer, view.sql_security);
+            try w.writeAll("VIEW ");
+            try printQualifiedName(w, ctx, view.name);
+            if (view.columns.len > 0) {
+                try w.writeAll(" (");
+                try printCommaList(w, ctx, view.columns, ", ", printNameItem);
+                try w.writeByte(')');
+            }
+            try w.writeAll(" AS ");
+            try query_mod.printQuery(w, ctx, view.query);
+            if (view.check_option) |check_option| {
+                try w.writeAll(switch (check_option) {
+                    .plain => " WITH CHECK OPTION",
+                    .local => " WITH LOCAL CHECK OPTION",
+                    .cascaded => " WITH CASCADED CHECK OPTION",
+                });
+            }
         },
         .rename_user => |rename| {
             try w.writeAll("RENAME USER ");
