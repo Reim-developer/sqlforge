@@ -661,6 +661,32 @@ pub fn validateIndexOptions(self: anytype, params: anytype, tablespace: ?ast.Nam
 /// and tablespace names must exist in the modeled
 /// catalog scope.
 fn validateCreateTableOptions(self: anytype, ct: *const ast.CreateTable, display: []const u8) CheckError!void {
+    if (self.dialect.collation_mode == .mysql_catalog) {
+        var charset: ?[]const u8 = null;
+        for (ct.mysql_options) |opt| {
+            const oname = self.nameText(opt.name);
+            if (std.ascii.eqlIgnoreCase(oname, "charset") or
+                std.ascii.eqlIgnoreCase(oname, "character set") or
+                std.ascii.eqlIgnoreCase(oname, "default charset") or
+                std.ascii.eqlIgnoreCase(oname, "default character set"))
+            {
+                if (opt.value == .name) {
+                    charset = self.nameText(opt.value.name);
+                    try self.validateMysqlCharset(opt.span, charset.?);
+                }
+            }
+        }
+        for (ct.mysql_options) |opt| {
+            const oname = self.nameText(opt.name);
+            if (std.ascii.eqlIgnoreCase(oname, "collate") or
+                std.ascii.eqlIgnoreCase(oname, "default collate"))
+            {
+                if (opt.value == .name)
+                    try self.validateMysqlCollation(opt.span, self.nameText(opt.value.name), charset);
+            }
+        }
+        return;
+    }
     if (self.dialect.object_namespace != .postgres) return;
     if (ct.access_method) |am| {
         const name = try self.nameKey(am);
@@ -1677,7 +1703,15 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
             .default => col.has_default = true,
             .references => {},
             .collate => |cname| {
-                if (self.dialect.collation_mode == .pg_catalog_immediate) {
+                if (self.dialect.collation_mode == .mysql_catalog) {
+                    var charset: ?[]const u8 = null;
+                    for (def.constraints.constItems()) |other| {
+                        if (other.kind == .character_set)
+                            charset = self.nameText(other.kind.character_set);
+                    }
+                    try self.validateMysqlCollation(constraint.span, self.nameText(cname.name), charset);
+                    col.collation = self.nameText(cname.name);
+                } else if (self.dialect.collation_mode == .pg_catalog_immediate) {
                     try self.validateCollationImmediate(constraint.span, cname);
                     col.collation = try self.nameKey(cname.name);
                     col.collation_schema_key = if (cname.schema) |s| try self.nameKey(s) else "";
@@ -1725,7 +1759,10 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                 col.has_default = true;
                 col.nullable = false;
             },
-            .comment, .character_set, .visibility, .srid, .key, .unique_key => {},
+            .character_set => |cs| {
+                try self.validateMysqlCharset(constraint.span, self.nameText(cs));
+            },
+            .comment, .visibility, .srid, .key, .unique_key => {},
             .on_update => {},
         }
     }

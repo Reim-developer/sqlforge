@@ -707,6 +707,7 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
         },
         .mysql_utility => |utility| {
             self.statement_kind = .other;
+            try self.checkMysqlUtilityCharsets(utility);
             try self.noteUnchecked(utility.span, "MySQL utility statement");
             return &.{};
         },

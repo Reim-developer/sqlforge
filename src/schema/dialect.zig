@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const dialect_mod = @import("dialect");
+const mysql_charsets = @import("mysql_charsets.zig");
 
 /// The main schema name (SQLite's permanent schema).
 pub const main_schema_name = "main";
@@ -134,6 +135,9 @@ pub const CollationMode = enum {
     /// PostgreSQL: resolved where written, against the
     /// pg_catalog collation set.
     pg_catalog_immediate,
+    /// MySQL: resolved where written, against the
+    /// server character set and collation catalog.
+    mysql_catalog,
 };
 
 /// How unnamed result columns are named.
@@ -403,6 +407,9 @@ pub const Dialect = struct {
     /// Known collation names. Matching folds case unless
     /// `collation_case_sensitive` is set.
     known_collations: []const []const u8,
+    /// Known character set names (MySQL); empty where
+    /// the dialect has no character set catalog.
+    known_charsets: []const []const u8 = &.{},
     /// Collation names match case-sensitively after the
     /// written name's own folding (PostgreSQL).
     collation_case_sensitive: bool,
@@ -503,6 +510,25 @@ pub const Dialect = struct {
             } else if (std.ascii.eqlIgnoreCase(c, name)) return true;
         }
         return false;
+    }
+
+    /// True when a character set name resolves.
+    pub fn isKnownCharset(self: Dialect, name: []const u8) bool {
+        for (self.known_charsets) |c| {
+            if (std.ascii.eqlIgnoreCase(c, name)) return true;
+        }
+        return false;
+    }
+
+    /// The character set a collation belongs to, when
+    /// the dialect catalogs collations (MySQL).
+    pub fn collationCharset(self: Dialect, name: []const u8) ?[]const u8 {
+        if (self.collation_mode != .mysql_catalog) return null;
+        for (mysql_charsets.collations) |c| {
+            if (std.ascii.eqlIgnoreCase(c.name, name))
+                return c.charset;
+        }
+        return null;
     }
 };
 
@@ -846,7 +872,7 @@ pub const mysql: Dialect = .{
     .view_body_validation = .immediate,
     .determinism_mode = .sqlite,
     .generated_rules = .sqlite,
-    .collation_mode = .sqlite_at_use,
+    .collation_mode = .mysql_catalog,
     .result_naming = .source_text,
     .insert_targets = .non_generated,
     .object_namespace = .shared,
@@ -865,7 +891,8 @@ pub const mysql: Dialect = .{
     .main_schema = "",
     .temp_schema = "",
     .catalog_schemas = &.{ "information_schema", "mysql", "performance_schema", "sys" },
-    .known_collations = &.{},
+    .known_collations = &mysql_charsets.collation_names,
+    .known_charsets = &mysql_charsets.charset_names,
     .collation_case_sensitive = false,
     .class_of_declared = mysqlClassOfDeclared,
     .class_of_number_literal = sqliteNumberClass,
