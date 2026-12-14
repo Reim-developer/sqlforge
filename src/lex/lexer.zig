@@ -1146,15 +1146,17 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
     errdefer lexer.cursor.line_starts.deinit(allocator);
     // Pre-size the token vector from the source
     // length: dense SQL runs near three bytes per
-    // token, so one reservation replaces the doubling
-    // copies. The cap bounds the waste when the
-    // source is mostly literal or comment text;
-    // growth past it still doubles. The result slice
-    // stays a separate caller-owned copy either way.
+    // token, so one reservation replaces the early
+    // doubling copies. The cap bounds the waste
+    // when the source is mostly literal or comment
+    // text, where a length-based estimate would
+    // reserve far past the token count; growth past
+    // it still doubles. The result slice stays a
+    // separate caller-owned copy either way.
     // Comptime lexing keeps the pool-backed growth,
     // whose bound a reservation would spend at once.
     if (!@inComptime()) {
-        try lexer.tokens.reserve(allocator, @min(source.len / 3, 65536));
+        try lexer.tokens.reserve(allocator, @min(source.len / 3, 4096));
     }
     try lexer.cursor.line_starts.append(allocator, 0);
     while (true) {
