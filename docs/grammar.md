@@ -258,7 +258,10 @@ The gated differential corpus
 (tools/mysql_differential.py) agrees with a MySQL
 9.7.4.1 oracle on every gated statement, with
 round-trip. The known-gap inventory
-(tools/mysql_known_gaps.txt) lists 15 gap statements:
+(tools/mysql_known_gaps.txt), generated from the
+mysql-test harvest by tools/extract_mysql_test.py,
+lists every harvested statement whose verdict still
+differs from the oracle; among them,
 administrative and utility forms (`SHOW`, `DESCRIBE`,
 `SET`, `START TRANSACTION`, `LOCK TABLES`,
 `TRUNCATE`, `EXPLAIN FORMAT`, `PREPARE`, `CALL`,
