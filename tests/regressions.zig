@@ -202,4 +202,5 @@ comptime {
     _ = @import("regressions/205_EmptyRoleNameRoundTrip.zig");
     _ = @import("regressions/206_QuotedTypeContinuation.zig");
     _ = @import("regressions/207_PostgresOperatorSignTrimQuadratic.zig");
+    _ = @import("regressions/208_PostgresPureSignRunQuadratic.zig");
 }

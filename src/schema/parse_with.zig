@@ -25,6 +25,7 @@ pub fn parseWith(
     comptime desc: parse_dialect.Desc,
     out_diag: *?errors.Diagnostic,
 ) error{ OutOfMemory, ParseError }![]ast.Statement {
+    try interner.reserveForSource(source.len);
     const lexed = try lexer.lexWithOptions(alloc, source, lexer.Options.fromDesc(desc));
     // The parser carries its frame stack inline
     // (hundreds of KiB), so at runtime it lives in

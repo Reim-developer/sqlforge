@@ -60,16 +60,68 @@ pub const Interner = struct {
         self.count = 0;
     }
 
+    /// Reserve room for at least `min_capacity`
+    /// distinct strings in total, so interning that
+    /// many names does not grow the index. A request
+    /// at or below the current capacity allocates
+    /// nothing and never shrinks the interner. On
+    /// allocation failure the interned contents are
+    /// unchanged; capacity may have grown.
+    pub fn reserve(self: *Interner, min_capacity: usize) std.mem.Allocator.Error!void {
+        try self.blocks.ensureTotalCapacity(self.alloc, (min_capacity + 63) / 64);
+        try self.map.ensureTotalCapacity(
+            self.alloc,
+            @intCast(@min(min_capacity, std.math.maxInt(u32))),
+        );
+    }
+
+    /// Reserve index capacity estimated from a
+    /// source text length, for a parse about to
+    /// intern the identifiers in that source.
+    /// Distinct names are a small fraction of the
+    /// source bytes, and the cap bounds the waste
+    /// when the source repeats the same names or is
+    /// mostly literal and comment text; interning
+    /// past the reservation grows as usual.
+    pub fn reserveForSource(self: *Interner, source_len: usize) std.mem.Allocator.Error!void {
+        const estimate = @min(source_len / 16, 512);
+        // Below this estimate the index growth it
+        // would replace is a single small allocation,
+        // so reserving only adds allocation traffic
+        // ahead of parses that may intern nothing.
+        if (estimate < 16) return;
+        try self.reserve(estimate);
+    }
+
     /// Return the id for `s`, interning it on first sight.
     /// On allocation failure the interner is left unchanged:
     /// no id is consumed and nothing leaks.
     pub fn intern(self: *Interner, s: []const u8) std.mem.Allocator.Error!InternedId {
-        if (self.map.get(s)) |id| return id;
+        // One hash probe decides both cases while
+        // the index has a free slot. At a growth
+        // boundary an existing name must still
+        // resolve without an allocation attempt, so
+        // only a miss there pays for growth before
+        // the probe. A fresh entry first holds the
+        // borrowed key `s`; the owned copy replaces
+        // it below, once the entry storage exists.
+        // Nothing between the probe and the fixup
+        // touches the map, so the probe pointers
+        // stay valid.
+        if (self.map.available == 0) {
+            if (self.map.get(s)) |id| return id;
+            try self.map.ensureUnusedCapacity(self.alloc, 1);
+        }
+        const probe = self.map.getOrPutAssumeCapacity(s);
+        if (probe.found_existing) return probe.value_ptr.*;
+        // Any failure below removes the borrowed-key
+        // entry again, leaving the contents unchanged.
+        errdefer _ = self.map.remove(s);
         const id: InternedId = @intCast(self.count);
         const slot = try self.nextSlot();
         slot.* = try mem.SsoString.init(self.alloc, s);
-        errdefer slot.deinit(self.alloc);
-        try self.map.put(self.alloc, slot.str(), id);
+        probe.key_ptr.* = slot.str();
+        probe.value_ptr.* = id;
         self.count += 1;
         return id;
     }
@@ -125,6 +177,20 @@ pub const ComptimeInterner = struct {
 
     pub fn init() ComptimeInterner {
         return .{};
+    }
+
+    /// No-op: the table is fixed-capacity storage in
+    /// the value itself. Present so generic callers
+    /// can reserve through either interner.
+    pub fn reserve(self: *ComptimeInterner, min_capacity: usize) std.mem.Allocator.Error!void {
+        _ = self;
+        _ = min_capacity;
+    }
+
+    /// No-op, like `reserve`.
+    pub fn reserveForSource(self: *ComptimeInterner, source_len: usize) std.mem.Allocator.Error!void {
+        _ = self;
+        _ = source_len;
     }
 
     pub fn intern(self: *ComptimeInterner, s: []const u8) std.mem.Allocator.Error!InternedId {
@@ -202,4 +268,88 @@ test "comptime interner deduplicates and resolves" {
             interner.len() == 2;
     };
     try testing.expect(ok);
+}
+
+test "interner reserve keeps ids and contents" {
+    var interner = Interner.init(testing.allocator);
+    defer interner.deinit();
+    try interner.reserve(0);
+    try interner.reserveForSource(247);
+    const a = try interner.intern("people");
+    try interner.reserve(200);
+    // Reserving past the current contents neither
+    // moves entries nor renumbers ids.
+    try testing.expectEqual(a, try interner.intern("people"));
+    var buf: [32]u8 = undefined;
+    for (0..150) |i| {
+        const name = try std.fmt.bufPrint(&buf, "col_{d}", .{i});
+        const id = try interner.intern(name);
+        try testing.expectEqual(@as(InternedId, @intCast(i + 1)), id);
+    }
+    try testing.expectEqualStrings("people", interner.str(a));
+    try testing.expectEqual(@as(usize, 151), interner.len());
+    // A smaller reservation is a no-op.
+    try interner.reserve(10);
+    try testing.expectEqual(@as(usize, 151), interner.len());
+}
+
+test "interner failure leaves contents unchanged" {
+    // Sweep the failing allocation across reserve,
+    // block creation, heap strings, and index
+    // growth: after any failure the ids issued so
+    // far still resolve, the failed name consumes
+    // no id, and a retry interns it at the next id.
+    var fail_index: usize = 0;
+    while (fail_index < 200) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(
+            testing.allocator,
+            .{ .fail_index = fail_index },
+        );
+        var interner = Interner.init(failing.allocator());
+        defer interner.deinit();
+        interner.reserveForSource(8192) catch {};
+        var issued: usize = 0;
+        var buf: [48]u8 = undefined;
+        for (0..80) |i| {
+            const name = try std.fmt.bufPrint(&buf, "a_long_column_name_number_{d}", .{i});
+            if (interner.intern(name)) |id| {
+                try testing.expectEqual(@as(InternedId, @intCast(issued)), id);
+                issued += 1;
+            } else |_| {
+                try testing.expectEqual(issued, interner.len());
+            }
+        }
+        try testing.expectEqual(issued, interner.len());
+        for (0..issued) |i| {
+            const name = try std.fmt.bufPrint(&buf, "a_long_column_name_number_{d}", .{i});
+            try testing.expectEqualStrings(name, interner.str(@intCast(i)));
+            try testing.expectEqual(@as(InternedId, @intCast(i)), try interner.intern(name));
+        }
+        if (!failing.has_induced_failure) break;
+    }
+}
+
+fn internNamesTwice(alloc: std.mem.Allocator) !void {
+    var interner = Interner.init(alloc);
+    defer interner.deinit();
+    try interner.reserveForSource(1024);
+    // Fill the index to a growth boundary, then
+    // repeat an existing name: resolving it must
+    // not attempt an allocation that could fail
+    // and be swallowed.
+    var buf: [48]u8 = undefined;
+    var i: usize = 0;
+    while (interner.map.available > 0) : (i += 1) {
+        const name = try std.fmt.bufPrint(&buf, "a_long_column_name_number_{d}", .{i});
+        _ = try interner.intern(name);
+    }
+    _ = try interner.intern("a_long_column_name_number_0");
+}
+
+test "interner allocation failure is never swallowed" {
+    try testing.checkAllAllocationFailures(
+        testing.allocator,
+        internNamesTwice,
+        .{},
+    );
 }
