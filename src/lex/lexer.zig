@@ -771,23 +771,33 @@ const Lexer = struct {
         // run stops before a comment start (-- or /*),
         // so ~--1 lexes as ~ and a comment, not a
         // chained operator.
+        //
+        // The scan also tracks whether the run contains
+        // a special character (~ ! @ # % ^ & | ` ?), for
+        // the trailing-sign rule below: a
+        // multi-character operator ending in '+' or '-'
+        // is only one operator when it also contains a
+        // special character, otherwise the trailing
+        // signs are separate. Trailing signs are not
+        // special, so one bit from this single pass
+        // decides the whole trim; rescanning the prefix
+        // per trimmed sign would be quadratic in the
+        // run length.
+        var has_special = false;
         while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
             !(i > start and i + 1 < self.cursor.source.len and
                 ((self.cursor.source[i] == '-' and self.cursor.source[i + 1] == '-') or
-                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*')))) i += 1;
-        // PostgreSQL rule: a multi-character operator ending in '+' or
-        // '-' is only one operator when it also contains one of
-        // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.
-        while (i - start > 1 and (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) {
-            var has_special = false;
-            for (self.cursor.source[start .. i - 1]) |c| {
-                switch (c) {
-                    '~', '!', '@', '#', '%', '^', '&', '|', '`', '?' => has_special = true,
-                    else => {},
-                }
+                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*'))))
+        {
+            switch (self.cursor.source[i]) {
+                '~', '!', '@', '#', '%', '^', '&', '|', '`', '?' => has_special = true,
+                else => {},
             }
-            if (has_special) break;
-            i -= 1;
+            i += 1;
+        }
+        if (!has_special) {
+            while (i - start > 1 and
+                (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) i -= 1;
         }
         const text = self.cursor.source[start..i];
         // PostgreSQL operator names cap at 63 bytes

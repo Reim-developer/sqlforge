@@ -175,6 +175,13 @@
   reject; composite field access `(t).f` prints
   parenthesized and round-trips.
 
+### Fixed
+
+- PostgreSQL operator lexing no longer rescans the
+  operator prefix for every trailing sign it trims:
+  a long run of operator characters ending in signs
+  lexes in one pass instead of quadratic time.
+
 ## 0.2.0 - 2026-12-12
 
 ### Added
