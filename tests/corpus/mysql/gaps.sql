@@ -1,1 +1,0 @@
-CREATE PROCEDURE gap_proc(IN x INT) SELECT x;

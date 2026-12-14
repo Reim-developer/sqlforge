@@ -278,7 +278,12 @@ utility and administrative group:
   charset-conversion, table-option, and partition
   actions, and `CREATE` / `ALTER VIEW` with
   `ALGORITHM`, `DEFINER`, `SQL SECURITY`, and
-  `WITH CHECK OPTION`. Forms MySQL 9.7
+  `WITH CHECK OPTION`. Stored programs:
+  `CREATE` / `ALTER` / `DROP PROCEDURE`,
+  `FUNCTION`, `TRIGGER`, and `EVENT` with
+  compound bodies (`DECLARE`, handlers, cursors,
+  `IF`, `CASE`, loops, `SIGNAL`, `GET
+  DIAGNOSTICS`). Forms MySQL 9.7
   removed (the `MASTER` and `SLAVE` spellings,
   `EXPLAIN EXTENDED`, `FLUSH HOSTS`) reject, as on
   the oracle.
@@ -296,8 +301,8 @@ round-trip. The known-gap inventory
 (tools/mysql_known_gaps.txt) is generated from the
 mysql-test harvest (tools/extract_mysql_test.py)
 and lists every harvested statement whose verdict
-still differs from the oracle: stored programs and
-the remaining harvest tail are not implemented yet
+still differs from the oracle: the remaining
+harvest tail is not implemented yet
 and fail with positioned diagnostics. MySQL
 support stays partial until that inventory is
 empty. Schema checking under

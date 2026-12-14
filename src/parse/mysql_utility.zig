@@ -2283,7 +2283,7 @@ pub fn parseMysqlViewHeader(
     return header;
 }
 
-fn parseMysqlCheckOption(
+pub fn parseMysqlCheckOption(
     self: anytype,
 ) Error!?ast.MysqlCheckOption {
     if (!self.atWord("with")) return null;

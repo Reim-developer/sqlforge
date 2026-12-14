@@ -790,6 +790,7 @@ pub const Drop = struct {
         conversion,
         database,
         event_trigger,
+        event,
         statistics,
         routine,
         text_search_configuration,
@@ -3963,6 +3964,12 @@ pub const MysqlUtility = struct {
         drop_role: MysqlUtility.DropAccount,
         rename_user: MysqlUtility.RenameUser,
         alter_view: MysqlUtility.AlterView,
+        create_routine: MysqlUtility.CreateRoutine,
+        create_udf: MysqlUtility.CreateUdf,
+        create_trigger: MysqlUtility.CreateTrigger,
+        create_event: MysqlUtility.CreateEvent,
+        alter_routine: MysqlUtility.AlterRoutine,
+        alter_event: MysqlUtility.AlterEvent,
     };
 
     /// A LIMIT clause in SHOW and HANDLER forms:
@@ -4381,6 +4388,237 @@ pub const MysqlUtility = struct {
         columns: SmallVector(Name, 4) = .{},
         query: *Query,
         check_option: ?MysqlCheckOption = null,
+    };
+
+    pub const MysqlEventState = enum {
+        enable,
+        disable,
+        disable_on_slave,
+    };
+
+    pub const RoutineParam = struct {
+        mode: enum { in, out, inout } = .in,
+        column: ColumnDef,
+    };
+
+    pub const RoutineCharacteristics = struct {
+        language_sql: bool = false,
+        deterministic: ?bool = null,
+        data_access: ?enum {
+            contains_sql,
+            no_sql,
+            reads_sql_data,
+            modifies_sql_data,
+        } = null,
+        sql_security: ?MysqlSqlSecurity = null,
+        comment: ?[]const u8 = null,
+    };
+
+    pub const CreateRoutine = struct {
+        kind: enum { procedure, function },
+        definer: ?MysqlAccount = null,
+        name: QualifiedName,
+        params: SmallVector(RoutineParam, 2) = .{},
+        /// RETURNS type for functions, carried as a
+        /// column definition without a name.
+        returns: ?ColumnDef = null,
+        characteristics: RoutineCharacteristics = .{},
+        body: *RoutineBody,
+    };
+
+    pub const CreateUdf = struct {
+        aggregate: bool = false,
+        name: Name,
+        returns: Name,
+        soname: []const u8,
+    };
+
+    pub const CreateTrigger = struct {
+        definer: ?MysqlAccount = null,
+        name: QualifiedName,
+        timing: enum { before, after },
+        event: enum { insert, update, delete },
+        table: QualifiedName,
+        order: ?Order = null,
+        body: *RoutineBody,
+
+        pub const Order = struct {
+            kind: enum { follows, precedes },
+            name: Name,
+        };
+    };
+
+    pub const EventSchedule = struct {
+        kind: enum { at, every },
+        /// AT timestamp expression, or EVERY
+        /// interval quantity.
+        value: *Expr,
+        /// Interval unit for EVERY, and for the
+        /// AT ... + INTERVAL form.
+        unit: ?Name = null,
+        starts: ?*Expr = null,
+        ends: ?*Expr = null,
+    };
+
+    pub const CreateEvent = struct {
+        definer: ?MysqlAccount = null,
+        if_not_exists: bool = false,
+        name: QualifiedName,
+        schedule: EventSchedule,
+        on_completion_preserve: ?bool = null,
+        state: ?MysqlEventState = null,
+        comment: ?[]const u8 = null,
+        body: *RoutineBody,
+    };
+
+    pub const AlterRoutine = struct {
+        kind: enum { procedure, function },
+        name: QualifiedName,
+        characteristics: RoutineCharacteristics = .{},
+    };
+
+    pub const AlterEvent = struct {
+        definer: ?MysqlAccount = null,
+        name: QualifiedName,
+        schedule: ?EventSchedule = null,
+        on_completion_preserve: ?bool = null,
+        rename_to: ?QualifiedName = null,
+        state: ?MysqlEventState = null,
+        comment: ?[]const u8 = null,
+        body: ?*RoutineBody = null,
+    };
+
+    /// One stored-program body statement. Plain SQL
+    /// statements ride as ordinary statements; the
+    /// compound forms are modeled here.
+    pub const RoutineBody = struct {
+        span: Span,
+        kind: RoutineBody.Kind,
+
+        pub const Kind = union(enum) {
+            statement: *Statement,
+            block: Block,
+            if_: If,
+            case_: Case,
+            while_: While,
+            repeat_: Repeat,
+            loop_: Loop,
+            return_: ?*Expr,
+            leave: Name,
+            iterate: Name,
+            declare_var: DeclareVar,
+            declare_condition: DeclareCondition,
+            declare_cursor: DeclareCursor,
+            declare_handler: DeclareHandler,
+            signal: Signal,
+            resignal: Signal,
+            diagnostics: Diagnostics,
+            open_cursor: Name,
+            fetch: Fetch,
+            close_cursor: Name,
+        };
+
+        pub const Block = struct {
+            label: ?Name = null,
+            statements: SmallVector(*RoutineBody, 2) = .{},
+        };
+
+        pub const If = struct {
+            branches: SmallVector(Branch, 2) = .{},
+            else_statements: SmallVector(*RoutineBody, 2) = .{},
+
+            pub const Branch = struct {
+                condition: *Expr,
+                statements: SmallVector(*RoutineBody, 2) = .{},
+            };
+        };
+
+        pub const Case = struct {
+            operand: ?*Expr = null,
+            branches: SmallVector(Branch, 2) = .{},
+            else_statements: SmallVector(*RoutineBody, 2) = .{},
+
+            pub const Branch = struct {
+                condition: *Expr,
+                statements: SmallVector(*RoutineBody, 2) = .{},
+            };
+        };
+
+        pub const While = struct {
+            label: ?Name = null,
+            condition: *Expr,
+            statements: SmallVector(*RoutineBody, 2) = .{},
+        };
+
+        pub const Repeat = struct {
+            label: ?Name = null,
+            statements: SmallVector(*RoutineBody, 2) = .{},
+            condition: *Expr,
+        };
+
+        pub const Loop = struct {
+            label: ?Name = null,
+            statements: SmallVector(*RoutineBody, 2) = .{},
+        };
+
+        pub const DeclareVar = struct {
+            names: SmallVector(Name, 2) = .{},
+            column: ColumnDef,
+            default: ?*Expr = null,
+        };
+
+        pub const DeclareCondition = struct {
+            name: Name,
+            sqlstate: ?[]const u8 = null,
+            code: ?*Expr = null,
+        };
+
+        pub const DeclareCursor = struct {
+            name: Name,
+            query: *Query,
+        };
+
+        pub const ConditionValue = union(enum) {
+            sqlstate: []const u8,
+            code: *Expr,
+            sqlwarning,
+            not_found,
+            sqlexception,
+            name: Name,
+        };
+
+        pub const DeclareHandler = struct {
+            kind: enum { continue_, exit, undo },
+            conditions: SmallVector(ConditionValue, 2) = .{},
+            body: *RoutineBody,
+        };
+
+        pub const Signal = struct {
+            sqlstate: ?[]const u8 = null,
+            assignments: SmallVector(Signal.Assignment, 2) = .{},
+
+            pub const Assignment = struct {
+                name: Name,
+                value: *Expr,
+            };
+        };
+
+        pub const Diagnostics = struct {
+            stacked: bool = false,
+            current: bool = false,
+            condition: ?*Expr = null,
+            assignments: SmallVector(Diagnostics.Assignment, 2) = .{},
+
+            pub const Assignment = struct {
+                target: *Expr,
+                item: Name,
+            };
+        };
+
+        pub const Fetch = struct {
+            cursor: Name,
+            targets: SmallVector(Name, 2) = .{},
+        };
     };
 
     pub const Flush = struct {

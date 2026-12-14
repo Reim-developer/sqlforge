@@ -1294,6 +1294,7 @@ fn deriveDrop(alloc: std.mem.Allocator, ctx: anytype, state: *DeriveState, stmt:
                 syncCtx(ctx, state);
             }
         },
+        .event => {},
         .statistics => {
             for (drop.names.constItems()) |qn| {
                 const parts = qn.parts.constItems();

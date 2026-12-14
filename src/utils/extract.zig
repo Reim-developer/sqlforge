@@ -318,7 +318,7 @@ fn dropRole(drop: *const Drop) Role {
         .collation => .collation_reference,
         .conversion => .conversion_name,
         .database => .database_name,
-        .event_trigger => .trigger_reference,
+        .event_trigger, .event => .trigger_reference,
         .statistics => .statistics_name,
         .routine => .function_reference,
         .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => .text_search_name,
@@ -758,6 +758,27 @@ fn nameRole(
     if (P == ast.MysqlUtility.AlterView and isField(field, "algorithm")) return .{ .role = .storage_parameter };
     if (P == ast.MysqlUtility.AlterView and isField(field, "columns")) return .{ .role = .column_definition };
 
+    if (P == ast.MysqlUtility.CreateTrigger.Order and isField(field, "name")) return .{ .role = .trigger_reference };
+    if (P == ast.MysqlUtility.CreateUdf and isField(field, "name")) return .{ .role = .function_definition };
+    if (P == ast.MysqlUtility.CreateUdf and isField(field, "returns")) return .{ .role = .type_name };
+    if (P == ast.MysqlUtility.EventSchedule and isField(field, "unit")) return .{ .role = .extract_field };
+    if (P == ast.MysqlUtility.RoutineBody and isField(field, "kind") and isVariant(variant, "close_cursor")) return .{ .role = .cursor_reference };
+    if (P == ast.MysqlUtility.RoutineBody and isField(field, "kind") and isVariant(variant, "iterate")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody and isField(field, "kind") and isVariant(variant, "leave")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody and isField(field, "kind") and isVariant(variant, "open_cursor")) return .{ .role = .cursor_reference };
+    if (P == ast.MysqlUtility.RoutineBody.Block and isField(field, "label")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.DeclareCondition and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.DeclareCursor and isField(field, "name")) return .{ .role = .cursor_definition };
+    if (P == ast.MysqlUtility.RoutineBody.DeclareHandler and isField(field, "conditions") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.DeclareVar and isField(field, "names")) return .{ .role = .parameter_definition };
+    if (P == ast.MysqlUtility.RoutineBody.Diagnostics.Assignment and isField(field, "item")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.Fetch and isField(field, "cursor")) return .{ .role = .cursor_reference };
+    if (P == ast.MysqlUtility.RoutineBody.Fetch and isField(field, "targets")) return .{ .role = .column_target };
+    if (P == ast.MysqlUtility.RoutineBody.Loop and isField(field, "label")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.Repeat and isField(field, "label")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.Signal.Assignment and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.RoutineBody.While and isField(field, "label")) return .{ .role = .storage_parameter };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -961,6 +982,14 @@ fn qnRole(
     if (P == ast.AlterTable and isField(field, "actions") and isVariant(variant, "mysql_rename_to")) return .{ .definition = .table_definition };
     if (P == ast.AlterTable.MysqlPartitionAction and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == ast.MysqlUtility.AlterView and isField(field, "name")) return .{ .plain = .table_reference };
+
+    if (P == ast.MysqlUtility.AlterEvent and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.AlterEvent and isField(field, "rename_to")) return .{ .definition = .table_definition };
+    if (P == ast.MysqlUtility.AlterRoutine and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.CreateEvent and isField(field, "name")) return .{ .definition = .table_definition };
+    if (P == ast.MysqlUtility.CreateRoutine and isField(field, "name")) return .{ .definition = .function_definition };
+    if (P == ast.MysqlUtility.CreateTrigger and isField(field, "name")) return .{ .definition = .trigger_definition };
+    if (P == ast.MysqlUtility.CreateTrigger and isField(field, "table")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }

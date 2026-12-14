@@ -1109,8 +1109,15 @@ pub fn parseCreate(self: anytype) Error!Statement {
     var unlogged = false;
     if (pg and !temp and self.eatWord("unlogged")) unlogged = true;
     if (@TypeOf(self.*).dialect_desc.mysql_fragments and !temp and
-        (self.atWord("algorithm") or self.atWord("definer") or
-            self.atWord("sql") or self.atKw(.view)))
+        (self.atKw(.procedure) or self.atKw(.function) or
+            self.atKw(.trigger) or self.atWord("event") or
+            self.atWord("aggregate") or self.atWord("definer")))
+    {
+        return try @call(.never_inline, parseMysqlCreateObject, .{ self, create_start, or_replace });
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and !temp and
+        (self.atWord("algorithm") or self.atWord("sql") or
+            self.atKw(.view)))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateView, .{ self, create_start, or_replace });
     }
@@ -1236,6 +1243,12 @@ pub fn parseDrop(self: anytype) Error!Statement {
     {
         return try @call(.never_inline, @TypeOf(self.*).parseMysqlDropRole, .{ self, start });
     }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.atKw(.procedure) or self.atKw(.function) or
+            self.atWord("event")))
+    {
+        return try @call(.never_inline, parseMysqlDropRoutine, .{ self, start });
+    }
     // The remaining DROP object kinds are
     // PostgreSQL forms, never inlined into this
     // dispatch for the same frame-size reason as
@@ -1349,6 +1362,43 @@ pub fn parseAlter(self: anytype) Error!Statement {
         self.peekWordIs(1, "user"))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterUser, .{self});
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        self.peekWordIs(1, "procedure"))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterRoutine, .{ self, .procedure });
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        self.peekWordIs(1, "function"))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterRoutine, .{ self, .function });
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.peekWordIs(1, "event") or
+            (self.peekWordIs(1, "definer") and
+                !self.peekWordIs(2, "view"))))
+    {
+        // ALTER DEFINER = account EVENT ...; the
+        // account may contain @ and strings, so the
+        // EVENT word is found by the event parser
+        // after the account, and a definer-led
+        // ALTER VIEW is excluded by the check on
+        // the word after DEFINER only when the
+        // account is a bare CURRENT_USER; string
+        // accounts route here and the view parser
+        // would reject EVENT, so scan for VIEW.
+        if (self.peekWordIs(1, "definer")) {
+            var i: usize = 2;
+            var is_view = false;
+            while (i < 12) : (i += 1) {
+                if (self.peekWordIs(i, "view")) is_view = true;
+                if (self.peekWordIs(i, "event")) break;
+            }
+            if (is_view) {
+                return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterView, .{self});
+            }
+        }
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterEvent, .{self});
     }
     if (@TypeOf(self.*).dialect_desc.mysql_fragments and
         (self.peekWordIs(1, "algorithm") or
@@ -2179,3 +2229,102 @@ pub fn parseAlterConstraint(self: anytype) Error!ast.AlterTable.AlterConstraint 
 }
 
 // -- transactions and misc statements -----------------------------------
+
+/// Parse CREATE [DEFINER = account] PROCEDURE,
+/// FUNCTION, TRIGGER, or EVENT, and CREATE
+/// [AGGREGATE] FUNCTION ... SONAME (MySQL).
+fn parseMysqlCreateObject(
+    self: anytype,
+    start: Token,
+    or_replace: bool,
+) Error!Statement {
+    var definer: ?ast.MysqlAccount = null;
+    if (self.eatWord("definer")) {
+        _ = self.eat(.eq);
+        definer = try self.parseMysqlAccount();
+    }
+    if (self.eatWord("aggregate")) {
+        _ = try self.expectKw(.function, "FUNCTION");
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateUdf, .{ self, start, true });
+    }
+    if (self.eatKw(.procedure)) {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateRoutine, .{ self, start, definer, .procedure });
+    }
+    if (self.eatKw(.function)) {
+        // A UDF definition has no parameter list:
+        // CREATE FUNCTION name RETURNS type SONAME.
+        if (self.peek(1).kind != .lparen) {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateUdf, .{ self, start, false });
+        }
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateRoutine, .{ self, start, definer, .function });
+    }
+    if (self.eatKw(.trigger)) {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateTrigger, .{ self, start, definer });
+    }
+    if (self.eatWord("event")) {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateEvent, .{ self, start, definer });
+    }
+    if (self.atKw(.view) or self.atWord("algorithm") or
+        self.atWord("sql"))
+    {
+        // DEFINER-led view: rewind is not available,
+        // so parse the view with the definer here.
+        const header = try @call(.never_inline, @TypeOf(self.*).parseMysqlViewHeader, .{self});
+        _ = try self.expectKw(.view, "VIEW");
+        var cv: ast.CreateView = .{
+            .span = start.span,
+            .temp = false,
+            .or_replace = or_replace,
+            .if_not_exists = false,
+            .name = try self.parseQualifiedNameLoose(),
+            .query = undefined,
+            .algorithm = header.algorithm,
+            .definer = definer,
+            .sql_security = header.sql_security,
+        };
+        if (self.eat(.lparen)) {
+            cv.columns = try self.parseNameListOrString(4);
+            _ = try self.expect(.rparen, "')'");
+        }
+        _ = try self.expectKw(.as, "AS");
+        cv.query = try self.parseQuery();
+        cv.check_option = try self.parseMysqlCheckOption();
+        return .{ .span = start.span, .kind = .{ .create_view = cv } };
+    }
+    return self.fail(.unexpected_token, "PROCEDURE, FUNCTION, TRIGGER, EVENT, or VIEW");
+}
+
+/// Parse DROP PROCEDURE, FUNCTION, or EVENT
+/// [IF EXISTS] name (MySQL).
+fn parseMysqlDropRoutine(
+    self: anytype,
+    start: Token,
+) Error!Statement {
+    var kind: @FieldType(ast.Drop, "kind") = undefined;
+    if (self.eatKw(.procedure)) {
+        kind = .procedure;
+    } else if (self.eatKw(.function)) {
+        kind = .function;
+    } else {
+        _ = self.eatWord("event");
+        kind = .event;
+    }
+    const if_exists = try self.eatIfExists();
+    const names = try self.parseCommaList(QualifiedName, 2, @TypeOf(self.*).parseQualifiedNameLoose);
+    var drop: ast.Drop = .{
+        .span = start.span,
+        .kind = kind,
+        .if_exists = if_exists,
+    };
+    if (kind == .event) {
+        drop.names = names;
+    } else {
+        for (names.constItems()) |name| {
+            try drop.signatures.append(self.arena, .{
+                .name = name,
+                .args = null,
+            });
+        }
+    }
+    return .{ .span = start.span, .kind = .{ .drop = drop } };
+}

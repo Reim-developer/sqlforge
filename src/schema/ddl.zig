@@ -3400,6 +3400,7 @@ pub fn checkDrop(self: anytype, drop: *const ast.Drop) CheckError!void {
         .conversion,
         .database,
         .event_trigger,
+        .event,
         .statistics,
         .routine,
         .text_search_configuration,
