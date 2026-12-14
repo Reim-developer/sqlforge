@@ -3820,6 +3820,14 @@ pub const MysqlUtility = struct {
         cache_index: MysqlUtility.CacheIndex,
         load_index: MysqlUtility.LoadIndex,
         explain_for_connection: *Expr,
+        grant: MysqlUtility.Grant,
+        revoke: MysqlUtility.Revoke,
+        create_user: MysqlUtility.CreateUser,
+        alter_user: MysqlUtility.AlterUser,
+        drop_user: MysqlUtility.DropAccount,
+        create_role: MysqlUtility.CreateRole,
+        drop_role: MysqlUtility.DropAccount,
+        rename_user: MysqlUtility.RenameUser,
     };
 
     /// A LIMIT clause in SHOW and HANDLER forms:
@@ -4094,6 +4102,142 @@ pub const MysqlUtility = struct {
     };
 
     /// FLUSH.
+    pub const Privilege = struct {
+        /// Canonical privilege words, e.g.
+        /// "CREATE TEMPORARY TABLES".
+        name: []const u8,
+        columns: SmallVector(Name, 2) = .{},
+    };
+
+    pub const GrantObject = union(enum) {
+        /// * or *.* or db.* or db.table or table.
+        name: QualifiedName,
+        star,
+        db_star: Name,
+        table: QualifiedName,
+        procedure: QualifiedName,
+        function: QualifiedName,
+        proxy: MysqlAccount,
+    };
+
+    pub const Grant = struct {
+        privileges: SmallVector(Privilege, 2) = .{},
+        /// Role grant form: GRANT roles TO users.
+        roles: SmallVector(MysqlAccount, 2) = .{},
+        object: ?GrantObject = null,
+        accounts: SmallVector(MysqlAccount, 2) = .{},
+        grant_option: bool = false,
+        admin_option: bool = false,
+        as_account: ?MysqlAccount = null,
+        with_role: ?Set.Role = null,
+    };
+
+    pub const Revoke = struct {
+        privileges: SmallVector(Privilege, 2) = .{},
+        roles: SmallVector(MysqlAccount, 2) = .{},
+        object: ?GrantObject = null,
+        accounts: SmallVector(MysqlAccount, 2) = .{},
+    };
+
+    pub const AuthFactor = struct {
+        plugin: ?Name = null,
+        /// IDENTIFIED BY 'password' or WITH plugin
+        /// BY 'password'.
+        password: ?[]const u8 = null,
+        random_password: bool = false,
+        /// IDENTIFIED WITH plugin AS 'hash'.
+        hash: ?[]const u8 = null,
+        replace: ?[]const u8 = null,
+        retain_current: bool = false,
+    };
+
+    pub const AccountSpec = struct {
+        account: MysqlAccount,
+        auth: SmallVector(AuthFactor, 1) = .{},
+    };
+
+    pub const AccountOptions = struct {
+        require: ?Require = null,
+        resource_limits: SmallVector(ResourceLimit, 2) = .{},
+        password_expire: ?PasswordExpire = null,
+        password_history: ?*Expr = null,
+        password_reuse_interval: ?*Expr = null,
+        password_require_current: ?enum {
+            plain,
+            default,
+            optional,
+        } = null,
+        failed_login_attempts: ?*Expr = null,
+        password_lock_time: ?PasswordLockTime = null,
+        account_lock: ?bool = null,
+        comment: ?[]const u8 = null,
+        attribute: ?[]const u8 = null,
+        default_role: ?Set.Role = null,
+
+        pub const Require = union(enum) {
+            none,
+            ssl,
+            x509,
+            options: SmallVector(RequireOption, 2),
+        };
+
+        pub const RequireOption = struct {
+            kind: enum { subject, issuer, cipher },
+            value: []const u8,
+        };
+
+        pub const ResourceLimit = struct {
+            name: []const u8,
+            value: *Expr,
+        };
+
+        pub const PasswordExpire = union(enum) {
+            plain,
+            default,
+            never,
+            interval_days: *Expr,
+        };
+
+        pub const PasswordLockTime = union(enum) {
+            days: *Expr,
+            unbounded,
+        };
+    };
+
+    pub const CreateUser = struct {
+        if_not_exists: bool = false,
+        accounts: SmallVector(AccountSpec, 2) = .{},
+        options: AccountOptions = .{},
+    };
+
+    pub const AlterUser = struct {
+        if_exists: bool = false,
+        /// USER() / CURRENT_USER() form.
+        current: bool = false,
+        accounts: SmallVector(AccountSpec, 2) = .{},
+        options: AccountOptions = .{},
+        discard_old_password: bool = false,
+    };
+
+    pub const DropAccount = struct {
+        if_exists: bool = false,
+        accounts: SmallVector(MysqlAccount, 2) = .{},
+    };
+
+    pub const CreateRole = struct {
+        if_not_exists: bool = false,
+        accounts: SmallVector(MysqlAccount, 2) = .{},
+    };
+
+    pub const RenameUser = struct {
+        pairs: SmallVector(Pair, 2) = .{},
+
+        pub const Pair = struct {
+            from: MysqlAccount,
+            to: MysqlAccount,
+        };
+    };
+
     pub const Flush = struct {
         /// LOCAL or NO_WRITE_TO_BINLOG was written.
         local: bool = false,

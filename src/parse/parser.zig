@@ -541,6 +541,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseMysqlCacheIndex = mysql_utility_mod.parseMysqlCacheIndex;
         pub const parseMysqlLoadIndex = mysql_utility_mod.parseMysqlLoadIndex;
         pub const parseMysqlExplainForConnection = mysql_utility_mod.parseMysqlExplainForConnection;
+        pub const parseMysqlGrant = mysql_utility_mod.parseMysqlGrant;
+        pub const parseMysqlRevoke = mysql_utility_mod.parseMysqlRevoke;
+        pub const parseMysqlCreateUser = mysql_utility_mod.parseMysqlCreateUser;
+        pub const parseMysqlCreateRole = mysql_utility_mod.parseMysqlCreateRole;
+        pub const parseMysqlDropUser = mysql_utility_mod.parseMysqlDropUser;
+        pub const parseMysqlDropRole = mysql_utility_mod.parseMysqlDropRole;
+        pub const parseMysqlAlterUser = mysql_utility_mod.parseMysqlAlterUser;
+        pub const parseMysqlRenameUser = mysql_utility_mod.parseMysqlRenameUser;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -919,6 +927,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                     .{ .restart, &stmtMysqlRestart },
                     .{ .cache, &stmtMysqlCache },
                     .{ .load, &stmtMysqlLoad },
+                    .{ .grant, &stmtMysqlGrant },
+                    .{ .revoke, &stmtMysqlRevoke },
                 };
                 for (mysql_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
@@ -1031,7 +1041,16 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
             return try @call(.never_inline, @TypeOf(self.*).parseMysqlXa, .{self});
         }
         fn stmtMysqlRename(self: *@This(), _: ?ast.With) Error!Statement {
+            if (self.peekWordIs(1, "user")) {
+                return try @call(.never_inline, @TypeOf(self.*).parseMysqlRenameUser, .{self});
+            }
             return try @call(.never_inline, @TypeOf(self.*).parseMysqlRenameTable, .{self});
+        }
+        fn stmtMysqlGrant(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlGrant, .{self});
+        }
+        fn stmtMysqlRevoke(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlRevoke, .{self});
         }
         fn stmtMysqlBinlog(self: *@This(), _: ?ast.With) Error!Statement {
             return try @call(.never_inline, @TypeOf(self.*).parseMysqlBinlog, .{self});

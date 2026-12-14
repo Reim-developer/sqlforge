@@ -915,6 +915,62 @@ pub fn printMysqlUtility(
             try w.writeAll("EXPLAIN FOR CONNECTION ");
             try writeExpr(w, ctx, id, 0);
         },
+        .grant => |grant| try printGrant(w, ctx, grant),
+        .revoke => |revoke| try printRevoke(w, ctx, revoke),
+        .create_user => |create| {
+            try w.writeAll("CREATE USER ");
+            if (create.if_not_exists) {
+                try w.writeAll("IF NOT EXISTS ");
+            }
+            try printCommaList(w, ctx, create.accounts, ", ", printAccountSpec);
+            try printAccountOptions(w, ctx, create.options);
+        },
+        .alter_user => |alter| {
+            try w.writeAll("ALTER USER ");
+            if (alter.if_exists) try w.writeAll("IF EXISTS ");
+            if (alter.current) {
+                try w.writeAll("USER()");
+                for (alter.accounts.constItems()) |spec| {
+                    for (spec.auth.constItems(), 0..) |factor, idx| {
+                        if (idx > 0) try w.writeAll(" AND");
+                        try w.writeByte(' ');
+                        try printAuthFactor(w, ctx, factor);
+                    }
+                }
+            } else {
+                try printCommaList(w, ctx, alter.accounts, ", ", printAccountSpec);
+            }
+            if (alter.discard_old_password) {
+                try w.writeAll(" DISCARD OLD PASSWORD");
+            }
+            try printAccountOptions(w, ctx, alter.options);
+        },
+        .drop_user => |drop| {
+            try w.writeAll("DROP USER ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printCommaList(w, ctx, drop.accounts, ", ", printMysqlAccount);
+        },
+        .create_role => |create| {
+            try w.writeAll("CREATE ROLE ");
+            if (create.if_not_exists) {
+                try w.writeAll("IF NOT EXISTS ");
+            }
+            try printCommaList(w, ctx, create.accounts, ", ", printMysqlAccount);
+        },
+        .drop_role => |drop| {
+            try w.writeAll("DROP ROLE ");
+            if (drop.if_exists) try w.writeAll("IF EXISTS ");
+            try printCommaList(w, ctx, drop.accounts, ", ", printMysqlAccount);
+        },
+        .rename_user => |rename| {
+            try w.writeAll("RENAME USER ");
+            for (rename.pairs.constItems(), 0..) |pair, idx| {
+                if (idx > 0) try w.writeAll(", ");
+                try printMysqlAccount(w, ctx, pair.from);
+                try w.writeAll(" TO ");
+                try printMysqlAccount(w, ctx, pair.to);
+            }
+        },
     }
 }
 
@@ -979,4 +1035,332 @@ fn printLoadTable(
         .indexes = table.indexes,
     });
     if (table.ignore_leaves) try w.writeAll(" IGNORE LEAVES");
+}
+
+fn printRoleSpec(
+    w: *Writer,
+    ctx: Ctx,
+    role: Utility.Set.Role,
+) Writer.Error!void {
+    switch (role.kind) {
+        .none => try w.writeAll("NONE"),
+        .default => try w.writeAll("DEFAULT"),
+        .all => try w.writeAll("ALL"),
+        .all_except => {
+            try w.writeAll("ALL EXCEPT ");
+            try printCommaList(
+                w,
+                ctx,
+                role.roles,
+                ", ",
+                printMysqlAccount,
+            );
+        },
+        .list => try printCommaList(
+            w,
+            ctx,
+            role.roles,
+            ", ",
+            printMysqlAccount,
+        ),
+    }
+}
+
+fn printPrivilege(
+    w: *Writer,
+    ctx: Ctx,
+    privilege: Utility.Privilege,
+) Writer.Error!void {
+    try w.writeAll(privilege.name);
+    if (privilege.columns.len > 0) {
+        try w.writeAll(" (");
+        try printCommaList(
+            w,
+            ctx,
+            privilege.columns,
+            ", ",
+            printNameItem,
+        );
+        try w.writeByte(')');
+    }
+}
+
+fn printNameItem(
+    w: *Writer,
+    ctx: Ctx,
+    name: ast.Name,
+) Writer.Error!void {
+    try printName(w, ctx, name);
+}
+
+fn printGrantObject(
+    w: *Writer,
+    ctx: Ctx,
+    object: Utility.GrantObject,
+) Writer.Error!void {
+    switch (object) {
+        .name => |name| try printQualifiedName(w, ctx, name),
+        .star => try w.writeAll("*.*"),
+        .db_star => |name| {
+            try printName(w, ctx, name);
+            try w.writeAll(".*");
+        },
+        .table => |name| {
+            try w.writeAll("TABLE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .procedure => |name| {
+            try w.writeAll("PROCEDURE ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .function => |name| {
+            try w.writeAll("FUNCTION ");
+            try printQualifiedName(w, ctx, name);
+        },
+        .proxy => |account| try printMysqlAccount(w, ctx, account),
+    }
+}
+
+fn printGrant(
+    w: *Writer,
+    ctx: Ctx,
+    grant: Utility.Grant,
+) Writer.Error!void {
+    try w.writeAll("GRANT ");
+    if (grant.roles.len > 0) {
+        try printCommaList(
+            w,
+            ctx,
+            grant.roles,
+            ", ",
+            printMysqlAccount,
+        );
+        try w.writeAll(" TO ");
+        try printCommaList(
+            w,
+            ctx,
+            grant.accounts,
+            ", ",
+            printMysqlAccount,
+        );
+        if (grant.admin_option) {
+            try w.writeAll(" WITH ADMIN OPTION");
+        }
+        return;
+    }
+    try printCommaList(
+        w,
+        ctx,
+        grant.privileges,
+        ", ",
+        printPrivilege,
+    );
+    try w.writeAll(" ON ");
+    if (grant.object) |object| {
+        try printGrantObject(w, ctx, object);
+    }
+    try w.writeAll(" TO ");
+    try printCommaList(
+        w,
+        ctx,
+        grant.accounts,
+        ", ",
+        printMysqlAccount,
+    );
+    if (grant.grant_option) {
+        try w.writeAll(" WITH GRANT OPTION");
+    }
+    if (grant.as_account) |account| {
+        try w.writeAll(" AS ");
+        try printMysqlAccount(w, ctx, account);
+        if (grant.with_role) |role| {
+            try w.writeAll(" WITH ROLE ");
+            try printRoleSpec(w, ctx, role);
+        }
+    }
+}
+
+fn printRevoke(
+    w: *Writer,
+    ctx: Ctx,
+    revoke: Utility.Revoke,
+) Writer.Error!void {
+    try w.writeAll("REVOKE ");
+    if (revoke.roles.len > 0) {
+        try printCommaList(
+            w,
+            ctx,
+            revoke.roles,
+            ", ",
+            printMysqlAccount,
+        );
+        try w.writeAll(" FROM ");
+        try printCommaList(
+            w,
+            ctx,
+            revoke.accounts,
+            ", ",
+            printMysqlAccount,
+        );
+        return;
+    }
+    try printCommaList(
+        w,
+        ctx,
+        revoke.privileges,
+        ", ",
+        printPrivilege,
+    );
+    if (revoke.object) |object| {
+        try w.writeAll(" ON ");
+        try printGrantObject(w, ctx, object);
+    }
+    try w.writeAll(" FROM ");
+    try printCommaList(
+        w,
+        ctx,
+        revoke.accounts,
+        ", ",
+        printMysqlAccount,
+    );
+}
+
+fn printAuthFactor(
+    w: *Writer,
+    ctx: Ctx,
+    factor: Utility.AuthFactor,
+) Writer.Error!void {
+    try w.writeAll("IDENTIFIED ");
+    if (factor.plugin) |plugin| {
+        try w.writeAll("WITH ");
+        try printName(w, ctx, plugin);
+        if (factor.password) |password| {
+            try w.writeAll(" BY ");
+            try printStringLiteral(w, ctx, password);
+        } else if (factor.hash) |hash| {
+            try w.writeAll(" AS ");
+            try printStringLiteral(w, ctx, hash);
+        }
+    } else if (factor.random_password) {
+        try w.writeAll("BY RANDOM PASSWORD");
+    } else if (factor.password) |password| {
+        try w.writeAll("BY ");
+        try printStringLiteral(w, ctx, password);
+    }
+    if (factor.replace) |replace| {
+        try w.writeAll(" REPLACE ");
+        try printStringLiteral(w, ctx, replace);
+    }
+    if (factor.retain_current) {
+        try w.writeAll(" RETAIN CURRENT PASSWORD");
+    }
+}
+
+fn printAccountSpec(
+    w: *Writer,
+    ctx: Ctx,
+    spec: Utility.AccountSpec,
+) Writer.Error!void {
+    try printMysqlAccount(w, ctx, spec.account);
+    for (spec.auth.constItems(), 0..) |factor, idx| {
+        if (idx > 0) try w.writeAll(" AND ");
+        try w.writeByte(' ');
+        try printAuthFactor(w, ctx, factor);
+    }
+}
+
+fn printAccountOptions(
+    w: *Writer,
+    ctx: Ctx,
+    options: Utility.AccountOptions,
+) Writer.Error!void {
+    if (options.require) |require| {
+        try w.writeAll(" REQUIRE ");
+        switch (require) {
+            .none => try w.writeAll("NONE"),
+            .ssl => try w.writeAll("SSL"),
+            .x509 => try w.writeAll("X509"),
+            .options => |list| {
+                for (list.constItems(), 0..) |option, idx| {
+                    if (idx > 0) try w.writeAll(" AND ");
+                    try w.writeAll(switch (option.kind) {
+                        .subject => "SUBJECT ",
+                        .issuer => "ISSUER ",
+                        .cipher => "CIPHER ",
+                    });
+                    try printStringLiteral(w, ctx, option.value);
+                }
+            },
+        }
+    }
+    if (options.resource_limits.len > 0) {
+        try w.writeAll(" WITH");
+        for (options.resource_limits.constItems()) |limit| {
+            try w.writeByte(' ');
+            for (limit.name) |c| {
+                try w.writeByte(std.ascii.toUpper(c));
+            }
+            try w.writeByte(' ');
+            try writeExpr(w, ctx, limit.value, 0);
+        }
+    }
+    if (options.password_expire) |expire| {
+        try w.writeAll(" PASSWORD EXPIRE");
+        switch (expire) {
+            .plain => {},
+            .default => try w.writeAll(" DEFAULT"),
+            .never => try w.writeAll(" NEVER"),
+            .interval_days => |days| {
+                try w.writeAll(" INTERVAL ");
+                try writeExpr(w, ctx, days, 0);
+                try w.writeAll(" DAY");
+            },
+        }
+    }
+    if (options.password_history) |history| {
+        try w.writeAll(" PASSWORD HISTORY ");
+        try writeExpr(w, ctx, history, 0);
+    }
+    if (options.password_reuse_interval) |interval| {
+        try w.writeAll(" PASSWORD REUSE INTERVAL ");
+        try writeExpr(w, ctx, interval, 0);
+        try w.writeAll(" DAY");
+    }
+    if (options.password_require_current) |require| {
+        try w.writeAll(" PASSWORD REQUIRE CURRENT");
+        switch (require) {
+            .plain => {},
+            .default => try w.writeAll(" DEFAULT"),
+            .optional => try w.writeAll(" OPTIONAL"),
+        }
+    }
+    if (options.failed_login_attempts) |attempts| {
+        try w.writeAll(" FAILED_LOGIN_ATTEMPTS ");
+        try writeExpr(w, ctx, attempts, 0);
+    }
+    if (options.password_lock_time) |lock_time| {
+        try w.writeAll(" PASSWORD_LOCK_TIME ");
+        switch (lock_time) {
+            .days => |days| try writeExpr(w, ctx, days, 0),
+            .unbounded => try w.writeAll("UNBOUNDED"),
+        }
+    }
+    if (options.account_lock) |lock| {
+        try w.writeAll(if (lock)
+            " ACCOUNT LOCK"
+        else
+            " ACCOUNT UNLOCK");
+    }
+    if (options.comment) |comment| {
+        try w.writeAll(" COMMENT ");
+        try printStringLiteral(w, ctx, comment);
+    }
+    if (options.attribute) |attribute| {
+        try w.writeAll(" ATTRIBUTE ");
+        try printStringLiteral(w, ctx, attribute);
+    }
+    if (options.default_role) |role| {
+        try w.writeAll(" DEFAULT ROLE ");
+        try printRoleSpec(w, ctx, role);
+    }
 }
