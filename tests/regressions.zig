@@ -206,4 +206,5 @@ comptime {
     _ = @import("regressions/209_LongBlobLiteralRoundTrip.zig");
     _ = @import("regressions/210_MysqlLimitCommaAndModifiers.zig");
     _ = @import("regressions/211_MysqlUtilityStatements.zig");
+    _ = @import("regressions/212_MysqlGrantAccount.zig");
 }

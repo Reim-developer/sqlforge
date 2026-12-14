@@ -1,4 +1,3 @@
 CREATE VIEW gap_view AS SELECT * FROM t WITH CHECK OPTION;
 CREATE PROCEDURE gap_proc(IN x INT) SELECT x;
 ALTER TABLE t ADD COLUMN gap_col INT, ADD INDEX gap_idx (gap_col);
-GRANT SELECT ON t TO 'gap'@'localhost';
