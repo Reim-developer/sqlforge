@@ -278,7 +278,7 @@ pub const pg_type_words = @import("sqlite.zig").sqlite_type_words ++
         .timestamp, .varchar,   .date,     .text,
         .xml,       .name,      .bool,     .point,
         .hour,      .minute,    .second,   .year,
-        .month,     .day,
+        .month,     .day,       .xid,
     } ++ pg_type_func_name_keywords;
 
 /// Keywords that stand alone as a PostgreSQL

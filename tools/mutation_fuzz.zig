@@ -125,6 +125,10 @@ fn corporaFor(dialect: sqlforge.Dialect) []const []const u8 {
     return switch (dialect) {
         .sqlite => &sqlite_corpora,
         .postgres => &postgres_corpora,
+        // MySQL seeds come from the SQLite corpora
+        // until a MySQL corpus shard lands; seeds
+        // that do not parse in MySQL are skipped.
+        .mysql => &sqlite_corpora,
     };
 }
 
