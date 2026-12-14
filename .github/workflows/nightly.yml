@@ -42,3 +42,101 @@ jobs:
           name: fuzz-crash-artifacts
           path: fuzz-artifacts/
           if-no-files-found: ignore
+
+  coverage-fuzz-postgres:
+    name: coverage-fuzz-postgres (long session)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Build PostgreSQL fuzz harness
+        run: zig build fuzz-harness-postgres
+      - name: Link fuzz binary
+        run: clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz-postgres zig-out/lib/libsqlforge-fuzz-postgres.a
+      - name: Coverage-guided fuzzing (45 minutes)
+        run: |
+          mkdir -p fuzz-corpus-postgres fuzz-artifacts-postgres
+          cp tests/fuzz_seeds_postgres/*.sql fuzz-corpus-postgres/
+          ./sqlforge-fuzz-postgres fuzz-corpus-postgres -max_total_time=2700 -artifact_prefix=fuzz-artifacts-postgres/ -print_final_stats=1
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-artifacts-postgres
+          path: fuzz-artifacts-postgres/
+          if-no-files-found: ignore
+
+  mutation-fuzz-postgres:
+    name: mutation-fuzz-postgres (50M mutations)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Round-trip corpus counters
+        run: |
+          zig build fuzz-tool
+          ./zig-out/bin/sqlforge-mutation-fuzz --dialect postgres --roundtrip-corpus
+      # Seed 28775 is 0x7067; the build option parses
+      # decimal only.
+      - name: Mutation fuzzing (50M, seed 0x7067)
+        run: zig build fuzz-scale -Dfuzz-dialect=postgres -Dfuzz-count=50000000 -Dfuzz-workers=4 -Dfuzz-seed=28775
+      - name: Upload failure input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-failure-postgres
+          path: mutation-failure.sql
+          if-no-files-found: ignore
+
+  sqlsmith-differential-postgres:
+    name: sqlsmith-differential-postgres (50k statements)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_PASSWORD: sqlforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install psycopg and SQLsmith
+        run: |
+          python3 -m pip install "psycopg[binary]"
+          sudo apt-get update && sudo apt-get install -y sqlsmith
+      - name: Build check tool
+        run: zig build check-tool -Doptimize=ReleaseFast
+      - name: SQLsmith differential vs PostgreSQL
+        env:
+          SQLFORGE_PG_DSN: host=localhost port=5432 user=postgres password=sqlforge dbname=postgres
+        run: >-
+          python3 tools/pg_sqlsmith_differential.py
+          --sqlsmith "$(command -v sqlsmith)"
+          --seed 20261213 --count 50000 --workers 4
