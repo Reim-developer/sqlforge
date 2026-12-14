@@ -1620,3 +1620,633 @@ pub fn parseMysqlExplainForConnection(
         .explain_for_connection = id,
     });
 }
+
+/// Canonical MySQL privilege names, static and
+/// dynamic. The set only guides where a multiword
+/// privilege name ends; unknown words still parse,
+/// as on the oracle.
+const privilege_names = [_][]const u8{
+    "ALL",                          "ALL PRIVILEGES",
+    "ALTER",                        "ALTER ROUTINE",
+    "APPLICATION_PASSWORD_ADMIN",   "AUDIT_ABORT_EXEMPT",
+    "AUDIT_ADMIN",                  "AUTHENTICATION_POLICY_ADMIN",
+    "BACKUP_ADMIN",                 "BINLOG_ADMIN",
+    "BINLOG_ENCRYPTION_ADMIN",      "CLONE_ADMIN",
+    "CONNECTION_ADMIN",             "CREATE",
+    "CREATE ROLE",                  "CREATE ROUTINE",
+    "CREATE TABLESPACE",            "CREATE TEMPORARY TABLES",
+    "CREATE USER",                  "CREATE VIEW",
+    "DELETE",                       "DROP",
+    "DROP ROLE",                    "ENCRYPTION_KEY_ADMIN",
+    "EVENT",                        "EXECUTE",
+    "FILE",                         "FIREWALL_ADMIN",
+    "FIREWALL_EXEMPT",              "FIREWALL_USER",
+    "FLUSH_OPTIMIZER_COSTS",        "FLUSH_STATUS",
+    "FLUSH_TABLES",                 "FLUSH_USER_RESOURCES",
+    "GRANT OPTION",                 "GROUP_REPLICATION_ADMIN",
+    "GROUP_REPLICATION_STREAM",     "INDEX",
+    "INNODB_REDO_LOG_ARCHIVE",      "INNODB_REDO_LOG_ENABLE",
+    "INSERT",                       "LOCK TABLES",
+    "PASSWORDLESS_USER_ADMIN",      "PERSIST_RO_VARIABLES_ADMIN",
+    "PROCESS",                      "PROXY",
+    "REFERENCES",                   "RELOAD",
+    "REPLICATION_APPLIER",          "REPLICATION CLIENT",
+    "REPLICATION SLAVE",            "REPLICATION_SLAVE_ADMIN",
+    "RESOURCE_GROUP_ADMIN",         "RESOURCE_GROUP_USER",
+    "ROLE_ADMIN",                   "SELECT",
+    "SENSITIVE_VARIABLES_OBSERVER", "SERVICE_CONNECTION_ADMIN",
+    "SESSION_VARIABLES_ADMIN",      "SET_ANY_DEFINER",
+    "SET_USER_ID",                  "SHOW DATABASES",
+    "SHOW VIEW",                    "SHOW_ROUTINE",
+    "SHUTDOWN",                     "SUPER",
+    "SYSTEM_VARIABLES_ADMIN",       "TABLE_ENCRYPTION_ADMIN",
+    "TELEMETRY_LOG_ADMIN",          "TRIGGER",
+    "UPDATE",                       "USAGE",
+    "XA_RECOVER_ADMIN",
+};
+
+fn isPrivilegeName(name: []const u8) bool {
+    for (privilege_names) |candidate| {
+        if (std.ascii.eqlIgnoreCase(candidate, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// True when the grant head is a role list: a TO or
+/// FROM word arrives before any ON word at paren
+/// depth zero.
+fn grantHeadIsRoles(self: anytype) bool {
+    // REVOKE ALL PRIVILEGES, GRANT OPTION FROM ...
+    // is the one privilege form without ON.
+    if (self.atWord("all")) return false;
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < 512) : (i += 1) {
+        const t = self.peek(i);
+        switch (t.kind) {
+            .eof, .semicolon => return false,
+            .lparen => depth += 1,
+            .rparen => depth -|= 1,
+            else => {},
+        }
+        if (depth != 0) continue;
+        if (self.peekWordIs(i, "on")) return false;
+        if (self.peekWordIs(i, "to")) return true;
+        if (self.peekWordIs(i, "from")) return true;
+    }
+    return false;
+}
+
+fn parsePrivilege(self: anytype) Error!Utility.Privilege {
+    var words: SmallVector([]const u8, 3) = .{};
+    while (true) {
+        const t = self.cur();
+        if (t.kind != .word) break;
+        if (self.atWord("on") or self.atWord("to") or
+            self.atWord("from"))
+        {
+            break;
+        }
+        try words.append(self.arena, t.text);
+        _ = self.advance();
+        if (words.len >= 3) break;
+        // Stop as soon as the joined words name a
+        // privilege and the next word cannot extend
+        // it into a longer privilege name.
+        var joined_len: usize = 0;
+        for (words.constItems()) |w| joined_len += w.len + 1;
+        const joined = try self.arena.alloc(u8, joined_len);
+        var pos: usize = 0;
+        for (words.constItems(), 0..) |w, idx| {
+            if (idx > 0) {
+                joined[pos] = ' ';
+                pos += 1;
+            }
+            @memcpy(joined[pos .. pos + w.len], w);
+            pos += w.len;
+        }
+        const name = joined[0..pos];
+        if (isPrivilegeName(name)) {
+            const next = self.cur();
+            if (next.kind == .word) {
+                var extended = false;
+                for (privilege_names) |candidate| {
+                    if (candidate.len > name.len and
+                        std.ascii.eqlIgnoreCase(
+                            candidate[0..name.len],
+                            name,
+                        ) and candidate[name.len] == ' ')
+                    {
+                        extended = true;
+                    }
+                }
+                if (!extended) break;
+            } else break;
+        }
+    }
+    if (words.len == 0) {
+        return self.fail(.unexpected_token, "privilege");
+    }
+    var joined_len: usize = 0;
+    for (words.constItems()) |w| joined_len += w.len + 1;
+    const joined = try self.arena.alloc(u8, joined_len);
+    var pos: usize = 0;
+    for (words.constItems(), 0..) |w, idx| {
+        if (idx > 0) {
+            joined[pos] = ' ';
+            pos += 1;
+        }
+        for (w) |c| {
+            joined[pos] = std.ascii.toUpper(c);
+            pos += 1;
+        }
+    }
+    const name = joined[0..pos];
+    // Unknown privilege words are a semantic error
+    // on the oracle, not a syntax error, so any word
+    // sequence is accepted here.
+    var privilege: Utility.Privilege = .{ .name = name };
+    if (self.eat(.lparen)) {
+        while (true) {
+            try privilege.columns.append(
+                self.arena,
+                try parseNameItem(self),
+            );
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return privilege;
+}
+
+fn parsePrivilegeList(
+    self: anytype,
+) Error!SmallVector(Utility.Privilege, 2) {
+    var list: SmallVector(Utility.Privilege, 2) = .{};
+    while (true) {
+        try list.append(self.arena, try parsePrivilege(self));
+        if (!self.eat(.comma)) break;
+    }
+    return list;
+}
+
+fn parseGrantObject(self: anytype) Error!Utility.GrantObject {
+    if (self.eatWord("table")) {
+        return .{ .table = try self.parseQualifiedNameLoose() };
+    }
+    if (self.eatWord("procedure")) {
+        return .{
+            .procedure = try self.parseQualifiedNameLoose(),
+        };
+    }
+    if (self.eatWord("function")) {
+        return .{
+            .function = try self.parseQualifiedNameLoose(),
+        };
+    }
+    if (self.eat(.star)) {
+        if (self.eat(.dot)) {
+            _ = try self.expect(.star, "'*'");
+        }
+        return .star;
+    }
+    const name = try self.parseNameLoose();
+    if (self.eat(.dot)) {
+        if (self.eat(.star)) return .{ .db_star = name };
+        const second = try self.parseNameLoose();
+        var qn: QualifiedName = .{
+            .span = name.span.join(second.span),
+            .parts = .{},
+        };
+        try qn.parts.append(self.arena, name);
+        try qn.parts.append(self.arena, second);
+        return .{ .name = qn };
+    }
+    var qn: QualifiedName = .{
+        .span = name.span,
+        .parts = .{},
+    };
+    try qn.parts.append(self.arena, name);
+    return .{ .name = qn };
+}
+
+pub fn parseMysqlGrant(self: anytype) Error!Statement {
+    const start = try expectWord(self, "grant");
+    var grant: Utility.Grant = .{};
+    if (grantHeadIsRoles(self)) {
+        grant.roles = try parseAccountList(self);
+        _ = try expectWord(self, "to");
+        grant.accounts = try parseAccountList(self);
+        if (self.eatWord("with")) {
+            _ = try expectWord(self, "admin");
+            _ = try expectWord(self, "option");
+            grant.admin_option = true;
+        }
+        return try box(self, start.span, .{ .grant = grant });
+    }
+    const proxy = self.atWord("proxy") and
+        self.peekWordIs(1, "on");
+    grant.privileges = try parsePrivilegeList(self);
+    _ = try expectWord(self, "on");
+    if (proxy) {
+        grant.object = .{
+            .proxy = try parseMysqlAccount(self),
+        };
+    } else {
+        grant.object = try parseGrantObject(self);
+    }
+    _ = try expectWord(self, "to");
+    grant.accounts = try parseAccountList(self);
+    if (self.eatWord("with")) {
+        _ = try expectWord(self, "grant");
+        _ = try expectWord(self, "option");
+        grant.grant_option = true;
+    }
+    if (self.eatWord("as")) {
+        grant.as_account = try parseMysqlAccount(self);
+        if (self.eatWord("with")) {
+            _ = try expectWord(self, "role");
+            grant.with_role = try parseSetRole(self);
+        }
+    }
+    return try box(self, start.span, .{ .grant = grant });
+}
+
+pub fn parseMysqlRevoke(self: anytype) Error!Statement {
+    const start = try expectWord(self, "revoke");
+    var revoke: Utility.Revoke = .{};
+    if (grantHeadIsRoles(self)) {
+        revoke.roles = try parseAccountList(self);
+        _ = try expectWord(self, "from");
+        revoke.accounts = try parseAccountList(self);
+        return try box(self, start.span, .{ .revoke = revoke });
+    }
+    const proxy = self.atWord("proxy") and
+        self.peekWordIs(1, "on");
+    revoke.privileges = try parsePrivilegeList(self);
+    if (!self.eatWord("on")) {
+        _ = try expectWord(self, "from");
+        revoke.accounts = try parseAccountList(self);
+        return try box(self, start.span, .{ .revoke = revoke });
+    }
+    if (proxy) {
+        revoke.object = .{
+            .proxy = try parseMysqlAccount(self),
+        };
+    } else {
+        revoke.object = try parseGrantObject(self);
+    }
+    _ = try expectWord(self, "from");
+    revoke.accounts = try parseAccountList(self);
+    return try box(self, start.span, .{ .revoke = revoke });
+}
+
+fn parseAuthFactor(
+    self: anytype,
+    allow_retain: bool,
+) Error!Utility.AuthFactor {
+    var factor: Utility.AuthFactor = .{};
+    _ = try expectWord(self, "identified");
+    if (self.eatWord("with")) {
+        factor.plugin = try self.parseNameLoose();
+        if (self.eatWord("by")) {
+            factor.password = try parseMysqlString(self);
+        } else if (self.eatWord("as")) {
+            factor.hash = try parseMysqlString(self);
+        }
+    } else {
+        _ = try expectWord(self, "by");
+        if (self.eatWord("random")) {
+            _ = try expectWord(self, "password");
+            factor.random_password = true;
+        } else {
+            factor.password = try parseMysqlString(self);
+        }
+    }
+    if (self.eatWord("replace")) {
+        factor.replace = try parseMysqlString(self);
+    }
+    if (allow_retain and self.eatWord("retain")) {
+        _ = try expectWord(self, "current");
+        _ = try expectWord(self, "password");
+        factor.retain_current = true;
+    }
+    return factor;
+}
+
+fn parseAccountSpec(
+    self: anytype,
+    allow_retain: bool,
+) Error!Utility.AccountSpec {
+    var spec: Utility.AccountSpec = .{
+        .account = try parseMysqlAccount(self),
+    };
+    while (self.atWord("identified")) {
+        try spec.auth.append(
+            self.arena,
+            try parseAuthFactor(self, allow_retain),
+        );
+        if (!self.eatWord("and")) break;
+        if (!self.atWord("identified")) {
+            return self.fail(
+                .unexpected_token,
+                "IDENTIFIED after AND",
+            );
+        }
+    }
+    return spec;
+}
+
+fn parseAccountSpecList(
+    self: anytype,
+    allow_retain: bool,
+) Error!SmallVector(Utility.AccountSpec, 2) {
+    var list: SmallVector(Utility.AccountSpec, 2) = .{};
+    while (true) {
+        try list.append(
+            self.arena,
+            try parseAccountSpec(self, allow_retain),
+        );
+        if (!self.eat(.comma)) break;
+    }
+    return list;
+}
+
+fn parseAccountOptions(
+    self: anytype,
+) Error!Utility.AccountOptions {
+    var options: Utility.AccountOptions = .{};
+    while (true) {
+        if (self.eatWord("require")) {
+            if (self.eatWord("none")) {
+                options.require = .none;
+            } else if (self.eatWord("ssl")) {
+                options.require = .ssl;
+            } else if (self.eatWord("x509")) {
+                options.require = .x509;
+            } else {
+                var list: SmallVector(
+                    Utility.AccountOptions.RequireOption,
+                    2,
+                ) = .{};
+                while (true) {
+                    const kind: @FieldType(
+                        Utility.AccountOptions.RequireOption,
+                        "kind",
+                    ) = if (self.eatWord("subject"))
+                        .subject
+                    else if (self.eatWord("issuer"))
+                        .issuer
+                    else if (self.eatWord("cipher"))
+                        .cipher
+                    else
+                        return self.fail(
+                            .unexpected_token,
+                            "REQUIRE option",
+                        );
+                    try list.append(self.arena, .{
+                        .kind = kind,
+                        .value = try parseMysqlString(self),
+                    });
+                    if (!self.eatWord("and")) break;
+                }
+                options.require = .{ .options = list };
+            }
+        } else if (self.eatWord("with")) {
+            while (true) {
+                const names = [_][]const u8{
+                    "max_queries_per_hour",
+                    "max_updates_per_hour",
+                    "max_connections_per_hour",
+                    "max_user_connections",
+                };
+                var matched: ?[]const u8 = null;
+                for (names) |name| {
+                    if (self.eatWord(name)) matched = name;
+                }
+                const name = matched orelse return self.fail(
+                    .unexpected_token,
+                    "resource limit",
+                );
+                try options.resource_limits.append(
+                    self.arena,
+                    .{
+                        .name = name,
+                        .value = try self.parseExpr(),
+                    },
+                );
+                var more = false;
+                for (names) |candidate| {
+                    if (self.atWord(candidate)) more = true;
+                }
+                if (!more) break;
+            }
+        } else if (self.atWord("password") and
+            self.peekWordIs(1, "expire"))
+        {
+            _ = self.advance();
+            _ = self.advance();
+            if (self.eatKw(.default)) {
+                options.password_expire = .default;
+            } else if (self.eatWord("never")) {
+                options.password_expire = .never;
+            } else if (self.eatWord("interval")) {
+                const days = try self.parseExpr();
+                _ = try expectWord(self, "day");
+                options.password_expire = .{
+                    .interval_days = days,
+                };
+            } else {
+                options.password_expire = .plain;
+            }
+        } else if (self.atWord("password") and
+            self.peekWordIs(1, "history"))
+        {
+            _ = self.advance();
+            _ = self.advance();
+            options.password_history = try self.parseExpr();
+        } else if (self.atWord("password") and
+            self.peekWordIs(1, "reuse"))
+        {
+            _ = self.advance();
+            _ = self.advance();
+            _ = try expectWord(self, "interval");
+            options.password_reuse_interval =
+                try self.parseExpr();
+            _ = self.eatWord("day");
+        } else if (self.atWord("password") and
+            self.peekWordIs(1, "require"))
+        {
+            _ = self.advance();
+            _ = self.advance();
+            _ = try expectWord(self, "current");
+            if (self.eatKw(.default)) {
+                options.password_require_current = .default;
+            } else if (self.eatWord("optional")) {
+                options.password_require_current = .optional;
+            } else {
+                options.password_require_current = .plain;
+            }
+        } else if (self.eatWord("failed_login_attempts")) {
+            options.failed_login_attempts =
+                try self.parseExpr();
+        } else if (self.eatWord("password_lock_time")) {
+            if (self.eatWord("unbounded")) {
+                options.password_lock_time = .unbounded;
+            } else {
+                options.password_lock_time = .{
+                    .days = try self.parseExpr(),
+                };
+            }
+        } else if (self.eatWord("account")) {
+            if (self.eatWord("lock")) {
+                options.account_lock = true;
+            } else {
+                _ = try expectWord(self, "unlock");
+                options.account_lock = false;
+            }
+        } else if (self.eatWord("comment")) {
+            if (options.attribute != null) {
+                return self.fail(
+                    .unexpected_token,
+                    "end of account options",
+                );
+            }
+            options.comment = try parseMysqlString(self);
+        } else if (self.eatWord("attribute")) {
+            if (options.comment != null) {
+                return self.fail(
+                    .unexpected_token,
+                    "end of account options",
+                );
+            }
+            options.attribute = try parseMysqlString(self);
+        } else if (self.atKw(.default) and
+            self.peekWordIs(1, "role"))
+        {
+            _ = self.advance();
+            _ = self.advance();
+            options.default_role = try parseSetRole(self);
+            break;
+        } else break;
+    }
+    return options;
+}
+
+pub fn parseMysqlCreateUser(
+    self: anytype,
+    start: Token,
+) Error!Statement {
+    _ = try expectWord(self, "user");
+    var create: Utility.CreateUser = .{};
+    if (self.eatWord("if")) {
+        _ = try expectWord(self, "not");
+        _ = try expectWord(self, "exists");
+        create.if_not_exists = true;
+    }
+    create.accounts = try parseAccountSpecList(self, false);
+    create.options = try parseAccountOptions(self);
+    return try box(self, start.span, .{ .create_user = create });
+}
+
+pub fn parseMysqlCreateRole(
+    self: anytype,
+    start: Token,
+) Error!Statement {
+    _ = try expectWord(self, "role");
+    var create: Utility.CreateRole = .{};
+    if (self.eatWord("if")) {
+        _ = try expectWord(self, "not");
+        _ = try expectWord(self, "exists");
+        create.if_not_exists = true;
+    }
+    create.accounts = try parseAccountList(self);
+    return try box(self, start.span, .{ .create_role = create });
+}
+
+pub fn parseMysqlDropUser(
+    self: anytype,
+    start: Token,
+) Error!Statement {
+    _ = try expectWord(self, "user");
+    var drop: Utility.DropAccount = .{};
+    if (self.eatWord("if")) {
+        _ = try expectWord(self, "exists");
+        drop.if_exists = true;
+    }
+    drop.accounts = try parseAccountList(self);
+    return try box(self, start.span, .{ .drop_user = drop });
+}
+
+pub fn parseMysqlDropRole(
+    self: anytype,
+    start: Token,
+) Error!Statement {
+    _ = try expectWord(self, "role");
+    var drop: Utility.DropAccount = .{};
+    if (self.eatWord("if")) {
+        _ = try expectWord(self, "exists");
+        drop.if_exists = true;
+    }
+    drop.accounts = try parseAccountList(self);
+    return try box(self, start.span, .{ .drop_role = drop });
+}
+
+pub fn parseMysqlAlterUser(self: anytype) Error!Statement {
+    const start = try expectWord(self, "alter");
+    _ = try expectWord(self, "user");
+    var alter: Utility.AlterUser = .{};
+    if (self.eatWord("if")) {
+        _ = try expectWord(self, "exists");
+        alter.if_exists = true;
+    }
+    if ((self.atWord("user") or
+        self.atWord("current_user")) and
+        self.peek(1).kind == .lparen)
+    {
+        _ = self.advance();
+        _ = self.advance();
+        _ = try self.expect(.rparen, "')'");
+        alter.current = true;
+        var spec: Utility.AccountSpec = .{
+            .account = .{ .span = start.span },
+        };
+        while (self.atWord("identified")) {
+            try spec.auth.append(
+                self.arena,
+                try parseAuthFactor(self, true),
+            );
+            if (!self.eatWord("and")) break;
+        }
+        try alter.accounts.append(self.arena, spec);
+    } else {
+        alter.accounts = try parseAccountSpecList(self, true);
+    }
+    if (self.eatWord("discard")) {
+        _ = try expectWord(self, "old");
+        _ = try expectWord(self, "password");
+        alter.discard_old_password = true;
+        return try box(self, start.span, .{ .alter_user = alter });
+    }
+    alter.options = try parseAccountOptions(self);
+    return try box(self, start.span, .{ .alter_user = alter });
+}
+
+pub fn parseMysqlRenameUser(self: anytype) Error!Statement {
+    const start = try expectWord(self, "rename");
+    _ = try expectWord(self, "user");
+    var rename: Utility.RenameUser = .{};
+    while (true) {
+        const from = try parseMysqlAccount(self);
+        _ = try expectWord(self, "to");
+        const to = try parseMysqlAccount(self);
+        try rename.pairs.append(self.arena, .{
+            .from = from,
+            .to = to,
+        });
+        if (!self.eat(.comma)) break;
+    }
+    return try box(self, start.span, .{ .rename_user = rename });
+}

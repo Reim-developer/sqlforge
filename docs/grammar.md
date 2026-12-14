@@ -268,7 +268,12 @@ utility and administrative group:
   `INSTALL` / `UNINSTALL`, `CLONE`, `SHUTDOWN`,
   `RESTART`, `CACHE INDEX`, `LOAD INDEX INTO
   CACHE`, and `EXPLAIN FORMAT` / `EXPLAIN ANALYZE`
-  / `EXPLAIN FOR CONNECTION`. Forms MySQL 9.7
+  / `EXPLAIN FOR CONNECTION`. Account forms:
+  `GRANT` and `REVOKE` for privileges and roles,
+  `CREATE` / `ALTER` / `DROP` / `RENAME USER`, and
+  `CREATE` / `DROP ROLE`, with authentication,
+  TLS, resource-limit, password-policy, lock, and
+  default-role options. Forms MySQL 9.7
   removed (the `MASTER` and `SLAVE` spellings,
   `EXPLAIN EXTENDED`, `FLUSH HOSTS`) reject, as on
   the oracle.
@@ -286,8 +291,8 @@ round-trip. The known-gap inventory
 (tools/mysql_known_gaps.txt) is generated from the
 mysql-test harvest (tools/extract_mysql_test.py)
 and lists every harvested statement whose verdict
-still differs from the oracle: `GRANT` and account
-management, `CREATE VIEW ... WITH CHECK OPTION`,
+still differs from the oracle: `CREATE VIEW ... WITH
+CHECK OPTION`,
 stored programs, multi-action `ALTER TABLE`, and
 the remaining harvest tail are not implemented yet
 and fail with positioned diagnostics. MySQL
