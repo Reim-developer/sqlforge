@@ -297,6 +297,18 @@ const Lexer = struct {
     /// comment, which repeated comments on one line
     /// would make quadratic.
     line_break_since_token: bool = false,
+    /// End offset of the trailing sign run left
+    /// over by the last PostgreSQL operator scan:
+    /// when a run without a special character is
+    /// trimmed, the remainder is all '+'/'-' bytes
+    /// and each one is its own token. Remembering
+    /// the run end keeps those tokens from
+    /// rescanning the remainder one sign at a time,
+    /// which is quadratic on a pure sign run. The
+    /// cursor only moves forward, so a start inside
+    /// the remembered run is contiguous with the
+    /// previous sign token by construction.
+    sign_run_end: usize = 0,
 
     /// Record a comment spanning `start..end` as
     /// trivia. It trails the previous token when no
@@ -809,6 +821,20 @@ const Lexer = struct {
             try self.emitNoBreak(alloc, single, start, start + 1);
             return;
         }
+        if (start < self.sign_run_end) {
+            // Inside a remembered trailing sign run:
+            // this sign is a separate token, and the
+            // rest of the run stays remembered. The
+            // run holds no "--" pair (the scan that
+            // found it stopped before any comment
+            // start), so a '-' here never opens a
+            // comment.
+            std.debug.assert(self.cursor.source[start] == '+' or
+                self.cursor.source[start] == '-');
+            const kind: Kind = if (self.cursor.source[start] == '+') .plus else .minus;
+            try self.emitNoBreak(alloc, kind, start, start + 1);
+            return;
+        }
         var i = self.cursor.position();
         // Operator runs are maximal munch in PostgreSQL,
         // so -@x is the single operator -@ applied to x,
@@ -843,6 +869,7 @@ const Lexer = struct {
             }
             i += 1;
         }
+        const run_end = i;
         if (!has_special) {
             while (i - start > 1 and
                 (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) i -= 1;
@@ -856,6 +883,7 @@ const Lexer = struct {
             try self.fail(alloc, .invalid_character, start, i);
             return;
         }
+        if (i < run_end) self.sign_run_end = run_end;
         const kind: Kind = op_kind: {
             const map = std.StaticStringMap(Kind).initComptime(.{
                 .{ "+", .plus },
