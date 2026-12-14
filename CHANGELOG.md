@@ -175,6 +175,15 @@
   reject; composite field access `(t).f` prints
   parenthesized and round-trips.
 
+### Removed
+
+- `sqlforge.walk.walkQueryExprs` and
+  `sqlforge.walk.findExpr`: unused traversal helpers.
+  `walkNodes` covers both - it is generic over the
+  root type, so a query root visits the same
+  expressions, and a predicate search is a visitor
+  that records the first match.
+
 ### Fixed
 
 - PostgreSQL operator lexing no longer rescans the
