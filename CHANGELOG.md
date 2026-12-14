@@ -147,6 +147,11 @@
 
 ### Changed
 
+- Lexer tokens carry their keyword classification:
+  `Token.keyword` holds the `Keyword` for a `word`
+  token (null otherwise), computed once during
+  lexing, and `isKeyword` reads it. A manually
+  constructed token must set the field itself.
 - The PostgreSQL oracle is PostgreSQL 19.0, replacing
   16.2: the regression corpus re-harvests from the
   REL_19_0 files, the generated pg_catalog tables
@@ -169,6 +174,13 @@
   `JSON_SCALAR()`, and `JSON_SERIALIZE()` calls
   reject; composite field access `(t).f` prints
   parenthesized and round-trips.
+
+### Fixed
+
+- PostgreSQL operator lexing no longer rescans the
+  operator prefix for every trailing sign it trims:
+  a long run of operator characters ending in signs
+  lexes in one pass instead of quadratic time.
 
 ## 0.2.0 - 2026-12-12
 

@@ -558,13 +558,15 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         pub fn curKw(self: *const @This()) ?Keyword {
-            return lexer.classifyKeyword(self.cur().text);
+            const t = self.cur();
+            if (t.kind != .word) return null;
+            return t.keyword;
         }
 
         pub fn peekKw(self: *const @This(), n: usize) ?Keyword {
             const t = self.peek(n);
             if (t.kind != .word) return null;
-            return lexer.classifyKeyword(t.text);
+            return t.keyword;
         }
 
         pub fn atKw(self: *const @This(), kw: Keyword) bool {
@@ -843,7 +845,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub fn peekStatementStart(self: *const @This(), offset: usize) bool {
             const t = self.peek(offset);
             if (t.kind == .lparen) return true;
-            const kw = lexer.classifyKeyword(t.text) orelse return false;
+            const kw = t.keyword orelse return false;
             if (kw == .with) return true;
             return statement_handlers[@backingInt(kw)] != null;
         }

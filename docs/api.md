@@ -365,8 +365,12 @@ It returns the token slice (terminated by an `eof`
 token) plus, on failure, the first diagnostic; malformed input
 produces an `invalid` token carrying the diagnostic instead of
 an error, so callers can inspect partial token streams. Tokens
-borrow text slices from the source. `sqlforge.lex.classifyKeyword`
-maps identifier text to the `Keyword` enum case-insensitively.
+borrow text slices from the source. A `word` token carries
+its keyword classification in its `keyword` field (null for a
+non-keyword word and for every other kind), computed once
+during lexing. `sqlforge.lex.classifyKeyword` maps identifier
+text to the `Keyword` enum case-insensitively, and
+`sqlforge.lex.isKeyword` tests a token against one keyword.
 
 The result also carries `line_starts`, the line-start index
 tracked during lexing, and `lineCol(offset)` for 1-based

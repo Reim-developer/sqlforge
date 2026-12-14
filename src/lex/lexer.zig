@@ -318,10 +318,14 @@ const Lexer = struct {
     }
 
     fn emit(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
+        const text = self.cursor.source[start..end];
         try self.tokens.append(alloc, .{
             .kind = kind,
             .span = self.span(start, end),
-            .text = self.cursor.source[start..end],
+            .text = text,
+            // Classify a word once, here, so every
+            // parser keyword check is a field read.
+            .keyword = if (kind == .word) classifyKeyword(text) else null,
         });
         try self.cursor.advanceTo(end);
     }
@@ -767,23 +771,33 @@ const Lexer = struct {
         // run stops before a comment start (-- or /*),
         // so ~--1 lexes as ~ and a comment, not a
         // chained operator.
+        //
+        // The scan also tracks whether the run contains
+        // a special character (~ ! @ # % ^ & | ` ?), for
+        // the trailing-sign rule below: a
+        // multi-character operator ending in '+' or '-'
+        // is only one operator when it also contains a
+        // special character, otherwise the trailing
+        // signs are separate. Trailing signs are not
+        // special, so one bit from this single pass
+        // decides the whole trim; rescanning the prefix
+        // per trimmed sign would be quadratic in the
+        // run length.
+        var has_special = false;
         while (i < self.cursor.source.len and isOpChar(self.cursor.source[i]) and
             !(i > start and i + 1 < self.cursor.source.len and
                 ((self.cursor.source[i] == '-' and self.cursor.source[i + 1] == '-') or
-                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*')))) i += 1;
-        // PostgreSQL rule: a multi-character operator ending in '+' or
-        // '-' is only one operator when it also contains one of
-        // ~ ! @ # % ^ & | ` ?. Otherwise the trailing sign is separate.
-        while (i - start > 1 and (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) {
-            var has_special = false;
-            for (self.cursor.source[start .. i - 1]) |c| {
-                switch (c) {
-                    '~', '!', '@', '#', '%', '^', '&', '|', '`', '?' => has_special = true,
-                    else => {},
-                }
+                    (self.cursor.source[i] == '/' and self.cursor.source[i + 1] == '*'))))
+        {
+            switch (self.cursor.source[i]) {
+                '~', '!', '@', '#', '%', '^', '&', '|', '`', '?' => has_special = true,
+                else => {},
             }
-            if (has_special) break;
-            i -= 1;
+            i += 1;
+        }
+        if (!has_special) {
+            while (i - start > 1 and
+                (self.cursor.source[i - 1] == '+' or self.cursor.source[i - 1] == '-')) i -= 1;
         }
         const text = self.cursor.source[start..i];
         // PostgreSQL operator names cap at 63 bytes
@@ -1229,4 +1243,25 @@ test "keyword classification" {
     try testing.expectEqual(Keyword.like, classifyKeyword("Like").?);
     try testing.expect(classifyKeyword("banana") == null);
     try testing.expect(classifyKeyword("current_timestamp") == .current_timestamp);
+}
+
+test "word tokens carry the cached keyword" {
+    const alloc = testing.allocator;
+    const res = try lex(alloc, "SeLeCt banana \"from\" 1");
+    defer alloc.free(res.tokens);
+    defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
+    try testing.expectEqual(@as(?Keyword, .select), res.tokens[0].keyword);
+    try testing.expect(isKeyword(res.tokens[0], .select));
+    try testing.expect(!isKeyword(res.tokens[0], .from));
+    // A non-keyword word and non-word kinds cache null.
+    try testing.expectEqual(@as(?Keyword, null), res.tokens[1].keyword);
+    try testing.expectEqual(@as(?Keyword, null), res.tokens[2].keyword);
+    try testing.expectEqual(@as(?Keyword, null), res.tokens[3].keyword);
+    try testing.expectEqual(@as(?Keyword, null), res.tokens[4].keyword);
+    // The cached keyword fits the token's existing
+    // padding on 64-bit targets: no size growth.
+    if (@sizeOf(usize) == 8) {
+        try testing.expectEqual(@as(usize, 32), @sizeOf(Token));
+    }
 }

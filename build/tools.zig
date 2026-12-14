@@ -126,18 +126,24 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
 
     // Benchmarks: zbench is a lazy dependency, so
     // consumers of the library never fetch it; it
-    // materializes only when the bench step runs.
+    // materializes only when the bench step runs. The
+    // library gets its own ReleaseFast module graph,
+    // like the fuzz harnesses, so the measurement does
+    // not depend on the build's optimize option: a
+    // plain "zig build bench" must not time a Debug
+    // library behind a ReleaseFast bench executable.
     const bench_step = b.step("bench", "Run parse throughput benchmarks");
     if (b.lazyDependency("zbench", .{
         .target = target,
         .optimize = .ReleaseFast,
     })) |zbench_dep| {
+        const bench_mods = modules.makeModules(b, target, .ReleaseFast, false);
         const bench_exe = b.createModule(.{
             .root_source_file = b.path("bench/parse_bench.zig"),
             .target = target,
             .optimize = .ReleaseFast,
             .imports = &.{
-                .{ .name = "sqlforge", .module = mod },
+                .{ .name = "sqlforge", .module = bench_mods.sqlforge },
                 .{ .name = "zbench", .module = zbench_dep.module("zbench") },
             },
         });

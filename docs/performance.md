@@ -13,7 +13,7 @@ description that reports them.
 | Workload | Input |
 | --- | --- |
 | parse accept corpus | `tests/corpus/accept/basic.sql` (SQLite-oriented statements) |
-| parse pg corpus | `tests/corpus/pg/basic.sql` (PostgreSQL-oriented statements) |
+| parse tcl corpus | `tests/corpus/sqlite_tcl/statements-00.sql` (SQLite TCL statements, parsed one by one) |
 | parse typical query | One representative join/aggregate query, embedded in `bench/parse_bench.zig` |
 | round-trip accept corpus | Parse, print, and reparse the accept corpus |
 
@@ -30,8 +30,9 @@ time.
 zig build bench
 ```
 
-The bench executable is built in ReleaseFast regardless of the
-build's optimize option. To run a single workload repeatedly,
+The bench executable and the library modules it imports are
+built in ReleaseFast regardless of the build's optimize
+option. To run a single workload repeatedly,
 use zbench's filtering through the bench binary arguments
 (`--help` lists them).
 
@@ -76,7 +77,9 @@ Device-independent properties the implementation maintains:
 
 - Lexing is a single left-to-right pass; token text borrows the
   source (no per-token allocation).
-- Keyword classification is a comptime hash-table lookup.
+- Keyword classification is a comptime hash-table lookup run
+  once per word token during lexing and cached on the token;
+  parser keyword checks read the cached value.
 - Expression parsing is Pratt parsing: each token is consumed
   once, and operator dispatch is table-driven.
 - Statement dispatch is a comptime handler table indexed by
