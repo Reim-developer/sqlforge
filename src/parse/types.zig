@@ -157,11 +157,27 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                     .typed_literal => isTypeWord(self, kw) or zone_after_time,
                     .type_name => if (desc.pg_fragments)
                         pg_name_word
+                    else if (desc.mysql_fragments)
+                        names.len > 0 and isTypeWord(self, kw) and
+                            kw != .unsigned and kw != .zerofill and kw != .binary
                     else
                         !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
                     .column_def => if (desc.pg_fragments)
                         pg_name_word and !isJoinKeyword(self, kw) and
                             (kw != .generated or !self.atGeneratedClause())
+                    else if (desc.mysql_fragments)
+                        // MySQL type names are a closed
+                        // vocabulary: continuation words
+                        // are type words only, so column
+                        // attributes (AUTO_INCREMENT,
+                        // CHARACTER SET, COMMENT, ...)
+                        // end the type name. UNSIGNED,
+                        // ZEROFILL, and BINARY are suffix
+                        // flags parsed after the name.
+                        names.len > 0 and isTypeWord(self, kw) and
+                            kw != .unsigned and kw != .zerofill and kw != .binary and
+                            !(kw == .character and
+                                !std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 1].id), "national"))
                     else
                         ((names.len > 0 and isTypeWord(self, kw)) or
                             !@TypeOf(self.*).isHardReserved(kw)) and !isJoinKeyword(self, kw) and
