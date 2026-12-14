@@ -1731,8 +1731,11 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     const bp = self.bindingPower(op);
     if (bp <= min_bp) return bpFinish(self, f);
     // Quantified comparison: op ANY|ALL|SOME ( ... ).
-    // A PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.startsQuantifiedComparison(op)) {
+    // PostgreSQL admits an array operand; MySQL
+    // admits only a subquery operand.
+    if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+        @TypeOf(self.*).dialect_desc.mysql_fragments) and self.startsQuantifiedComparison(op))
+    {
         if (expr_mod.quantifierOf(self.peek(1).text)) |q| {
             _ = self.advance(); // operator
             _ = self.advance(); // ANY/ALL/SOME
@@ -2192,11 +2195,16 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
 }
 
 pub const PrimaryFrame = struct {
-    stage: enum { start, subquery_done, paren_first, row_item, child_done, call_done, exists_done, array_item, array_query_done, interval_done, convert_done } = .start,
+    stage: enum { start, subquery_done, paren_first, row_item, child_done, call_done, exists_done, array_item, array_query_done, interval_done, convert_done, match_done, binary_done, json_value_expr_done, json_value_path_done, json_value_default_done } = .start,
     open_span: Span = undefined,
     first: ?*Expr = null,
     items: SmallVector(*Expr, 4) = .{},
     saved_paren: bool = false,
+    match_columns: SmallVector(ast.Name, 2) = .{},
+    json_returning: ?ast.TypeName = null,
+    json_on_empty: ?ast.JsonExpr.Behavior = null,
+    json_on_error: ?ast.JsonExpr.Behavior = null,
+    json_default_empty: bool = false,
 };
 
 fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
@@ -2210,11 +2218,95 @@ fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
         },
         .convert_done => {
             const operand = self.res_expr.?;
+            if (self.eatKw(.using)) {
+                const charset = try self.parseNameLoose();
+                const close = try self.expect(.rparen, "')'");
+                self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .convert_using = .{ .expr = operand, .charset = charset } });
+                popFrame(self);
+                return;
+            }
             _ = try self.expect(.comma, "','");
             const ty = try self.parseTypeName(true, .type_name);
             const close = try self.expect(.rparen, "')'");
             self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .cast = .{ .expr = operand, .type_name = ty } });
             popFrame(self);
+            return;
+        },
+        .match_done => {
+            const operand = self.res_expr.?;
+            var mode: @FieldType(ast.Expr.MatchAgainst, "mode") = .natural;
+            if (self.eatWord("in")) {
+                if (self.eatWord("boolean")) {
+                    if (!self.eatWord("mode")) return self.fail(.unexpected_token, "mode");
+                    mode = .boolean;
+                } else {
+                    if (!self.eatWord("natural")) return self.fail(.unexpected_token, "natural");
+                    if (!self.eatWord("language")) return self.fail(.unexpected_token, "language");
+                    if (!self.eatWord("mode")) return self.fail(.unexpected_token, "mode");
+                    if (self.eatWord("with")) {
+                        if (!self.eatWord("query")) return self.fail(.unexpected_token, "query");
+                        if (!self.eatWord("expansion")) return self.fail(.unexpected_token, "expansion");
+                        mode = .natural_query_expansion;
+                    }
+                }
+            } else if (self.eatWord("with")) {
+                if (!self.eatWord("query")) return self.fail(.unexpected_token, "query");
+                if (!self.eatWord("expansion")) return self.fail(.unexpected_token, "expansion");
+                mode = .query_expansion;
+            }
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .match_against = .{ .columns = f.match_columns, .expr = operand, .mode = mode } });
+            popFrame(self);
+            return;
+        },
+        .binary_done => {
+            const operand = self.res_expr.?;
+            self.res_expr = try self.makeExpr(f.open_span.join(operand.span), .{ .unary = .{ .op = .binary_cast, .expr = operand } });
+            popFrame(self);
+            return;
+        },
+        .json_value_expr_done => {
+            f.first = self.res_expr;
+            _ = try self.expect(.comma, "','");
+            f.stage = .json_value_path_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+            return;
+        },
+        .json_value_path_done => {
+            const path = self.res_expr.?;
+            if (self.eatWord("returning"))
+                f.json_returning = try self.parseTypeName(true, .type_name);
+            // Behavior clauses: ERROR/NULL/DEFAULT
+            // expr ON EMPTY, then ON ERROR.
+            while (true) {
+                switch (try json_mod.eatBehaviorHead(self, .query)) {
+                    .none => break,
+                    .behavior => |b| {
+                        if (b.empty) f.json_on_empty = b.behavior else f.json_on_error = b.behavior;
+                    },
+                    .default_expr => {
+                        f.items = .{};
+                        try f.items.append(self.arena, path);
+                        f.stage = .json_value_default_done;
+                        try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                        return;
+                    },
+                }
+            }
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .json_value = .{ .expr = f.first.?, .path = path, .returning = f.json_returning, .on_empty = f.json_on_empty, .on_error = f.json_on_error } });
+            popFrame(self);
+            return;
+        },
+        .json_value_default_done => {
+            const behavior: ast.JsonExpr.Behavior = .{ .default = self.res_expr.? };
+            if (try json_mod.eatBehaviorClause(self, .query)) {
+                f.json_on_empty = behavior;
+            } else {
+                f.json_on_error = behavior;
+            }
+            f.stage = .json_value_path_done;
+            self.res_expr = f.items.constItems()[0];
             return;
         },
         .subquery_done => {
@@ -2712,6 +2804,42 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
             else => {},
         }
     }
+    // MySQL full-text MATCH, BINARY cast prefix,
+    // and JSON_VALUE with RETURNING.
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        if (self.atWord("match") and self.peek(1).kind == .lparen) {
+            f.open_span = t.span;
+            _ = self.advance(); // MATCH
+            _ = try self.expect(.lparen, "'('");
+            while (true) {
+                const col = try self.parseNameLoose();
+                try f.match_columns.append(self.arena, col);
+                if (!self.eat(.comma)) break;
+            }
+            _ = try self.expect(.rparen, "')'");
+            if (!self.eatWord("against"))
+                return self.fail(.unexpected_token, "AGAINST");
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .match_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+            return;
+        }
+        if (self.atWord("binary") and self.peek(1).kind != .lparen) {
+            f.open_span = t.span;
+            _ = self.advance(); // BINARY
+            f.stage = .binary_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
+            return;
+        }
+        if (self.atWord("json_value") and self.peek(1).kind == .lparen) {
+            f.open_span = t.span;
+            _ = self.advance(); // JSON_VALUE
+            _ = try self.expect(.lparen, "'('");
+            f.stage = .json_value_expr_done;
+            try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+            return;
+        }
+    }
     // ARRAY[...] and ARRAY(subquery). A PostgreSQL
     // form.
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("array")) {
@@ -2810,7 +2938,9 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
             try self.parseFuncName()
         else
             try self.parseQualifiedName();
-        if (qn.parts.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments) {
+        if (qn.parts.len > 1 and !@TypeOf(self.*).dialect_desc.pg_fragments and
+            !@TypeOf(self.*).dialect_desc.mysql_fragments)
+        {
             return self.fail(.unexpected_token, "'('");
         }
         f.stage = .call_done;

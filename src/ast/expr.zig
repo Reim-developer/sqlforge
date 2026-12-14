@@ -241,6 +241,8 @@ pub const UnaryOp = enum {
     /// A custom prefix operator run
     /// (PostgreSQL); the text rides on Unary.
     custom,
+    /// BINARY expr cast (MySQL).
+    binary_cast,
 };
 
 /// One expression node.
@@ -362,6 +364,15 @@ pub const Expr = struct {
         /// XML special forms (PostgreSQL). Boxed
         /// like `json`.
         xml: *XmlExpr,
+        /// CONVERT(expr USING charset) (MySQL).
+        convert_using: ConvertUsing,
+        /// MATCH (columns) AGAINST (expr [mode])
+        /// (MySQL full-text search).
+        match_against: MatchAgainst,
+        /// JSON_VALUE(expr, path [RETURNING type]
+        /// [behavior ON EMPTY] [behavior ON ERROR])
+        /// (MySQL).
+        json_value: JsonValue,
     };
 
     /// Payload of `unary`.
@@ -380,6 +391,22 @@ pub const Expr = struct {
     /// Payload of `is_null`; `negated` is true for `IS NOT NULL` and `NOTNULL`.
     pub const IsNull = struct { expr: *Expr, negated: bool };
     pub const Interval = struct { expr: *Expr, unit: Name };
+    /// Payload of `convert_using`.
+    pub const ConvertUsing = struct { expr: *Expr, charset: Name };
+    /// Payload of `match_against`.
+    pub const MatchAgainst = struct {
+        columns: SmallVector(Name, 2),
+        expr: *Expr,
+        mode: enum { natural, boolean, query_expansion, natural_query_expansion } = .natural,
+    };
+    /// Payload of `json_value`.
+    pub const JsonValue = struct {
+        expr: *Expr,
+        path: *Expr,
+        returning: ?TypeName = null,
+        on_empty: ?JsonExpr.Behavior = null,
+        on_error: ?JsonExpr.Behavior = null,
+    };
     pub const Variable = struct {
         /// True for @@ (system), false for @ (user).
         system: bool,

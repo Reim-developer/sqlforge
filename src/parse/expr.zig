@@ -155,6 +155,12 @@ fn plainKindHeights(kind: Expr.Kind) Heights {
         .xml => |x| h = maxU(h, xmlChildHeight(x)),
         .is_json => |n| child.see(n.expr, &h),
         .interval => |n| child.see(n.expr, &h),
+        .convert_using => |n| child.see(n.expr, &h),
+        .match_against => |n| child.see(n.expr, &h),
+        .json_value => |n| {
+            child.see(n.expr, &h);
+            child.see(n.path, &h);
+        },
         .variable => {},
     }
     h += 1;
@@ -307,6 +313,9 @@ fn kindHeights(kind: Expr.Kind) Heights {
         },
         .is_json => |n| plus1(n.expr),
         .interval => |n| plus1(n.expr),
+        .convert_using => |n| plus1(n.expr),
+        .match_against => |n| plus1(n.expr),
+        .json_value => |n| plus1Pair(n.expr, n.path),
         .variable => .{ .h = 1, .w = 1 },
     };
 }

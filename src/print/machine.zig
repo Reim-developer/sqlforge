@@ -1422,7 +1422,67 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try printName(w, ctx, n.unit);
             f.stage = .close;
         },
+        .convert_using => |n| {
+            try w.writeAll(" USING ");
+            try printName(w, ctx, n.charset);
+            try w.writeByte(')');
+            f.stage = .close;
+        },
+        .match_against => |n| {
+            try w.writeAll(switch (n.mode) {
+                .natural => "",
+                .boolean => " IN BOOLEAN MODE",
+                .query_expansion => " WITH QUERY EXPANSION",
+                .natural_query_expansion => " IN NATURAL LANGUAGE MODE WITH QUERY EXPANSION",
+            });
+            try w.writeByte(')');
+            f.stage = .close;
+        },
+        .json_value => |n| {
+            try w.writeAll(", ");
+            f.stage = .third_done;
+            f.index = 0;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.path, .ctx_bp = 0 } });
+        },
         else => unreachable,
+    }
+}
+
+/// Print one JSON_VALUE behavior clause; true
+/// when a DEFAULT expression frame was pushed.
+fn printJsonValueBehavior(
+    w: *Writer,
+    ctx: Ctx,
+    f: *ExprFrame,
+    behavior: ?ast.JsonExpr.Behavior,
+    empty: bool,
+) Writer.Error!bool {
+    const b = behavior orelse return false;
+    switch (b) {
+        .default => |expr| {
+            try w.writeAll(" DEFAULT ");
+            f.stage = .third_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = expr, .ctx_bp = 0 } });
+            // The ON suffix prints on resume through
+            // a marker index offset.
+            f.index += 10;
+            return true;
+        },
+        else => {
+            try w.writeAll(switch (b) {
+                .error_ => " ERROR",
+                .null_ => " NULL",
+                .true_ => " TRUE",
+                .false_ => " FALSE",
+                .unknown => " UNKNOWN",
+                .empty => " EMPTY",
+                .empty_array => " EMPTY ARRAY",
+                .empty_object => " EMPTY OBJECT",
+                .default => unreachable,
+            });
+            try w.writeAll(if (empty) " ON EMPTY" else " ON ERROR");
+            return false;
+        },
     }
 }
 
@@ -1464,6 +1524,26 @@ fn stepExprThird(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try w.writeAll(" FROM ");
             f.stage = .overlay_from_done;
             try pushFrame(ctx, .{ .expr = .{ .e = o.from, .ctx_bp = 0 } });
+        },
+        .json_value => |n| {
+            if (f.index >= 10) {
+                try w.writeAll(if (f.index == 11) " ON EMPTY" else " ON ERROR");
+                f.index -= 10;
+            }
+            if (f.index == 0) {
+                if (n.returning) |ty| {
+                    try w.writeAll(" RETURNING ");
+                    try printTypeName(w, ctx, &ty);
+                }
+                f.index = 1;
+                if (try printJsonValueBehavior(w, ctx, f, n.on_empty, true)) return;
+            }
+            if (f.index == 1) {
+                f.index = 2;
+                if (try printJsonValueBehavior(w, ctx, f, n.on_error, false)) return;
+            }
+            try w.writeByte(')');
+            f.stage = .close;
         },
         .subscript => |s| {
             try w.writeByte(':');
@@ -1568,6 +1648,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                     .cbrt = "||/",
                     .qualified = "",
                     .custom = "",
+                    .binary_cast = "BINARY ",
                 }));
             }
             f.stage = .second_done;
@@ -1816,6 +1897,26 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             try w.writeAll(if (v.system) "@@" else "@");
             try printQualifiedName(w, ctx, v.name);
             f.stage = .close;
+        },
+        .convert_using => |n| {
+            try w.writeAll("CONVERT(");
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 0 } });
+        },
+        .match_against => |n| {
+            try w.writeAll("MATCH (");
+            for (n.columns.constItems(), 0..) |col, i| {
+                if (i > 0) try w.writeAll(", ");
+                try printName(w, ctx, col);
+            }
+            try w.writeAll(") AGAINST (");
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 0 } });
+        },
+        .json_value => |n| {
+            try w.writeAll("JSON_VALUE(");
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = 0 } });
         },
     }
 }
