@@ -701,6 +701,39 @@ fn nameRole(
     if (P == ast.MysqlOption and isField(field, "name")) return .{ .role = .storage_parameter };
     if (P == ast.MysqlOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
 
+    if (P == ast.MysqlAccount and isField(field, "host") and isVariant(variant, "name")) return .{ .role = .role_reference };
+    if (P == ast.MysqlAccount and isField(field, "user") and isVariant(variant, "name")) return .{ .role = .role_reference };
+    if (P == ast.MysqlUtility and isField(field, "kind") and isVariant(variant, "use_database")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.AlterDatabase and isField(field, "name")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.CacheIndex and isField(field, "cache")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.CacheIndex.Table and isField(field, "indexes")) return .{ .role = .index_reference };
+    if (P == ast.MysqlUtility.Clone.Instance and isField(field, "host")) return .{ .role = .role_reference };
+    if (P == ast.MysqlUtility.Clone.Instance and isField(field, "user")) return .{ .role = .role_reference };
+    if (P == ast.MysqlUtility.CreateDatabase and isField(field, "name")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.Deallocate and isField(field, "name")) return .{ .role = .prepared_reference };
+    if (P == ast.MysqlUtility.Describe and isField(field, "column") and isVariant(variant, "name")) return .{ .role = .column_reference };
+    if (P == ast.MysqlUtility.DropDatabase and isField(field, "name")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.Execute and isField(field, "name")) return .{ .role = .prepared_reference };
+    if (P == ast.MysqlUtility.Handler.Open and isField(field, "alias")) return .{ .role = .alias_definition };
+    if (P == ast.MysqlUtility.Handler.Read and isField(field, "index")) return .{ .role = .index_reference };
+    if (P == ast.MysqlUtility.Install.Plugin and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.LikeWhereDb and isField(field, "database")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.LoadIndex.Table and isField(field, "indexes")) return .{ .role = .index_reference };
+    if (P == ast.MysqlUtility.LockTables.Table and isField(field, "alias")) return .{ .role = .alias_definition };
+    if (P == ast.MysqlUtility.Prepare and isField(field, "name")) return .{ .role = .prepared_definition };
+    if (P == ast.MysqlUtility.ReplicaControl and isField(field, "threads")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.ReplicationOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.ReplicationOption and isField(field, "value") and isVariant(variant, "names")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.Reset and isField(field, "kind") and isVariant(variant, "persist")) return .{ .role = .configuration_parameter };
+    if (P == ast.MysqlUtility.Set.Names and isField(field, "charset")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.Set.Names and isField(field, "collate")) return .{ .role = .collation_reference };
+    if (P == ast.MysqlUtility.Show and isField(field, "form") and isVariant(variant, "engine_mutex")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.Show and isField(field, "form") and isVariant(variant, "engine_status")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.Show.Columns and isField(field, "database")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.Show.Profile and isField(field, "types")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.TableMaintenance.Histogram and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == ast.MysqlUtility.Uninstall and isField(field, "kind") and isVariant(variant, "plugin")) return .{ .role = .storage_parameter };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -872,6 +905,25 @@ fn qnRole(
     if (P == Expr.Variable and isField(field, "name")) return .{ .plain = .parameter };
     if (P == CreateTable and isField(field, "mysql_like")) return .{ .plain = .table_reference };
     if (P == ast.Delete and isField(field, "targets")) return .{ .plain = .table_reference };
+
+    if (P == ast.MysqlUtility.CacheIndex.Table and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Call and isField(field, "name")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Checksum and isField(field, "tables")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Describe and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Flush.Tables and isField(field, "names")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Handler and isField(field, "action") and isVariant(variant, "close")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Handler.Open and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Handler.Read and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.LoadIndex.Table and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.LockTables.Table and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.RenameTable.Pair and isField(field, "from")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.RenameTable.Pair and isField(field, "to")) return .{ .definition = .table_definition };
+    if (P == ast.MysqlUtility.Set.Variable and isField(field, "name")) return .{ .plain = .configuration_parameter };
+    if (P == ast.MysqlUtility.Show and isField(field, "form") and isVariant(variant, "function_code")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Show and isField(field, "form") and isVariant(variant, "procedure_code")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Show.Columns and isField(field, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Show.Create and isField(field, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.TableMaintenance and isField(field, "tables")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }
