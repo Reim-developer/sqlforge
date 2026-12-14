@@ -58,9 +58,34 @@ uv run --python 3.12 --with 'psycopg[binary]' \
 ```
 `--full` measures the complete harvest, including known
 gaps (tools/pg_known_gaps.txt), and reports them as
-unclassified divergences. The connection comes from
-`SQLFORGE_PG_DSN`. The corpus regenerates with
+unclassified divergences. The corpus regenerates with
 `tools/extract_pg_regress.py --fetch`.
+
+No harness carries an implicit oracle connection
+default. Each endpoint comes from a flag or its
+`SQLFORGE_*` environment variable, and a missing value
+is a usage error naming the flag and variable to set:
+
+| Endpoint | Flag | Environment variable |
+| --- | --- | --- |
+| PostgreSQL DSN | `--dsn` | `SQLFORGE_PG_DSN` |
+| MySQL client binary | `--mysql-bin` | `SQLFORGE_MYSQL_BIN` |
+| MySQL server socket | `--socket` | `SQLFORGE_MYSQL_SOCKET` |
+| SQLancer directory | `--sqlancer-dir` | `SQLFORGE_SQLANCER_DIR` |
+| Tablespace directories | `--tablespace-dirs` | `SQLFORGE_PG_TABLESPACE_DIRS` |
+
+The check binary defaults to `zig-out/bin/sqlforge-check`
+(`sqlforge-check.exe` on Windows) and is overridable
+with `--check-bin` on every differential harness.
+
+The schema corpus tablespace cases name the server
+directories `/tmp/sqlforge-ts-a` and
+`/tmp/sqlforge-ts-b`; those are Unix-server corpus
+cases. Against a server without those paths, pass
+`--tablespace-dirs DIR_A,DIR_B` (or set
+`SQLFORGE_PG_TABLESPACE_DIRS`) naming two empty
+server-side directories, and the harness substitutes
+them into the corpus statements.
 
 ```sh
 zig build check-tool
@@ -87,7 +112,7 @@ surface. Each corpus regenerates with one command:
 python3 tools/fetch_sqllogictest.py && python3 tools/extract_sqllogictest.py
 python3 tools/extract_sqlite_tcl.py DIR
 python3 tools/sqlsmith_differential.py --sqlsmith PATH --seed 20261211 --count 100000 --shard-dir tests/corpus/sqlsmith
-python3 tools/sqlancer_harvest.py --seed 20261211 --seconds 600
+python3 tools/sqlancer_harvest.py --sqlancer-dir DIR --seed 20261211 --seconds 600
 ```
 
 [SQLsmith](https://github.com/anse1/sqlsmith) and
