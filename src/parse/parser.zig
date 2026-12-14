@@ -35,6 +35,7 @@ const utility_mod = @import("utility.zig");
 const replication_mod = @import("replication.zig");
 const foreign_mod = @import("foreign.zig");
 const catalog_mod = @import("catalog.zig");
+const mysql_utility_mod = @import("mysql_utility.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -500,6 +501,46 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseDropOwned = utility_mod.parseDropOwned;
         pub const parseImportForeignSchema = utility_mod.parseImportForeignSchema;
         pub const parseCommentTarget = admin_mod.parseCommentTarget;
+        pub const parseMysqlAccount = mysql_utility_mod.parseMysqlAccount;
+        pub const parseMysqlString = mysql_utility_mod.parseMysqlString;
+        pub const parseMysqlShow = mysql_utility_mod.parseMysqlShow;
+        pub const parseMysqlDescribe = mysql_utility_mod.parseMysqlDescribe;
+        pub const parseMysqlDescribeTable = mysql_utility_mod.parseMysqlDescribeTable;
+        pub const parseMysqlSet = mysql_utility_mod.parseMysqlSet;
+        pub const parseMysqlStartTransaction = mysql_utility_mod.parseMysqlStartTransaction;
+        pub const parseMysqlLock = mysql_utility_mod.parseMysqlLock;
+        pub const parseMysqlUnlock = mysql_utility_mod.parseMysqlUnlock;
+        pub const parseMysqlTruncate = mysql_utility_mod.parseMysqlTruncate;
+        pub const parseMysqlCall = mysql_utility_mod.parseMysqlCall;
+        pub const parseMysqlPrepare = mysql_utility_mod.parseMysqlPrepare;
+        pub const parseMysqlExecute = mysql_utility_mod.parseMysqlExecute;
+        pub const parseMysqlDeallocate = mysql_utility_mod.parseMysqlDeallocate;
+        pub const parseMysqlDropPrepare = mysql_utility_mod.parseMysqlDropPrepare;
+        pub const parseMysqlUse = mysql_utility_mod.parseMysqlUse;
+        pub const parseMysqlCreateDatabase = mysql_utility_mod.parseMysqlCreateDatabase;
+        pub const parseMysqlDropDatabase = mysql_utility_mod.parseMysqlDropDatabase;
+        pub const parseMysqlAlterDatabase = mysql_utility_mod.parseMysqlAlterDatabase;
+        pub const parseMysqlFlush = mysql_utility_mod.parseMysqlFlush;
+        pub const parseMysqlReset = mysql_utility_mod.parseMysqlReset;
+        pub const parseMysqlKill = mysql_utility_mod.parseMysqlKill;
+        pub const parseMysqlDo = mysql_utility_mod.parseMysqlDo;
+        pub const parseMysqlHelp = mysql_utility_mod.parseMysqlHelp;
+        pub const parseMysqlChecksum = mysql_utility_mod.parseMysqlChecksum;
+        pub const parseMysqlTableMaintenance = mysql_utility_mod.parseMysqlTableMaintenance;
+        pub const parseMysqlHandler = mysql_utility_mod.parseMysqlHandler;
+        pub const parseMysqlXa = mysql_utility_mod.parseMysqlXa;
+        pub const parseMysqlRenameTable = mysql_utility_mod.parseMysqlRenameTable;
+        pub const parseMysqlBinlog = mysql_utility_mod.parseMysqlBinlog;
+        pub const parseMysqlChangeReplication = mysql_utility_mod.parseMysqlChangeReplication;
+        pub const parseMysqlReplicaControl = mysql_utility_mod.parseMysqlReplicaControl;
+        pub const parseMysqlInstall = mysql_utility_mod.parseMysqlInstall;
+        pub const parseMysqlUninstall = mysql_utility_mod.parseMysqlUninstall;
+        pub const parseMysqlClone = mysql_utility_mod.parseMysqlClone;
+        pub const parseMysqlShutdown = mysql_utility_mod.parseMysqlShutdown;
+        pub const parseMysqlRestart = mysql_utility_mod.parseMysqlRestart;
+        pub const parseMysqlCacheIndex = mysql_utility_mod.parseMysqlCacheIndex;
+        pub const parseMysqlLoadIndex = mysql_utility_mod.parseMysqlLoadIndex;
+        pub const parseMysqlExplainForConnection = mysql_utility_mod.parseMysqlExplainForConnection;
 
         pub fn init(
             arena: std.mem.Allocator,
@@ -841,7 +882,47 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 }
             }
             if (desc.mysql_fragments) {
-                table[@backingInt(@field(Keyword, "replace"))] = &stmtReplace;
+                const mysql_entries = .{
+                    .{ .replace, &stmtReplace },
+                    .{ .show, &stmtMysqlShow },
+                    .{ .describe, &stmtMysqlDescribe },
+                    .{ .desc, &stmtMysqlDescribe },
+                    .{ .set, &stmtMysqlSet },
+                    .{ .start, &stmtMysqlStart },
+                    .{ .stop, &stmtMysqlStop },
+                    .{ .lock, &stmtMysqlLock },
+                    .{ .unlock, &stmtMysqlUnlock },
+                    .{ .truncate, &stmtMysqlTruncate },
+                    .{ .call, &stmtMysqlCall },
+                    .{ .prepare, &stmtMysqlPrepare },
+                    .{ .execute, &stmtMysqlExecute },
+                    .{ .deallocate, &stmtMysqlDeallocate },
+                    .{ .use, &stmtMysqlUse },
+                    .{ .flush, &stmtMysqlFlush },
+                    .{ .reset, &stmtMysqlReset },
+                    .{ .kill, &stmtMysqlKill },
+                    .{ .do, &stmtMysqlDo },
+                    .{ .help, &stmtMysqlHelp },
+                    .{ .checksum, &stmtMysqlChecksum },
+                    .{ .check, &stmtMysqlMaintenance },
+                    .{ .optimize, &stmtMysqlMaintenance },
+                    .{ .repair, &stmtMysqlMaintenance },
+                    .{ .handler, &stmtMysqlHandler },
+                    .{ .xa, &stmtMysqlXa },
+                    .{ .rename, &stmtMysqlRename },
+                    .{ .binlog, &stmtMysqlBinlog },
+                    .{ .change, &stmtMysqlChange },
+                    .{ .install, &stmtMysqlInstall },
+                    .{ .uninstall, &stmtMysqlUninstall },
+                    .{ .clone, &stmtMysqlClone },
+                    .{ .shutdown, &stmtMysqlShutdown },
+                    .{ .restart, &stmtMysqlRestart },
+                    .{ .cache, &stmtMysqlCache },
+                    .{ .load, &stmtMysqlLoad },
+                };
+                for (mysql_entries) |entry| {
+                    table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
+                }
             }
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{
@@ -879,6 +960,105 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtReplace(self: *@This(), with: ?ast.With) Error!Statement {
             return try self.parseInsert(with, true);
+        }
+        fn stmtMysqlShow(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlShow, .{self});
+        }
+        fn stmtMysqlDescribe(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlDescribe, .{self});
+        }
+        fn stmtMysqlSet(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlSet, .{self});
+        }
+        fn stmtMysqlStart(self: *@This(), _: ?ast.With) Error!Statement {
+            if (self.peekWordIs(1, "transaction")) {
+                return try @call(.never_inline, @TypeOf(self.*).parseMysqlStartTransaction, .{self});
+            }
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlReplicaControl, .{self});
+        }
+        fn stmtMysqlStop(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlReplicaControl, .{self});
+        }
+        fn stmtMysqlLock(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlLock, .{self});
+        }
+        fn stmtMysqlUnlock(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlUnlock, .{self});
+        }
+        fn stmtMysqlTruncate(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlTruncate, .{self});
+        }
+        fn stmtMysqlCall(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlCall, .{self});
+        }
+        fn stmtMysqlPrepare(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlPrepare, .{self});
+        }
+        fn stmtMysqlExecute(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlExecute, .{self});
+        }
+        fn stmtMysqlDeallocate(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlDeallocate, .{self});
+        }
+        fn stmtMysqlUse(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlUse, .{self});
+        }
+        fn stmtMysqlFlush(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlFlush, .{self});
+        }
+        fn stmtMysqlReset(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlReset, .{self});
+        }
+        fn stmtMysqlKill(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlKill, .{self});
+        }
+        fn stmtMysqlDo(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlDo, .{self});
+        }
+        fn stmtMysqlHelp(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlHelp, .{self});
+        }
+        fn stmtMysqlChecksum(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlChecksum, .{self});
+        }
+        fn stmtMysqlMaintenance(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlTableMaintenance, .{self});
+        }
+        fn stmtMysqlHandler(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlHandler, .{self});
+        }
+        fn stmtMysqlXa(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlXa, .{self});
+        }
+        fn stmtMysqlRename(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlRenameTable, .{self});
+        }
+        fn stmtMysqlBinlog(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlBinlog, .{self});
+        }
+        fn stmtMysqlChange(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlChangeReplication, .{self});
+        }
+        fn stmtMysqlInstall(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlInstall, .{self});
+        }
+        fn stmtMysqlUninstall(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlUninstall, .{self});
+        }
+        fn stmtMysqlClone(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlClone, .{self});
+        }
+        fn stmtMysqlShutdown(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlShutdown, .{self});
+        }
+        fn stmtMysqlRestart(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlRestart, .{self});
+        }
+        fn stmtMysqlCache(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlCacheIndex, .{self});
+        }
+        fn stmtMysqlLoad(self: *@This(), _: ?ast.With) Error!Statement {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlLoadIndex, .{self});
         }
 
         fn stmtUpdate(self: *@This(), with: ?ast.With) Error!Statement {
@@ -1052,6 +1232,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
 
         fn stmtRelease(self: *@This(), _: ?ast.With) Error!Statement {
             const start = self.advance();
+            if (desc.mysql_fragments) {
+                // RELEASE SAVEPOINT name; the bare
+                // RELEASE name form is not MySQL.
+                _ = try self.expectKw(.savepoint, "SAVEPOINT");
+                return .{ .span = start.span, .kind = .{ .release = try self.parseNameLoose() } };
+            }
             _ = self.eatKw(.savepoint);
             return .{ .span = start.span, .kind = .{ .release = try self.parseNameOrString() } };
         }
@@ -1072,6 +1258,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         }
 
         fn stmtAnalyze(self: *@This(), _: ?ast.With) Error!Statement {
+            if (desc.mysql_fragments) {
+                return try @call(.never_inline, @TypeOf(self.*).parseMysqlTableMaintenance, .{self});
+            }
             if (desc.pg_fragments) {
                 return try @call(.never_inline, @TypeOf(self.*).parseAnalyzePg, .{self});
             }

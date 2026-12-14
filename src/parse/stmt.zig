@@ -127,8 +127,9 @@ pub fn parseTransactionName(self: anytype) Error!?Name {
 /// Parse the optional AND [NO] CHAIN suffix of COMMIT
 /// and ROLLBACK. Returns true for AND CHAIN.
 pub fn parseAndChain(self: anytype) Error!bool {
-    // AND [NO] CHAIN is a PostgreSQL form.
-    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return false;
+    // AND [NO] CHAIN is a PostgreSQL and MySQL form.
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments and
+        !@TypeOf(self.*).dialect_desc.mysql_fragments) return false;
     if (!self.eatKw(.and_)) return false;
     if (self.eatKw(.no)) {
         _ = try self.expectKw(.chain, "CHAIN");
@@ -136,6 +137,24 @@ pub fn parseAndChain(self: anytype) Error!bool {
     }
     _ = try self.expectKw(.chain, "CHAIN");
     return true;
+}
+
+/// Parse the optional [NO] RELEASE suffix of COMMIT
+/// and ROLLBACK (MySQL). RELEASE with AND CHAIN is
+/// a syntax error, as on the oracle.
+fn parseOptRelease(self: anytype, chain: bool) Error!?bool {
+    if (!@TypeOf(self.*).dialect_desc.mysql_fragments) return null;
+    var release: ?bool = null;
+    if (self.eatKw(.no)) {
+        _ = try self.expectKw(.release, "RELEASE");
+        release = false;
+    } else if (self.eatKw(.release)) {
+        release = true;
+    }
+    if (chain and release == true) {
+        return self.fail(.unexpected_token, "RELEASE without AND CHAIN");
+    }
+    return release;
 }
 
 pub fn parseCommit(self: anytype) Error!Statement {
@@ -150,7 +169,8 @@ pub fn parseCommit(self: anytype) Error!Statement {
     }
     const name = try self.parseTransactionName();
     const chain = try self.parseAndChain();
-    return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .name = name, .chain = chain } } };
+    const release = try parseOptRelease(self, chain);
+    return .{ .span = start.span, .kind = .{ .commit = .{ .span = start.span, .name = name, .chain = chain, .release = release } } };
 }
 
 pub fn parseRollback(self: anytype) Error!Statement {
@@ -167,7 +187,10 @@ pub fn parseRollback(self: anytype) Error!Statement {
         _ = self.eatKw(.savepoint);
         rb.to_savepoint = try self.parseNameOrString();
     }
-    rb.chain = try self.parseAndChain();
+    if (rb.to_savepoint == null) {
+        rb.chain = try self.parseAndChain();
+        rb.release = try parseOptRelease(self, rb.chain);
+    }
     return .{ .span = start.span, .kind = .{ .rollback = rb } };
 }
 
@@ -178,6 +201,38 @@ pub fn parseExplain(self: anytype) Error!Statement {
     if (@TypeOf(self.*).dialect_desc.sqlite_fragments and self.eatKw(.query)) {
         _ = try self.expectKw(.plan, "PLAN");
         ex.query_plan = true;
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        if (self.atKw(.for_)) {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlExplainForConnection, .{ self, start });
+        }
+        if (self.eatWord("format")) {
+            _ = try self.expect(.eq, "'='");
+            if (self.eatWord("json")) {
+                ex.format = .json;
+            } else if (self.eatWord("tree")) {
+                ex.format = .tree;
+            } else if (self.eatWord("traditional")) {
+                ex.format = .traditional;
+            } else {
+                return self.fail(.unexpected_token, "JSON, TREE, or TRADITIONAL");
+            }
+        }
+        if (self.eatKw(.analyze)) {
+            ex.analyze = true;
+        }
+        // EXPLAIN table [column] is the DESCRIBE
+        // form; a statement keyword starts the
+        // explained statement instead.
+        const stmt_kw = if (self.curKw()) |kw| switch (kw) {
+            .select, .insert, .update, .delete, .replace, .with, .table, .values => true,
+            else => false,
+        } else false;
+        if (ex.format == null and !ex.analyze and !stmt_kw and
+            self.atNameStart())
+        {
+            return try @call(.never_inline, @TypeOf(self.*).parseMysqlDescribeTable, .{ self, start });
+        }
     }
     // ANALYZE is the PostgreSQL option only when a
     // statement follows it; otherwise it is the SQLite
@@ -227,6 +282,15 @@ pub fn parseExplain(self: anytype) Error!Statement {
             .create_table => |ct| ct.as_query != null or
                 ct.as_execute != null,
             .utility => |u| u.kind == .declare_cursor,
+            else => false,
+        };
+        if (!explainable) {
+            return self.failAt(inner.span, .unexpected_token, "explainable statement");
+        }
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        const explainable = switch (inner.kind) {
+            .query, .insert, .update, .delete => true,
             else => false,
         };
         if (!explainable) {

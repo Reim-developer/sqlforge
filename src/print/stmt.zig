@@ -9,6 +9,7 @@ const printer_core = @import("printer.zig");
 const Ctx = printer_core.Ctx;
 const expr_mod = @import("expr.zig");
 const query_mod = @import("query.zig");
+const mysql_mod = @import("mysql.zig");
 
 const Writer = std.Io.Writer;
 const Interner = interner_mod.Interner;
@@ -615,6 +616,9 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
                 try printName(w, ctx, name);
             }
             if (c.chain) try w.writeAll(" AND CHAIN");
+            if (c.release) |release| {
+                try w.writeAll(if (release) " RELEASE" else " NO RELEASE");
+            }
         },
         .rollback => |*r| {
             try w.writeAll("ROLLBACK");
@@ -627,13 +631,19 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
                 try printName(w, ctx, name);
             }
             if (r.chain) try w.writeAll(" AND CHAIN");
+            if (r.release) |release| {
+                try w.writeAll(if (release) " RELEASE" else " NO RELEASE");
+            }
         },
         .savepoint => |name| {
             try w.writeAll("SAVEPOINT ");
             try printName(w, ctx, name);
         },
         .release => |name| {
-            try w.writeAll("RELEASE ");
+            try w.writeAll(if (ctx.mode == .mysql)
+                "RELEASE SAVEPOINT "
+            else
+                "RELEASE ");
             try printName(w, ctx, name);
         },
         .explain => |*ex| try printExplain(w, ctx, ex),
@@ -720,6 +730,7 @@ pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.E
         .alter_large_object => |v| try printAlterLargeObject(w, ctx, v),
         .alter_default_privileges => |v| try printAlterDefaultPrivileges(w, ctx, v),
         .utility => |v| try printUtility(w, ctx, v),
+        .mysql_utility => |v| try mysql_mod.printMysqlUtility(w, ctx, v),
     }
 }
 
@@ -4740,6 +4751,13 @@ fn printExplain(w: *Writer, ctx: Ctx, ex: *const ast.Explain) Writer.Error!void 
     if (ex.query_plan) try w.writeAll(" QUERY PLAN");
     if (ex.analyze) try w.writeAll(" ANALYZE");
     if (ex.verbose) try w.writeAll(" VERBOSE");
+    if (ex.format) |format| {
+        try w.writeAll(enumText(@TypeOf(format), format, .{
+            .json = " FORMAT = JSON",
+            .tree = " FORMAT = TREE",
+            .traditional = " FORMAT = TRADITIONAL",
+        }));
+    }
     try printOptParenList(w, ctx, " (", ex.options, printExplainOption);
     try w.writeByte(' ');
     try printStatement(w, ctx, ex.statement);
