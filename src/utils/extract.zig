@@ -734,6 +734,11 @@ fn nameRole(
     if (P == ast.MysqlUtility.TableMaintenance.Histogram and isField(field, "columns")) return .{ .role = .column_reference };
     if (P == ast.MysqlUtility.Uninstall and isField(field, "kind") and isVariant(variant, "plugin")) return .{ .role = .storage_parameter };
 
+    if (P == ast.MysqlUtility.AuthFactor and isField(field, "plugin")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlUtility.Grant and isField(field, "object") and isVariant(variant, "db_star")) return .{ .role = .database_name };
+    if (P == ast.MysqlUtility.Privilege and isField(field, "columns")) return .{ .role = .column_reference };
+    if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "db_star")) return .{ .role = .database_name };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -924,6 +929,15 @@ fn qnRole(
     if (P == ast.MysqlUtility.Show.Columns and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == ast.MysqlUtility.Show.Create and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == ast.MysqlUtility.TableMaintenance and isField(field, "tables")) return .{ .plain = .table_reference };
+
+    if (P == ast.MysqlUtility.Grant and isField(field, "object") and isVariant(variant, "function")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Grant and isField(field, "object") and isVariant(variant, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Grant and isField(field, "object") and isVariant(variant, "procedure")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Grant and isField(field, "object") and isVariant(variant, "table")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "function")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "name")) return .{ .plain = .table_reference };
+    if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "procedure")) return .{ .plain = .function_reference };
+    if (P == ast.MysqlUtility.Revoke and isField(field, "object") and isVariant(variant, "table")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }
