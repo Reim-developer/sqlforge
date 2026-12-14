@@ -36,6 +36,7 @@ const replication_mod = @import("replication.zig");
 const foreign_mod = @import("foreign.zig");
 const catalog_mod = @import("catalog.zig");
 const mysql_utility_mod = @import("mysql_utility.zig");
+const mysql_alter_mod = @import("mysql_alter.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -299,6 +300,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
         pub const parseMysqlTableOptions = constraints_mod.parseMysqlTableOptions;
+        pub const parseMysqlTableOptionsNoComma = constraints_mod.parseMysqlTableOptionsNoComma;
+        pub const parseMysqlAlterAction = mysql_alter_mod.parseMysqlAlterAction;
         pub const parseMysqlIndexOptions = constraints_mod.parseMysqlIndexOptions;
         pub const parseMysqlIndexDef = constraints_mod.parseMysqlIndexDef;
         pub const parseMysqlPartitionOptions = constraints_mod.parseMysqlPartitionOptions;
@@ -549,6 +552,8 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseMysqlDropRole = mysql_utility_mod.parseMysqlDropRole;
         pub const parseMysqlAlterUser = mysql_utility_mod.parseMysqlAlterUser;
         pub const parseMysqlRenameUser = mysql_utility_mod.parseMysqlRenameUser;
+        pub const parseMysqlCreateView = mysql_utility_mod.parseMysqlCreateView;
+        pub const parseMysqlAlterView = mysql_utility_mod.parseMysqlAlterView;
 
         pub fn init(
             arena: std.mem.Allocator,

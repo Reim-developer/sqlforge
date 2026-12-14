@@ -2250,3 +2250,106 @@ pub fn parseMysqlRenameUser(self: anytype) Error!Statement {
     }
     return try box(self, start.span, .{ .rename_user = rename });
 }
+
+pub const MysqlViewHeader = struct {
+    algorithm: ?Name = null,
+    definer: ?ast.MysqlAccount = null,
+    sql_security: ?ast.MysqlSqlSecurity = null,
+};
+
+/// Parse [ALGORITHM = name] [DEFINER = account]
+/// [SQL SECURITY DEFINER|INVOKER] before VIEW.
+pub fn parseMysqlViewHeader(
+    self: anytype,
+) Error!MysqlViewHeader {
+    var header: MysqlViewHeader = .{};
+    if (self.eatWord("algorithm")) {
+        _ = self.eat(.eq);
+        header.algorithm = try self.parseNameLoose();
+    }
+    if (self.eatWord("definer")) {
+        _ = self.eat(.eq);
+        header.definer = try parseMysqlAccount(self);
+    }
+    if (self.eatWord("sql")) {
+        _ = try expectWord(self, "security");
+        if (self.eatWord("definer")) {
+            header.sql_security = .definer;
+        } else {
+            _ = try expectWord(self, "invoker");
+            header.sql_security = .invoker;
+        }
+    }
+    return header;
+}
+
+fn parseMysqlCheckOption(
+    self: anytype,
+) Error!?ast.MysqlCheckOption {
+    if (!self.atWord("with")) return null;
+    const is_check = self.peekWordIs(1, "check") or
+        ((self.peekWordIs(1, "local") or
+            self.peekWordIs(1, "cascaded")) and
+            self.peekWordIs(2, "check"));
+    if (!is_check) return null;
+    _ = self.advance();
+    const kind: ast.MysqlCheckOption =
+        if (self.eatWord("local"))
+            .local
+        else if (self.eatWord("cascaded"))
+            .cascaded
+        else
+            .plain;
+    _ = try expectWord(self, "check");
+    _ = try expectWord(self, "option");
+    return kind;
+}
+
+pub fn parseMysqlCreateView(
+    self: anytype,
+    start: Token,
+    or_replace: bool,
+) Error!Statement {
+    const header = try parseMysqlViewHeader(self);
+    _ = try self.expectKw(.view, "VIEW");
+    var cv: ast.CreateView = .{
+        .span = start.span,
+        .temp = false,
+        .or_replace = or_replace,
+        .if_not_exists = false,
+        .name = try self.parseQualifiedNameLoose(),
+        .query = undefined,
+        .algorithm = header.algorithm,
+        .definer = header.definer,
+        .sql_security = header.sql_security,
+    };
+    if (self.eat(.lparen)) {
+        cv.columns = try self.parseNameListOrString(4);
+        _ = try self.expect(.rparen, "')'");
+    }
+    _ = try self.expectKw(.as, "AS");
+    cv.query = try self.parseQuery();
+    cv.check_option = try parseMysqlCheckOption(self);
+    return .{ .span = start.span, .kind = .{ .create_view = cv } };
+}
+
+pub fn parseMysqlAlterView(self: anytype) Error!Statement {
+    const start = try expectWord(self, "alter");
+    const header = try parseMysqlViewHeader(self);
+    _ = try self.expectKw(.view, "VIEW");
+    var view: Utility.AlterView = .{
+        .algorithm = header.algorithm,
+        .definer = header.definer,
+        .sql_security = header.sql_security,
+        .name = try self.parseQualifiedNameLoose(),
+        .query = undefined,
+    };
+    if (self.eat(.lparen)) {
+        view.columns = try self.parseNameListOrString(4);
+        _ = try self.expect(.rparen, "')'");
+    }
+    _ = try self.expectKw(.as, "AS");
+    view.query = try self.parseQuery();
+    view.check_option = try parseMysqlCheckOption(self);
+    return try box(self, start.span, .{ .alter_view = view });
+}

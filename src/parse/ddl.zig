@@ -1108,6 +1108,12 @@ pub fn parseCreate(self: anytype) Error!Statement {
     // never unlogged.
     var unlogged = false;
     if (pg and !temp and self.eatWord("unlogged")) unlogged = true;
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and !temp and
+        (self.atWord("algorithm") or self.atWord("definer") or
+            self.atWord("sql") or self.atKw(.view)))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateView, .{ self, create_start, or_replace });
+    }
     if (or_replace) {
         if (pg and self.atKw(.recursive) and self.peekKw(1) == .view and !unlogged) {
             _ = self.advance(); // RECURSIVE
@@ -1343,6 +1349,14 @@ pub fn parseAlter(self: anytype) Error!Statement {
         self.peekWordIs(1, "user"))
     {
         return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterUser, .{self});
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.peekWordIs(1, "algorithm") or
+            self.peekWordIs(1, "definer") or
+            self.peekWordIs(1, "sql") or
+            self.peekWordIs(1, "view")))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterView, .{self});
     }
     if (@TypeOf(self.*).dialect_desc.pg_fragments) {
         if (self.peekKw(1) == .index) {
@@ -1756,6 +1770,11 @@ pub fn parseAlterEnable(self: anytype) Error!ast.AlterTable.Action {
 }
 
 pub fn parseAlterAction(self: anytype) Error!ast.AlterTable.Action {
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        if (try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterAction, .{self})) |action| {
+            return action;
+        }
+    }
     // The remaining ALTER TABLE actions are
     // PostgreSQL forms.
     if (@TypeOf(self.*).dialect_desc.pg_fragments) {

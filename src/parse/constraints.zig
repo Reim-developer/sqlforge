@@ -1273,11 +1273,38 @@ fn parseMysqlOptionWithSpec(
 /// token that starts no known option; the caller
 /// decides whether trailing input is an error.
 pub fn parseMysqlTableOptions(self: anytype) Error![]ast.MysqlOption {
+    return parseMysqlTableOptionsImpl(self, true);
+}
+
+/// Table options without consuming the comma after
+/// the last option, for ALTER TABLE actions where
+/// the comma separates actions.
+pub fn parseMysqlTableOptionsNoComma(self: anytype) Error![]ast.MysqlOption {
+    return parseMysqlTableOptionsImpl(self, false);
+}
+
+fn parseMysqlTableOptionsImpl(
+    self: anytype,
+    eat_comma: bool,
+) Error![]ast.MysqlOption {
     var list: SmallVector(ast.MysqlOption, 4) = .{};
     while (true) {
         const matched = matchMysqlOptionSpec(self, &mysql_table_option_specs) orelse break;
         try list.append(self.arena, try parseMysqlOptionWithSpec(self, matched.spec, matched.words));
-        _ = self.eat(.comma);
+        if (eat_comma) {
+            _ = self.eat(.comma);
+        } else if (self.at(.comma)) {
+            // A comma followed by another table
+            // option separates options; a comma
+            // followed by an action separates
+            // actions and stays for the caller.
+            const saved = self.pos;
+            _ = self.advance();
+            if (matchMysqlOptionSpec(self, &mysql_table_option_specs) == null) {
+                self.pos = saved;
+                break;
+            }
+        }
     }
     return try self.finishList(ast.MysqlOption, 4, &list);
 }
