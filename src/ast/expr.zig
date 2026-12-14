@@ -804,6 +804,8 @@ pub const FunctionCall = struct {
     over: ?Window = null,
     /// WITHIN GROUP ordering; superset, always null in SQLite mode.
     within_group: ?SmallVector(OrderItem, 2) = null,
+    /// GROUP_CONCAT separator string (MySQL).
+    separator: ?[]const u8 = null,
 
     pub const Arg = union(enum) {
         /// The ordered expression.

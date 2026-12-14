@@ -2800,7 +2800,7 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 else => false,
             };
         };
-        const qn = if (@TypeOf(self.*).dialect_desc.mysql_fragments and kw == .values)
+        const qn = if (@TypeOf(self.*).dialect_desc.mysql_fragments)
             try self.parseQualifiedNameLoose()
         else if (special_call)
             try self.parseQualifiedNameLoose()
@@ -2884,7 +2884,7 @@ fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
 }
 
 pub const CallFrame = struct {
-    stage: enum { start, arg_item, arg_done, order, order_done, close, suffix_done } = .start,
+    stage: enum { start, arg_item, arg_done, order, order_done, separator_done, close, suffix_done } = .start,
     name: QualifiedName,
     call: ast.FunctionCall = undefined,
 };
@@ -3010,10 +3010,26 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 try pushFrame(self, .{ .order = .{} });
                 return;
             }
-            f.stage = .close;
+            f.stage = .separator_done;
+            return;
         },
         .order_done => {
             f.call.order_by = self.res_order_list;
+            f.stage = .separator_done;
+        },
+        .separator_done => {
+            // GROUP_CONCAT(x [ORDER BY ...]
+            // SEPARATOR '...') is a MySQL form.
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                f.name.parts.len == 1 and self.atWord("separator"))
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                if (!std.ascii.eqlIgnoreCase(called, "group_concat"))
+                    return self.fail(.unexpected_token, "')'");
+                _ = self.advance(); // SEPARATOR
+                const t = try self.expect(.string, "separator string");
+                f.call.separator = try self.decodeStringConcat(t);
+            }
             f.stage = .close;
         },
         .close => {
@@ -3433,8 +3449,8 @@ fn stepTrim(self: anytype, f: *TrimFrame) Error!void {
             try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
         },
         .first_done => {
+            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.first = self.res_expr;
-            try checkMysqlLimitExpr(self, f.first.?);
             if (self.eatKw(.from)) {
                 f.chars = f.first;
                 f.stage = .source_done;

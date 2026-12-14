@@ -1861,6 +1861,10 @@ fn stepCall(w: *Writer, ctx: Ctx, f: *CallFrame) Writer.Error!void {
             f.stage = .arg;
         },
         .order_done => {
+            if (f.call.separator) |sep| {
+                try w.writeAll(" SEPARATOR ");
+                try printStringLiteral(w, ctx, sep);
+            }
             try w.writeByte(')');
             if (f.call.within_group) |*items| {
                 try w.writeAll(" WITHIN GROUP (");
