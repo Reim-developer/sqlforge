@@ -6228,25 +6228,75 @@ pub fn containsName(names: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// The run of operator signatures with this name,
+/// possibly empty. The table is sorted by name, so
+/// the run is contiguous.
+pub fn lookupOperators(name: []const u8) []const PgOperator {
+    var lo: usize = 0;
+    var hi: usize = operators.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (std.mem.order(u8, operators[mid].name, name) == .lt) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    var end = lo;
+    while (end < operators.len and
+        std.mem.eql(u8, operators[end].name, name)) : (end += 1)
+    {}
+    return operators[lo..end];
+}
+
 /// True when a pg_catalog operator with this name
 /// and operand types exists. Operand types are
 /// internal pg_type names; an empty left type
-/// is a prefix operator.
+/// is a prefix operator. The table is sorted by
+/// name and operand types, so the probe is a
+/// binary search over the triple.
 pub fn lookupOperator(name: []const u8, left: []const u8, right: []const u8) bool {
-    for (operators) |op| {
-        if (std.mem.eql(u8, op.name, name) and
-            std.mem.eql(u8, op.left, left) and
-            std.mem.eql(u8, op.right, right)) return true;
+    var lo: usize = 0;
+    var hi: usize = operators.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const op = operators[mid];
+        switch (std.mem.order(u8, name, op.name)) {
+            .lt => hi = mid,
+            .gt => lo = mid + 1,
+            .eq => switch (std.mem.order(u8, left, op.left)) {
+                .lt => hi = mid,
+                .gt => lo = mid + 1,
+                .eq => switch (std.mem.order(u8, right, op.right)) {
+                    .lt => hi = mid,
+                    .gt => lo = mid + 1,
+                    .eq => return true,
+                },
+            },
+        }
     }
     return false;
 }
 
 /// True when a catalog cast from `source` to
-/// `target` (internal pg_type names) exists.
+/// `target` (internal pg_type names) exists. The
+/// table is sorted by source and target, so the
+/// probe is a binary search over the pair.
 pub fn lookupCast(source: []const u8, target: []const u8) bool {
-    for (casts) |cast| {
-        if (std.mem.eql(u8, cast.source, source) and
-            std.mem.eql(u8, cast.target, target)) return true;
+    var lo: usize = 0;
+    var hi: usize = casts.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const cast = casts[mid];
+        switch (std.mem.order(u8, source, cast.source)) {
+            .lt => hi = mid,
+            .gt => lo = mid + 1,
+            .eq => switch (std.mem.order(u8, target, cast.target)) {
+                .lt => hi = mid,
+                .gt => lo = mid + 1,
+                .eq => return true,
+            },
+        }
     }
     return false;
 }

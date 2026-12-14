@@ -246,24 +246,74 @@ pub const builtin_fns = [_]BuiltinFn{
     .{ .name = "jsonb_group_object", .min_args = 2, .max_args = 2, .ret = .fixed_any, .nullable = .always, .aggregate = true, .avail = .sqlite },
 };
 
+/// The run of same-name entries in `builtin_sorted`.
+/// A name repeats only across dialects (trunc), so a
+/// run holds at most one entry per dialect.
+const BuiltinRange = struct { start: u16, len: u8 };
+
+/// Indices into `builtin_fns` sorted by name, stable
+/// in table order within one name. The table itself
+/// stays grouped by family; only this index sorts.
+const builtin_sorted = blk: {
+    @setEvalBranchQuota(100_000);
+    var order: [builtin_fns.len]u16 = undefined;
+    for (&order, 0..) |*slot, i| slot.* = @intCast(i);
+    // Insertion sort: stable, and the table is small.
+    for (1..order.len) |i| {
+        var j = i;
+        while (j > 0 and std.mem.order(
+            u8,
+            builtin_fns[order[j - 1]].name,
+            builtin_fns[order[j]].name,
+        ) == .gt) : (j -= 1) {
+            std.mem.swap(u16, &order[j - 1], &order[j]);
+        }
+    }
+    break :blk order;
+};
+
+const builtin_map = std.StaticStringMap(BuiltinRange).initComptime(kv: {
+    @setEvalBranchQuota(100_000);
+    var pairs: [builtin_fns.len]struct { []const u8, BuiltinRange } = undefined;
+    var count: usize = 0;
+    var start: usize = 0;
+    while (start < builtin_sorted.len) {
+        var end = start + 1;
+        while (end < builtin_sorted.len and std.mem.eql(
+            u8,
+            builtin_fns[builtin_sorted[end]].name,
+            builtin_fns[builtin_sorted[start]].name,
+        )) : (end += 1) {}
+        pairs[count] = .{
+            builtin_fns[builtin_sorted[start]].name,
+            .{ .start = @intCast(start), .len = @intCast(end - start) },
+        };
+        count += 1;
+        start = end;
+    }
+    break :kv pairs[0..count];
+});
+
+/// The longest builtin name, bounding the fold
+/// buffer of `lookupBuiltinFolded`.
+const builtin_name_max = blk: {
+    var longest: usize = 0;
+    for (builtin_fns) |f| longest = @max(longest, f.name.len);
+    break :blk longest;
+};
+
 /// Case-insensitive builtin lookup for callers holding
 /// a written (unfolded) function name.
 pub fn lookupBuiltinFolded(name: []const u8, dialect: Dialect) ?BuiltinFn {
-    for (builtin_fns) |f| {
-        if (!std.ascii.eqlIgnoreCase(f.name, name)) continue;
-        const avail_ok = switch (f.avail) {
-            .both => true,
-            .sqlite => dialect.mode == .sqlite,
-            .postgres => dialect.mode == .postgres,
-        };
-        if (avail_ok) return f;
-    }
-    return null;
+    if (name.len > builtin_name_max) return null;
+    var buf: [builtin_name_max]u8 = undefined;
+    return lookupBuiltin(std.ascii.lowerString(&buf, name), dialect);
 }
 
 pub fn lookupBuiltin(name: []const u8, dialect: Dialect) ?BuiltinFn {
-    for (builtin_fns) |f| {
-        if (!std.mem.eql(u8, f.name, name)) continue;
+    const range = builtin_map.get(name) orelse return null;
+    for (builtin_sorted[range.start..][0..range.len]) |index| {
+        const f = builtin_fns[index];
         const avail_ok = switch (f.avail) {
             .both => true,
             .sqlite => dialect.mode == .sqlite,

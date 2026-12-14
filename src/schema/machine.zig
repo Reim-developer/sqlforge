@@ -236,10 +236,6 @@ pub const max_from_terms: u32 = 200;
 /// SQLite's join bound (the width of its table
 /// bitmask).
 pub const max_join_tables: u32 = 64;
-/// SQLite's SQLITE_MAX_COLUMN bound: the most
-/// columns in one table.
-pub const max_columns: u32 = 2000;
-
 /// A compound query holds at most `max_compound_arms`
 /// counted arms.
 /// Oracle-verified counting (SQLite 3.46): a SELECT
@@ -1235,9 +1231,14 @@ fn stepCoreValidate(self: anytype, f: *CoreFrame) CheckError!void {
                     try self.validateSelectInto(into, f.items.cols);
                 }
             }
+            // Item keys are read only by the DISTINCT
+            // ON order rule, matching ORDER BY
+            // ordinals against the select items.
             var item_keys: SmallVector([]const u8, 8) = .{};
-            for (f.items.item_exprs) |expr| {
-                try item_keys.append(self.alloc, try self.exprKey(expr));
+            if (f.distinct_on_keys.len > 0) {
+                for (f.items.item_exprs) |expr| {
+                    try item_keys.append(self.alloc, try self.exprKey(expr));
+                }
             }
             const group_ptr: ?*const GroupCtx = if (has_group_by)
                 try self.create(GroupCtx, f.group)

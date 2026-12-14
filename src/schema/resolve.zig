@@ -163,7 +163,6 @@ pub fn compositeTable(self: anytype, ty: *const model.UserType) CheckError!*cons
 /// CTE shadowing is handled by the caller.
 pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
     const parts = qn.parts.constItems();
-    const display = try self.qualifiedText(qn);
     var qualifier: ?[]const u8 = null;
     if (parts.len == 2) {
         const schema_key = try self.nameKey(parts[0]);
@@ -180,6 +179,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
             });
         }
         if (!self.knownSchema(schema_key)) {
+            const display = try self.qualifiedText(qn);
             try self.failRes(qn.span, qn.span, .unknown_schema, display, .table, .unresolved, "", "", "no such schema: {s}", .{self.nameText(parts[0])});
             return null;
         }
@@ -205,6 +205,7 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
             if (ty.kind == .composite) {
                 // PostgreSQL rejects opening a
                 // composite type as a relation.
+                const display = try self.qualifiedText(qn);
                 try self.failRes(qn.span, qn.span, .constraint_violation, display, .table, .unresolved, "", "", "cannot open relation: {s}", .{display});
                 return null;
             }
@@ -214,11 +215,13 @@ pub fn resolveTable(self: anytype, qn: QualifiedName) CheckError!?*const Table {
         else
             self.findIndex(key);
         if (idx != null) {
+            const display = try self.qualifiedText(qn);
             try self.failRes(qn.span, qn.span, .constraint_violation, display, .table, .unresolved, "", "", "cannot open relation: {s}", .{display});
             return null;
         }
     }
     const table = found orelse {
+        const display = try self.qualifiedText(qn);
         try self.failRes(qn.span, qn.span, .unknown_table, display, .table, .unresolved, "", "", "no such table: {s}", .{display});
         return null;
     };
@@ -456,7 +459,6 @@ pub fn findAlias(self: anytype, key: []const u8) ?AliasEntry {
 /// recording a diagnostic) when resolution fails.
 pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode: AliasMode) CheckError!?ExprInfo {
     const parts = qn.parts.constItems();
-    const display = try self.qualifiedText(qn);
     if (parts.len == 1) {
         const key = try self.nameKey(parts[0]);
         if (alias_mode == .first) {
@@ -482,6 +484,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 return info;
             },
             .ambiguous => {
+                const display = try self.qualifiedText(qn);
                 try self.fail(qn.span, .ambiguous_column, display, "ambiguous column name: {s}", .{display});
                 try self.recordResolution(qn.span, .column, .ambiguous, "", "", 0);
                 return null;
@@ -510,6 +513,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                         .literal = .{ .class = .text, .is_string = true, .text = self.nameText(parts[0]) },
                     };
                 }
+                const display = try self.qualifiedText(qn);
                 try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
                 try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
                 return null;
@@ -540,6 +544,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
                 if (std.mem.eql(u8, b.key, binding_key)) matches += 1;
             }
             if (matches > 1) {
+                const display = try self.qualifiedText(qn);
                 try self.fail(qn.span, .ambiguous_column, display, "ambiguous column name: {s}", .{display});
                 try self.recordResolution(qn.span, .column, .ambiguous, "", "", 0);
                 return null;
@@ -548,6 +553,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
         }
     }
     const binding = findBinding(scope, binding_key) orelse {
+        const display = try self.qualifiedText(qn);
         try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
         try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
         return null;
@@ -555,6 +561,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
     if (schema_temp) |want_temp| {
         const binding_temp = if (binding.table) |t| t.temp else false;
         if (binding_temp != want_temp) {
+            const display = try self.qualifiedText(qn);
             try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
             try self.recordResolution(qn.span, .column, .unresolved, "", "", 0);
             return null;
@@ -615,6 +622,7 @@ pub fn resolveColumn(self: anytype, scope: *Scope, qn: QualifiedName, alias_mode
             return info;
         }
     }
+    const display = try self.qualifiedText(qn);
     try self.fail(qn.span, .unknown_column, display, "no such column: {s}", .{display});
     try self.recordResolution(qn.span, .column, .unresolved, binding.display, "", binding.id);
     return null;

@@ -235,8 +235,7 @@ pub fn resolveOperator(
         !std.mem.eql(u8, schema_key, "pg_catalog");
     var found = false;
     if (catalog_scope) {
-        for (pg_catalog.operators) |candidate| {
-            if (!std.mem.eql(u8, candidate.name, op.text)) continue;
+        for (pg_catalog.lookupOperators(op.text)) |candidate| {
             if (left) |l| {
                 if (candidate.left.len == 0) continue;
                 if (!operatorOperandOk(candidate.left, l)) continue;
