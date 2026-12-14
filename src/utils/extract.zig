@@ -689,6 +689,18 @@ fn nameRole(
     if (P == ast.AlterDefaultPrivileges and isField(field, "schemas")) return .{ .role = .schema_reference };
     if (P == ast.AlterDefaultPrivileges and isField(field, "all")) return .{ .role = .column_reference };
 
+    if (P == Expr.Interval and isField(field, "unit")) return .{ .role = .extract_field };
+    if (P == ast.MysqlSelectInto and isField(field, "kind") and isVariant(variant, "variables")) return .{ .role = .parameter };
+    if (P == ast.MysqlSelectInto.Outfile and isField(field, "charset")) return .{ .role = .storage_parameter };
+    if (P == TableRef and isField(field, "mysql_partitions")) return .{ .role = .storage_parameter };
+    if (P == ColumnConstraint and isField(field, "kind") and isVariant(variant, "character_set")) return .{ .role = .storage_parameter };
+    if (P == ColumnConstraint and isField(field, "kind") and (isVariant(variant, "key") or isVariant(variant, "unique_key"))) return .{ .role = .index_definition };
+    if (P == ast.IndexDef and isField(field, "name")) return .{ .role = .index_definition };
+    if (P == ast.IndexDef and isField(field, "index_type")) return .{ .role = .index_method };
+    if (P == Insert and isField(field, "values_alias")) return .{ .role = .alias_definition };
+    if (P == ast.MysqlOption and isField(field, "name")) return .{ .role = .storage_parameter };
+    if (P == ast.MysqlOption and isField(field, "value") and isVariant(variant, "name")) return .{ .role = .storage_parameter };
+
     @compileError("utils: unmapped Name context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.nameRole");
 }
 
@@ -856,6 +868,10 @@ fn qnRole(
     if (P == ast.AlterTrigger and isField(field, "table")) return .{ .plain = .table_reference };
     if (P == ast.AlterView and isField(field, "name")) return .{ .plain = .table_reference };
     if (P == ast.AlterView and isField(field, "action") and isVariant(variant, "reset_storage_params")) return .{ .plain = .storage_parameter };
+
+    if (P == Expr.Variable and isField(field, "name")) return .{ .plain = .parameter };
+    if (P == CreateTable and isField(field, "mysql_like")) return .{ .plain = .table_reference };
+    if (P == ast.Delete and isField(field, "targets")) return .{ .plain = .table_reference };
 
     @compileError("utils: unmapped QualifiedName context (parent " ++ @typeName(P) ++ ", field " ++ (field orelse "-") ++ ", variant " ++ (variant orelse "-") ++ "); state its role in extract.qnRole");
 }
