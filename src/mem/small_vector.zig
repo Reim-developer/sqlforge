@@ -160,8 +160,9 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
         fn ensureCapacity(self: *Self, alloc: std.mem.Allocator, needed: usize) std.mem.Allocator.Error!void {
             const cap = self.capacity();
             if (needed <= cap) return;
-            const doubled = if (cap == 0) 4 else cap * 2;
-            try self.growTo(alloc, @max(needed, doubled));
+            var new_cap = if (cap == 0) 4 else cap * 2;
+            while (new_cap < needed) new_cap *= 2;
+            try self.growTo(alloc, new_cap);
         }
 
         /// Move storage to a fresh buffer of exactly
