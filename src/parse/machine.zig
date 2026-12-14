@@ -3449,7 +3449,6 @@ fn stepTrim(self: anytype, f: *TrimFrame) Error!void {
             try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
         },
         .first_done => {
-            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.first = self.res_expr;
             if (self.eatKw(.from)) {
                 f.chars = f.first;
@@ -4090,6 +4089,7 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
             popFrame(self);
         },
         .first_done => {
+            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.first = self.res_expr;
             // LIMIT offset, count is a SQLite form;
             // PostgreSQL rejects LIMIT #,#.
