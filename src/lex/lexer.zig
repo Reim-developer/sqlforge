@@ -133,7 +133,7 @@ pub const Options = struct {
     /// double-quoted strings instead of quoted
     /// identifiers.
     mysql_strings: bool = false,
-    /// MySQL operator spellings: &&, <=>, and !
+    /// MySQL operator spellings: `&&`, `<=>`, and `!`
     /// lex as single operators.
     mysql_operators: bool = false,
 

@@ -104,7 +104,7 @@ pub const BinaryOp = union(enum) {
     bit_xor,
     /// Logical XOR (MySQL XOR).
     xor,
-    /// Null-safe equality (MySQL <=>).
+    /// Null-safe equality (MySQL `<=>`).
     null_safe_eq,
     /// User-variable assignment (MySQL :=).
     assign,
