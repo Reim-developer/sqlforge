@@ -337,8 +337,7 @@ fn stepQuery(self: anytype, f: *QueryFrame) Error!void {
             // either before the whole LIMIT clause
             // or after it, never both, and always
             // after ORDER BY.
-            if ((@TypeOf(self.*).dialect_desc.pg_fragments or
-                @TypeOf(self.*).dialect_desc.mysql_fragments) and
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 (self.atKw(.for_) or self.atKw(.lock)))
             {
                 f.q.locking = try self.parseLockingClauses();
@@ -1331,6 +1330,8 @@ fn bpFinish(self: anytype, f: *BpFrame) void {
 fn stepBp(self: anytype, f: *BpFrame) Error!void {
     switch (f.stage) {
         .start => {
+            if (self.mysql_interval_ok and !self.atKw(.interval))
+                self.mysql_interval_ok = false;
             f.stage = .unary_done;
             try pushFrame(self, .{ .unary = .{} });
         },
@@ -1748,6 +1749,9 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     }
     _ = self.advance();
     f.pending_op = op;
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (op == .add or op == .sub) and self.atKw(.interval))
+        self.mysql_interval_ok = true;
     const right_assoc = op == .pow and @TypeOf(self.*).dialect_desc.pow_right_assoc;
     f.stage = .bin_done;
     try pushFrame(self, .{ .bp = .{ .min_bp = if (right_assoc) bp - 1 else bp } });
@@ -2526,7 +2530,8 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 return;
             },
             .interval => {
-                if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+                if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.mysql_interval_ok) {
+                    self.mysql_interval_ok = false;
                     f.stage = .interval_done;
                     f.open_span = t.span;
                     _ = self.advance(); // INTERVAL
@@ -2968,6 +2973,22 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
             f.stage = .order;
         },
         .arg_item => {
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                f.name.parts.len == 1 and f.call.args.len == 1)
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                const date_fn = std.ascii.eqlIgnoreCase(called, "date_add") or
+                    std.ascii.eqlIgnoreCase(called, "date_sub");
+                const add_fn = std.ascii.eqlIgnoreCase(called, "adddate") or
+                    std.ascii.eqlIgnoreCase(called, "subdate");
+                if (date_fn or add_fn) {
+                    if (self.atKw(.interval)) {
+                        self.mysql_interval_ok = true;
+                    } else if (date_fn) {
+                        return self.fail(.unexpected_token, "INTERVAL");
+                    }
+                }
+            }
             f.stage = .arg_done;
             try pushFrame(self, .{ .arg = .{} });
         },
@@ -3971,7 +3992,6 @@ pub const LimitFrame = struct {
     start_span: Span = undefined,
     first: ?*Expr = null,
 };
-
 
 fn checkMysqlLimitExpr(self: anytype, e: *Expr) Error!void {
     if (!@TypeOf(self.*).dialect_desc.mysql_fragments) return;

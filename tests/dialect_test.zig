@@ -327,6 +327,9 @@ test "mysql rejects forms the oracle rejects" {
         "REPLACE IGNORE INTO t VALUES (1)",
         "INSERT INTO t VALUES (1) RETURNING id",
         "SELECT a FROM t WHERE b > 0 INTO @v GROUP BY a",
+        "SELECT INTERVAL 1 DAY",
+        "SELECT a FROM t FOR UPDATE LIMIT 1",
+        "SELECT DATE_ADD(NOW(), 1)",
     };
     for (forms) |sql| try expectRejects(.mysql, sql);
 }
