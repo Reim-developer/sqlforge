@@ -217,7 +217,7 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
         .quoted_ident, .u_ident => true,
         .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
-            const kw = lexer.classifyKeyword(t.text) orelse return true;
+            const kw = t.keyword orelse return true;
             return !@TypeOf(self.*).isHardReserved(kw);
         },
         else => false,

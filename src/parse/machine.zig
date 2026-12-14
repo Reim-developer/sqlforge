@@ -3381,7 +3381,7 @@ fn starItemEnds(self: anytype, offset: usize) bool {
     switch (t.kind) {
         .comma, .rparen, .semicolon, .eof => return true,
         .word => {
-            const kw = lexer.classifyKeyword(t.text) orelse return false;
+            const kw = t.keyword orelse return false;
             return switch (kw) {
                 .from,
                 .where,
@@ -3633,7 +3633,7 @@ fn stepWindow(self: anytype, f: *WindowFrame) Error!void {
             if (self.atKw(.range) or self.atKw(.rows) or self.atKw(.groups)) {
                 const unit_tok = self.advance();
                 f.frame = .{
-                    .unit = switch (lexer.classifyKeyword(unit_tok.text).?) {
+                    .unit = switch (unit_tok.keyword.?) {
                         .range => .range,
                         .rows => .rows,
                         else => .groups,

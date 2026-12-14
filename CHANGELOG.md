@@ -147,6 +147,11 @@
 
 ### Changed
 
+- Lexer tokens carry their keyword classification:
+  `Token.keyword` holds the `Keyword` for a `word`
+  token (null otherwise), computed once during
+  lexing, and `isKeyword` reads it. A manually
+  constructed token must set the field itself.
 - The PostgreSQL oracle is PostgreSQL 19.0, replacing
   16.2: the regression corpus re-harvests from the
   REL_19_0 files, the generated pg_catalog tables

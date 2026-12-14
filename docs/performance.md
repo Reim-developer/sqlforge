@@ -77,7 +77,9 @@ Device-independent properties the implementation maintains:
 
 - Lexing is a single left-to-right pass; token text borrows the
   source (no per-token allocation).
-- Keyword classification is a comptime hash-table lookup.
+- Keyword classification is a comptime hash-table lookup run
+  once per word token during lexing and cached on the token;
+  parser keyword checks read the cached value.
 - Expression parsing is Pratt parsing: each token is consumed
   once, and operator dispatch is table-driven.
 - Statement dispatch is a comptime handler table indexed by

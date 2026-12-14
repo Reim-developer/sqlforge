@@ -86,11 +86,21 @@ pub const Kind = enum {
     custom_op,
 };
 
-/// One token: its kind, source span, and raw source text.
+/// One token: its kind, source span, raw source text,
+/// and cached keyword classification. The lexer
+/// classifies each `word` token once and stores the
+/// result in `keyword` (null for a non-keyword word
+/// and for every other kind), so parser keyword
+/// checks read the field instead of re-running the
+/// classification. A manually constructed token must
+/// set `keyword` itself for `isKeyword` to see it;
+/// `classifyKeyword` maps raw text when no token is
+/// at hand.
 pub const Token = struct {
     kind: Kind,
     span: Span,
     text: []const u8,
+    keyword: ?Keyword = null,
 
     /// Short static description of the token for diagnostics.
     pub fn describe(tok: Token) []const u8 {
@@ -493,11 +503,10 @@ pub fn classifyKeyword(text: []const u8) ?Keyword {
     return keyword_map.get(lower);
 }
 
-/// Case-insensitive keyword test for a token.
+/// Keyword test for a token, reading the cached
+/// classification the lexer stored on it.
 pub fn isKeyword(tok: Token, kw: Keyword) bool {
-    if (tok.kind != .word) return false;
-    const found = classifyKeyword(tok.text) orelse return false;
-    return found == kw;
+    return tok.kind == .word and tok.keyword == kw;
 }
 
 /// The SQL text of a keyword (the enum field name
