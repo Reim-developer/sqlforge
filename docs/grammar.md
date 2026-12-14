@@ -1,9 +1,9 @@
 # Supported grammar
 
 sqlforge parses SQL into a typed abstract syntax tree: the
-complete SQLite grammar, the implemented PostgreSQL
-surface, and the partial MySQL surface specified below. This document specifies the
-supported syntax, the dialect selection contract, and the
+complete SQLite grammar, the complete PostgreSQL 19.0
+grammar, and the partial MySQL surface specified
+below. This document specifies the supported syntax, the dialect selection contract, and the
 known limitations.
 
 ## Dialect selection
@@ -18,7 +18,7 @@ contract instead.
 | Dialect | Behavior |
 | --- | --- |
 | `.sqlite` | Parses the SQLite grammar specified below. |
-| `.postgres` | Parses the implemented PostgreSQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
+| `.postgres` | Parses the complete PostgreSQL 19.0 grammar specified below. |
 | `.mysql` | Parses the partial MySQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
 
 The schema layer mirrors this: `schema.postgres` derives
@@ -273,40 +273,30 @@ collation validation and table functions are not.
 
 ## PostgreSQL status
 
-The `.postgres` dialect parses and prints the
-PostgreSQL surface inventoried below and rejects
-statement forms outside it with positioned
-`ParseError` diagnostics; no PostgreSQL form
-returns `error.NotImplemented`. The supported version is
-PostgreSQL 19.0, in syntax and in prepare-stage verdicts:
-runtime behavior (execution results, constraint
-satisfaction by stored rows, and other matters the
-server settles at execution) is out of scope. The
-surface is gated by a differential harness against a
-real PostgreSQL 19.0 server (tools/pg_differential.py):
-the hand-written corpus plus the harvested shard of the
-PostgreSQL regression files the corpus extractor pins
-(select, create_table, insert, update, delete, with,
-partition_join, identity, merge, returning, and sqljson)
-must agree with the oracle verdict, with round-trip, on
-every statement, and every harvested statement currently
-agrees; tools/pg_known_gaps.txt is the gap inventory for
-that harvest and is empty. The support boundary is the
-implemented surface below: every PostgreSQL statement
-form is in it, and the matters outside the boundary are
-runtime and installation state - execution results,
-stored data, server files and directories, extension
-availability, and object kinds whose existence only a
-live installation decides - which the schema checker
-reports as unchecked constructs rather than verdicts
-(see [schema.md](schema.md)). In SQLite mode, constructs
+PostgreSQL support is complete. The `.postgres`
+dialect fully supports PostgreSQL 19.0 at the parse
+and prepare-stage verdict boundary: every PostgreSQL
+19.0 statement form parses and round-trips through
+the canonical printer, and schema derivation and
+checking under `schema.postgres` mirror PostgreSQL
+prepare-stage verdicts. Syntax failures report
+positioned `ParseError` diagnostics; no PostgreSQL
+form returns `error.NotImplemented`. The forms
+specified below state the supported grammar in
+detail. Runtime behavior and installation state are
+out of scope by design: execution results,
+constraint satisfaction by stored rows, stored data,
+server files and directories, extension
+availability, and object kinds whose existence only
+a live installation decides are matters the server
+settles at execution or from its installation, and
+the schema checker reports them as unchecked
+constructs rather than verdicts (see
+[schema.md](schema.md)). In SQLite mode, constructs
 outside the SQLite grammar are rejected, including
-constructs PostgreSQL accepts. Schema derivation and
-checking for PostgreSQL run under `schema.postgres`; the
-modeled and unchecked surfaces are specified in
-[schema.md](schema.md).
+constructs PostgreSQL accepts.
 
-Implemented forms:
+Supported forms:
 
 - Queries: `DISTINCT ON`, `GROUP BY DISTINCT` and
   `GROUP BY ALL` (including with `GROUPING SETS`,

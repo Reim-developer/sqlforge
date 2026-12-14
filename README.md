@@ -52,7 +52,7 @@ const Q = People.check("SELECT id, name FROM people WHERE id = 1");
 | Dialect | Status |
 | --- | --- |
 | SQLite | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no unclassified divergence from current SQLite. Where older SQLite versions differ from current SQLite, sqlforge follows current SQLite. |
-| PostgreSQL | Partial. The implemented surface parses and prints under a differential gate against PostgreSQL 19.0; every statement harvested from the pinned PostgreSQL 19.0 regression files agrees with the oracle, and the known-gap inventory is empty. Support is syntax and prepare-stage verdicts, not runtime behavior and not the whole language. |
+| PostgreSQL | Complete. PostgreSQL 19.0 is fully supported at the parse and prepare-stage verdict boundary: every statement form parses and round-trips through the canonical printer, and schema derivation and checking under `schema.postgres` mirror PostgreSQL prepare-stage verdicts. Runtime behavior and installation state are out of scope by design. |
 | MySQL | Partial. The `.mysql` dialect parses and prints the core DML and DDL surface against MySQL 9.7.4.1 LTS under the default `sql_mode`; the known-gap inventory lists 15 gap statements, and unimplemented forms fail with positioned diagnostics. Schema checking under `schema.mysql` is partial. |
 | T-SQL | Planned. |
 

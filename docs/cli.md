@@ -32,13 +32,14 @@ surface documented here; see
 
 CLI 0.1.0 is the first CLI release. It supports
 SQLite only: SQLite is the first stabilized CLI
-surface. PostgreSQL CLI support follows when the
-PostgreSQL surface completes; until then,
-`--type postgres` (and any other dialect name)
-fails with an unsupported diagnostic document and
-exit 1, as specified under `ast` below. The library
-PostgreSQL surface is unaffected by this CLI
-restriction.
+surface. `--type postgres` (and any other dialect
+name) fails with an unsupported diagnostic document
+and exit 1, as specified under `ast` below. This is
+a restriction of the CLI surface only; the library
+fully supports PostgreSQL 19.0 at the parse and
+prepare-stage verdict boundary (see
+[grammar.md](grammar.md)). A later CLI release may
+add further dialects to the CLI surface.
 
 Release binaries are published for
 `x86_64-linux-musl`, `aarch64-linux-musl`,

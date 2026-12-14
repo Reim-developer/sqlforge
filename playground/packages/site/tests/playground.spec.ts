@@ -196,7 +196,8 @@ test("the PostgreSQL preset selects the dialect and round-trips", async ({
   const dialect = page.getByTestId("dialect-select");
   await expect(dialect.locator("option")).toHaveText([
     "SQLite",
-    "PostgreSQL (partial)",
+    "PostgreSQL",
+    "MySQL (partial)",
   ]);
 
   await page

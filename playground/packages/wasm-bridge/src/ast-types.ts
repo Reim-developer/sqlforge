@@ -77,7 +77,7 @@ export type RunResult = RunSuccess | RunFailure;
 
 export const DIALECTS = [
   { id: 0, name: "sqlite", label: "SQLite" },
-  { id: 1, name: "postgres", label: "PostgreSQL (partial)" },
+  { id: 1, name: "postgres", label: "PostgreSQL" },
   { id: 2, name: "mysql", label: "MySQL (partial)" },
 ] as const;
 

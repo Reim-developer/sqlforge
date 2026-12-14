@@ -12,5 +12,5 @@ The playground runs the sqlforge parser, compiled to WebAssembly, in the browser
 <Playground client:load wasmUrl={wasmUrl} />
 
 :::note
-The playground runs the same parser build the library ships; verdicts match the selected dialect mode, including its documented nesting bounds. PostgreSQL support is partial: forms outside the implemented surface report positioned diagnostics.
+The playground runs the same parser build the library ships; verdicts match the selected dialect mode, including its documented nesting bounds. PostgreSQL 19.0 is fully supported at the parse and prepare-stage verdict boundary; MySQL support is partial, and forms outside its implemented surface report positioned diagnostics.
 :::

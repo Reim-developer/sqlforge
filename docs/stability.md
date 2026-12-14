@@ -70,28 +70,26 @@ full release cycle without a verdict-correcting fix, and
 the API surface above is frozen from that point. After
 1.0.0, breaking changes require a major release.
 
-## Open question: PostgreSQL surface widening
+## PostgreSQL support
 
-Whether widening the implemented PostgreSQL surface -
-accepting a form that previously rejected as outside the
-implemented surface, as the PostgreSQL DDL object forms
-did - counts as a breaking change under the verdict rule
-above, or as an additive change, is an open question. No
-policy is stated here until it is decided; changelog
-entries record each widening either way.
+PostgreSQL 19.0 is fully supported at the parse and
+prepare-stage verdict boundary, as specified in
+[grammar.md](grammar.md) and [schema.md](schema.md):
+every PostgreSQL 19.0 statement form parses and
+round-trips, and schema checking mirrors
+prepare-stage verdicts. Runtime behavior and
+installation state are out of scope by design and
+are reported as unchecked constructs rather than
+verdicts, as inventoried in
+[schema.md](schema.md). The verdict rule above
+applies to PostgreSQL verdicts as it does to every
+dialect: a change that corrects a verdict to match
+PostgreSQL 19.0 is a fix, listed in the changelog.
 
-The implemented PostgreSQL surface is gated against
-PostgreSQL 19.0, in syntax and prepare-stage verdicts;
-runtime behavior is out of scope. It covers every
-harvested PostgreSQL 19.0 regression statement of the
-files the corpus extractor pins (the known-gap
-inventory of tools/pg_known_gaps.txt is empty), the
-base-type form of `CREATE TYPE` with its full generic
-option list, and the PostgreSQL 17 SQL/JSON query and
-table forms and `MERGE` match qualifiers. That is not
-complete PostgreSQL support: forms outside the
-implemented surface reject as specified in
-docs/grammar.md, and the non-goals named there and in
-docs/schema.md (function bodies unchecked, installation
-properties unchecked with an inventory entry, and the
-remaining unchecked constructs) stand.
+Whether accepting a form introduced by a later
+PostgreSQL version - a form PostgreSQL 19.0 rejects
+- counts as a breaking change under the verdict
+rule above, or as an additive change, is an open
+question. No policy is stated here until it is
+decided; changelog entries record each such
+widening either way.

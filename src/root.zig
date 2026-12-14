@@ -37,8 +37,10 @@ pub const walk = ast.walk;
 /// and required: accept/reject verdicts and operator
 /// precedence are dialect-relative, so the parser does
 /// not guess. `sqlite` validates against the SQLite
-/// grammar; `postgres` parses the implemented
-/// PostgreSQL surface (see docs/grammar.md).
+/// grammar; `postgres` fully supports PostgreSQL
+/// 19.0 at the parse and prepare-stage verdict
+/// boundary; `mysql` parses the partial MySQL
+/// surface (see docs/grammar.md).
 pub const Dialect = dialect.Mode;
 /// Alias of `Dialect`, retained for callers that
 /// name the selection a mode. The two names denote

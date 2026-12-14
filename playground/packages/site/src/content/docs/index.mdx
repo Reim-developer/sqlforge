@@ -1,6 +1,6 @@
 ---
 title: sqlforge
-description: "sqlforge is a SQL parser library for Zig: typed AST with source spans, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking mirroring SQLite prepare verdicts."
+description: "sqlforge is a SQL parser library for Zig: typed AST with source spans, positioned diagnostics, canonical printing with a round-trip guarantee, and compile-time schema checking mirroring prepare-stage verdicts."
 template: splash
 hero:
   tagline: A SQL parser library for Zig. Typed AST, positioned diagnostics, canonical printing, and compile-time schema checking.
@@ -16,9 +16,9 @@ hero:
 
 import { Card, CardGrid } from "@astrojs/starlight/components";
 
-sqlforge parses SQLite SQL, and the implemented PostgreSQL surface, into a typed abstract syntax tree (AST) with a source span on every node, reports syntax failures as positioned diagnostics, and prints any accepted statement in a canonical form with a parse/print/parse round-trip guarantee.
+sqlforge parses SQLite SQL, PostgreSQL 19.0 SQL, and the partial MySQL surface into a typed abstract syntax tree (AST) with a source span on every node, reports syntax failures as positioned diagnostics, and prints any accepted statement in a canonical form with a parse/print/parse round-trip guarantee.
 
-On top of the parser, the schema layer derives a schema from DDL at compile time and checks queries against it, so unknown tables, unknown columns, arity errors, and other prepare-class failures are compile errors instead of runtime failures. Checking mirrors SQLite's prepare verdicts: statements SQLite accepts at prepare are accepted here, including the runtime typing SQLite settles at execution.
+On top of the parser, the schema layer derives a schema from DDL at compile time and checks queries against it, so unknown tables, unknown columns, arity errors, and other prepare-class failures are compile errors instead of runtime failures. Checking mirrors the selected dialect's prepare-stage verdicts: statements the engine accepts at prepare are accepted here, including the runtime typing an engine settles at execution.
 
 ## Usage
 
@@ -40,7 +40,7 @@ Parse failures return `error.ParseError`; the `WithDiagnostic` entry points also
 | Dialect    | Status                                                                                                                                                                                                                                                                                        |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SQLite     | Complete. Every statement form in the SQLite language documentation parses and round-trips through the canonical printer; the parser and schema differentials report no divergence from current SQLite.                                                                                       |
-| PostgreSQL | Partial. The `.postgres` dialect parses and prints the implemented surface, including declarative partitioning, `IDENTITY` columns, data-modifying CTEs, and `SELECT INTO`; unimplemented forms fail with positioned diagnostics. Schema derivation and checking run under `schema.postgres`. |
+| PostgreSQL | Complete. PostgreSQL 19.0 is fully supported at the parse and prepare-stage verdict boundary: every statement form parses and round-trips through the canonical printer, including declarative partitioning, `IDENTITY` columns, data-modifying CTEs, and `SELECT INTO`, and schema derivation and checking under `schema.postgres` mirror PostgreSQL prepare-stage verdicts. Runtime behavior and installation state are out of scope by design. |
 | MySQL      | Partial. The `.mysql` dialect parses and prints the core DML and DDL surface against MySQL 9.7.4.1 LTS under the default `sql_mode`; 15 known gap statements are inventoried, and unimplemented forms fail with positioned diagnostics. Schema derivation and checking run under `schema.mysql`.                                                                                                                                                                                                                                                                                      |
 | T-SQL      | Planned.                                                                                                                                                                                                                                                                                      |
 

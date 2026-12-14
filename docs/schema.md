@@ -93,11 +93,11 @@ when the DDL is invalid; the report carries the reason.
 
 Statements are applied sequentially, so later statements
 see the effects of earlier ones. The table states the
-SQLite derivation effects; PostgreSQL derivation covers
-the modeled surface specified under "PostgreSQL" below
-(partitioning, inheritance, identity, and the remaining
-forms), and statement forms outside a dialect's grammar
-fail derivation as parse errors:
+SQLite derivation effects; PostgreSQL derivation is
+specified under "PostgreSQL" below (partitioning,
+inheritance, identity, and the remaining forms), and
+statement forms outside a dialect's grammar fail
+derivation as parse errors:
 
 | Statement | Effect on the schema |
 | --- | --- |
@@ -218,8 +218,9 @@ execution-time rule and is not checked.
 ## Dialects
 
 All dialect-specific rules live in one value, `Dialect`;
-the checker core contains no engine rules of its own. Two
-dialects ship: `schema.sqlite` and `schema.postgres`. The
+the checker core contains no engine rules of its own.
+Three dialects ship: `schema.sqlite`, `schema.postgres`,
+and the partial `schema.mysql`. The
 dialect is chosen once, when the schema is built, and
 travels with the schema. Each rule is a separate field of
 the dialect value, so a behavior differs between engines
@@ -254,9 +255,14 @@ The SQLite answers the seam carries:
 
 ### PostgreSQL
 
-`schema.postgres` mirrors PostgreSQL 19.0 at the prepare
-stage. PostgreSQL decides names and types while preparing,
-so the checker decides them too:
+`schema.postgres` fully supports PostgreSQL 19.0 at
+the prepare-stage verdict boundary: it mirrors
+PostgreSQL 19.0 prepare-stage verdicts, with runtime
+behavior and installation state out of scope by
+design and reported as unchecked constructs (see
+"Unchecked constructs" below). PostgreSQL decides
+names and types while preparing, so the checker
+decides them too:
 
 - Assignment, comparison, operator, function-argument,
   `CASE`, set-operation, `VALUES`, and `coalesce`-family

@@ -35,14 +35,17 @@ guesses returns silently wrong verdicts. The signature states
 the contract.
 
 ```zig
-pub const Dialect = enum { sqlite, postgres };
+pub const Dialect = enum { sqlite, postgres, mysql };
 ```
 
-`.sqlite` is complete; `.postgres` parses and prints the
-implemented PostgreSQL surface (see
-[grammar.md](grammar.md)), and unimplemented forms fail
-with positioned `ParseError` diagnostics. `Parsed.dialect`
-records the dialect a parse ran in, and the `Parsed` printing
+`.sqlite` is complete. `.postgres` is complete for
+PostgreSQL 19.0 at the parse and prepare-stage
+verdict boundary (see [grammar.md](grammar.md) and
+[schema.md](schema.md)); runtime behavior and
+installation state are out of scope by design.
+`.mysql` is partial, and unimplemented MySQL forms
+fail with positioned `ParseError` diagnostics.
+`Parsed.dialect` records the dialect a parse ran in, and the `Parsed` printing
 methods use it. The free printing functions take the dialect
 explicitly because precedence-driven parentheses are
 dialect-relative.
@@ -116,7 +119,7 @@ pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 ```
 
 `ParseError` covers every syntax failure, including
-PostgreSQL forms outside the implemented surface (see
+forms outside the selected dialect's grammar (see
 [grammar.md](grammar.md)). `NotImplemented` remains in
 the error set for reserved dialect surfaces; no shipped
 dialect returns it. The `WithDiagnostic` variants also
@@ -234,7 +237,7 @@ verified to produce the stated kind.
 
 | Kind | Trigger | Fix |
 | --- | --- | --- |
-| `not_implemented` | Reserved kind; no shipped dialect emits it. Unimplemented PostgreSQL forms report `unexpected_token` or `expected_statement`. | Rewrite the construct in the implemented surface; see [grammar.md](grammar.md). |
+| `not_implemented` | Reserved kind; no shipped dialect emits it. Forms outside the selected dialect's grammar report `unexpected_token` or `expected_statement`. | Rewrite the construct in the selected dialect's grammar; see [grammar.md](grammar.md). |
 | `unexpected_token` | `SELECT 1 FORM t` | Replace the token at the span with one the grammar admits there; `expected` names it. |
 | `unexpected_eof` | `DROP` | Complete the statement; the input ended mid-construct. |
 | `unterminated_string` | `SELECT 'abc` | Close the string literal; double an embedded quote (`''`). |

@@ -69,8 +69,9 @@ pub fn keywordIn(table: []const Keyword, kw: Keyword) bool {
 }
 
 /// The dialect selection. SQLite is complete;
-/// PostgreSQL parses the implemented surface (see
-/// docs/grammar.md).
+/// PostgreSQL 19.0 is fully supported at the parse
+/// and prepare-stage verdict boundary; MySQL is
+/// partial (see docs/grammar.md).
 pub const Mode = enum { sqlite, postgres, mysql };
 
 /// One token-kind to binary-operator table entry.
