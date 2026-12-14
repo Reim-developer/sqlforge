@@ -2174,12 +2174,9 @@ pub fn printPartitionBoundItem(w: *Writer, ctx: Ctx, item: *const ast.PartitionB
                 if (std.ascii.eqlIgnoreCase(text, "minvalue") or
                     std.ascii.eqlIgnoreCase(text, "maxvalue"))
                 {
-                    try w.writeAll("(\"");
-                    for (text) |c| {
-                        if (c == '"') try w.writeByte('"');
-                        try w.writeByte(c);
-                    }
-                    try w.writeAll("\")");
+                    try w.writeByte('(');
+                    try printer_core.writeQuoted(w, text, '"');
+                    try w.writeByte(')');
                     return;
                 }
             }
@@ -2382,12 +2379,7 @@ fn printSetValue(w: *Writer, ctx: Ctx, value: *const ast.FunctionOptions.SetClau
             if (bare) {
                 try w.writeAll(word);
             } else {
-                try w.writeByte('"');
-                for (word) |c| {
-                    if (c == '"') try w.writeByte('"');
-                    try w.writeByte(c);
-                }
-                try w.writeByte('"');
+                try printer_core.writeQuoted(w, word, '"');
             }
         },
         .number => |n| try w.writeAll(n),

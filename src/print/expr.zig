@@ -41,12 +41,7 @@ const printIndexedColumn = stmt_mod.printIndexedColumn;
 const printAssignments = stmt_mod.printAssignments;
 
 pub fn printStringLiteral(w: *Writer, value: []const u8) Writer.Error!void {
-    try w.writeByte('\'');
-    for (value) |c| {
-        if (c == '\'') try w.writeByte('\'');
-        try w.writeByte(c);
-    }
-    try w.writeByte('\'');
+    try printer_core.writeQuoted(w, value, '\'');
 }
 
 pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
@@ -58,7 +53,21 @@ pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
         .string => |s| try printStringLiteral(w, s),
         .blob => |b| {
             try w.writeAll("X'");
-            for (b) |byte| try w.print("{X:0>2}", .{byte});
+            // Hex through a digit table into a stack
+            // chunk, one write per chunk instead of
+            // a formatted print per byte.
+            const digits = "0123456789ABCDEF";
+            var chunk: [128]u8 = undefined;
+            var rest = b;
+            while (rest.len > 0) {
+                const take = @min(rest.len, chunk.len / 2);
+                for (rest[0..take], 0..) |byte, i| {
+                    chunk[2 * i] = digits[byte >> 4];
+                    chunk[2 * i + 1] = digits[byte & 0x0f];
+                }
+                try w.writeAll(chunk[0 .. 2 * take]);
+                rest = rest[take..];
+            }
             try w.writeByte('\'');
         },
         .bit_string => |s| {

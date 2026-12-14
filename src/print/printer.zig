@@ -59,22 +59,64 @@ pub const printStatement = stmt_mod.printStatement;
 const Writer = std.Io.Writer;
 const Expr = ast.Expr;
 
-fn isBareIdentText(text: []const u8) bool {
-    if (text.len == 0) return false;
+/// One scan of a name text: whether it prints bare
+/// as identifier characters, and whether it has the
+/// shape of a keyword (letters and underscores
+/// only), the only shape `classifyKeyword` can
+/// match. Names with digits, `$`, or non-ASCII
+/// bytes skip the keyword probe entirely. The
+/// flags are recomputed per print rather than
+/// cached on the interner entry: the interner sits
+/// below the lexer in the module graph, and the
+/// reserved verdict is mode-relative, so an entry
+/// cache would need the keyword identity stored
+/// across that boundary for one saved scan.
+const NameShape = struct {
+    bare_text: bool,
+    keyword_shape: bool,
+};
+
+fn nameShape(text: []const u8) NameShape {
+    if (text.len == 0) return .{ .bare_text = false, .keyword_shape = false };
     const first = text[0];
-    if (!(std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80)) return false;
+    var shape: NameShape = .{
+        .bare_text = std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80,
+        .keyword_shape = std.ascii.isAlphabetic(first) or first == '_',
+    };
     for (text[1..]) |c| {
-        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80)) return false;
+        if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80)) {
+            shape.bare_text = false;
+        }
+        if (!(std.ascii.isAlphabetic(c) or c == '_')) {
+            shape.keyword_shape = false;
+        }
+        if (!shape.bare_text and !shape.keyword_shape) break;
+    }
+    return shape;
+}
+
+fn isBareIdentText(text: []const u8) bool {
+    return nameShape(text).bare_text;
+}
+
+fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
+    const shape = nameShape(text);
+    if (!shape.bare_text) return false;
+    if (shape.keyword_shape) {
+        if (lexer.classifyKeyword(text)) |kw| {
+            return !isHardReservedForMode(mode, kw);
+        }
     }
     return true;
 }
 
-fn isBareIdent(mode: dialect_mod.Mode, text: []const u8) bool {
-    if (!isBareIdentText(text)) return false;
-    if (lexer.classifyKeyword(text)) |kw| {
-        return !isHardReservedForMode(mode, kw);
-    }
-    return true;
+/// The keyword a name text classifies as, or null
+/// when the text cannot be one. The shape gate
+/// keeps the keyword probe off names carrying
+/// digits, `$`, or non-ASCII bytes.
+fn nameKeyword(text: []const u8) ?lexer.Keyword {
+    if (!nameShape(text).keyword_shape) return null;
+    return lexer.classifyKeyword(text);
 }
 
 /// Names that must be quoted to re-parse as identifiers:
@@ -206,13 +248,23 @@ pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
 /// construct (a generic base-type option named like
 /// a recognized option, as in "INPUT").
 pub fn printNameQuoted(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
-    const text = ctx.interner.str(name.id);
-    try w.writeByte('"');
-    for (text) |c| {
-        if (c == '"') try w.writeByte('"');
-        try w.writeByte(c);
+    try writeQuoted(w, ctx.interner.str(name.id), '"');
+}
+
+/// Print text between quote bytes, doubling each
+/// embedded quote. The runs between quotes go out
+/// as single writes; the common no-quote text is
+/// one write between the delimiters.
+pub fn writeQuoted(w: *Writer, text: []const u8, quote: u8) Writer.Error!void {
+    try w.writeByte(quote);
+    var rest = text;
+    while (std.mem.indexOfScalar(u8, rest, quote)) |i| {
+        try w.writeAll(rest[0 .. i + 1]);
+        try w.writeByte(quote);
+        rest = rest[i + 1 ..];
     }
-    try w.writeByte('"');
+    try w.writeAll(rest);
+    try w.writeByte(quote);
 }
 
 /// Print items separated by `sep`, delegating each item to
@@ -506,7 +558,7 @@ fn printTypeParam(w: *Writer, _: Ctx, p: i64) Writer.Error!void {
 /// type), and join keywords (LEFT).
 fn printTypeNameWord(w: *Writer, ctx: Ctx, name: ast.Name, bare_setof: bool) Writer.Error!void {
     const text = ctx.interner.str(name.id);
-    if (lexer.classifyKeyword(text)) |kw| {
+    if (nameKeyword(text)) |kw| {
         const bare = !dialect_mod.joinKeywordForMode(ctx.mode, kw) and
             (dialect_mod.typeNameKeywordForMode(ctx.mode, kw) or
                 dialect_mod.typeWordForMode(ctx.mode, kw) or

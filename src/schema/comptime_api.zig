@@ -148,6 +148,11 @@ pub const ParsedQuery = struct {
     pub fn printStatementsAlloc(self: *const ParsedQuery, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
+        // Reserve near the printed size from the
+        // statement spans, as in root.zig.
+        var total: usize = 256;
+        for (self.statements) |*stmt| total += stmt.span.len + 2;
+        try aw.ensureTotalCapacity(total);
         printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect }, self.statements) catch return error.OutOfMemory;
         return try aw.toOwnedSlice();
     }

@@ -498,6 +498,17 @@ const keyword_map = std.StaticStringMap(Keyword).initComptime(kv: {
 /// is an ordinary identifier.
 pub fn classifyKeyword(text: []const u8) ?Keyword {
     if (text.len == 0 or text.len > 32) return null;
+    // Keyword texts are lowercase: an already
+    // lowercase word probes the map in place,
+    // without the folding copy.
+    var has_upper = false;
+    for (text) |c| {
+        if (std.ascii.isUpper(c)) {
+            has_upper = true;
+            break;
+        }
+    }
+    if (!has_upper) return keyword_map.get(text);
     var buf: [32]u8 = undefined;
     const lower = std.ascii.lowerString(&buf, text);
     return keyword_map.get(lower);

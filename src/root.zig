@@ -79,6 +79,23 @@ pub const version = @import("build_options").version;
 /// positioned diagnostic.
 pub const Error = error{ ParseError, NotImplemented, OutOfMemory };
 
+/// Reserve the allocating print writer near the
+/// printed size: the statement spans cover the
+/// source text the canonical form re-emits, so
+/// their total (plus separators and any comment
+/// text) lands within a growth step of the output
+/// instead of doubling up from empty. Hand-built
+/// statements with empty spans reserve the floor.
+fn reservePrintCapacity(
+    aw: *std.Io.Writer.Allocating,
+    stmts: []const Statement,
+    extra: usize,
+) std.mem.Allocator.Error!void {
+    var total: usize = 256 + extra;
+    for (stmts) |*stmt| total += stmt.span.len + 2;
+    try aw.ensureTotalCapacity(total);
+}
+
 /// The result of a successful parse: the statements, the arena
 /// that owns every AST node, and the interner that owns every
 /// identifier text.
@@ -129,6 +146,7 @@ pub const Parsed = struct {
     pub fn printStatementsAlloc(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
+        try reservePrintCapacity(&aw, self.statements, 0);
         printer.printStatements(&aw.writer, .{ .interner = &self.interner, .mode = self.dialect, .alloc = allocator }, self.statements) catch return error.OutOfMemory;
         return try aw.toOwnedSlice();
     }
@@ -143,6 +161,9 @@ pub const Parsed = struct {
     pub fn printStatementsAllocWithComments(self: *const Parsed, allocator: std.mem.Allocator) ![]u8 {
         var aw: std.Io.Writer.Allocating = .init(allocator);
         errdefer aw.deinit();
+        var comment_bytes: usize = 0;
+        for (self.comments) |comment| comment_bytes += comment.text.len + 1;
+        try reservePrintCapacity(&aw, self.statements, comment_bytes);
         printer.printStatements(&aw.writer, .{
             .interner = &self.interner,
             .mode = self.dialect,
@@ -293,6 +314,7 @@ pub fn printStatement(writer: *std.Io.Writer, interner_: *const Interner, dialec
 pub fn printStatementsAlloc(allocator: std.mem.Allocator, interner_: *const Interner, dialect_: Dialect, stmts: []const Statement) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
+    try reservePrintCapacity(&aw, stmts, 0);
     printer.printStatements(&aw.writer, .{ .interner = interner_, .mode = dialect_, .alloc = allocator }, stmts) catch return error.OutOfMemory;
     return try aw.toOwnedSlice();
 }
