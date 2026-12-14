@@ -91,13 +91,22 @@ pub const Interner = struct {
     /// On allocation failure the interner is left unchanged:
     /// no id is consumed and nothing leaks.
     pub fn intern(self: *Interner, s: []const u8) std.mem.Allocator.Error!InternedId {
-        // One hash probe decides both cases. A fresh
-        // entry first holds the borrowed key `s`; the
-        // owned copy replaces it below, once the
-        // entry storage exists. Nothing between the
-        // probe and the fixup touches the map, so the
-        // entry pointers stay valid.
-        const probe = try self.map.getOrPut(self.alloc, s);
+        // One hash probe decides both cases while
+        // the index has a free slot. At a growth
+        // boundary an existing name must still
+        // resolve without an allocation attempt, so
+        // only a miss there pays for growth before
+        // the probe. A fresh entry first holds the
+        // borrowed key `s`; the owned copy replaces
+        // it below, once the entry storage exists.
+        // Nothing between the probe and the fixup
+        // touches the map, so the probe pointers
+        // stay valid.
+        if (self.map.available == 0) {
+            if (self.map.get(s)) |id| return id;
+            try self.map.ensureUnusedCapacity(self.alloc, 1);
+        }
+        const probe = self.map.getOrPutAssumeCapacity(s);
         if (probe.found_existing) return probe.value_ptr.*;
         // Any failure below removes the borrowed-key
         // entry again, leaving the contents unchanged.
@@ -312,4 +321,29 @@ test "interner failure leaves contents unchanged" {
         }
         if (!failing.has_induced_failure) break;
     }
+}
+
+fn internNamesTwice(alloc: std.mem.Allocator) !void {
+    var interner = Interner.init(alloc);
+    defer interner.deinit();
+    try interner.reserveForSource(1024);
+    // Fill the index to a growth boundary, then
+    // repeat an existing name: resolving it must
+    // not attempt an allocation that could fail
+    // and be swallowed.
+    var buf: [48]u8 = undefined;
+    var i: usize = 0;
+    while (interner.map.available > 0) : (i += 1) {
+        const name = try std.fmt.bufPrint(&buf, "a_long_column_name_number_{d}", .{i});
+        _ = try interner.intern(name);
+    }
+    _ = try interner.intern("a_long_column_name_number_0");
+}
+
+test "interner allocation failure is never swallowed" {
+    try testing.checkAllAllocationFailures(
+        testing.allocator,
+        internNamesTwice,
+        .{},
+    );
 }
