@@ -119,7 +119,7 @@ export function usePlayground(
 
   // Deep links from the examples page carry the SQL and
   // dialect in the query string:
-  // ?sql=<url-encoded SQL>&dialect=sqlite|postgres
+  // ?sql=<url-encoded SQL>&dialect=sqlite|postgres|mysql
   // The linked SQL replaces the default preset; running it
   // is still an explicit action.
   function applyDeepLink(search: string): void {
@@ -127,7 +127,8 @@ export function usePlayground(
     const sql = params.get("sql");
     if (sql === null || sql.length === 0) return;
     sqlText.value = sql;
-    dialectId.value = params.get("dialect") === "postgres" ? 1 : 0;
+    dialectId.value =
+      params.get("dialect") === "postgres" ? 1 : params.get("dialect") === "mysql" ? 2 : 0;
     presetIndex.value = -1;
   }
 

@@ -1,8 +1,8 @@
 # Supported grammar
 
 sqlforge parses SQL into a typed abstract syntax tree: the
-complete SQLite grammar and the implemented PostgreSQL
-surface specified below. This document specifies the
+complete SQLite grammar, the implemented PostgreSQL
+surface, and the partial MySQL surface specified below. This document specifies the
 supported syntax, the dialect selection contract, and the
 known limitations.
 
@@ -19,11 +19,13 @@ contract instead.
 | --- | --- |
 | `.sqlite` | Parses the SQLite grammar specified below. |
 | `.postgres` | Parses the implemented PostgreSQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
+| `.mysql` | Parses the partial MySQL surface specified below. Unimplemented statement forms fail with positioned diagnostics. |
 
 The schema layer mirrors this: `schema.postgres` derives
-and checks under PostgreSQL prepare-stage semantics (see
-[schema.md](schema.md)). MySQL and T-SQL variants join the
-enum when their grammars land.
+and checks under PostgreSQL prepare-stage semantics, and
+`schema.mysql` derives and checks under the partial MySQL
+semantics specified below (see [schema.md](schema.md)).
+T-SQL joins the enum when its grammar lands.
 
 Internally the parser is generic over a comptime dialect
 descriptor (operator tables and binding powers, grammar
@@ -208,6 +210,66 @@ Expression forms:
 - The reserved-word set used for bare-name positions is the
   SQLite set. A hard-reserved word in a strict name position
   is rejected even where a quoted form would be accepted.
+
+## MySQL status
+
+MySQL support is partial. The `.mysql` dialect targets
+MySQL 9.7.4.1 LTS under the default `sql_mode`
+(`ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,
+NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,
+NO_ENGINE_SUBSTITUTION`); other `sql_mode` values, such
+as `ANSI_QUOTES`, are not modeled. The implemented
+surface is the core DML and DDL group:
+
+- Lexical forms: backtick identifiers, `#` comments,
+  `--` comments requiring following whitespace,
+  conditional comments, MySQL string escapes and
+  adjacent string concatenation, double-quoted strings,
+  hex and bit literals, and charset introducers.
+- Queries: `HIGH_PRIORITY`, `STRAIGHT_JOIN`,
+  `SQL_BIG_RESULT`, `SQL_SMALL_RESULT`,
+  `SQL_BUFFER_RESULT`, `SQL_CALC_FOUND_ROWS`, and
+  `SQL_NO_CACHE` modifiers, `DISTINCTROW`,
+  `LIMIT offset, count` with integer-literal bounds,
+  `GROUP BY ... WITH ROLLUP`, `SELECT ... INTO`
+  variables, `OUTFILE`, and `DUMPFILE`, locking clauses
+  after `LIMIT`, index hints, partition selection, and
+  `FROM DUAL`.
+- DML: `INSERT` and `REPLACE` with priority and
+  `IGNORE` modifiers, the `SET` source form, row alias
+  with `ON DUPLICATE KEY UPDATE`, multi-table `UPDATE`
+  and `DELETE`, and `ORDER BY` / `LIMIT` on single-table
+  `UPDATE` and `DELETE`.
+- DDL: `CREATE TABLE` with MySQL column attributes
+  (`AUTO_INCREMENT`, `ENUM` and `SET` members,
+  `UNSIGNED`, `ZEROFILL`, charset and collation,
+  generated columns, inline index definitions), table
+  options such as `ENGINE` and `DEFAULT CHARSET`,
+  partition options, `CREATE TABLE ... LIKE`, and
+  `CREATE INDEX` with `ALGORITHM` and `LOCK` options.
+- Expressions: `DIV`, `MOD`, `XOR`, `<=>`, `:=` user
+  variables, `@@` system variables, `INTERVAL` in date
+  arithmetic and `DATE_ADD` / `DATE_SUB`, `REGEXP`,
+  `RLIKE`, `SOUNDS LIKE`, `GROUP_CONCAT ... SEPARATOR`,
+  and the generated 9.7 function catalog for schema
+  checking.
+
+The gated differential corpus
+(tools/mysql_differential.py) agrees with a MySQL
+9.7.4.1 oracle on every gated statement, with
+round-trip. The known-gap inventory
+(tools/mysql_known_gaps.txt) lists 15 gap statements:
+administrative and utility forms (`SHOW`, `DESCRIBE`,
+`SET`, `START TRANSACTION`, `LOCK TABLES`,
+`TRUNCATE`, `EXPLAIN FORMAT`, `PREPARE`, `CALL`,
+`GRANT`), `CREATE DATABASE`, `CREATE VIEW ... WITH
+CHECK OPTION`, stored programs, and multi-action
+`ALTER TABLE` forms are not implemented yet and fail
+with positioned diagnostics. Schema checking under
+`schema.mysql` is likewise partial: coercive typing,
+`ONLY_FULL_GROUP_BY`, derived-table aliases, and
+catalog function resolution are modeled; charset and
+collation validation and table functions are not.
 
 ## PostgreSQL status
 

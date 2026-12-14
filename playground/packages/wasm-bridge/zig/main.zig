@@ -34,6 +34,7 @@ var fallback_active: bool = false;
 pub const DialectId = enum(u32) {
     sqlite = 0,
     postgres = 1,
+    mysql = 2,
 };
 
 export fn alloc(len: usize) ?[*]u8 {
@@ -99,6 +100,7 @@ fn buildResult(
     const dialect: sqlforge.Dialect = switch (dialect_id) {
         @backingInt(DialectId.sqlite) => .sqlite,
         @backingInt(DialectId.postgres) => .postgres,
+        @backingInt(DialectId.mysql) => .mysql,
         else => return .{ .failure = .{ .diagnostic = try diagnosticModel(arena, source, .{
             .span = .{ .start = 0, .len = 0 },
             .kind = .not_implemented,
