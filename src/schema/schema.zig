@@ -24,6 +24,7 @@ pub const Dialect = dialect_mod.Dialect;
 pub const TypeClass = dialect_mod.TypeClass;
 pub const sqlite = dialect_mod.sqlite;
 pub const postgres = dialect_mod.postgres;
+pub const mysql = dialect_mod.mysql;
 
 pub const Span = model.Span;
 pub const Column = model.Column;

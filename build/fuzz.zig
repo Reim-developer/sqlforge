@@ -59,6 +59,8 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
         .{ .name = "pg_statements_01", .path = "tests/corpus/pg/statements-01.sql" },
         .{ .name = "pg_statements_02", .path = "tests/corpus/pg/statements-02.sql" },
         .{ .name = "pg_statements_03", .path = "tests/corpus/pg/statements-03.sql" },
+        .{ .name = "mysql_basic_corpus", .path = "tests/corpus/mysql/basic.sql" },
+        .{ .name = "mysql_setup_corpus", .path = "tests/corpus/mysql/setup.sql" },
     };
     for (corpora) |corpus| {
         fuzz_scale_mod.addAnonymousImport(corpus.name, .{
@@ -72,7 +74,7 @@ pub fn add(b: *std.Build, mods: modules.Modules, target: std.Build.ResolvedTarge
     const fuzz_scale_step = b.step("fuzz-scale", "Run the seeded mutation fuzzer");
     const fuzz_count = b.option(usize, "fuzz-count", "Mutation count for fuzz-scale") orelse 1_000_000;
     const fuzz_seed = b.option(u64, "fuzz-seed", "Seed for fuzz-scale") orelse 0x5eed;
-    const fuzz_dialect = b.option([]const u8, "fuzz-dialect", "Dialect for fuzz-scale (sqlite or postgres)") orelse "sqlite";
+    const fuzz_dialect = b.option([]const u8, "fuzz-dialect", "Dialect for fuzz-scale (sqlite, postgres, or mysql)") orelse "sqlite";
     const fuzz_workers = b.option(usize, "fuzz-workers", "Worker threads for fuzz-scale") orelse 1;
     const fuzz_scale_run = b.addRunArtifact(fuzz_scale);
     fuzz_scale_run.addArg("--count");

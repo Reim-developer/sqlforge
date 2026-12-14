@@ -40,6 +40,8 @@ const pg_basic_corpus = @embedFile("pg_basic_corpus");
 const pg_only_corpus = @embedFile("pg_only_corpus");
 const pg_keyword_corpus = @embedFile("pg_keyword_corpus");
 const pg_setup_corpus = @embedFile("pg_setup_corpus");
+const mysql_basic_corpus = @embedFile("mysql_basic_corpus");
+const mysql_setup_corpus = @embedFile("mysql_setup_corpus");
 const pg_shards = [_][]const u8{
     @embedFile("pg_statements_00"),
     @embedFile("pg_statements_01"),
@@ -116,6 +118,7 @@ const Config = struct {
 };
 
 const sqlite_corpora = [_][]const u8{ accept_corpus, tcl_corpus, sqlsmith_corpus };
+const mysql_corpora = [_][]const u8{ mysql_basic_corpus, mysql_setup_corpus };
 const postgres_corpora = [_][]const u8{
     pg_basic_corpus, pg_only_corpus, pg_keyword_corpus, pg_setup_corpus,
     pg_shards[0],    pg_shards[1],   pg_shards[2],      pg_shards[3],
@@ -125,10 +128,7 @@ fn corporaFor(dialect: sqlforge.Dialect) []const []const u8 {
     return switch (dialect) {
         .sqlite => &sqlite_corpora,
         .postgres => &postgres_corpora,
-        // MySQL seeds come from the SQLite corpora
-        // until a MySQL corpus shard lands; seeds
-        // that do not parse in MySQL are skipped.
-        .mysql => &sqlite_corpora,
+        .mysql => &mysql_corpora,
     };
 }
 
@@ -746,7 +746,11 @@ pub fn main(init: std.process.Init) !void {
     var schema = try sqlforge.schema.fromDdl(
         allocator,
         if (config.dialect == .postgres) checker_ddl else checker_ddl_sqlite,
-        if (config.dialect == .postgres) sqlforge.schema.postgres else sqlforge.schema.sqlite,
+        switch (config.dialect) {
+            .postgres => sqlforge.schema.postgres,
+            .mysql => sqlforge.schema.mysql,
+            .sqlite => sqlforge.schema.sqlite,
+        },
     );
     defer schema.deinit();
     std.debug.print("dialect={s} seeds={d} count={d} seed=0x{x} workers={d} shards={d}\n", .{
