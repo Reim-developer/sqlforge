@@ -273,7 +273,12 @@ utility and administrative group:
   `CREATE` / `ALTER` / `DROP` / `RENAME USER`, and
   `CREATE` / `DROP ROLE`, with authentication,
   TLS, resource-limit, password-policy, lock, and
-  default-role options. Forms MySQL 9.7
+  default-role options. Multi-action `ALTER
+  TABLE` with column, index, constraint, rename,
+  charset-conversion, table-option, and partition
+  actions, and `CREATE` / `ALTER VIEW` with
+  `ALGORITHM`, `DEFINER`, `SQL SECURITY`, and
+  `WITH CHECK OPTION`. Forms MySQL 9.7
   removed (the `MASTER` and `SLAVE` spellings,
   `EXPLAIN EXTENDED`, `FLUSH HOSTS`) reject, as on
   the oracle.
@@ -291,9 +296,7 @@ round-trip. The known-gap inventory
 (tools/mysql_known_gaps.txt) is generated from the
 mysql-test harvest (tools/extract_mysql_test.py)
 and lists every harvested statement whose verdict
-still differs from the oracle: `CREATE VIEW ... WITH
-CHECK OPTION`,
-stored programs, multi-action `ALTER TABLE`, and
+still differs from the oracle: stored programs and
 the remaining harvest tail are not implemented yet
 and fail with positioned diagnostics. MySQL
 support stays partial until that inventory is
