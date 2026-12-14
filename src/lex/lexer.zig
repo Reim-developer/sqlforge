@@ -907,9 +907,15 @@ const Lexer = struct {
                     '=' => try self.emit(alloc, .colon_eq, start, start + 2),
                     else => |n| {
                         // SQLite parameters allow a
-                        // digit start (:1); PostgreSQL
-                        // lexing keeps 1:2 a slice.
-                        if (n != 0 and (isIdentStart(n) or (!self.options.pg_operator_runs and isIdentCont(n)))) {
+                        // digit start (:1) and an
+                        // identifier start (:name).
+                        // PostgreSQL has no colon
+                        // parameter: the colon is the
+                        // slice separator, so 1:CAST
+                        // lexes as colon then word.
+                        if (!self.options.pg_operator_runs and n != 0 and
+                            (isIdentStart(n) or isIdentCont(n)))
+                        {
                             try self.cursor.bump(1);
                             _ = try self.cursor.eatWhile(isIdentCont);
                             try self.emit(alloc, .colon_param, start, self.cursor.position());
@@ -1150,9 +1156,13 @@ test "lexer basic tokens" {
 test "lexer prefixed literals and dollar quoting" {
     const ks = try kindsOfOpts("E'a\\n' X'0A' B'101' $$body$$ $tag$x$tag$ $1 :nm @nm", pg_options);
     defer testing.allocator.free(ks);
+    // PostgreSQL has no colon or at-sign parameter:
+    // :nm lexes as the slice colon and a word, @nm
+    // as the prefix operator and a word.
     try testing.expectEqualSlices(Kind, &.{
-        .e_string,     .blob,        .bit_string, .dollar_string, .dollar_string,
-        .dollar_param, .colon_param, .custom_op,  .word,          .eof,
+        .e_string,     .blob,  .bit_string, .dollar_string, .dollar_string,
+        .dollar_param, .colon, .word,       .custom_op,     .word,
+        .eof,
     }, ks);
 }
 

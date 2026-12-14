@@ -15,6 +15,7 @@ const Interner = interner_mod.Interner;
 const Expr = ast.Expr;
 
 const printName = printer_core.printName;
+const printNameQuoted = printer_core.printNameQuoted;
 const printQualifiedName = printer_core.printQualifiedName;
 const printCommaList = printer_core.printCommaList;
 const printTypeName = printer_core.printTypeName;
@@ -64,6 +65,34 @@ pub fn conflictAlgoText(algo: ast.ConflictAlgo) []const u8 {
     });
 }
 
+/// True when the printed form of `e` starts with a
+/// parenthesized subquery: the leftmost operand
+/// through binary and postfix forms.
+fn startsWithSubquery(e: *const ast.Expr) bool {
+    var cur = e;
+    while (true) {
+        switch (cur.kind) {
+            .subquery => return true,
+            .binary => |b| cur = b.left,
+            .is_distinct_from => |d| cur = d.left,
+            .quantified => |q| cur = q.left,
+            .overlaps => |o| cur = o.left,
+            .is_null => |n| cur = n.expr,
+            .is_truth => |n| cur = n.expr,
+            .between => |b| cur = b.expr,
+            .in_ => |n| cur = n.expr,
+            .like => |l| cur = l.expr,
+            .cast => |c| cur = c.expr,
+            .collate => |c| cur = c.expr,
+            .at_time_zone => |a| cur = a.expr,
+            .is_json => |n| cur = n.expr,
+            .subscript => |sub| cur = sub.base,
+            .field => |fld| cur = fld.base,
+            else => return false,
+        }
+    }
+}
+
 pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Error!void {
     if (a.columns.len == 1) {
         try printInsertTarget(w, ctx, &a.columns.constItems()[0]);
@@ -74,7 +103,21 @@ pub fn printAssignment(w: *Writer, ctx: Ctx, a: *const ast.Assignment) Writer.Er
     }
     try w.writeAll(" = ");
     switch (a.value) {
-        .expr => |e| try writeExpr(w, ctx, e, 0),
+        .expr => |e| {
+            // An expression value whose printed form
+            // starts with a parenthesized subquery
+            // prints wrapped in parentheses: the
+            // bare form re-parses as the assignment
+            // query value, leaving any operator tail
+            // dangling.
+            if (startsWithSubquery(e)) {
+                try w.writeByte('(');
+                try writeExpr(w, ctx, e, 0);
+                try w.writeByte(')');
+            } else {
+                try writeExpr(w, ctx, e, 0);
+            }
+        },
         .query => |q| try printParenQuery(w, ctx, q),
         .default => try w.writeAll("DEFAULT"),
     }
@@ -771,7 +814,23 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         .transaction => try w.writeAll("TRANSACTION "),
     }
     switch (stmt.kind) {
-        .parameter => |*clause| try printSetClauseBody(w, ctx, clause),
+        .parameter => |*clause| {
+            // A parameter named like a scope or kind
+            // starter (session, role, ...) prints
+            // quoted, or re-parse reads the starter.
+            const first = ctx.interner.str(
+                clause.name.parts.constItems()[0].id,
+            );
+            const starter = for ([_][]const u8{
+                "session", "local",       "transaction",
+                "role",    "constraints", "schema",
+                "names",   "time",
+            }) |word| {
+                if (std.ascii.eqlIgnoreCase(first, word))
+                    break true;
+            } else false;
+            try printSetClauseBodyMode(w, ctx, clause, starter);
+        },
         .role => |role| {
             try w.writeAll("ROLE ");
             if (role) |name| {
@@ -2105,7 +2164,27 @@ pub fn printPartitionBoundItem(w: *Writer, ctx: Ctx, item: *const ast.PartitionB
     switch (item.*) {
         .minvalue => try w.writeAll("MINVALUE"),
         .maxvalue => try w.writeAll("MAXVALUE"),
-        .expr => |e| try writeExpr(w, ctx, e, 0),
+        .expr => |e| {
+            // A bare column named minvalue or
+            // maxvalue (written quoted) prints
+            // quoted and parenthesized: the bare
+            // form re-parses as the bound keyword.
+            if (e.kind == .column and e.kind.column.parts.len == 1) {
+                const text = ctx.interner.str(e.kind.column.parts.constItems()[0].id);
+                if (std.ascii.eqlIgnoreCase(text, "minvalue") or
+                    std.ascii.eqlIgnoreCase(text, "maxvalue"))
+                {
+                    try w.writeAll("(\"");
+                    for (text) |c| {
+                        if (c == '"') try w.writeByte('"');
+                        try w.writeByte(c);
+                    }
+                    try w.writeAll("\")");
+                    return;
+                }
+            }
+            try writeExpr(w, ctx, e, 0);
+        },
     }
 }
 
@@ -2257,7 +2336,27 @@ fn printFunctionSetClause(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptio
 /// value form. Shared by function definitions
 /// and the SET statement.
 pub fn printSetClauseBody(w: *Writer, ctx: Ctx, clause: *const ast.FunctionOptions.SetClause) Writer.Error!void {
-    try printQualifiedName(w, ctx, clause.name);
+    try printSetClauseBodyMode(w, ctx, clause, false);
+}
+
+fn printSetClauseBodyMode(
+    w: *Writer,
+    ctx: Ctx,
+    clause: *const ast.FunctionOptions.SetClause,
+    quote_first: bool,
+) Writer.Error!void {
+    if (quote_first) {
+        const parts = clause.name.parts.constItems();
+        try w.writeByte('"');
+        try w.writeAll(ctx.interner.str(parts[0].id));
+        try w.writeByte('"');
+        for (parts[1..]) |part| {
+            try w.writeByte('.');
+            try printName(w, ctx, part);
+        }
+    } else {
+        try printQualifiedName(w, ctx, clause.name);
+    }
     switch (clause.value) {
         .values => |values| {
             try w.writeAll(" = ");
@@ -2504,10 +2603,15 @@ fn printBaseName(
         try joiner.next(w);
         try w.writeAll(keyword);
         try w.writeAll(" = ");
+        // Bare only for a lowercase identifier: an
+        // uppercase value written as a string
+        // (STORAGE = 'N') would fold to lower case
+        // on re-parse.
         const bare = value.len > 0 and
-            (std.ascii.isAlphabetic(value[0]) or value[0] == '_') and
+            (std.ascii.isLower(value[0]) or value[0] == '_') and
             for (value) |c| {
-                if (!std.ascii.isAlphanumeric(c) and c != '_') break false;
+                if (!std.ascii.isLower(c) and
+                    !std.ascii.isDigit(c) and c != '_') break false;
             } else true;
         if (bare) {
             try w.writeAll(value);
@@ -2570,6 +2674,38 @@ fn printBaseTypeOptions(
         try printTypeName(w, ctx, ty);
     }
     try printBaseText(w, &joiner, "DELIMITER", opts.delimiter);
+    for (opts.generic_options.constItems()) |*option| {
+        try joiner.next(w);
+        // A generic option named like a recognized
+        // option ("INPUT") prints quoted: bare, it
+        // would fold to the recognized option on
+        // re-parse.
+        const opt_text = ctx.interner.str(option.name.id);
+        const recognized = for ([_][]const u8{
+            "input",         "output",    "receive",
+            "send",          "typmod_in", "typmod_out",
+            "analyze",       "subscript", "internallength",
+            "passedbyvalue", "alignment", "storage",
+            "like",          "category",  "preferred",
+            "default",       "element",   "delimiter",
+            "collatable",
+        }) |word| {
+            if (std.ascii.eqlIgnoreCase(opt_text, word))
+                break true;
+        } else false;
+        if (recognized) {
+            try printNameQuoted(w, ctx, option.name);
+        } else {
+            try printName(w, ctx, option.name);
+        }
+        if (option.value) |value| {
+            try w.writeAll(" = ");
+            switch (value.kind) {
+                .string => try printStringLiteral(w, value.text),
+                .number, .name => try w.writeAll(value.text),
+            }
+        }
+    }
     if (opts.collatable) |collatable| {
         try joiner.next(w);
         try w.writeAll(if (collatable)

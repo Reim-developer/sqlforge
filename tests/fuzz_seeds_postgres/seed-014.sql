@@ -1,0 +1,1 @@
+ALTER TABLE part_range DETACH PARTITION part_range_1 CONCURRENTLY;

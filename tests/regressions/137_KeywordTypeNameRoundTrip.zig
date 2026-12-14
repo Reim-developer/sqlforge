@@ -70,6 +70,8 @@ test "137: quoted keyword type names round-trip" {
     try roundTrips("CREATE TABLE t (a \"setof\" int);", .postgres);
     try roundTrips("SELECT CAST(x AS \"setof\");", .postgres);
     try roundTrips("CREATE FUNCTION f(a SETOF int, b \"left\") RETURNS int LANGUAGE sql AS 'SELECT 1';", .postgres);
+    try roundTrips("CREATE FUNCTION f(a SETOF timestamp(3) with time zone) RETURNS int LANGUAGE sql AS 'SELECT 1';", .postgres);
+    try roundTrips("CREATE FUNCTION f(a SETOF pg_catalog.int4) RETURNS int LANGUAGE sql AS 'SELECT 1';", .postgres);
     // Bare type keywords keep printing bare.
     try roundTrips("CREATE TABLE t (a int, b bigint, c timestamp with time zone);", .postgres);
     try roundTrips("CREATE TABLE t (a TIMESTAMP WITH TIME ZONE);", .sqlite);

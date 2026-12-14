@@ -1684,8 +1684,11 @@ pub const CreateType = struct {
     /// Base-type options. Each recognized option
     /// occurs at most once; PostgreSQL rejects a
     /// repeat with a syntax-class error (42601) and
-    /// ignores an unrecognized generic option, so
-    /// unrecognized options are not represented.
+    /// ignores an unrecognized generic option.
+    /// Unrecognized options are kept in
+    /// generic_options so printing reproduces a
+    /// non-empty option list: PostgreSQL rejects
+    /// CREATE TYPE name ().
     /// A field is null when its option was not
     /// written. Function options carry the function
     /// name; a parenthesized argument list written
@@ -1740,6 +1743,26 @@ pub const CreateType = struct {
         /// COLLATABLE, with its Boolean value when
         /// one was written.
         collatable: ?bool = null,
+        /// Unrecognized generic options, in written
+        /// order. PostgreSQL ignores them; they are
+        /// represented so the printed form re-parses
+        /// to the same statement.
+        generic_options: SmallVector(GenericOption, 2) = .{},
+
+        /// One unrecognized generic option: a name
+        /// with an optional string, number, or name
+        /// value.
+        pub const GenericOption = struct {
+            span: Span,
+            name: Name,
+            value: ?Value = null,
+
+            /// A generic option value.
+            pub const Value = struct {
+                kind: enum { string, number, name },
+                text: []const u8,
+            };
+        };
 
         /// An INTERNALLENGTH value.
         pub const InternalLength = union(enum) {

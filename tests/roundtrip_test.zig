@@ -17,11 +17,14 @@ fn expectRoundTrip(source: []const u8, dialect_: sqlforge.Dialect) !void {
         return err;
     };
     defer second.deinit();
+    // Printed text is stable: printing the reparse
+    // reproduces the printed form byte for byte.
+    const reprinted = try second.printStatementsAlloc(alloc);
+    defer alloc.free(reprinted);
+    try testing.expectEqualStrings(printed, reprinted);
     try testing.expectEqual(first.statements.len, second.statements.len);
     for (first.statements, second.statements) |*a, *b| {
         if (!first.eqlStatement(a, &second, b)) {
-            const reprinted = try second.printStatementsAlloc(alloc);
-            defer alloc.free(reprinted);
             std.debug.print("round-trip mismatch\nsource:\n{s}\nprinted:\n{s}\nreprinted:\n{s}\n", .{ source, printed, reprinted });
             return error.RoundTripMismatch;
         }
@@ -102,4 +105,82 @@ test "equality ignores spans but not structure" {
     var other_op = try sqlforge.parse(alloc, "SELECT a, b + 1 FROM t WHERE a >= 2", .sqlite);
     defer other_op.deinit();
     try testing.expect(!plain.eqlStatement(&plain.statements[0], &other_op, &other_op.statements[0]));
+}
+
+const pg_shards = [_][]const u8{
+    @embedFile("corpus/pg/statements-00.sql"),
+    @embedFile("corpus/pg/statements-01.sql"),
+    @embedFile("corpus/pg/statements-02.sql"),
+    @embedFile("corpus/pg/statements-03.sql"),
+};
+
+test "postgres regression shards round-trip" {
+    // Every shard statement either rejects with a
+    // positioned diagnostic (the shards carry
+    // oracle-agreeing rejections) or round-trips:
+    // parse, print, reparse, equal ASTs, stable
+    // printed text. The chunk total pins the corpus;
+    // the accepted floor keeps a mass-rejection
+    // regression from passing as oracle agreement.
+    var accepted: usize = 0;
+    var rejected: usize = 0;
+    for (pg_shards) |shard| {
+        var chunks = std.mem.splitSequence(u8, shard, "\n--#\n");
+        while (chunks.next()) |chunk| {
+            const trimmed = std.mem.trim(u8, chunk, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            var diag: sqlforge.Diagnostic = undefined;
+            var parsed = sqlforge.parseWithDiagnostic(testing.allocator, trimmed, .postgres, &diag) catch |err| {
+                try testing.expectEqual(error.ParseError, err);
+                try testing.expect(diag.span.start <= trimmed.len);
+                rejected += 1;
+                continue;
+            };
+            parsed.deinit();
+            accepted += 1;
+            expectRoundTrip(trimmed, .postgres) catch |err| {
+                std.debug.print("postgres shard round-trip failed:\n{s}\n", .{trimmed});
+                return err;
+            };
+        }
+    }
+    try testing.expectEqual(@as(usize, 2732), accepted + rejected);
+    try testing.expect(accepted >= 2400);
+}
+
+test "postgres corpora round-trip" {
+    try expectRoundTrip(@embedFile("corpus/pg/basic.sql"), .postgres);
+    try expectRoundTrip(@embedFile("corpus/pg_only/basic.sql"), .postgres);
+    try expectRoundTrip(@embedFile("corpus/pg/setup.sql"), .postgres);
+}
+
+test "postgres precedence and operator round-trips" {
+    const cases = [_][]const u8{
+        "SELECT a::int::text, -x::int, (a + b)::numeric(10, 2)",
+        "SELECT meta -> 'k' ->> 0, meta #> '{a,b}' #>> '{c}' FROM t",
+        "SELECT tags[1], tags[1:2], (ARRAY[1, 2])[1] FROM t",
+        "SELECT a @> b, a <@ b, a ? 'k', a ?| ARRAY['x'], a @@ b FROM t",
+        "SELECT 2 ^ 3 ^ 2, -2 ^ 2, @(-5), |/ 16.0, ||/ 27.0",
+        "SELECT a || b || c, a || (b || c) FROM t",
+        "SELECT NOT a AND b OR NOT c FROM t WHERE x BETWEEN SYMMETRIC 1 AND 5",
+        "SELECT * FROM t WHERE a IS DISTINCT FROM b AND c IS NOT DISTINCT FROM d",
+        "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b DESC NULLS LAST",
+        "SELECT sum(x) FILTER (WHERE x > 0), rank() OVER w FROM t WINDOW w AS (PARTITION BY a)",
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x) FROM t",
+        "SELECT * FROM t ORDER BY a FETCH FIRST 10 ROWS WITH TIES",
+        "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) WHERE a > 0 DO UPDATE SET b = excluded.b WHERE t.b > 0 RETURNING *",
+        "SELECT extract(YEAR FROM created_at), substring(name FROM 1 FOR 3), trim(BOTH ' ' FROM name) FROM t",
+        "SELECT CASE a WHEN 1 THEN 'x' WHEN 2 THEN 'y' ELSE 'z' END FROM t",
+        "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT * FROM r",
+        "SELECT $1, $2::int, $$body$$, $tag$x$tag$",
+        "SELECT E'esc\\nape', B'0101', X'1F', DATE '2024-01-15', INTERVAL '3 days'",
+        "CREATE TABLE t (a INT GENERATED ALWAYS AS IDENTITY, b TEXT[] DEFAULT '{}', c JSONB, PRIMARY KEY (a))",
+        "SELECT a AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Paris' FROM t",
+        "SELECT * FROM t WHERE (a, b) IN (SELECT a, b FROM u) AND EXISTS (SELECT 1 FROM u)",
+        "SELECT row_number() OVER (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM t",
+    };
+    for (cases) |source| {
+        errdefer std.debug.print("failing case: {s}\n", .{source});
+        try expectRoundTrip(source, .postgres);
+    }
 }

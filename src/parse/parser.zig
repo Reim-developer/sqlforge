@@ -260,6 +260,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseIndexedSuffix = dml_mod.parseIndexedSuffix;
         pub const atOnConflict = dml_mod.atOnConflict;
         pub const startsParenthesizedQuery = dml_mod.startsParenthesizedQuery;
+        pub const startsAssignmentQuery = dml_mod.startsAssignmentQuery;
         pub const parseUpdate = dml_mod.parseUpdate;
         pub const parseDelete = dml_mod.parseDelete;
         pub const parseMerge = dml_mod.parseMerge;
@@ -1150,7 +1151,12 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                             // only before SELECT.
                             if (self.in_trigger_body)
                                 return self.fail(.unexpected_token, "WITH before INSERT, UPDATE, or DELETE in a trigger body");
-                            return try statement_handlers[@backingInt(kw)].?(self, with);
+                            // REPLACE is SQLite-only and
+                            // MERGE PostgreSQL-only; the
+                            // other dialect has no handler.
+                            const handler = statement_handlers[@backingInt(kw)] orelse
+                                return self.fail(.unexpected_token, "SELECT, INSERT, UPDATE, or DELETE after WITH");
+                            return try handler(self, with);
                         },
                         else => {},
                     }

@@ -185,10 +185,28 @@ fn isPrinterExtra(kw: lexer.Keyword) bool {
 /// re-parse as the same identifier.
 pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
     const text = ctx.interner.str(name.id);
+    // The empty name comes from a string literal
+    // (SET ROLE '', LANGUAGE ''). PostgreSQL
+    // rejects an empty quoted identifier, so the
+    // string form prints there; SQLite accepts ""
+    // and keeps it.
+    if (text.len == 0 and ctx.mode == .postgres) {
+        try w.writeAll("''");
+        return;
+    }
     if (isBareIdent(ctx.mode, text)) {
         try w.writeAll(text);
         return;
     }
+    try printNameQuoted(w, ctx, name);
+}
+
+/// Print an identifier always quoted, for positions
+/// where the bare form would re-parse as a different
+/// construct (a generic base-type option named like
+/// a recognized option, as in "INPUT").
+pub fn printNameQuoted(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
+    const text = ctx.interner.str(name.id);
     try w.writeByte('"');
     for (text) |c| {
         if (c == '"') try w.writeByte('"');
@@ -521,6 +539,24 @@ pub fn printArgTypeName(w: *Writer, ctx: Ctx, ty: *const ast.TypeName) Writer.Er
     try printTypeNameImpl(w, ctx, ty, true);
 }
 
+/// Words that continue a multiword type name after
+/// its first word, matching the parser gate in
+/// parse/types.zig: DOUBLE PRECISION, TIMESTAMP
+/// WITH TIME ZONE, INTERVAL YEAR TO MONTH, BIT
+/// VARYING, NATIONAL CHARACTER.
+fn isTypeContinuationWord(word: []const u8) bool {
+    const words = [_][]const u8{
+        "precision", "varying",   "with",   "without",
+        "time",      "zone",      "year",   "month",
+        "day",       "hour",      "minute", "second",
+        "to",        "character",
+    };
+    for (words) |w| {
+        if (std.ascii.eqlIgnoreCase(word, w)) return true;
+    }
+    return false;
+}
+
 fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: bool) Writer.Error!void {
     if (ty.anchored) {
         for (ty.names.constItems(), 0..) |name, i| {
@@ -531,7 +567,24 @@ fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: 
         return;
     }
     for (ty.names.constItems(), 0..) |name, i| {
-        if (i > 0) try w.writeByte(' ');
+        if (i > 0) {
+            // A word that cannot continue a multiword
+            // type name was dot-qualified (schema.type):
+            // print the dot, or the space form does
+            // not re-parse in typed-literal, cast, and
+            // PostgreSQL type positions, where only
+            // multiword-type words continue the name.
+            const text = ctx.interner.str(name.id);
+            // SETOF type is a multiword form: the
+            // word after SETOF is the element type,
+            // never a qualification.
+            const prev = ctx.interner.str(
+                ty.names.constItems()[i - 1].id,
+            );
+            const space = isTypeContinuationWord(text) or
+                (i == 1 and std.ascii.eqlIgnoreCase(prev, "setof"));
+            try w.writeByte(if (space) ' ' else '.');
+        }
         try printTypeNameWord(w, ctx, name, bare_setof);
         if (ty.params_at != null and ty.params_at.? == i + 1) {
             try printOptParenList(w, ctx, "(", ty.params, printTypeParam);

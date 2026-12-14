@@ -178,6 +178,7 @@ fn parseFunctionDefArgImpl(self: anytype, allow_default: bool) Error!ast.Functio
         try names.append(self.arena, try self.internName(setof_tok.span, setof_tok.text));
         try names.appendSlice(self.arena, ty.names.constItems());
         ty.names = names;
+        if (ty.params_at) |at| ty.params_at = at + 1;
         ty.span = setof_tok.span.join(ty.span);
         arg.type_name = ty;
     } else {
@@ -934,6 +935,10 @@ fn parseBaseTypeOption(self: anytype, opts: *ast.CreateType.BaseOptions) Error!v
         if (isBaseTypeOption(text)) {
             return self.failAt(attr.span, .unexpected_token, "option value");
         }
+        try opts.generic_options.append(self.arena, .{
+            .span = attr.span,
+            .name = attr,
+        });
         return;
     }
     const value = try parseBaseOptionValue(self);
@@ -984,8 +989,22 @@ fn parseBaseTypeOption(self: anytype, opts: *ast.CreateType.BaseOptions) Error!v
         try setBaseText(self, opts, "delimiter", value);
     } else if (std.mem.eql(u8, text, "collatable")) {
         try setBaseBoolean(self, opts, "collatable", value);
+    } else {
+        // An unrecognized option is ignored by
+        // PostgreSQL and kept for printing.
+        try opts.generic_options.append(self.arena, .{
+            .span = attr.span,
+            .name = attr,
+            .value = .{
+                .kind = switch (value.kind) {
+                    .string => .string,
+                    .number => .number,
+                    .name => .name,
+                },
+                .text = value.text,
+            },
+        });
     }
-    // An unrecognized option is ignored.
 }
 
 /// True when `text` names a recognized base-type
@@ -1122,7 +1141,8 @@ pub fn isOperatorToken(kind: lexer.Kind) bool {
 /// schema-qualified (pg_catalog.<).
 pub fn parseOperatorName(self: anytype) Error!ast.OperatorName {
     const t = self.cur();
-    if (t.kind == .word and self.peek(1).kind == .dot and
+    if ((t.kind == .word or t.kind == .quoted_ident) and
+        self.peek(1).kind == .dot and
         isOperatorToken(self.peek(2).kind))
     {
         const schema = try self.parseColId();

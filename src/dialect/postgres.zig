@@ -54,6 +54,12 @@ pub const PgHooks = struct {
             if (ctx.eatKw(.on)) {
                 _ = try ctx.expect(.lparen, "'('");
                 const exprs = try ctx.parseParenExprList(2);
+                // DISTINCT ON () is a syntax error in
+                // PostgreSQL; the empty list also has
+                // no printed form.
+                if (exprs.len == 0) {
+                    return ctx.fail(.expected_expression, "DISTINCT ON expression");
+                }
                 return .{ .distinct_on = exprs };
             }
             return .distinct;
@@ -282,12 +288,14 @@ pub const pg_type_name_keywords = [_]dialect.Keyword{
 } ++ pg_type_func_name_keywords;
 
 /// PostgreSQL bare-alias stop keywords: the SQLite
-/// set plus WITH and CREATE. CREATE is reserved
-/// in PostgreSQL and starts the next element of a
-/// CREATE SCHEMA element list, so it never reads
-/// as a bare alias there.
+/// set plus WITH, CREATE, and FETCH. CREATE is
+/// reserved in PostgreSQL and starts the next
+/// element of a CREATE SCHEMA element list, so it
+/// never reads as a bare alias there. FETCH starts
+/// the FETCH FIRST clause after a select list with
+/// no FROM or ORDER BY.
 pub const pg_alias_stop = @import("sqlite.zig").sqlite_alias_stop ++
-    [_]dialect.Keyword{ .with, .create };
+    [_]dialect.Keyword{ .with, .create, .fetch };
 
 /// PostgreSQL table-alias stop keywords: the
 /// SQLite set plus CREATE, for the same reason,

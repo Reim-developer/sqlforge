@@ -1975,7 +1975,16 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                 try self.fail(f.expr.span, .subquery_arity, "", "JSON_ARRAY subquery returns {d} columns, expected 1", .{outcome.cols.len});
             }
             var info: ExprInfo = .{ .class = .any, .nullable = true, .has_subquery = true };
-            const col = outcome.cols[0];
+            // A subquery over an unknown relation yields
+            // zero result columns; the arity diagnostic
+            // above already records the failure, so the
+            // tail runs on an unknown-typed operand
+            // instead of indexing an empty slice.
+            const col: ResultColumn = if (outcome.cols.len > 0) outcome.cols[0] else .{
+                .name = "",
+                .class = .any,
+                .nullable = true,
+            };
             const infos = [_]ExprInfo{.{ .class = col.class, .nullable = col.nullable, .element_class = col.element_class, .type_key = col.type_key, .type_schema_key = col.type_schema_key }};
             try json_mod.tail(self, f.expr, j, &infos, &info);
             info.has_subquery = true;

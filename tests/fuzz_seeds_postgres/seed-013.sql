@@ -1,0 +1,1 @@
+CREATE TABLE part_range_1 PARTITION OF part_range FOR VALUES FROM (1) TO (10);

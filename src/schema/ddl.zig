@@ -2975,7 +2975,11 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         try self.fail(ct.name.span, .constraint_violation, "", "temporary table name must be unqualified", .{});
         return;
     }
-    {
+    // SQLite accepts a trigger with no name; the
+    // parser then leaves name.parts empty. There is
+    // no name to collide or resolve, so only the
+    // table and body checks below apply.
+    if (ct.name.parts.len > 0) {
         const parts = ct.name.parts.constItems();
         const tname = self.nameText(parts[parts.len - 1]);
         const tkey = try self.nameKey(parts[parts.len - 1]);
@@ -3004,7 +3008,7 @@ pub fn checkCreateTrigger(self: anytype, ct: *const ast.CreateTrigger) CheckErro
         try self.recordResolution(ct.name.span, .trigger, .resolved, tname, "", 0);
     }
     const table = try self.resolveTable(ct.table) orelse return;
-    if (self.dialect.object_namespace == .postgres) {
+    if (self.dialect.object_namespace == .postgres and ct.name.parts.len > 0) {
         // Trigger names are unique per table in
         // PostgreSQL, not across the schema.
         const parts = ct.name.parts.constItems();

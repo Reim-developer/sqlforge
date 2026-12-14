@@ -537,6 +537,11 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
         },
         .distinct_on => {
             const exprs = f.core.distinct.distinct_on.constItems();
+            if (exprs.len == 0) {
+                try w.writeAll(") ");
+                f.stage = .items;
+                return;
+            }
             if (f.index > 0) try w.writeAll(", ");
             f.stage = .distinct_on_done;
             try pushFrame(ctx, .{ .expr = .{ .e = exprs[f.index], .ctx_bp = 0 } });
@@ -679,6 +684,17 @@ fn stepSelectList(w: *Writer, ctx: Ctx, f: *SelectListFrame) Writer.Error!void {
                     f.index += 1;
                 },
                 .expr => |ae| {
+                    // A whole-row expression item with
+                    // no alias parenthesizes: bare
+                    // name.* re-parses as the
+                    // qualified-star expansion item.
+                    if (ae.expr.kind == .row_star and ae.alias == null) {
+                        try w.writeByte('(');
+                        try printQualifiedName(w, ctx, ae.expr.kind.row_star);
+                        try w.writeAll(".*)");
+                        f.index += 1;
+                        return;
+                    }
                     f.stage = .item_done;
                     try pushFrame(ctx, .{ .expr = .{ .e = ae.expr, .ctx_bp = 0 } });
                 },
@@ -700,6 +716,7 @@ pub const GroupFrame = struct {
     stage: enum { start, item, item_done } = .start,
     item: *const ast.GroupItem,
     index: usize = 0,
+    wrap: bool = false,
 };
 
 fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
@@ -707,6 +724,22 @@ fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
         .start => {
             switch (f.item.*) {
                 .expr => |e| {
+                    // A rollup or cube function call
+                    // item parenthesizes: the bare form
+                    // re-parses as the grouping clause.
+                    if (e.kind == .function_call and
+                        e.kind.function_call.name.parts.len == 1)
+                    {
+                        const text = ctx.interner.str(
+                            e.kind.function_call.name.parts.constItems()[0].id,
+                        );
+                        if (std.ascii.eqlIgnoreCase(text, "rollup") or
+                            std.ascii.eqlIgnoreCase(text, "cube"))
+                        {
+                            try w.writeByte('(');
+                            f.wrap = true;
+                        }
+                    }
                     f.stage = .item_done;
                     f.index = std.math.maxInt(usize);
                     try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
@@ -752,6 +785,7 @@ fn stepGroup(w: *Writer, ctx: Ctx, f: *GroupFrame) Writer.Error!void {
         },
         .item_done => {
             if (f.index == std.math.maxInt(usize)) {
+                if (f.wrap) try w.writeByte(')');
                 popFrame(ctx);
                 return;
             }
@@ -809,6 +843,7 @@ pub const TableFrame = struct {
     buf: [64]*const ast.TableExpr = undefined,
     n: usize = 0,
     i: usize = 0,
+    in_paren: bool = false,
 };
 
 const printTableAlias = printer_core.printTableAlias;
@@ -850,7 +885,7 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                 .paren => |*p| {
                     try w.writeByte('(');
                     f.stage = .child_done;
-                    try pushFrame(ctx, .{ .table = .{ .t = p.inner } });
+                    try pushFrame(ctx, .{ .table = .{ .t = p.inner, .in_paren = true } });
                 },
                 .join => {
                     // Collect a join-spine chunk;
@@ -921,15 +956,33 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
             }
             f.i -= 1;
             const j = &f.buf[f.i].kind.join;
-            try w.writeByte(' ');
-            if (j.natural) try w.writeAll("NATURAL ");
-            try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
-                .cross = "CROSS JOIN ",
-                .inner = "JOIN ",
-                .left = "LEFT JOIN ",
-                .right = "RIGHT JOIN ",
-                .full = "FULL JOIN ",
-            }));
+            // A cross join with a join right operand
+            // inside parentheses prints as a comma
+            // join: comma binds looser than JOIN, so
+            // the comma form reparses to the same
+            // right-nested tree, while CROSS JOIN
+            // would regroup into the left-deep spine.
+            // This shape arises from a parenthesized
+            // comma list whose later element is a
+            // join. A parenthesized right operand
+            // would reparse as a paren node instead.
+            // Only the outermost spine join (i == 0)
+            // may take the comma form; an inner one
+            // would swallow the outer joins into its
+            // right operand on reparse.
+            if (f.in_paren and f.i == 0 and j.kind == .cross and !j.natural and j.right.kind == .join) {
+                try w.writeAll(", ");
+            } else {
+                try w.writeByte(' ');
+                if (j.natural) try w.writeAll("NATURAL ");
+                try w.writeAll(enumText(@TypeOf(j.kind), j.kind, .{
+                    .cross = "CROSS JOIN ",
+                    .inner = "JOIN ",
+                    .left = "LEFT JOIN ",
+                    .right = "RIGHT JOIN ",
+                    .full = "FULL JOIN ",
+                }));
+            }
             f.stage = .spine_right_done;
             try pushFrame(ctx, .{ .table = .{ .t = j.right } });
         },
@@ -1476,14 +1529,36 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 // long unary chains printed deeper
                 // than the parser accepts and broke
                 // the round-trip invariant.
+                // The operand floor is one above the
+                // parser floor for a non-unary
+                // operand: an operator at exactly
+                // the floor binds outside the unary
+                // on re-parse (+a / 2 is (+a) / 2 in
+                // PostgreSQL, where unary plus and
+                // division share a level). A unary
+                // operand keeps the floor itself so
+                // chains stay unparenthesized. The
+                // bit-not and root operators parse
+                // their operand at the unary floor,
+                // not the minus floor.
                 const operand_bp: u8 = if (u.op == .not_)
                     25
+                else if (u.expr.kind == .unary)
+                    dialect_mod.unaryMinusBpForMode(ctx.mode)
+                else if (u.op == .neg or u.op == .pos)
+                    dialect_mod.unaryMinusBpForMode(ctx.mode) + 1
                 else
-                    dialect_mod.unaryMinusBpForMode(ctx.mode);
-                // "--" would lex as a line comment:
-                // separate a minus from a following
-                // minus operand.
-                if (u.op == .neg and u.expr.kind == .unary and u.expr.kind.unary.op == .neg) {
+                    ast.bp.unary_operand + 1;
+                // A symbol unary operator before a
+                // symbol or custom unary operand
+                // would merge into one operator run
+                // on re-parse (~~, ++, -+, |/||/),
+                // and "--" would lex as a line
+                // comment: separate them.
+                if (u.expr.kind == .unary and
+                    u.expr.kind.unary.op != .not_ and
+                    u.expr.kind.unary.op != .qualified)
+                {
                     try w.writeByte(' ');
                 }
                 try pushFrame(ctx, .{ .expr = .{ .e = u.expr, .ctx_bp = operand_bp } });

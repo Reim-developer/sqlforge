@@ -23,6 +23,15 @@ const Statement = ast.Statement;
 const Name = ast.Name;
 const QualifiedName = ast.QualifiedName;
 
+/// True when the token at `off` is the `=` or TO of
+/// a generic SET parameter assignment. A clause
+/// starter word followed by one is a parameter name
+/// (SET LOCAL role = x), not the clause, as in
+/// PostgreSQL.
+fn atSetAssign(self: anytype, off: usize) bool {
+    return self.peek(off).kind == .eq or self.peekKw(off) == .to;
+}
+
 /// Parse SET (PostgreSQL). The SET keyword is
 /// current on entry.
 pub fn parseSet(self: anytype) Error!Statement {
@@ -40,7 +49,9 @@ pub fn parseSet(self: anytype) Error!Statement {
         stmt.kind = .{ .session_characteristics = try self.parseTransactionModes() };
         return boxSet(self, start.span, stmt);
     }
-    if (self.atWord("session") and self.peekWordIs(1, "authorization")) {
+    if (self.atWord("session") and self.peekWordIs(1, "authorization") and
+        !atSetAssign(self, 2))
+    {
         _ = self.advance();
         _ = self.advance();
         if (self.eatKw(.default)) {
@@ -51,10 +62,12 @@ pub fn parseSet(self: anytype) Error!Statement {
         return boxSet(self, start.span, stmt);
     }
     var scope_written = false;
-    if (self.eatWord("session")) {
+    if (self.atWord("session") and !atSetAssign(self, 1)) {
+        _ = self.advance();
         stmt.scope = .session;
         scope_written = true;
-    } else if (self.eatKw(.local)) {
+    } else if (self.atKw(.local) and !atSetAssign(self, 1)) {
+        _ = self.advance();
         stmt.scope = .local;
         scope_written = true;
     }
@@ -66,7 +79,8 @@ pub fn parseSet(self: anytype) Error!Statement {
         stmt.kind = .{ .session_characteristics = try self.parseTransactionModes() };
         return boxSet(self, start.span, stmt);
     }
-    if (self.eatWord("role")) {
+    if (self.atWord("role") and !atSetAssign(self, 1)) {
+        _ = self.advance();
         if (self.eatWord("none")) {
             stmt.kind = .{ .role = null };
         } else {
@@ -74,7 +88,9 @@ pub fn parseSet(self: anytype) Error!Statement {
         }
         return boxSet(self, start.span, stmt);
     }
-    if (self.atWord("session") and self.peekWordIs(1, "authorization")) {
+    if (self.atWord("session") and self.peekWordIs(1, "authorization") and
+        !atSetAssign(self, 2))
+    {
         _ = self.advance();
         _ = self.advance();
         if (self.eatKw(.default)) {
@@ -84,7 +100,7 @@ pub fn parseSet(self: anytype) Error!Statement {
         }
         return boxSet(self, start.span, stmt);
     }
-    if (self.atWord("constraints")) {
+    if (self.atWord("constraints") and !atSetAssign(self, 1)) {
         // SET CONSTRAINTS takes no SESSION or LOCAL
         // scope in PostgreSQL.
         if (scope_written) {
@@ -262,7 +278,20 @@ pub fn parseTimeZoneValue(self: anytype) Error!ast.SetStmt.TimeZone {
         // MINUTE]: the field words follow the
         // literal in this grammar position.
         const expr = try self.parseExpr();
-        if (expr.kind == .typed_literal and self.eatWord("hour")) {
+        // Only the interval literal form is admitted
+        // here; a bare INTERVAL word or a general
+        // expression is a syntax error in
+        // PostgreSQL.
+        if (expr.kind != .typed_literal or
+            expr.kind.typed_literal.type_name.names.len == 0 or
+            !std.ascii.eqlIgnoreCase(
+                self.interner.str(expr.kind.typed_literal.type_name.names.constItems()[0].id),
+                "interval",
+            ))
+        {
+            return self.fail(.unexpected_token, "interval literal");
+        }
+        if (self.eatWord("hour")) {
             var names = expr.kind.typed_literal.type_name.names;
             try names.append(self.arena, .{
                 .span = expr.span,

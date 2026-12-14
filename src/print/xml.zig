@@ -35,6 +35,29 @@ fn pushExpr(ctx: Ctx, f: *XmlFrame, e: *const ast.Expr, stage: @TypeOf(f.stage))
     try pushFrame(ctx, .{ .expr = .{ .e = e, .ctx_bp = 0 } });
 }
 
+/// The PASSING operand is a primary expression in
+/// PostgreSQL, so operator forms print
+/// parenthesized.
+fn passingNeedsParen(e: *const ast.Expr) bool {
+    return switch (e.kind) {
+        .binary,
+        .between,
+        .in_,
+        .like,
+        .is_null,
+        .is_truth,
+        .is_distinct_from,
+        .quantified,
+        .overlaps,
+        .cast,
+        .collate,
+        .at_time_zone,
+        .is_json,
+        => true,
+        else => false,
+    };
+}
+
 fn printPassing(w: *Writer, by: @TypeOf(@as(XmlExpr.Passing, undefined).by)) Writer.Error!void {
     try w.writeAll(switch (by) {
         .none => " PASSING ",
@@ -139,11 +162,11 @@ pub fn stepXml(w: *Writer, ctx: Ctx, f: *XmlFrame) Writer.Error!void {
         .path_done => {
             const e = f.x.kind.exists;
             try printPassing(w, e.passing.by);
-            if (e.passing.expr.kind == .cast) try w.writeByte('(');
+            if (passingNeedsParen(e.passing.expr)) try w.writeByte('(');
             try pushExpr(ctx, f, e.passing.expr, .passing_done);
         },
         .passing_done => {
-            if (f.x.kind.exists.passing.expr.kind == .cast)
+            if (passingNeedsParen(f.x.kind.exists.passing.expr))
                 try w.writeByte(')');
             try w.writeByte(')');
             popFrame(ctx);
@@ -249,12 +272,12 @@ pub fn stepXmlTable(w: *Writer, ctx: Ctx, f: *XmlTableFrame) Writer.Error!void {
         .namespace_done => return stepNamespace(w, ctx, f),
         .row_done => {
             try printPassing(w, f.t.passing.by);
-            if (f.t.passing.expr.kind == .cast) try w.writeByte('(');
+            if (passingNeedsParen(f.t.passing.expr)) try w.writeByte('(');
             f.stage = .passing_done;
             try pushFrame(ctx, .{ .expr = .{ .e = f.t.passing.expr, .ctx_bp = 0 } });
         },
         .passing_done => {
-            if (f.t.passing.expr.kind == .cast) try w.writeByte(')');
+            if (passingNeedsParen(f.t.passing.expr)) try w.writeByte(')');
             try w.writeAll(" COLUMNS ");
             f.index = 0;
             return stepXmlColumn(w, ctx, f);

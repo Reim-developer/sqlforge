@@ -178,6 +178,16 @@ comptime {
     _ = @import("regressions/173_PostgresDefaultPrivilegesLargeObject.zig");
     _ = @import("regressions/174_PostgresNestedJoinConstraint.zig");
     _ = @import("regressions/175_PostgresQuestionOperatorRun.zig");
+    _ = @import("regressions/184_PostgresJsonArraySubqueryArity.zig");
+    _ = @import("regressions/185_UnnamedTriggerCheckerPanic.zig");
+    _ = @import("regressions/186_SqliteParenthesizedCompoundArm.zig");
+    _ = @import("regressions/187_ParenthesizedCommaJoinRoundTrip.zig");
+    _ = @import("regressions/188_EmptyCastTypeName.zig");
+    _ = @import("regressions/189_BaseTypeGenericOptions.zig");
+    _ = @import("regressions/190_RowStarSelectItemRoundTrip.zig");
+    _ = @import("regressions/191_ParenthesizedPartitionBound.zig");
+    _ = @import("regressions/192_QualifiedTypedLiteralRoundTrip.zig");
+    _ = @import("regressions/193_FuzzRoundTripBreaks.zig");
     _ = @import("regressions/194_PostgresDollarParameterJunk.zig");
     _ = @import("regressions/195_PostgresEmptyQuotedIdentifier.zig");
     _ = @import("regressions/196_PostgresIdentifierTruncation.zig");
@@ -188,4 +198,7 @@ comptime {
     _ = @import("regressions/201_PostgresAdjacentStringConcat.zig");
     _ = @import("regressions/202_PostgresOperatorLengthBound.zig");
     _ = @import("regressions/203_PostgresSpecialFormArgumentBound.zig");
+    _ = @import("regressions/204_DuplicateLimitOffsetClause.zig");
+    _ = @import("regressions/205_EmptyRoleNameRoundTrip.zig");
+    _ = @import("regressions/206_QuotedTypeContinuation.zig");
 }

@@ -1,0 +1,1 @@
+ALTER TEXT SEARCH CONFIGURATION tsc1 ADD MAPPING FOR asciiword, word WITH tsd1, simple;

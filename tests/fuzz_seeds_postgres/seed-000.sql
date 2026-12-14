@@ -1,0 +1,8 @@
+CREATE TABLE accounts (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner TEXT NOT NULL,
+    balance NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    tags TEXT[] DEFAULT '{}',
+    meta JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

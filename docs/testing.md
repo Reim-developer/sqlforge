@@ -127,15 +127,46 @@ zig build fuzz-scale        # seeded mutation fuzzing
 zig build test-hostile      # hostile structure
 zig build test-bounds       # resource bounds
 zig build test-compile-fail # comptime hostile input
-zig build fuzz-harness      # coverage-guided fuzz target
+zig build fuzz-harness      # coverage-guided fuzz target (SQLite)
+zig build fuzz-harness-postgres # coverage-guided fuzz target (PostgreSQL)
 ```
 
-The mutation runner applies seeded mutations to corpus
-statements; every mutation must produce a value or a
-positioned diagnostic, and every accepted mutation must
-satisfy the round-trip invariant. A failure prints the
-mutation index and writes the input to
+The mutation runner applies seeded byte-level and
+structure-aware mutations (keyword, operator, literal,
+and identifier replacement, token deletion and
+duplication, clause-fragment insertion, parenthesis
+edits, token-boundary splices) to corpus statements.
+Every mutation must produce a value or a positioned
+diagnostic; every accepted mutation must satisfy the
+round-trip invariant (equal ASTs, stable printed text,
+comment-preserving round-trip), serialize to a valid
+sqlforge.json schema v1 document, and pass through the
+schema checker without an out-of-bounds diagnostic
+span; every rejected mutation must serialize to a
+valid failure document. A failure prints the dialect,
+shard, and mutation index and writes the input to
 `mutation-failure.sql`; the same seed reproduces it.
+
+The runner takes a dialect, a worker count, and a
+shard layout. Shard k of S runs a fixed slice of the
+count from a derived seed, so shards run in parallel
+across workers, reproduce standalone, and resume one
+shard at a time:
+
+```sh
+zig build fuzz-scale -Dfuzz-dialect=postgres -Dfuzz-count=20000000 -Dfuzz-workers=4
+zig build fuzz-tool
+./zig-out/bin/sqlforge-mutation-fuzz --dialect postgres --count 20000000 --shards 16 --shard 3
+./zig-out/bin/sqlforge-mutation-fuzz --dialect postgres --roundtrip-corpus
+```
+
+The last form round-trips every harvested corpus
+statement in the dialect and reports exact accepted,
+rejected, and statement counters. The PostgreSQL seed
+pool is the printed form of every accepted statement
+in the PostgreSQL corpora (basic, pg_only, keyword
+names, setup schema, and the regression statement
+shards), deduplicated.
 
 The hostile-structure suite feeds deterministic
 structural attacks (nesting beyond the documented bounds,
@@ -151,14 +182,33 @@ in `comptimeSchema`, an unknown column and an aggregate
 misuse in a checked query, and a 20,000-table DDL volume
 that must hit the comptime limit with a clean error.
 
-The coverage-guided harness (`tests/fuzz_harness.zig`)
-exports `LLVMFuzzerTestOneInput` and runs under
-libFuzzer with the seed files in `tests/fuzz_seeds/`:
+The coverage-guided harnesses export
+`LLVMFuzzerTestOneInput` and run under libFuzzer, one
+per dialect so each session spends its budget on one
+grammar. The SQLite harness
+(`tests/fuzz_harness.zig`) uses the seed files in
+`tests/fuzz_seeds/`; the PostgreSQL harness
+(`tests/fuzz_harness_postgres.zig`) additionally
+exercises the JSON serializer and the schema checker
+and uses `tests/fuzz_seeds_postgres/`, harvested from
+the PostgreSQL corpora by
+`tools/harvest_postgres_fuzz_seeds.py`:
 
 ```sh
 clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz zig-out/lib/libsqlforge-fuzz.a
 ./sqlforge-fuzz tests/fuzz_seeds -max_total_time=300
+clang++ -fsanitize=fuzzer,address -o sqlforge-fuzz-postgres zig-out/lib/libsqlforge-fuzz-postgres.a
+./sqlforge-fuzz-postgres tests/fuzz_seeds_postgres -max_total_time=300
 ```
+
+Zig's own `std.testing.fuzz` runner is not the
+coverage route on the pinned toolchain: on Zig
+0.17.0, `zig build test --fuzz` panics inside the std
+fuzz runner itself on an empty generated input (a
+minimal probe whose body only slices and returns
+reproduces it), so coverage-guided fuzzing runs
+through libFuzzer and clang, and the std fuzz entry
+points run their seed corpora in normal test mode.
 
 ## Regressions
 

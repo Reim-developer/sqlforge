@@ -75,14 +75,17 @@ test "147: base-type definitions parse and round-trip" {
         "CREATE TYPE bt (INPUT = 'bt_in', OUTPUT = bt_out(bt), " ++
             "INTERNALLENGTH = VARIABLE, PASSEDBYVALUE = false);",
     );
-    // An unrecognized generic option is ignored,
-    // including a repeated one.
+    // An unrecognized generic option is ignored
+    // semantically, including a repeated one, and
+    // retained in the printed form so the option
+    // list round-trips (regression 189).
     const printed = try printedOf(
         "CREATE TYPE bt (BOGUS = 1, INPUT = bt_in, BOGUS = 'x', OUTPUT = bt_out);",
     );
     defer testing.allocator.free(printed);
     try testing.expectEqualStrings(
-        "CREATE TYPE bt (INPUT = bt_in, OUTPUT = bt_out);\n",
+        "CREATE TYPE bt (INPUT = bt_in, OUTPUT = bt_out, " ++
+            "BOGUS = 1, BOGUS = 'x');\n",
         printed,
     );
     // Canonical order regardless of written order.

@@ -376,7 +376,15 @@ fn stepBodySet(self: anytype, f: *BodySetFrame) Error!void {
             // reports them. A genuinely parenthesized
             // arm is a syntax error.
             if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
-                if (f.left.?.kind == .paren and self.setOpPrec() != null) {
+                // A parenthesized body is a compound
+                // arm when a set operation follows it
+                // (left arm) or when this frame is the
+                // right side of one (min_prec > 0);
+                // SQLite rejects both. The paren form
+                // is only the whole subquery body.
+                if (f.left.?.kind == .paren and
+                    (f.min_prec > 0 or self.setOpPrec() != null))
+                {
                     return self.fail(.unexpected_token, "SELECT");
                 }
                 if (f.left.?.kind != .paren and
@@ -2308,6 +2316,19 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
         },
         .quoted_ident, .u_ident, .backtick_ident, .bracket_ident => {
+            // A quoted type name before a string is
+            // a typed literal in PostgreSQL
+            // ("LEFT" 'xyz'); the printer quotes
+            // type words that cannot stand bare.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                t.kind == .quoted_ident)
+            {
+                if (try self.tryParseTypedLiteral()) |e| {
+                    self.res_expr = e;
+                    popFrame(self);
+                    return;
+                }
+            }
             const name = try self.parseName();
             f.stage = .child_done;
             try pushFrame(self, .{ .name_rest = .{ .first = name } });
@@ -3041,9 +3062,11 @@ fn stepCast(self: anytype, f: *CastFrame) Error!void {
             const expr = self.res_expr.?;
             _ = try self.expectKw(.as, "AS");
             // SQLite permits an empty type name in
-            // CAST; PostgreSQL requires one. Accept
-            // empty to match SQLite.
-            const ty = try self.parseTypeName(false, .type_name);
+            // CAST; PostgreSQL requires one.
+            const ty = try self.parseTypeName(
+                @TypeOf(self.*).dialect_desc.pg_fragments,
+                .type_name,
+            );
             const close = try self.expect(.rparen, "')'");
             self.res_expr = try self.makeExpr(f.start_span.join(close.span), .{ .cast = .{ .expr = expr, .type_name = ty } });
             popFrame(self);
@@ -3786,6 +3809,8 @@ pub const LimitFrame = struct {
     stage: enum { start, loop, first_done, count_done, offset_done } = .start,
     limit: ast.Limit = undefined,
     seen: bool = false,
+    seen_limit: bool = false,
+    seen_offset: bool = false,
     start_span: Span = undefined,
     first: ?*Expr = null,
 };
@@ -3798,11 +3823,18 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
         },
         .loop => {
             // LIMIT and OFFSET in either order, plus
-            // FETCH FIRST.
+            // FETCH FIRST. One limit clause (LIMIT or
+            // FETCH) and one OFFSET clause at most: a
+            // repeat is a syntax error in both
+            // dialects, never an overwrite.
             if (self.atKw(.limit)) {
+                if (f.seen_limit) {
+                    return self.fail(.unexpected_token, "duplicate LIMIT clause");
+                }
                 const start = self.advance();
                 f.start_span = start.span;
                 f.seen = true;
+                f.seen_limit = true;
                 // LIMIT ALL is a PostgreSQL form.
                 if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.all)) {
                     f.limit.count = null;
@@ -3822,19 +3854,31 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
                     popFrame(self);
                     return;
                 }
+                if (f.seen_offset) {
+                    return self.fail(.unexpected_token, "duplicate OFFSET clause");
+                }
                 const start = self.advance();
                 f.start_span = start.span;
                 f.seen = true;
+                f.seen_offset = true;
                 f.stage = .offset_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;
             }
             // FETCH FIRST is a dialect hook
-            // (PostgreSQL).
+            // (PostgreSQL). FETCH is the limit clause
+            // in its other spelling, so it cannot
+            // follow LIMIT or another FETCH.
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                f.seen_limit and self.atKw(.fetch))
+            {
+                return self.fail(.unexpected_token, "duplicate LIMIT clause");
+            }
             {
                 var ctx = self.hookCtx();
                 if (try @TypeOf(self.*).Hooks.tryParseFetch(&ctx, &f.limit)) {
                     f.seen = true;
+                    f.seen_limit = true;
                     return;
                 }
             }
@@ -3849,6 +3893,7 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
                 self.eat(.comma))
             {
                 f.limit.offset = f.first;
+                f.seen_offset = true;
                 f.stage = .count_done;
                 try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
                 return;

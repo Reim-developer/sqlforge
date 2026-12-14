@@ -1,0 +1,1 @@
+INSERT INTO accounts (id) VALUES (1) ON CONFLICT ON CONSTRAINT accounts_pkey DO NOTHING;

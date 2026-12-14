@@ -1356,6 +1356,18 @@ pub fn Ctx(comptime InternerT: type) type {
         /// options (shell types rejected, pseudo-types
         /// reported to the caller).
         pub fn typeNameInfo(self: *Self, ty: ast.TypeName, purpose: enum { column, cast, function_signature, base_option }) CheckError!TypeInfo {
+            // An empty type name is the SQLite CAST
+            // form CAST(x AS); it carries no type
+            // information. Guard before any indexing
+            // into ty.names.
+            if (ty.names.len == 0) {
+                try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
+                return .{ .class = .any, .known = false };
+            }
+            if (ty.anchored and ty.names.len < 2) {
+                try self.recordResolution(ty.span, .type_name, .unchecked, "", "", 0);
+                return .{ .class = .any, .known = false };
+            }
             if (ty.anchored) {
                 // [schema.]table.column%TYPE resolves
                 // to the referenced column type; an
