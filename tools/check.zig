@@ -97,7 +97,7 @@ pub fn main(init: std.process.Init) !void {
         return schemaCheck(init, alloc, ddl_path, source, mode orelse .sqlite, batch);
     }
     const dialect_mode = mode orelse {
-        std.debug.print("--dialect is required (sqlite or postgres)\n", .{});
+        std.debug.print("--dialect is required (sqlite, postgres, or mysql)\n", .{});
         std.process.exit(2);
     };
 
@@ -161,7 +161,11 @@ fn schemaCheck(init: std.process.Init, alloc: std.mem.Allocator, ddl_path: []con
         .result_columns = &.{},
         .statement_kind = .ddl,
     };
-    var derived = schema.fromDdlWithDiagnostic(alloc, ddl, if (mode == .postgres) schema.postgres else schema.sqlite, &derive_report) catch |err| switch (err) {
+    var derived = schema.fromDdlWithDiagnostic(alloc, ddl, switch (mode) {
+        .postgres => schema.postgres,
+        .mysql => schema.mysql,
+        .sqlite => schema.sqlite,
+    }, &derive_report) catch |err| switch (err) {
         error.OutOfMemory, error.NotImplemented => return err,
         error.DeriveFailed => {
             try w.writeAll("DDL-REJECT\n");

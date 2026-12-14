@@ -71,6 +71,8 @@ pub const FunctionCatalog = enum {
     sqlite,
     /// The generated pg_catalog table (PostgreSQL 19.0).
     pg_catalog,
+    /// The generated help-table catalog (MySQL 9.7).
+    mysql_catalog,
 };
 
 /// How table-position function calls bind.
@@ -79,6 +81,9 @@ pub const TableFunctionMode = enum {
     sqlite_registry,
     /// Any pg_catalog function, with its return shape.
     pg_catalog,
+    /// MySQL table functions are not modeled yet;
+    /// calls bind unchecked.
+    mysql_unchecked,
 };
 
 /// How ON CONFLICT targets are matched.
@@ -190,6 +195,9 @@ pub const TypeCatalog = enum {
     /// Names resolve against the pg_catalog type set;
     /// unknown names are rejected (PostgreSQL).
     pg_catalog,
+    /// Names resolve against the MySQL type set;
+    /// unknown names are rejected.
+    mysql_catalog,
 };
 
 /// A dialect definition: the seam between the checker core
@@ -577,6 +585,85 @@ fn postgresClassOfDeclared(declared: []const u8) ?TypeClass {
     return null;
 }
 
+/// MySQL core type mapping. The declared name is the
+/// type-name words joined by spaces, lowercased, with
+/// UNSIGNED and ZEROFILL carried as flags on the type
+/// name rather than words. Unknown names return null;
+/// the checker rejects them, as MySQL does.
+fn mysqlClassOfDeclared(declared: []const u8) ?TypeClass {
+    const Map = struct { name: []const u8, class: TypeClass };
+    const table = [_]Map{
+        .{ .name = "tinyint", .class = .integer },
+        .{ .name = "smallint", .class = .integer },
+        .{ .name = "mediumint", .class = .integer },
+        .{ .name = "int", .class = .integer },
+        .{ .name = "integer", .class = .integer },
+        .{ .name = "bigint", .class = .integer },
+        .{ .name = "int1", .class = .integer },
+        .{ .name = "int2", .class = .integer },
+        .{ .name = "int3", .class = .integer },
+        .{ .name = "int4", .class = .integer },
+        .{ .name = "int8", .class = .integer },
+        .{ .name = "middleint", .class = .integer },
+        .{ .name = "serial", .class = .integer },
+        .{ .name = "bool", .class = .boolean },
+        .{ .name = "boolean", .class = .boolean },
+        .{ .name = "decimal", .class = .numeric },
+        .{ .name = "dec", .class = .numeric },
+        .{ .name = "numeric", .class = .numeric },
+        .{ .name = "fixed", .class = .numeric },
+        .{ .name = "float", .class = .real },
+        .{ .name = "float4", .class = .real },
+        .{ .name = "double", .class = .real },
+        .{ .name = "double precision", .class = .real },
+        .{ .name = "float8", .class = .real },
+        .{ .name = "real", .class = .real },
+        .{ .name = "bit", .class = .other },
+        .{ .name = "date", .class = .datetime },
+        .{ .name = "datetime", .class = .datetime },
+        .{ .name = "timestamp", .class = .datetime },
+        .{ .name = "time", .class = .datetime },
+        .{ .name = "year", .class = .integer },
+        .{ .name = "char", .class = .text },
+        .{ .name = "character", .class = .text },
+        .{ .name = "varchar", .class = .text },
+        .{ .name = "character varying", .class = .text },
+        .{ .name = "national varchar", .class = .text },
+        .{ .name = "national character varying", .class = .text },
+        .{ .name = "nchar", .class = .text },
+        .{ .name = "national char", .class = .text },
+        .{ .name = "national character", .class = .text },
+        .{ .name = "nvarchar", .class = .text },
+        .{ .name = "binary", .class = .blob },
+        .{ .name = "varbinary", .class = .blob },
+        .{ .name = "tinyblob", .class = .blob },
+        .{ .name = "blob", .class = .blob },
+        .{ .name = "mediumblob", .class = .blob },
+        .{ .name = "longblob", .class = .blob },
+        .{ .name = "tinytext", .class = .text },
+        .{ .name = "text", .class = .text },
+        .{ .name = "mediumtext", .class = .text },
+        .{ .name = "longtext", .class = .text },
+        .{ .name = "enum", .class = .text },
+        .{ .name = "set", .class = .text },
+        .{ .name = "json", .class = .json },
+        .{ .name = "geometry", .class = .other },
+        .{ .name = "point", .class = .other },
+        .{ .name = "linestring", .class = .other },
+        .{ .name = "polygon", .class = .other },
+        .{ .name = "multipoint", .class = .other },
+        .{ .name = "multilinestring", .class = .other },
+        .{ .name = "multipolygon", .class = .other },
+        .{ .name = "geometrycollection", .class = .other },
+        .{ .name = "long", .class = .text },
+        .{ .name = "long varchar", .class = .text },
+    };
+    for (table) |entry| {
+        if (std.mem.eql(u8, declared, entry.name)) return entry.class;
+    }
+    return null;
+}
+
 fn sqliteNumberClass(text: []const u8) TypeClass {
     if (std.mem.startsWith(u8, text, "0x") or std.mem.startsWith(u8, text, "0X")) return .integer;
     for (text) |c| {
@@ -687,6 +774,100 @@ pub const sqlite: Dialect = .{
     .known_collations = &.{ "binary", "nocase", "rtrim" },
     .collation_case_sensitive = false,
     .class_of_declared = sqliteClassOfDeclared,
+    .class_of_number_literal = sqliteNumberClass,
+};
+
+/// MySQL semantics (partial): coercive typing under
+/// the default sql_mode, ONLY_FULL_GROUP_BY grouped
+/// columns, derived tables require an alias, primary
+/// keys imply NOT NULL, and the generated 9.7 function
+/// catalog resolves calls. Charset and collation
+/// validation, table functions, and several strictness
+/// rules are not modeled yet; see docs/grammar.md.
+pub const mysql: Dialect = .{
+    .name = "mysql",
+    .mode = .mysql,
+    .quoted_names_case_sensitive = false,
+    .comparison_typing = .affinity,
+    .assignment_typing = .affinity,
+    .operator_typing = .affinity,
+    .limit_typing = .affinity,
+    .cast_typing = .affinity,
+    .boolean_operands_strict = false,
+    .grouped_columns_required = true,
+    .having_requires_aggregate = false,
+    .unknown_type_reject = true,
+    .column_type_required = true,
+    .literal_validation_strict = false,
+    .duplicate_dml_targets_reject = false,
+    .upsert_do_update_requires_target = false,
+    .distinct_requires_aggregate = true,
+    .minmax_scalar_multi_arg = false,
+    .subquery_alias_required = true,
+    .compound_arm_clauses_reject = true,
+    .double_quoted_string_fallback = false,
+    .default_type_checked = false,
+    .drop_dependent_reject = false,
+    .select_into_validation = false,
+    .dml_cte_returning_required = false,
+    .distinct_on_order_rule = false,
+    .param_gap_reject = false,
+    .duplicate_from_binding_reject = true,
+    .stored_column_required = false,
+    .alter_add_unique_reject = false,
+    .alter_add_pk_reject = false,
+    .drop_only_column_reject = false,
+    .drop_pk_column_reject = false,
+    .vacuum_target_validation = false,
+    .trigger_update_of_validation = false,
+    .trigger_when_validation = false,
+    .view_updatable_dml = false,
+    .pg_system_columns = false,
+    .catalog_schemas_unchecked = false,
+    .function_qualifier_catalog_only = false,
+    .cte_recursive_anchor_types = false,
+    .locking_validation = false,
+    .recursive_search_cycle_validation = false,
+    .tablesample_validation = false,
+    .order_using_validation = false,
+    .qualified_star_single_name = false,
+    .strict_table_rules = false,
+    .aliases_in_having = true,
+    .aliases_in_where = false,
+    .group_by_prefers_input = true,
+    .group_by_ordinals = true,
+    .scalar_subquery_multi_col_error = true,
+    .rowid_columns = false,
+    .primary_key_implies_not_null = true,
+    .function_catalog = .mysql_catalog,
+    .table_function_mode = .mysql_unchecked,
+    .upsert_target_mode = .sqlite_structural,
+    .fk_validation = .immediate,
+    .view_body_validation = .immediate,
+    .determinism_mode = .sqlite,
+    .generated_rules = .sqlite,
+    .collation_mode = .sqlite_at_use,
+    .result_naming = .source_text,
+    .insert_targets = .non_generated,
+    .object_namespace = .shared,
+    .extract_mode = .unchecked,
+    .regexp_mode = .builtin_operator,
+    .relation_column_naming = .sqlite_rename,
+    .type_catalog = .mysql_catalog,
+    .max_table_columns = 4096,
+    .max_result_columns = null,
+    .max_compound_arms = null,
+    .max_from_terms = null,
+    .max_join_tables = 61,
+    .max_function_args = null,
+    .max_index_columns = 16,
+    .known_schemas = &.{ "information_schema", "mysql", "performance_schema", "sys" },
+    .main_schema = "",
+    .temp_schema = "",
+    .catalog_schemas = &.{ "information_schema", "mysql", "performance_schema", "sys" },
+    .known_collations = &.{},
+    .collation_case_sensitive = false,
+    .class_of_declared = mysqlClassOfDeclared,
     .class_of_number_literal = sqliteNumberClass,
 };
 

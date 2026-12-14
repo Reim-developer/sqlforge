@@ -26,6 +26,7 @@ const context_mod = @import("context.zig");
 const expr_mod = @import("expr.zig");
 const json_mod = @import("json.zig");
 const xml_mod = @import("xml.zig");
+const mysql_catalog = @import("mysql_catalog.zig");
 
 const SmallVector = mem.SmallVector;
 const CheckError = context_mod.CheckError;
@@ -3050,6 +3051,7 @@ pub const FuncFrame = struct {
     fn_name: []const u8 = "",
     name_text: []const u8 = "",
     builtin: ?BuiltinFn = null,
+    mysql_entry: ?mysql_catalog.Entry = null,
     is_aggregate: bool = false,
     /// PostgreSQL catalog mode for this call.
     pg_mode: bool = false,
@@ -3116,6 +3118,8 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 if (std.mem.eql(u8, f.fn_name, "row")) f.special = .row;
             }
             f.builtin = if (!f.pg_mode and qualified_known) lookupBuiltin(f.fn_name, self.dialect) else null;
+            if (self.dialect.function_catalog == .mysql_catalog and qualified_known)
+                f.mysql_entry = mysql_catalog.lookup(f.fn_name);
 
             const arg_count = f.call.args.len;
             if (f.pg_mode) {
@@ -3138,8 +3142,15 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
             } else {
                 f.is_aggregate = if (f.builtin) |b|
                     b.aggregate and (!b.minmax or arg_count == 1 or !self.dialect.minmax_scalar_multi_arg)
+                else if (f.mysql_entry) |e|
+                    e.kind == .aggregate
                 else
                     false;
+                if (f.mysql_entry) |e| {
+                    if (e.kind == .window) f.window_only = true;
+                    if (e.kind == .aggregate and f.call.star and std.mem.eql(u8, f.fn_name, "count"))
+                        f.is_aggregate = true;
+                }
             }
 
             // Argument contexts follow SQL
@@ -3319,6 +3330,18 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                         try self.validateCollationUse(ai);
                     }
                 }
+            } else if (f.mysql_entry) |e| {
+                try self.recordResolution(f.call.name.span, .function, .resolved, f.name_text, "", 0);
+                if (!f.call.star and e.max_args >= 0 and
+                    (arg_count < e.min_args or arg_count > @as(usize, @intCast(e.max_args))))
+                {
+                    try self.fail(f.span, .function_arity, f.name_text, "wrong number of arguments to function {s}: {d}", .{ f.name_text, arg_count });
+                }
+                if (f.call.distinct and !f.is_aggregate and self.dialect.distinct_requires_aggregate) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "DISTINCT requires an aggregate function: {s}", .{f.name_text});
+                }
+                f.info.class = .any;
+                f.info.nullable = true;
             } else {
                 try unknownFuncTail(self, f);
             }
@@ -3364,6 +3387,10 @@ fn stepFunc(self: anytype, f: *FuncFrame) CheckError!void {
                 }
             } else if (f.builtin) |b| {
                 if (!b.aggregate and !b.window_only) {
+                    try self.fail(f.span, .aggregate_misuse, f.name_text, "OVER requires an aggregate or window function: {s}", .{f.name_text});
+                }
+            } else if (f.mysql_entry) |e| {
+                if (e.kind == .scalar) {
                     try self.fail(f.span, .aggregate_misuse, f.name_text, "OVER requires an aggregate or window function: {s}", .{f.name_text});
                 }
             }

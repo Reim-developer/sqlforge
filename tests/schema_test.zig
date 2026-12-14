@@ -681,3 +681,25 @@ test "resolution log records checker resolutions" {
         }
     }
 }
+
+test "mysql schema dialect derives and checks core forms" {
+    var s = try schema.fromDdl(alloc,
+        \\CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, a VARCHAR(20), b INT) ENGINE = InnoDB;
+    , schema.mysql);
+    defer s.deinit();
+    const t = s.table("t").?;
+    try std.testing.expectEqual(schema.TypeClass.integer, t.column("id").?.class);
+    try std.testing.expect(!t.column("id").?.nullable);
+    try std.testing.expectEqual(schema.TypeClass.text, t.column("a").?.class);
+    var ok = try checkOk(&s, "SELECT SQL_CALC_FOUND_ROWS id, a FROM t LIMIT 1, 1");
+    defer ok.deinit();
+    var agg = try checkOk(&s, "SELECT a, COUNT(*) FROM t GROUP BY a");
+    defer agg.deinit();
+    var fn_ok = try checkOk(&s, "SELECT NOW(), GROUP_CONCAT(a SEPARATOR ';') FROM t");
+    defer fn_ok.deinit();
+    // ONLY_FULL_GROUP_BY: b is neither grouped nor
+    // functionally dependent on the group key.
+    try checkFails(&s, "SELECT a, b FROM t GROUP BY a", .ungrouped_column);
+    // Derived tables require an alias in MySQL.
+    try checkFails(&s, "SELECT * FROM (SELECT id FROM t)", .missing_alias);
+}
