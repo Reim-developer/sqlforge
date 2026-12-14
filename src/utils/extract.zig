@@ -318,7 +318,7 @@ fn dropRole(drop: *const Drop) Role {
         .collation => .collation_reference,
         .conversion => .conversion_name,
         .database => .database_name,
-        .event_trigger => .trigger_reference,
+        .event_trigger, .event => .trigger_reference,
         .statistics => .statistics_name,
         .routine => .function_reference,
         .text_search_configuration, .text_search_dictionary, .text_search_parser, .text_search_template => .text_search_name,
