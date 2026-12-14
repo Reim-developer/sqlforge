@@ -1440,7 +1440,7 @@ fn stepTable(self: anytype, f: *TableFrame) CheckError!void {
                 .full => for (f.scope.bindings.items()[f.left_start..right_end]) |*b| {
                     b.nullable_side = true;
                 },
-                .inner, .cross => {},
+                .inner, .cross, .straight => {},
             }
             if (j.natural) {
                 try self.mergeNaturalColumns(f.scope, f.left_start, f.right_start, right_end);
@@ -1663,6 +1663,8 @@ fn stepExprStart(self: anytype, f: *ExprFrame) CheckError!void {
                     finishExpr(self, .{ .class = .any, .nullable = true, .is_param = true });
                 },
                 .default => finishExpr(self, .{ .class = .any, .nullable = true }),
+                .variable => finishExpr(self, .{ .class = .any, .nullable = true }),
+                .interval => |n| try pushChild(self, f, n.expr, .unary_done),
                 .column => |qn| {
                     var info = try self.resolveColumn(f.scope, qn, f.ectx.alias_mode) orelse {
                         finishExpr(self, .{ .class = .any, .nullable = true });
@@ -1822,6 +1824,11 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
         .unary_done => {
             var info = self.takeInfo();
             info.clearValue();
+            if (f.expr.kind == .interval) {
+                info.reclassify(.interval);
+                finishExpr(self, info);
+                return;
+            }
             switch (f.expr.kind.unary.op) {
                 .neg, .pos => {
                     if (self.dialect.operator_typing == .strict and
@@ -1833,7 +1840,7 @@ fn stepExprDone(self: anytype, f: *ExprFrame) CheckError!void {
                         info.class = try self.numericOperand(f.expr.span, info);
                     }
                 },
-                .not_ => {
+                .not_, .logical_not => {
                     try self.checkBooleanOperand(f.expr.span, info, "NOT");
                     info.class = .boolean;
                 },
@@ -2197,7 +2204,7 @@ fn stepExprSpine(self: anytype, f: *ExprFrame) CheckError!void {
                         f.stage = .spine_next;
                     }
                 },
-                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .expand, .json, .xml => unreachable,
+                .literal, .column, .parameter, .unary, .case_, .function_call, .extract, .substring, .trim, .position, .overlay, .subquery, .exists, .row, .array, .typed_literal, .default, .overlaps, .row_star, .expand, .json, .xml, .interval, .variable => unreachable,
             }
         },
         .spine_at_done => {
@@ -2553,7 +2560,7 @@ fn seqTotal(expr: *const Expr) usize {
         // Only sequential-child forms reach here;
         // the explicit list keeps the switch
         // exhaustive over Expr.Kind.
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json, .interval, .variable => unreachable,
     };
 }
 
@@ -2593,7 +2600,7 @@ fn seqChild(expr: *const Expr, index: usize) ?*Expr {
         .array => |a| a.elements.constItems()[index],
         .json => |j| json_mod.childAt(j, index),
         .xml => |x| xml_mod.childAt(x, index),
-        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json => unreachable,
+        .literal, .column, .parameter, .unary, .binary, .is_null, .is_truth, .is_distinct_from, .between, .in_, .like, .case_, .cast, .function_call, .extract, .subquery, .exists, .collate, .typed_literal, .subscript, .field, .quantified, .default, .at_time_zone, .row_star, .expand, .is_json, .interval, .variable => unreachable,
     };
 }
 

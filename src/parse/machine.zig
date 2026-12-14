@@ -337,7 +337,9 @@ fn stepQuery(self: anytype, f: *QueryFrame) Error!void {
             // either before the whole LIMIT clause
             // or after it, never both, and always
             // after ORDER BY.
-            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.for_)) {
+            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+                (self.atKw(.for_) or self.atKw(.lock)))
+            {
                 f.q.locking = try self.parseLockingClauses();
                 f.locking_before_limit = true;
                 f.q.span = f.q.span.join(f.q.locking[f.q.locking.len - 1].span);
@@ -348,11 +350,30 @@ fn stepQuery(self: anytype, f: *QueryFrame) Error!void {
         .limit_done => {
             f.q.limit = self.res_limit;
             if (f.q.limit) |l| f.q.span = f.q.span.join(l.span);
-            if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atKw(.for_)) {
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.into)) {
+                if (f.q.body.kind == .select) {
+                    var ctx = self.hookCtx();
+                    try @TypeOf(self.*).Hooks.afterSelectList(&ctx, &f.q.body.kind.select);
+                } else {
+                    return self.fail(.unexpected_token, "INTO");
+                }
+            }
+            if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                @TypeOf(self.*).dialect_desc.mysql_fragments) and
+                (self.atKw(.for_) or self.atKw(.lock)))
+            {
                 if (f.locking_before_limit)
                     return self.fail(.unexpected_token, "end of query");
                 f.q.locking = try self.parseLockingClauses();
                 f.q.span = f.q.span.join(f.q.locking[f.q.locking.len - 1].span);
+            }
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.into)) {
+                if (f.q.body.kind == .select) {
+                    var ctx = self.hookCtx();
+                    try @TypeOf(self.*).Hooks.afterSelectList(&ctx, &f.q.body.kind.select);
+                } else {
+                    return self.fail(.unexpected_token, "INTO");
+                }
             }
             try self.finishQueryHeights(&f.q);
             self.res_query = try self.create(Query, f.q);
@@ -555,7 +576,7 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             // (PostgreSQL adds DISTINCT ON).
             {
                 var ctx = self.hookCtx();
-                f.core.distinct = try @TypeOf(self.*).Hooks.parseDistinct(&ctx);
+                f.core.distinct = try @TypeOf(self.*).Hooks.parseDistinct(&ctx, &f.core);
             }
             f.stage = .items_item;
         },
@@ -651,6 +672,13 @@ fn stepSelectCore(self: anytype, f: *SelectCoreFrame) Error!void {
             if (self.eat(.comma)) {
                 f.stage = .group_item;
                 return;
+            }
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                self.atKw(.with) and self.peekKw(1) == .rollup)
+            {
+                _ = self.advance();
+                _ = self.advance();
+                f.core.group_by_rollup = true;
             }
             f.stage = .having;
         },
@@ -994,7 +1022,12 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                     else => false,
                 };
             };
-            const name = if (table_special_call)
+            const name = if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.dual)) blk: {
+                const tok = self.advance();
+                var parts: SmallVector(Name, 2) = .{};
+                try parts.append(self.arena, try self.internName(tok.span, tok.text));
+                break :blk QualifiedName{ .span = tok.span, .parts = parts };
+            } else if (table_special_call)
                 try self.parseQualifiedNameLoose()
             else if (@TypeOf(self.*).dialect_desc.pg_fragments and
                 self.looksLikeFunctionCall())
@@ -1018,8 +1051,22 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
             // the bare lateral name rejects here.
             const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
             const star = pg and !only_paren and self.eat(.star);
+            var mysql_partitions: []Name = &.{};
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                self.atKw(.partition) and self.peek(1).kind == .lparen)
+            {
+                _ = self.advance();
+                _ = self.advance();
+                var parts_list: SmallVector(Name, 2) = .{};
+                while (true) {
+                    try parts_list.append(self.arena, try self.parseNameLoose());
+                    if (!self.eat(.comma)) break;
+                }
+                _ = try self.expect(.rparen, "')'");
+                mysql_partitions = try self.finishList(Name, 2, &parts_list);
+            }
             const alias = try self.parseOptionalTableAlias();
-            var ref: ast.TableExpr.TableRef = .{ .only = only, .only_paren = only_paren, .star = star, .name = name, .alias = alias };
+            var ref: ast.TableExpr.TableRef = .{ .only = only, .only_paren = only_paren, .star = star, .name = name, .alias = alias, .mysql_partitions = mysql_partitions };
             if (pg and self.atKw(.tablesample)) {
                 if (f.lateral)
                     return self.fail(.unexpected_token, "subquery or function after LATERAL");
@@ -1283,6 +1330,8 @@ fn bpFinish(self: anytype, f: *BpFrame) void {
 fn stepBp(self: anytype, f: *BpFrame) Error!void {
     switch (f.stage) {
         .start => {
+            if (self.mysql_interval_ok and !self.atKw(.interval))
+                self.mysql_interval_ok = false;
             f.stage = .unary_done;
             try pushFrame(self, .{ .unary = .{} });
         },
@@ -1401,6 +1450,25 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
         try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.and_ } });
         return;
     }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.xor)) {
+        if (ast.bp.xor_ <= min_bp) return bpFinish(self, f);
+        _ = self.advance();
+        f.pending_op = .xor;
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.xor_ } });
+        return;
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.atKw(.div) or (self.atKw(.mod) and self.peek(1).kind != .lparen)))
+    {
+        if (ast.bp.multiplicative <= min_bp) return bpFinish(self, f);
+        const op: ast.BinaryOp = if (self.atKw(.div)) .int_div else .mod;
+        _ = self.advance();
+        f.pending_op = op;
+        f.stage = .bin_done;
+        try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.multiplicative } });
+        return;
+    }
     if (self.atKw(.is)) {
         if (ast.bp.comparison <= min_bp) return bpFinish(self, f);
         f.stage = .is_done;
@@ -1454,7 +1522,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     if (self.atKw(.not)) {
         if (self.peekKw(1)) |pk| {
             switch (pk) {
-                .between, .in_, .like, .ilike, .glob, .regexp, .match, .similar => {
+                .between, .in_, .like, .ilike, .glob, .regexp, .match, .similar, .sounds, .rlike => {
                     negated = true;
                     kw_pos = 1;
                 },
@@ -1514,7 +1582,7 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 try pushFrame(self, .{ .in_source = .{} });
                 return;
             },
-            .like, .ilike, .glob, .regexp, .match, .similar => {
+            .like, .ilike, .glob, .regexp, .match, .similar, .rlike, .sounds => {
                 // ILIKE and SIMILAR are PostgreSQL
                 // operators; GLOB, REGEXP, and MATCH
                 // are SQLite operators. In a dialect
@@ -1522,9 +1590,13 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 // the expression (alias position).
                 const desc = @TypeOf(self.*).dialect_desc;
                 const is_pg_op = fk == .ilike or fk == .similar;
-                const is_sqlite_op = fk == .glob or fk == .regexp or fk == .match;
+                const is_sqlite_op = fk == .glob or fk == .match;
                 if ((is_pg_op and !desc.pg_fragments) or
-                    (is_sqlite_op and !desc.sqlite_fragments)) return bpFinish(self, f);
+                    (is_sqlite_op and !desc.sqlite_fragments) or
+                    ((fk == .regexp or fk == .rlike or fk == .sounds) and
+                        !desc.sqlite_fragments and !desc.mysql_fragments)) return bpFinish(self, f);
+                if (fk == .sounds and self.peekKw(if (negated) 2 else 1) != .like)
+                    return bpFinish(self, f);
                 const form_bp = if (desc.pg_fragments)
                     ast.bp.above_comparison
                 else
@@ -1555,14 +1627,16 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
                 if (negated) _ = self.advance();
                 _ = self.advance();
                 if (fk == .similar) _ = try self.expectKw(.to, "TO");
+                if (fk == .sounds) _ = try self.expectKw(.like, "LIKE");
                 f.pending_negated = negated;
                 f.pending_like_op = switch (fk) {
                     .like => .like,
                     .ilike => .ilike,
                     .glob => .glob,
-                    .regexp => .regexp,
+                    .regexp, .rlike => .regexp,
                     .match => .match,
                     .similar => .similar,
+                    .sounds => .sounds_like,
                     else => unreachable,
                 };
                 f.stage = .like_pattern;
@@ -1675,6 +1749,9 @@ fn stepBpLoop(self: anytype, f: *BpFrame) Error!void {
     }
     _ = self.advance();
     f.pending_op = op;
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (op == .add or op == .sub) and self.atKw(.interval))
+        self.mysql_interval_ok = true;
     const right_assoc = op == .pow and @TypeOf(self.*).dialect_desc.pow_right_assoc;
     f.stage = .bin_done;
     try pushFrame(self, .{ .bp = .{ .min_bp = if (right_assoc) bp - 1 else bp } });
@@ -1843,6 +1920,7 @@ fn stepUnary(self: anytype, f: *UnaryFrame) Error!void {
                 .minus => .neg,
                 .plus => .pos,
                 .tilde => .bit_not,
+                .bang => .logical_not,
                 .sqrt_op => .sqrt,
                 .cbrt_op => .cbrt,
                 .custom_op => if (std.mem.eql(u8, t.text, "@")) .abs else null,
@@ -2112,7 +2190,7 @@ fn stepPostfix(self: anytype, f: *PostfixFrame) Error!void {
 }
 
 pub const PrimaryFrame = struct {
-    stage: enum { start, subquery_done, paren_first, row_item, child_done, call_done, exists_done, array_item, array_query_done } = .start,
+    stage: enum { start, subquery_done, paren_first, row_item, child_done, call_done, exists_done, array_item, array_query_done, interval_done, convert_done } = .start,
     open_span: Span = undefined,
     first: ?*Expr = null,
     items: SmallVector(*Expr, 4) = .{},
@@ -2121,6 +2199,22 @@ pub const PrimaryFrame = struct {
 
 fn stepPrimary(self: anytype, f: *PrimaryFrame) Error!void {
     switch (f.stage) {
+        .interval_done => {
+            const operand = self.res_expr.?;
+            const unit = try self.parseNameLoose();
+            self.res_expr = try self.makeExpr(f.open_span.join(unit.span), .{ .interval = .{ .expr = operand, .unit = unit } });
+            popFrame(self);
+            return;
+        },
+        .convert_done => {
+            const operand = self.res_expr.?;
+            _ = try self.expect(.comma, "','");
+            const ty = try self.parseTypeName(true, .type_name);
+            const close = try self.expect(.rparen, "')'");
+            self.res_expr = try self.makeExpr(f.open_span.join(close.span), .{ .cast = .{ .expr = operand, .type_name = ty } });
+            popFrame(self);
+            return;
+        },
         .subquery_done => {
             const q = self.res_query.?;
             self.paren_query_ok = f.saved_paren;
@@ -2284,7 +2378,24 @@ fn stepPrimaryStart(self: anytype, f: *PrimaryFrame) Error!void {
             } } });
             popFrame(self);
         },
+        .at_at => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.expected_expression, "");
+            _ = self.advance(); // @@
+            const qn = try self.parseQualifiedNameLoose();
+            self.res_expr = try self.makeExpr(t.span.join(qn.span), .{ .variable = .{ .system = true, .name = qn } });
+            popFrame(self);
+        },
         .colon_param, .at_param => {
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and t.kind == .at_param) {
+                _ = self.advance();
+                const name = try self.internName(t.span, t.text[1..]);
+                var parts: SmallVector(Name, 2) = .{};
+                try parts.append(self.arena, name);
+                self.res_expr = try self.makeExpr(t.span, .{ .variable = .{ .system = false, .name = .{ .span = t.span, .parts = parts } } });
+                popFrame(self);
+                return;
+            }
             if (!@TypeOf(self.*).dialect_desc.named_params)
                 return self.fail(.expected_expression, "");
             _ = self.advance();
@@ -2418,6 +2529,26 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 popFrame(self);
                 return;
             },
+            .interval => {
+                if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.mysql_interval_ok) {
+                    self.mysql_interval_ok = false;
+                    f.stage = .interval_done;
+                    f.open_span = t.span;
+                    _ = self.advance(); // INTERVAL
+                    try pushFrame(self, .{ .bp = .{ .min_bp = ast.bp.above_comparison } });
+                    return;
+                }
+            },
+            .convert => {
+                if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.peek(1).kind == .lparen) {
+                    f.stage = .convert_done;
+                    f.open_span = t.span;
+                    _ = self.advance(); // CONVERT
+                    _ = try self.expect(.lparen, "'('");
+                    try pushFrame(self, .{ .bp = .{ .min_bp = 0 } });
+                    return;
+                }
+            },
             .case => {
                 f.stage = .child_done;
                 try pushFrame(self, .{ .case_ = .{} });
@@ -2493,31 +2624,36 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 return self.fail(.expected_expression, "");
             },
             .extract => {
-                // Special form syntax is PostgreSQL;
-                // without it the word is a function
-                // name.
-                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                    @TypeOf(self.*).dialect_desc.mysql_fragments) and self.peek(1).kind == .lparen)
+                {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .extract = .{} });
                     return;
                 }
             },
             .substring => {
-                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                    @TypeOf(self.*).dialect_desc.mysql_fragments) and self.peek(1).kind == .lparen)
+                {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .substring = .{} });
                     return;
                 }
             },
             .trim => {
-                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                    @TypeOf(self.*).dialect_desc.mysql_fragments) and self.peek(1).kind == .lparen)
+                {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .trim = .{} });
                     return;
                 }
             },
             .position => {
-                if (@TypeOf(self.*).dialect_desc.pg_fragments and self.peek(1).kind == .lparen) {
+                if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                    @TypeOf(self.*).dialect_desc.mysql_fragments) and self.peek(1).kind == .lparen)
+                {
                     f.stage = .child_done;
                     try pushFrame(self, .{ .position = .{} });
                     return;
@@ -2610,6 +2746,25 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
             return;
         }
     }
+    // MySQL charset introducer: _utf8mb4'...' or
+    // _binary '...', and the national string N'...'.
+    // The introducer rides as a typed literal whose
+    // type name is the charset, so no information
+    // is lost.
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        ((t.text.len > 1 and t.text[0] == '_') or
+            std.ascii.eqlIgnoreCase(t.text, "n")) and
+        self.peek(1).kind == .string)
+    {
+        _ = self.advance();
+        const str_tok = self.advance();
+        var names: SmallVector(Name, 2) = .{};
+        try names.append(self.arena, try self.internName(t.span, t.text));
+        const ty: ast.TypeName = .{ .span = t.span, .names = names };
+        self.res_expr = try self.makeExpr(t.span.join(str_tok.span), .{ .typed_literal = .{ .type_name = ty, .value = try self.decodeStringConcat(str_tok) } });
+        popFrame(self);
+        return;
+    }
     // Function call: qualified name followed by '('.
     // In PostgreSQL the name is a func_name: ADD and
     // LEFT call, BETWEEN and SELECT do not.
@@ -2645,7 +2800,9 @@ fn stepWordPrimary(self: anytype, f: *PrimaryFrame) Error!void {
                 else => false,
             };
         };
-        const qn = if (special_call)
+        const qn = if (@TypeOf(self.*).dialect_desc.mysql_fragments)
+            try self.parseQualifiedNameLoose()
+        else if (special_call)
             try self.parseQualifiedNameLoose()
         else if (@TypeOf(self.*).dialect_desc.pg_fragments)
             try self.parseFuncName()
@@ -2727,7 +2884,7 @@ fn stepNameRest(self: anytype, f: *NameRestFrame) Error!void {
 }
 
 pub const CallFrame = struct {
-    stage: enum { start, arg_item, arg_done, order, order_done, close, suffix_done } = .start,
+    stage: enum { start, arg_item, arg_done, order, order_done, separator_done, close, suffix_done } = .start,
     name: QualifiedName,
     call: ast.FunctionCall = undefined,
 };
@@ -2816,6 +2973,22 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
             f.stage = .order;
         },
         .arg_item => {
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                f.name.parts.len == 1 and f.call.args.len == 1)
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                const date_fn = std.ascii.eqlIgnoreCase(called, "date_add") or
+                    std.ascii.eqlIgnoreCase(called, "date_sub");
+                const add_fn = std.ascii.eqlIgnoreCase(called, "adddate") or
+                    std.ascii.eqlIgnoreCase(called, "subdate");
+                if (date_fn or add_fn) {
+                    if (self.atKw(.interval)) {
+                        self.mysql_interval_ok = true;
+                    } else if (date_fn) {
+                        return self.fail(.unexpected_token, "INTERVAL");
+                    }
+                }
+            }
             f.stage = .arg_done;
             try pushFrame(self, .{ .arg = .{} });
         },
@@ -2837,10 +3010,26 @@ fn stepCall(self: anytype, f: *CallFrame) Error!void {
                 try pushFrame(self, .{ .order = .{} });
                 return;
             }
-            f.stage = .close;
+            f.stage = .separator_done;
+            return;
         },
         .order_done => {
             f.call.order_by = self.res_order_list;
+            f.stage = .separator_done;
+        },
+        .separator_done => {
+            // GROUP_CONCAT(x [ORDER BY ...]
+            // SEPARATOR '...') is a MySQL form.
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                f.name.parts.len == 1 and self.atWord("separator"))
+            {
+                const called = self.interner.str(f.name.parts.constItems()[0].id);
+                if (!std.ascii.eqlIgnoreCase(called, "group_concat"))
+                    return self.fail(.unexpected_token, "')'");
+                _ = self.advance(); // SEPARATOR
+                const t = try self.expect(.string, "separator string");
+                f.call.separator = try self.decodeStringConcat(t);
+            }
             f.stage = .close;
         },
         .close => {
@@ -3064,7 +3253,8 @@ fn stepCast(self: anytype, f: *CastFrame) Error!void {
             // SQLite permits an empty type name in
             // CAST; PostgreSQL requires one.
             const ty = try self.parseTypeName(
-                @TypeOf(self.*).dialect_desc.pg_fragments,
+                @TypeOf(self.*).dialect_desc.pg_fragments or
+                    @TypeOf(self.*).dialect_desc.mysql_fragments,
                 .type_name,
             );
             const close = try self.expect(.rparen, "')'");
@@ -3091,7 +3281,10 @@ fn stepExtract(self: anytype, f: *ExtractFrame) Error!void {
                     const t = self.advance();
                     break :blk try self.internName(t.span, try self.decodeString(t));
                 }
-                break :blk try self.parseName();
+                break :blk if (@TypeOf(self.*).dialect_desc.mysql_fragments)
+                    try self.parseNameLoose()
+                else
+                    try self.parseName();
             };
             _ = try self.expectKw(.from, "FROM");
             f.stage = .src_done;
@@ -3815,6 +4008,16 @@ pub const LimitFrame = struct {
     first: ?*Expr = null,
 };
 
+fn checkMysqlLimitExpr(self: anytype, e: *Expr) Error!void {
+    if (!@TypeOf(self.*).dialect_desc.mysql_fragments) return;
+    if (e.kind != .literal or e.kind.literal != .number)
+        return self.failAt(e.span, .unexpected_token, "integer literal in LIMIT");
+    for (e.kind.literal.number) |c| {
+        if (!std.ascii.isDigit(c))
+            return self.failAt(e.span, .unexpected_token, "integer literal in LIMIT");
+    }
+}
+
 fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
     switch (f.stage) {
         .start => {
@@ -3886,10 +4089,12 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
             popFrame(self);
         },
         .first_done => {
+            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.first = self.res_expr;
             // LIMIT offset, count is a SQLite form;
             // PostgreSQL rejects LIMIT #,#.
-            if (@TypeOf(self.*).dialect_desc.sqlite_fragments and
+            if ((@TypeOf(self.*).dialect_desc.sqlite_fragments or
+                @TypeOf(self.*).dialect_desc.mysql_fragments) and
                 self.eat(.comma))
             {
                 f.limit.offset = f.first;
@@ -3903,11 +4108,13 @@ fn stepLimit(self: anytype, f: *LimitFrame) Error!void {
             f.stage = .loop;
         },
         .count_done => {
+            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.limit.count = self.res_expr;
             f.limit.span = f.start_span.join(self.peek(0).span);
             f.stage = .loop;
         },
         .offset_done => {
+            try checkMysqlLimitExpr(self, self.res_expr.?);
             f.limit.offset = self.res_expr;
             _ = self.eatKw(.row) or self.eatKw(.rows);
             f.limit.span = f.start_span.join(f.limit.offset.?.span);

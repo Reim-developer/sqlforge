@@ -371,6 +371,11 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
                 _ = try self.checkQuery(q, ctes);
             },
             .default_values => {},
+            .set => |set| {
+                for (set.assignments.constItems()) |assignment| {
+                    if (assignment.value == .expr) _ = try self.checkExpr(assignment.value.expr, ctes, ectx);
+                }
+            },
         }
         const target_scope = try self.newScope(ctes);
         const alias_key = if (ins.alias) |a| try self.nameKey(a) else table.key;
@@ -455,6 +460,18 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
             }
         },
         .default_values => {},
+        .set => |set| {
+            // SET assignments name their target
+            // columns; validate each like an UPDATE
+            // assignment against the target scope.
+            const set_scope = try self.newScope(ctes);
+            const set_alias_key = if (ins.alias) |a| try self.nameKey(a) else table.key;
+            const set_alias_display = if (ins.alias) |a| self.nameText(a) else table.name;
+            try set_scope.bindings.append(self.alloc, self.makeBinding(set_alias_key, set_alias_display, cols, table));
+            for (set.assignments.constItems()) |assignment| {
+                try self.checkAssignment(assignment, set_scope, table, cols, strict_table);
+            }
+        },
     }
 
     // Target scope for ON CONFLICT and RETURNING.
@@ -465,6 +482,16 @@ pub fn checkInsert(self: anytype, ins: *const ast.Insert) CheckError![]const Res
 
     for (ins.on_conflicts.constItems()) |oc| {
         try self.checkOnConflict(oc, target_scope, table, cols, strict_table);
+    }
+    if (ins.on_duplicate) |od| {
+        const dup_scope = try self.newScope(target_scope.parent);
+        for (target_scope.bindings.constItems()) |b| try dup_scope.bindings.append(self.alloc, b);
+        if (ins.values_alias) |alias| {
+            try dup_scope.bindings.append(self.alloc, self.makeBinding(try self.nameKey(alias), self.nameText(alias), cols, table));
+        }
+        for (od.assignments.constItems()) |assignment| {
+            try self.checkAssignment(assignment, dup_scope, table, cols, strict_table);
+        }
     }
     return self.checkReturning(ins.returning, target_scope, table, cols, false);
 }
@@ -1230,6 +1257,14 @@ pub fn checkUpdate(self: anytype, upd: *const ast.Update) CheckError![]const Res
     for (upd.from.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, ctes);
     }
+    for (upd.extra_tables.constItems()) |*table_expr| {
+        try self.addTableExpr(scope, table_expr, ctes);
+    }
+    if (upd.table_expr) |expr| {
+        // The leftmost table is already bound as
+        // the target; bind the join remainder.
+        if (expr.kind == .join) try self.addTableExpr(scope, expr.kind.join.right, ctes);
+    }
     try checkDuplicateBindings(self, scope, upd.span);
     if (upd.current_of) |cursor| {
         _ = try self.checkCursorExists(cursor);
@@ -1252,6 +1287,12 @@ pub fn checkDelete(self: anytype, del: *const ast.Delete) CheckError![]const Res
     try scope.bindings.append(self.alloc, try self.bindingFromCols(cols, del.table.alias, table.key, table.name, table));
     for (del.using.constItems()) |*table_expr| {
         try self.addTableExpr(scope, table_expr, ctes);
+    }
+    for (del.extra_tables.constItems()) |*table_expr| {
+        try self.addTableExpr(scope, table_expr, ctes);
+    }
+    if (del.table_expr) |expr| {
+        if (expr.kind == .join) try self.addTableExpr(scope, expr.kind.join.right, ctes);
     }
     try checkDuplicateBindings(self, scope, del.span);
     if (del.current_of) |cursor| {

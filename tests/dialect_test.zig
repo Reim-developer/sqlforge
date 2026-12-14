@@ -269,3 +269,67 @@ test "pg seam fragments round-trip at the ParserType level" {
     try expectPgSeamRoundTrips("SELECT x::INT FROM t WHERE y ILIKE 'a%'");
     try expectPgSeamRoundTrips("SELECT a FROM t WHERE a = ANY (SELECT a FROM u)");
 }
+
+test "mysql core forms round-trip" {
+    const forms = [_][]const u8{
+        "SELECT SQL_CALC_FOUND_ROWS * FROM t LIMIT 1, 1",
+        "SELECT HIGH_PRIORITY SQL_BIG_RESULT DISTINCTROW a FROM t",
+        "SELECT a FROM t GROUP BY a WITH ROLLUP",
+        "SELECT a INTO @v FROM t LIMIT 1",
+        "SELECT a FROM t ORDER BY id LIMIT 1 INTO @v",
+        "SELECT a FROM t FOR UPDATE NOWAIT",
+        "SELECT a FROM t LOCK IN SHARE MODE",
+        "INSERT INTO t (id, a) VALUES (1, 'x') ON DUPLICATE KEY UPDATE a = VALUES(a)",
+        "INSERT INTO t VALUES (7, 'q', 1) AS new ON DUPLICATE KEY UPDATE a = new.a",
+        "INSERT IGNORE INTO t SET a = 's', b = 3",
+        "REPLACE INTO t (id, a) VALUES (1, 'z')",
+        "UPDATE t JOIN u ON t.id = u.id SET t.b = u.b",
+        "DELETE t FROM t JOIN u ON t.id = u.id",
+        "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, a VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4",
+        "CREATE TABLE t (e ENUM('a', 'b') DEFAULT 'a', s SET('x', 'y'), KEY idx_e (e), UNIQUE KEY uq_s (s))",
+        "SELECT 1 DIV 2, 5 MOD 2, id <=> 1, @x := 1, @@global.sql_mode FROM t",
+        "SELECT NOW() + INTERVAL 1 DAY, a REGEXP '^x', a SOUNDS LIKE 'x' FROM t",
+        "SELECT CAST(1 AS UNSIGNED), CONVERT(1, CHAR), _utf8mb4'hi', N'hi'",
+        "SELECT 'a' 'b', `weird name` FROM t",
+        "SELECT 1 FROM DUAL",
+        "CREATE TABLE c (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 4",
+        "CREATE TABLE c LIKE t",
+        "CREATE INDEX idx ON t (a(5)) ALGORITHM = INPLACE LOCK = NONE",
+        "SELECT * FROM t USE INDEX (PRIMARY) IGNORE INDEX FOR ORDER BY (PRIMARY)",
+        "SELECT a FROM t STRAIGHT_JOIN u ON t.id = u.id",
+    };
+    for (forms) |sql| try expectRoundTrips(.mysql, sql);
+}
+
+test "mysql-only forms reject in sqlite and postgres" {
+    const forms = [_][]const u8{
+        "SELECT SQL_CALC_FOUND_ROWS * FROM t",
+        "INSERT INTO t SET a = 1 ON DUPLICATE KEY UPDATE a = 2",
+        "SELECT a FROM t GROUP BY a WITH ROLLUP",
+        "SELECT @x := 1",
+    };
+    for (forms) |sql| {
+        try expectRejects(.sqlite, sql);
+        try expectRejects(.postgres, sql);
+    }
+}
+
+test "mysql rejects forms the oracle rejects" {
+    // MySQL 9.7.4.1 oracle verdicts: ALL with
+    // DISTINCT is an error, LIMIT takes an integer
+    // literal only, REPLACE takes no IGNORE, and
+    // there is no RETURNING clause. SQL_CACHE is
+    // not a modifier in 9.7; it reads as a column
+    // name, so it is not in this list.
+    const forms = [_][]const u8{
+        "SELECT ALL DISTINCT a FROM t",
+        "SELECT a FROM t LIMIT 1 + 1",
+        "REPLACE IGNORE INTO t VALUES (1)",
+        "INSERT INTO t VALUES (1) RETURNING id",
+        "SELECT a FROM t WHERE b > 0 INTO @v GROUP BY a",
+        "SELECT INTERVAL 1 DAY",
+        "SELECT a FROM t FOR UPDATE LIMIT 1",
+        "SELECT DATE_ADD(NOW(), 1)",
+    };
+    for (forms) |sql| try expectRejects(.mysql, sql);
+}

@@ -125,6 +125,17 @@ pub const Options = struct {
     /// no trailing identifier junk, no $name), and
     /// U& string and identifier forms lex.
     pg_identifiers: bool = false,
+    /// Hash line comments (MySQL). Without it, #
+    /// is an operator character.
+    hash_comments: bool = false,
+    /// MySQL string rules: backslash escapes in
+    /// single- and double-quoted strings, and
+    /// double-quoted strings instead of quoted
+    /// identifiers.
+    mysql_strings: bool = false,
+    /// MySQL operator spellings: &&, <=>, and !
+    /// lex as single operators.
+    mysql_operators: bool = false,
 
     /// Lexing switches from a dialect descriptor
     /// (the dialect seam's `Desc`). The lexer does
@@ -138,6 +149,9 @@ pub const Options = struct {
             .nested_comments = desc.nested_comments,
             .bracket_names = desc.bracket_names,
             .pg_identifiers = desc.pg_identifiers,
+            .hash_comments = desc.hash_comments,
+            .mysql_strings = desc.mysql_strings,
+            .mysql_operators = desc.mysql_operators,
         };
     }
 };
@@ -313,6 +327,9 @@ const Lexer = struct {
     /// the remembered run is contiguous with the
     /// previous sign token by construction.
     sign_run_end: usize = 0,
+    /// Open MySQL conditional comments (/*! ... */)
+    /// whose bodies lex as ordinary tokens.
+    conditional_depth: usize = 0,
 
     /// Record a comment spanning `start..end` as
     /// trivia. It trails the previous token when no
@@ -401,7 +418,19 @@ const Lexer = struct {
                 try self.advanceBetweenTokens(i);
                 continue;
             }
-            if (c == '-' and self.cursor.peek(1) == '-') {
+            if (c == '#' and self.options.hash_comments) {
+                const start = self.cursor.startToken();
+                const end = std.mem.indexOfAnyPos(u8, source, start + 1, "\r\n") orelse source.len;
+                try self.recordComment(alloc, .line, start, end);
+                self.cursor.advanceToNoBreak(end);
+                continue;
+            }
+            if (c == '-' and self.cursor.peek(1) == '-' and
+                (!self.options.mysql_strings or
+                    (self.cursor.peek(2) != null and
+                        (isSpace(self.cursor.peek(2).?) or
+                            self.cursor.peek(2).? < 0x20))))
+            {
                 const start = self.cursor.startToken();
                 // A line comment ends at the next line
                 // break (CRLF, LF, or CR) or at end of
@@ -410,6 +439,26 @@ const Lexer = struct {
                 const end = std.mem.indexOfAnyPos(u8, source, start + 2, "\r\n") orelse source.len;
                 try self.recordComment(alloc, .line, start, end);
                 self.cursor.advanceToNoBreak(end);
+                continue;
+            }
+            if (self.options.mysql_strings and c == '*' and
+                self.cursor.peek(1) == '/' and self.conditional_depth > 0)
+            {
+                self.conditional_depth -= 1;
+                try self.advanceBetweenTokens(self.cursor.position() + 2);
+                continue;
+            }
+            if (self.options.mysql_strings and c == '/' and
+                self.cursor.peek(1) == '*' and self.cursor.peek(2) == '!')
+            {
+                // A MySQL conditional comment: the
+                // body is executable SQL. Skip the
+                // /*! opener and any version digits;
+                // the closing */ is skipped above.
+                var i = self.cursor.position() + 3;
+                while (i < source.len and std.ascii.isDigit(source[i])) i += 1;
+                self.conditional_depth += 1;
+                try self.advanceBetweenTokens(i);
                 continue;
             }
             if (c == '/' and self.cursor.peek(1) == '*') {
@@ -425,7 +474,9 @@ const Lexer = struct {
                         // comment with at least one byte of
                         // body; a bare /* at end of input
                         // is an error.
-                        if (!self.options.nested_comments and source.len > start + 2) {
+                        if (!self.options.nested_comments and
+                            !self.options.mysql_strings and source.len > start + 2)
+                        {
                             try self.recordComment(alloc, .block, start, source.len);
                             try self.advanceBetweenTokens(source.len);
                             return true;
@@ -472,6 +523,28 @@ const Lexer = struct {
         // advance.
         var i = self.cursor.position() + 1;
         while (true) {
+            if (self.options.mysql_strings and (quote == '\'' or quote == '"')) {
+                // Backslash escapes the next byte;
+                // a doubled quote also escapes.
+                const hit = std.mem.indexOfAnyPos(u8, source, i, &[_]u8{ '\\', quote }) orelse {
+                    try self.fail(alloc, err_kind, start, source.len);
+                    return;
+                };
+                if (source[hit] == '\\') {
+                    if (hit + 1 >= source.len) {
+                        try self.fail(alloc, err_kind, start, source.len);
+                        return;
+                    }
+                    i = hit + 2;
+                    continue;
+                }
+                if (hit + 1 < source.len and source[hit + 1] == quote) {
+                    i = hit + 2;
+                    continue;
+                }
+                try self.emit(alloc, kind, start, hit + 1);
+                return;
+            }
             const hit = std.mem.indexOfScalarPos(u8, source, i, quote) orelse {
                 try self.fail(alloc, err_kind, start, source.len);
                 return;
@@ -679,6 +752,45 @@ const Lexer = struct {
         const start = self.cursor.startToken();
         const src = self.cursor.source;
         var i = self.cursor.position();
+        if (self.options.mysql_strings) {
+            // An unquoted MySQL identifier may start
+            // with a digit when it is not purely
+            // numeric: 123abc and 1_000 are names,
+            // not numbers. A dot or a well-formed
+            // exponent keeps the numeric reading.
+            var j = i;
+            while (j < src.len and (std.ascii.isAlphanumeric(src[j]) or
+                src[j] == '_' or src[j] == '$')) j += 1;
+            const text = src[i..j];
+            var has_alpha = false;
+            for (text) |c| {
+                if (std.ascii.isAlphabetic(c) or c == '_' or c == '$') has_alpha = true;
+            }
+            const radix_form = text.len > 2 and text[0] == '0' and
+                (text[1] == 'x' or text[1] == 'X' or text[1] == 'b' or text[1] == 'B');
+            const exponent_form = blk: {
+                var k: usize = 0;
+                while (k < text.len and std.ascii.isDigit(text[k])) k += 1;
+                if (k == 0 or k >= text.len) break :blk false;
+                if (text[k] != 'e' and text[k] != 'E') break :blk false;
+                k += 1;
+                if (k >= text.len) break :blk false;
+                while (k < text.len) : (k += 1) {
+                    if (!std.ascii.isDigit(text[k])) break :blk false;
+                }
+                break :blk true;
+            };
+            if (has_alpha and !radix_form and !exponent_form and
+                !(j < src.len and src[j] == '.'))
+            {
+                try self.emitNoBreak(alloc, .word, start, j);
+                return;
+            }
+            if (radix_form and std.mem.indexOfScalar(u8, text, '_') != null) {
+                try self.fail(alloc, .invalid_number, start, j);
+                return;
+            }
+        }
         // Radix-prefixed integers: 0x, 0o, 0b.
         if (src[i] == '0' and i + 1 < src.len and (src[i + 1] == 'x' or src[i + 1] == 'X' or
             src[i + 1] == 'o' or src[i + 1] == 'O' or src[i + 1] == 'b' or src[i + 1] == 'B'))
@@ -775,12 +887,20 @@ const Lexer = struct {
             // longest match wins, anything else is a
             // single-character custom operator.
             const rest = self.cursor.source[start..];
+            if (self.options.mysql_operators and std.mem.startsWith(u8, rest, "@@")) {
+                try self.emitNoBreak(alloc, .at_at, start, start + 2);
+                return;
+            }
             const known = [_][]const u8{
-                "->>", "<=", ">=", "<>", "!=", "==", "||", "<<", ">>", "->",
+                "<=>", "->>", "<=", ">=", "<>", "!=", "==", "||", "<<", ">>", "->", "&&",
             };
             for (known) |op| {
                 if (std.mem.startsWith(u8, rest, op)) {
-                    const kind: Kind = if (std.mem.eql(u8, op, "=="))
+                    const kind: Kind = if (std.mem.eql(u8, op, "<=>"))
+                        .null_safe_eq
+                    else if (std.mem.eql(u8, op, "&&"))
+                        .amp_amp
+                    else if (std.mem.eql(u8, op, "=="))
                         .custom_op
                     else if (std.mem.eql(u8, op, "->>"))
                         .arrow_text
@@ -814,6 +934,14 @@ const Lexer = struct {
                 '&' => .amp,
                 '|' => .pipe,
                 '~' => .tilde,
+                '^' => if (self.options.mysql_operators) .caret else {
+                    try self.fail(alloc, .invalid_character, start, start + 1);
+                    return;
+                },
+                '!' => if (self.options.mysql_operators) .bang else {
+                    try self.fail(alloc, .invalid_character, start, start + 1);
+                    return;
+                },
                 // Any other operator character (@, #,
                 // ^, ! alone, ...) is an unrecognized
                 // token in SQLite.
@@ -1041,7 +1169,7 @@ const Lexer = struct {
             },
             '$' => try self.lexDollar(alloc),
             '\'' => try self.lexQuoted(alloc, .string, '\'', .unterminated_string),
-            '"' => try self.lexQuoted(alloc, .quoted_ident, '"', .unterminated_quoted_ident),
+            '"' => try self.lexQuoted(alloc, if (self.options.mysql_strings) .string else .quoted_ident, '"', if (self.options.mysql_strings) .unterminated_string else .unterminated_quoted_ident),
             '`' => try self.lexQuoted(alloc, .backtick_ident, '`', .unterminated_quoted_ident),
             else => {
                 if (std.ascii.isDigit(c)) {

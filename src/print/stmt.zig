@@ -127,11 +127,53 @@ pub fn printAssignments(w: *Writer, ctx: Ctx, assignments: []const ast.Assignmen
     try printCommaList(w, ctx, assignments, ", ", printAssignment);
 }
 
+pub fn printMysqlOption(w: *Writer, ctx: Ctx, option: ast.MysqlOption) Writer.Error!void {
+    const option_text = ctx.interner.str(option.name.id);
+    // Option names are vocabulary, not identifiers:
+    // print them bare even when a word is reserved
+    // in identifier position (LOCK, COMMENT).
+    try w.writeAll(option_text);
+    const sep = if (option.no_equals or
+        std.mem.indexOfScalar(u8, option_text, ' ') != null) " " else " = ";
+    const row_value = option.value == .expr and option.value.expr.kind == .row;
+    if (option.paren_value and !row_value) try w.writeAll(" (") else if (option.value != .none and !row_value) try w.writeAll(sep) else if (row_value) try w.writeByte(' ');
+    switch (option.value) {
+        .none => {},
+        .name => |name| try printName(w, ctx, name),
+        .string => |value| try printStringLiteral(w, ctx, value),
+        .number => |value| try w.writeAll(value),
+        .expr => |e| try writeExpr(w, ctx, e, 0),
+    }
+    if (option.paren_value and !row_value) try w.writeByte(')');
+}
+
+pub fn printMysqlOptions(w: *Writer, ctx: Ctx, options: []const ast.MysqlOption) Writer.Error!void {
+    for (options) |option| {
+        try w.writeByte(' ');
+        try printMysqlOption(w, ctx, option);
+    }
+}
+
+pub fn printIndexDef(w: *Writer, ctx: Ctx, def: *const ast.IndexDef) Writer.Error!void {
+    try w.writeAll(enumText(@TypeOf(def.kind), def.kind, .{ .index = "INDEX", .unique = "UNIQUE INDEX", .fulltext = "FULLTEXT INDEX", .spatial = "SPATIAL INDEX" }));
+    if (def.name) |name| {
+        try w.writeByte(' ');
+        try printName(w, ctx, name);
+    }
+    if (def.index_type) |name| {
+        try w.writeAll(" USING ");
+        try printName(w, ctx, name);
+    }
+    try printParenList(w, ctx, " (", def.columns, printIndexedColumn);
+    try printMysqlOptions(w, ctx, def.options);
+}
+
 pub fn printIndexedColumn(w: *Writer, ctx: Ctx, col: *const ast.IndexedColumn) Writer.Error!void {
     switch (col.kind) {
         .column => |name| try printName(w, ctx, name),
         .expr => |e| try printParenExpr(w, ctx, e),
     }
+    if (col.prefix_len) |n| try w.print("({d})", .{n});
     try printOptKeywordCollation(w, ctx, " COLLATE ", col.collate);
     try printOptKeywordQualifiedName(w, ctx, " ", col.opclass);
     if (col.opclass_params_present) {
@@ -304,6 +346,35 @@ pub fn printColumnConstraint(w: *Writer, ctx: Ctx, c: *const ast.ColumnConstrain
                 },
             }
         },
+        .auto_increment => try w.writeAll("AUTO_INCREMENT"),
+        .comment => |value| {
+            try w.writeAll("COMMENT ");
+            try printStringLiteral(w, ctx, value);
+        },
+        .character_set => |name| {
+            try w.writeAll("CHARACTER SET ");
+            try printName(w, ctx, name);
+        },
+        .on_update => |e| {
+            try w.writeAll("ON UPDATE ");
+            try writeExpr(w, ctx, e, 0);
+        },
+        .visibility => |visible| try w.writeAll(if (visible) "VISIBLE" else "INVISIBLE"),
+        .srid => |n| try w.print("SRID {d}", .{n}),
+        .key => |name| {
+            try w.writeAll("KEY");
+            if (name) |n| {
+                try w.writeByte(' ');
+                try printName(w, ctx, n);
+            }
+        },
+        .unique_key => |name| {
+            try w.writeAll("UNIQUE KEY");
+            if (name) |n| {
+                try w.writeByte(' ');
+                try printName(w, ctx, n);
+            }
+        },
         .deferrable => |d| {
             if (d.not_deferrable) try w.writeAll("NOT ");
             try w.writeAll("DEFERRABLE");
@@ -471,6 +542,7 @@ pub fn printTableConstraint(w: *Writer, ctx: Ctx, c: *const ast.TableConstraint)
             try w.writeAll("NOT NULL ");
             try printName(w, ctx, name);
         },
+        .index => |def| try printIndexDef(w, ctx, def),
         .empty => {},
     }
     if (c.deferrable) |d| {
@@ -511,9 +583,9 @@ pub fn printExcludeElement(
 pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.Error!void {
     switch (stmt.kind) {
         .query => |q| try printQuery(w, ctx, q),
-        .insert => |*ins| try printInsert(w, ctx, ins),
-        .update => |*upd| try printUpdate(w, ctx, upd),
-        .delete => |*del| try printDelete(w, ctx, del),
+        .insert => |ins| try printInsert(w, ctx, ins),
+        .update => |upd| try printUpdate(w, ctx, upd),
+        .delete => |del| try printDelete(w, ctx, del),
         .merge => |m| try printMerge(w, ctx, m),
         .create_table => |ct| try printCreateTable(w, ctx, ct),
         .create_index => |*ci| try printCreateIndex(w, ctx, ci),
@@ -678,6 +750,8 @@ pub fn printInsertTarget(w: *Writer, ctx: Ctx, target: *const ast.InsertTarget) 
 pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!void {
     try printOptWith(w, ctx, ins.with);
     try w.writeAll(if (ins.replace) "REPLACE" else "INSERT");
+    try w.writeAll(enumText(@TypeOf(ins.priority), ins.priority, .{ .none = "", .low = " LOW_PRIORITY", .high = " HIGH_PRIORITY", .delayed = " DELAYED" }));
+    if (ins.ignore) try w.writeAll(" IGNORE");
     try printOptOrConflict(w, ins.or_conflict);
     try w.writeAll(" INTO ");
     try printQualifiedName(w, ctx, ins.table);
@@ -689,6 +763,18 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
         .values => |rows| try printValues(w, ctx, rows),
         .query => |q| try printQuery(w, ctx, q),
         .default_values => try w.writeAll("DEFAULT VALUES"),
+        .set => |set| {
+            try w.writeAll("SET ");
+            try printAssignments(w, ctx, set.assignments.constItems());
+        },
+    }
+    if (ins.values_alias) |alias| {
+        try w.writeAll(" AS ");
+        try printName(w, ctx, alias);
+    }
+    if (ins.on_duplicate) |od| {
+        try w.writeAll(" ON DUPLICATE KEY UPDATE ");
+        try printAssignments(w, ctx, od.assignments.constItems());
     }
     for (ins.on_conflicts.constItems()) |*oc| {
         try w.writeAll(" ON CONFLICT");
@@ -715,9 +801,15 @@ pub fn printInsert(w: *Writer, ctx: Ctx, ins: *const ast.Insert) Writer.Error!vo
 pub fn printUpdate(w: *Writer, ctx: Ctx, upd: *const ast.Update) Writer.Error!void {
     try printOptWith(w, ctx, upd.with);
     try w.writeAll("UPDATE");
+    if (upd.low_priority) try w.writeAll(" LOW_PRIORITY");
+    if (upd.ignore) try w.writeAll(" IGNORE");
     try printOptOrConflict(w, upd.or_conflict);
     try w.writeByte(' ');
-    try printTableRef(w, ctx, &upd.table);
+    if (upd.table_expr) |expr| try printTableExpr(w, ctx, expr) else try printTableRef(w, ctx, &upd.table);
+    for (upd.extra_tables.constItems()) |*t| {
+        try w.writeAll(", ");
+        try printTableExpr(w, ctx, t);
+    }
     try w.writeAll(" SET ");
     try printAssignments(w, ctx, upd.assignments.constItems());
     try printOptKeywordList(w, ctx, " FROM ", upd.from, printTableExpr);
@@ -733,8 +825,23 @@ pub fn printUpdate(w: *Writer, ctx: Ctx, upd: *const ast.Update) Writer.Error!vo
 
 pub fn printDelete(w: *Writer, ctx: Ctx, del: *const ast.Delete) Writer.Error!void {
     try printOptWith(w, ctx, del.with);
-    try w.writeAll("DELETE FROM ");
-    try printTableRef(w, ctx, &del.table);
+    try w.writeAll("DELETE");
+    if (del.low_priority) try w.writeAll(" LOW_PRIORITY");
+    if (del.quick) try w.writeAll(" QUICK");
+    if (del.ignore) try w.writeAll(" IGNORE");
+    try w.writeByte(' ');
+    if (del.targets.len > 0) {
+        for (del.targets.constItems(), 0..) |target, i| {
+            if (i > 0) try w.writeAll(", ");
+            try printQualifiedName(w, ctx, target);
+        }
+        try w.writeAll(" FROM ");
+    } else try w.writeAll("FROM ");
+    if (del.table_expr) |expr| try printTableExpr(w, ctx, expr) else try printTableRef(w, ctx, &del.table);
+    for (del.extra_tables.constItems()) |*t| {
+        try w.writeAll(", ");
+        try printTableExpr(w, ctx, t);
+    }
     try printOptKeywordList(w, ctx, " USING ", del.using, printTableExpr);
     if (del.current_of) |cursor| {
         try w.writeAll(" WHERE CURRENT OF ");
@@ -863,7 +970,7 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         .session_characteristics => unreachable,
         .transaction_snapshot => |snapshot| {
             try w.writeAll("TRANSACTION SNAPSHOT ");
-            try printStringLiteral(w, snapshot);
+            try printStringLiteral(w, ctx, snapshot);
         },
         .time_zone => |time_zone| {
             try w.writeAll("TIME ZONE ");
@@ -876,12 +983,12 @@ pub fn printSet(w: *Writer, ctx: Ctx, stmt: *const ast.SetStmt) Writer.Error!voi
         },
         .schema => |name| {
             try w.writeAll("SCHEMA ");
-            try printStringLiteral(w, name);
+            try printStringLiteral(w, ctx, name);
         },
         .names => |encoding| {
             try w.writeAll("NAMES ");
             if (encoding) |name| {
-                try printStringLiteral(w, name);
+                try printStringLiteral(w, ctx, name);
             } else {
                 try w.writeAll("DEFAULT");
             }
@@ -1146,7 +1253,7 @@ pub fn printComment(w: *Writer, ctx: Ctx, stmt: *const ast.Comment) Writer.Error
     try printCommentTarget(w, ctx, stmt.target);
     try w.writeAll(" IS ");
     if (stmt.text) |text| {
-        try printStringLiteral(w, text);
+        try printStringLiteral(w, ctx, text);
     } else {
         try w.writeAll("NULL");
     }
@@ -1379,7 +1486,7 @@ fn printRuleAction(w: *Writer, ctx: Ctx, action: *const ast.CreateRule.Action) W
             try printName(w, ctx, notify.channel);
             if (notify.payload) |payload| {
                 try w.writeAll(", ");
-                try printStringLiteral(w, payload);
+                try printStringLiteral(w, ctx, payload);
             }
         },
     }
@@ -1482,12 +1589,12 @@ pub fn printRoleOptions(w: *Writer, ctx: Ctx, options: *const ast.RoleOptions) W
         .null => try w.writeAll(" PASSWORD NULL"),
         .value => |value| {
             try w.writeAll(" PASSWORD ");
-            try printStringLiteral(w, value);
+            try printStringLiteral(w, ctx, value);
         },
     }
     if (options.valid_until) |valid_until| {
         try w.writeAll(" VALID UNTIL ");
-        try printStringLiteral(w, valid_until);
+        try printStringLiteral(w, ctx, valid_until);
     }
     if (options.in_role.len > 0) {
         try w.writeAll(" IN ROLE ");
@@ -1866,7 +1973,7 @@ pub fn printCreateAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.CreateAggrega
     if (options.initcond) |v| {
         try joiner.next(w);
         try w.writeAll("INITCOND = ");
-        try printStringLiteral(w, v);
+        try printStringLiteral(w, ctx, v);
     }
     if (options.msfunc) |v| {
         try joiner.next(w);
@@ -1904,7 +2011,7 @@ pub fn printCreateAggregate(w: *Writer, ctx: Ctx, stmt: *const ast.CreateAggrega
     if (options.minitcond) |v| {
         try joiner.next(w);
         try w.writeAll("MINITCOND = ");
-        try printStringLiteral(w, v);
+        try printStringLiteral(w, ctx, v);
     }
     if (options.sortop) |v| {
         try joiner.next(w);
@@ -1968,7 +2075,7 @@ fn printCreateForeignTable(
 
 fn printCreateTableForm(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable, foreign: bool) Writer.Error!void {
     try w.writeAll("CREATE ");
-    if (ct.temp) try w.writeAll("TEMP ");
+    if (ct.temp) try w.writeAll(if (ctx.mode == .mysql) "TEMPORARY " else "TEMP ");
     if (ct.unlogged) try w.writeAll("UNLOGGED ");
     if (foreign) try w.writeAll("FOREIGN ");
     try w.writeAll("TABLE ");
@@ -2018,6 +2125,10 @@ fn printCreateTableForm(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable, foreig
             }
             try w.writeByte(')');
         }
+    } else if (ct.mysql_like) |like| {
+        try w.writeAll(" LIKE ");
+        try printQualifiedName(w, ctx, like);
+        return;
     } else if (ct.as_execute) |execute_stmt| {
         try printOptParenList(w, ctx, " (", ct.as_columns, printName);
         try printPgTableTail(w, ctx, ct);
@@ -2028,6 +2139,7 @@ fn printCreateTableForm(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable, foreig
     } else if (ct.as_query) |q| {
         try printOptParenList(w, ctx, " (", ct.as_columns, printName);
         try printPgTableTail(w, ctx, ct);
+        try printMysqlOptions(w, ctx, ct.mysql_options);
         try w.writeAll(" AS ");
         try printQuery(w, ctx, q);
         try printWithData(w, ct.with_data);
@@ -2098,6 +2210,8 @@ fn printCreateTableForm(w: *Writer, ctx: Ctx, ct: *const ast.CreateTable, foreig
         }
     } else {
         try printPgTableTail(w, ctx, ct);
+        try printMysqlOptions(w, ctx, ct.mysql_options);
+        try printMysqlOptions(w, ctx, ct.mysql_partition_options);
     }
 }
 
@@ -2188,6 +2302,8 @@ pub fn printPartitionBoundItem(w: *Writer, ctx: Ctx, item: *const ast.PartitionB
 fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Error!void {
     try w.writeAll("CREATE ");
     if (ci.unique) try w.writeAll("UNIQUE ");
+    if (ci.kind == .fulltext) try w.writeAll("FULLTEXT ");
+    if (ci.kind == .spatial) try w.writeAll("SPATIAL ");
     try w.writeAll("INDEX ");
     if (ci.concurrently) try w.writeAll("CONCURRENTLY ");
     if (ci.if_not_exists) try w.writeAll("IF NOT EXISTS ");
@@ -2207,6 +2323,7 @@ fn printCreateIndex(w: *Writer, ctx: Ctx, ci: *const ast.CreateIndex) Writer.Err
     }
     try printOptKeywordName(w, ctx, " TABLESPACE ", ci.tablespace);
     try printOptKeywordExpr(w, ctx, " WHERE ", ci.where);
+    try printMysqlOptions(w, ctx, ci.mysql_options);
 }
 
 fn printCreateView(w: *Writer, ctx: Ctx, cv: *const ast.CreateView) Writer.Error!void {
@@ -2285,7 +2402,7 @@ fn printCreateTrigger(w: *Writer, ctx: Ctx, ct: *const ast.CreateTrigger) Writer
 
 /// Print a function body string dollar-quoted,
 /// choosing a tag the body does not contain.
-fn printBodyString(w: *Writer, body: []const u8) Writer.Error!void {
+fn printBodyString(w: *Writer, ctx: Ctx, body: []const u8) Writer.Error!void {
     const tags = [_][]const u8{ "$$", "$body$", "$sqlforge$" };
     for (tags) |tag| {
         if (std.mem.indexOf(u8, body, tag) == null) {
@@ -2297,7 +2414,7 @@ fn printBodyString(w: *Writer, body: []const u8) Writer.Error!void {
     }
     // A body containing every tag still prints as
     // a plain string literal.
-    try printStringLiteral(w, body);
+    try printStringLiteral(w, ctx, body);
 }
 
 pub fn printFunctionArg(w: *Writer, ctx: Ctx, arg: *const ast.FunctionArg) Writer.Error!void {
@@ -2365,9 +2482,8 @@ fn printSetClauseBodyMode(
 }
 
 fn printSetValue(w: *Writer, ctx: Ctx, value: *const ast.FunctionOptions.SetClause.SetValue) Writer.Error!void {
-    _ = ctx;
     switch (value.*) {
-        .string => |s| try printStringLiteral(w, s),
+        .string => |s| try printStringLiteral(w, ctx, s),
         .word => |word| {
             // A word that does not re-parse bare
             // (for example $user) prints quoted.
@@ -2422,7 +2538,7 @@ fn printFunctionOptions(
                 try w.writeAll(" AS ");
                 for (strings.constItems(), 0..) |s, i| {
                     if (i > 0) try w.writeAll(", ");
-                    try printBodyString(w, s);
+                    try printBodyString(w, ctx, s);
                 }
             },
             .atomic => |stmts| {
@@ -2496,8 +2612,7 @@ fn printCompositeAttr(w: *Writer, ctx: Ctx, attr: *const ast.CreateType.Composit
 }
 
 fn printEnumLabel(w: *Writer, ctx: Ctx, label: *const []const u8) Writer.Error!void {
-    _ = ctx;
-    try printStringLiteral(w, label.*);
+    try printStringLiteral(w, ctx, label.*);
 }
 
 fn printCreateType(w: *Writer, ctx: Ctx, ct: *const ast.CreateType) Writer.Error!void {
@@ -2570,6 +2685,7 @@ fn printBaseFunction(
 /// literal.
 fn printBaseText(
     w: *Writer,
+    ctx: Ctx,
     joiner: *Joiner,
     keyword: []const u8,
     text: ?[]const u8,
@@ -2578,7 +2694,7 @@ fn printBaseText(
         try joiner.next(w);
         try w.writeAll(keyword);
         try w.writeAll(" = ");
-        try printStringLiteral(w, value);
+        try printStringLiteral(w, ctx, value);
     }
 }
 
@@ -2587,6 +2703,7 @@ fn printBaseText(
 /// literal otherwise.
 fn printBaseName(
     w: *Writer,
+    ctx: Ctx,
     joiner: *Joiner,
     keyword: []const u8,
     text: ?[]const u8,
@@ -2608,7 +2725,7 @@ fn printBaseName(
         if (bare) {
             try w.writeAll(value);
         } else {
-            try printStringLiteral(w, value);
+            try printStringLiteral(w, ctx, value);
         }
     }
 }
@@ -2644,14 +2761,14 @@ fn printBaseTypeOptions(
         else
             "PASSEDBYVALUE = false");
     }
-    try printBaseName(w, &joiner, "ALIGNMENT", opts.alignment);
-    try printBaseName(w, &joiner, "STORAGE", opts.storage);
+    try printBaseName(w, ctx, &joiner, "ALIGNMENT", opts.alignment);
+    try printBaseName(w, ctx, &joiner, "STORAGE", opts.storage);
     if (opts.like) |*ty| {
         try joiner.next(w);
         try w.writeAll("LIKE = ");
         try printTypeName(w, ctx, ty);
     }
-    try printBaseText(w, &joiner, "CATEGORY", opts.category);
+    try printBaseText(w, ctx, &joiner, "CATEGORY", opts.category);
     if (opts.preferred) |preferred| {
         try joiner.next(w);
         try w.writeAll(if (preferred)
@@ -2659,13 +2776,13 @@ fn printBaseTypeOptions(
         else
             "PREFERRED = false");
     }
-    try printBaseText(w, &joiner, "DEFAULT", opts.default_value);
+    try printBaseText(w, ctx, &joiner, "DEFAULT", opts.default_value);
     if (opts.element) |*ty| {
         try joiner.next(w);
         try w.writeAll("ELEMENT = ");
         try printTypeName(w, ctx, ty);
     }
-    try printBaseText(w, &joiner, "DELIMITER", opts.delimiter);
+    try printBaseText(w, ctx, &joiner, "DELIMITER", opts.delimiter);
     for (opts.generic_options.constItems()) |*option| {
         try joiner.next(w);
         // A generic option named like a recognized
@@ -2693,7 +2810,7 @@ fn printBaseTypeOptions(
         if (option.value) |value| {
             try w.writeAll(" = ");
             switch (value.kind) {
-                .string => try printStringLiteral(w, value.text),
+                .string => try printStringLiteral(w, ctx, value.text),
                 .number, .name => try w.writeAll(value.text),
             }
         }
@@ -2797,11 +2914,11 @@ fn printCreateExtension(w: *Writer, ctx: Ctx, ce: *const ast.CreateExtension) Wr
         try printOptKeywordName(w, ctx, " SCHEMA ", ce.schema);
         if (ce.version) |version| {
             try w.writeAll(" VERSION ");
-            try printStringLiteral(w, version);
+            try printStringLiteral(w, ctx, version);
         }
         if (ce.from_version) |version| {
             try w.writeAll(" FROM ");
-            try printStringLiteral(w, version);
+            try printStringLiteral(w, ctx, version);
         }
     }
     if (ce.cascade) try w.writeAll(" CASCADE");
@@ -3049,7 +3166,7 @@ fn printCreateSubscription(
     switch (stmt.source) {
         .connection => |conninfo| {
             try w.writeAll(" CONNECTION ");
-            try printStringLiteral(w, conninfo);
+            try printStringLiteral(w, ctx, conninfo);
         },
         .server => |server| {
             try w.writeAll(" SERVER ");
@@ -3084,7 +3201,7 @@ fn printAlterSubscription(
     switch (stmt.action) {
         .connection => |conninfo| {
             try w.writeAll(" CONNECTION ");
-            try printStringLiteral(w, conninfo);
+            try printStringLiteral(w, ctx, conninfo);
         },
         .server => |server| {
             try w.writeAll(" SERVER ");
@@ -3216,11 +3333,11 @@ fn printCreateServer(
     try printName(w, ctx, v.name);
     if (v.type_) |type_| {
         try w.writeAll(" TYPE ");
-        try printStringLiteral(w, type_);
+        try printStringLiteral(w, ctx, type_);
     }
     if (v.version) |version| {
         try w.writeAll(" VERSION ");
-        try printStringLiteral(w, version);
+        try printStringLiteral(w, ctx, version);
     }
     try w.writeAll(" FOREIGN DATA WRAPPER ");
     try printName(w, ctx, v.fdw);
@@ -3238,7 +3355,7 @@ fn printAlterServer(
         .clauses => |clauses| {
             if (clauses.version) |version| {
                 try w.writeAll(" VERSION ");
-                try printStringLiteral(w, version);
+                try printStringLiteral(w, ctx, version);
             }
             try printForeignOptions(w, ctx, clauses.options.constItems(), clauses.options_present);
         },
@@ -3374,7 +3491,7 @@ fn printTablespaceOption(
     try printName(w, ctx, option.name);
     try w.writeAll(" = ");
     if (option.string) {
-        try printStringLiteral(w, option.value);
+        try printStringLiteral(w, ctx, option.value);
     } else {
         try w.writeAll(option.value);
     }
@@ -3392,7 +3509,7 @@ fn printCreateTablespace(
         try printName(w, ctx, owner);
     }
     try w.writeAll(" LOCATION ");
-    try printStringLiteral(w, v.location);
+    try printStringLiteral(w, ctx, v.location);
     if (v.options_present) {
         try printParenList(w, ctx, " WITH (", v.options, printTablespaceOption);
     }
@@ -3431,7 +3548,7 @@ fn printCollationOption(
     try printName(w, ctx, opt.name);
     try w.writeAll(" = ");
     switch (opt.value) {
-        .string => |text| try printStringLiteral(w, text),
+        .string => |text| try printStringLiteral(w, ctx, text),
         .boolean => |b| try w.writeAll(if (b) "true" else "false"),
         .name => |name| try printName(w, ctx, name),
     }
@@ -3486,9 +3603,9 @@ fn printCreateConversion(
     try w.writeAll("CONVERSION ");
     try printQualifiedName(w, ctx, v.name);
     try w.writeAll(" FOR ");
-    try printStringLiteral(w, v.source_encoding);
+    try printStringLiteral(w, ctx, v.source_encoding);
     try w.writeAll(" TO ");
-    try printStringLiteral(w, v.target_encoding);
+    try printStringLiteral(w, ctx, v.target_encoding);
     try w.writeAll(" FROM ");
     try printQualifiedName(w, ctx, v.function);
 }
@@ -3531,7 +3648,7 @@ fn printDatabaseOption(
     if (opt.equals) try w.writeAll(" =");
     try w.writeAll(" ");
     switch (opt.value) {
-        .string => |value| try printStringLiteral(w, value),
+        .string => |value| try printStringLiteral(w, ctx, value),
         .number => |value| try w.writeAll(value),
         .name => |name| try printName(w, ctx, name),
         .boolean => |b| try w.writeAll(if (b) "true" else "false"),
@@ -3630,7 +3747,7 @@ fn printCreateEventTrigger(
         try w.writeAll(" WHEN TAG IN (");
         for (v.tags.constItems(), 0..) |tag, i| {
             if (i > 0) try w.writeAll(", ");
-            try printStringLiteral(w, tag);
+            try printStringLiteral(w, ctx, tag);
         }
         try w.writeAll(")");
     }
@@ -3826,7 +3943,7 @@ fn printAlterExtension(
             try w.writeAll(" UPDATE");
             if (version) |text| {
                 try w.writeAll(" TO ");
-                try printStringLiteral(w, text);
+                try printStringLiteral(w, ctx, text);
             }
         },
         .set_schema => |schema| {
@@ -3943,7 +4060,7 @@ pub fn printTextSearchOption(
     try w.writeAll(" = ");
     switch (option.value) {
         .name => |name| try printQualifiedName(w, ctx, name),
-        .string => |value| try printStringLiteral(w, value),
+        .string => |value| try printStringLiteral(w, ctx, value),
         .boolean => |value| try w.writeAll(if (value) "true" else "false"),
     }
 }
@@ -4325,7 +4442,7 @@ pub fn printFdwOption(
     try printName(w, ctx, option.name);
     if (option.value) |value| {
         try w.writeByte(' ');
-        try printStringLiteral(w, value);
+        try printStringLiteral(w, ctx, value);
     }
 }
 
@@ -4447,17 +4564,17 @@ fn printAlterType(
         .add_value => |*add| {
             try w.writeAll(" ADD VALUE ");
             if (add.if_not_exists) try w.writeAll("IF NOT EXISTS ");
-            try printStringLiteral(w, add.value);
+            try printStringLiteral(w, ctx, add.value);
             if (add.position) |position| {
                 try w.writeAll(if (position.before) " BEFORE " else " AFTER ");
-                try printStringLiteral(w, position.value);
+                try printStringLiteral(w, ctx, position.value);
             }
         },
         .rename_value => |*rename| {
             try w.writeAll(" RENAME VALUE ");
-            try printStringLiteral(w, rename.from);
+            try printStringLiteral(w, ctx, rename.from);
             try w.writeAll(" TO ");
-            try printStringLiteral(w, rename.to);
+            try printStringLiteral(w, ctx, rename.to);
         },
         .rename_to => |name| {
             try w.writeAll(" RENAME TO ");
@@ -4720,6 +4837,15 @@ pub fn printTableRef(w: *Writer, ctx: Ctx, ref: *const ast.TableExpr.TableRef) W
             try w.writeByte(')');
         }
     }
+    if (ref.mysql_partitions.len > 0) {
+        try w.writeAll(" PARTITION (");
+        for (ref.mysql_partitions, 0..) |part, i| {
+            if (i > 0) try w.writeAll(", ");
+            try printName(w, ctx, part);
+        }
+        try w.writeByte(')');
+    }
+    try printMysqlOptions(w, ctx, ref.mysql_hints);
     if (ref.indexed_by) |idx| {
         try w.writeAll(" INDEXED BY ");
         try printName(w, ctx, idx);
@@ -4992,15 +5118,15 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
         },
         .commit_prepared => |id| {
             try w.writeAll("COMMIT PREPARED ");
-            try printStringLiteral(w, id);
+            try printStringLiteral(w, ctx, id);
         },
         .rollback_prepared => |id| {
             try w.writeAll("ROLLBACK PREPARED ");
-            try printStringLiteral(w, id);
+            try printStringLiteral(w, ctx, id);
         },
         .prepare_transaction => |id| {
             try w.writeAll("PREPARE TRANSACTION ");
-            try printStringLiteral(w, id);
+            try printStringLiteral(w, ctx, id);
         },
         .call => |*call| {
             try w.writeAll("CALL ");
@@ -5079,10 +5205,10 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             switch (copy.endpoint) {
                 .stdin => try w.writeAll("STDIN"),
                 .stdout => try w.writeAll("STDOUT"),
-                .file => |path| try printStringLiteral(w, path),
+                .file => |path| try printStringLiteral(w, ctx, path),
                 .program => |command| {
                     try w.writeAll("PROGRAM ");
-                    try printStringLiteral(w, command);
+                    try printStringLiteral(w, ctx, command);
                 },
             }
             if (copy.options.len != 0) {
@@ -5132,7 +5258,7 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             try printName(w, ctx, notify.channel);
             if (notify.payload) |payload| {
                 try w.writeAll(", ");
-                try printStringLiteral(w, payload);
+                try printStringLiteral(w, ctx, payload);
             }
         },
         .unlisten => |channel| {
@@ -5155,13 +5281,13 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
         .checkpoint => try w.writeAll("CHECKPOINT"),
         .load => |library| {
             try w.writeAll("LOAD ");
-            try printStringLiteral(w, library);
+            try printStringLiteral(w, ctx, library);
         },
         .cluster => |*cluster| try printCluster(w, ctx, "CLUSTER", cluster, false),
         .repack => |*repack| try printCluster(w, ctx, "REPACK", repack, true),
         .wait_for_lsn => |*wait| {
             try w.writeAll("WAIT FOR LSN ");
-            try printStringLiteral(w, wait.lsn);
+            try printStringLiteral(w, ctx, wait.lsn);
             if (wait.options.len != 0) {
                 try w.writeAll(" WITH ");
                 try printOptionList(w, ctx, wait.options.constItems());
@@ -5177,7 +5303,7 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
             try printCommentTarget(w, ctx, label.target);
             try w.writeAll(" IS ");
             if (label.label) |text| {
-                try printStringLiteral(w, text);
+                try printStringLiteral(w, ctx, text);
             } else {
                 try w.writeAll("NULL");
             }
@@ -5229,7 +5355,7 @@ pub fn printUtility(w: *Writer, ctx: Ctx, stmt: *const ast.Utility) Writer.Error
                 try printName(w, ctx, language);
                 try w.writeByte(' ');
             }
-            try printStringLiteral(w, do_stmt.body);
+            try printStringLiteral(w, ctx, do_stmt.body);
         },
     }
 }
@@ -5269,7 +5395,7 @@ fn printOptionListMode(
             try w.writeAll(if (eq) " = " else " ");
             switch (value) {
                 .word => |word| try w.writeAll(word),
-                .string => |string| try printStringLiteral(w, string),
+                .string => |string| try printStringLiteral(w, ctx, string),
                 .number => |number| try w.writeAll(number),
                 .star => try w.writeByte('*'),
                 .columns => |columns| {

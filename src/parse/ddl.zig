@@ -61,6 +61,11 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
     ct.if_not_exists = try self.eatIfNotExists();
     ct.name = try self.parseQualifiedNameOrString();
     const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    if (mysql and self.eatKw(.like)) {
+        ct.mysql_like = try self.parseQualifiedNameOrString();
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
+    }
     // CREATE TABLE name PARTITION OF parent ... is a
     // PostgreSQL form.
     if (pg and self.atKw(.partition) and self.peekKw(1) == .of) {
@@ -107,6 +112,14 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         _ = try self.expect(.rparen, "')'");
         if (pg) {
             try self.parsePgTableTail(&ct, true, true);
+        } else if (mysql) {
+            ct.mysql_options = try self.parseMysqlTableOptions();
+            ct.mysql_partition_options = try self.parseMysqlPartitionOptions();
+            if (self.eatKw(.as)) {
+                ct.as_query = try self.parseQuery();
+            } else if (self.atKw(.select) or self.atKw(.with)) {
+                ct.as_query = try self.parseQuery();
+            }
         } else {
             try self.parseTableOptions(&ct);
         }
@@ -126,7 +139,15 @@ pub fn parseCreateTable(self: anytype, temp: bool, unlogged: bool) Error!Stateme
         }
         return self.fail(.unexpected_token, "'(' or AS");
     }
+    if (mysql) {
+        ct.mysql_options = try self.parseMysqlTableOptions();
+        ct.mysql_partition_options = try self.parseMysqlPartitionOptions();
+    }
     if (self.eatKw(.as)) {
+        ct.as_query = try self.parseQuery();
+        return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
+    }
+    if (mysql and (self.atKw(.select) or self.atKw(.with))) {
         ct.as_query = try self.parseQuery();
         return .{ .span = start.span, .kind = .{ .create_table = try self.create(ast.CreateTable, ct) } };
     }
@@ -646,20 +667,23 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         ci.concurrently = true;
     }
     ci.if_not_exists = try self.eatIfNotExists();
-    if (!self.atKw(.on)) {
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    if (!self.atKw(.on) and !(mysql and self.atKw(.using))) {
         ci.name = try self.parseQualifiedNameOrString();
-    } else if (!@TypeOf(self.*).dialect_desc.pg_fragments) {
+    } else if (!@TypeOf(self.*).dialect_desc.pg_fragments and !mysql) {
         // SQLite requires an index name.
         return self.fail(.expected_identifier, "index name");
+    }
+    if (mysql and self.eatKw(.using)) {
+        ci.method = try self.parseNameLoose();
     }
     _ = try self.expectKw(.on, "ON");
     if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.only)) {
         ci.only = true;
     }
     ci.table = try self.parseQualifiedNameOrString();
-    // Index access methods are a PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) {
-        ci.method = try self.parseName();
+    if ((@TypeOf(self.*).dialect_desc.pg_fragments or mysql) and self.eatKw(.using)) {
+        ci.method = try self.parseNameLoose();
     }
     _ = try self.expect(.lparen, "'('");
     ci.columns = try self.parseIndexedColumnList();
@@ -686,6 +710,27 @@ pub fn parseCreateIndex(self: anytype, unique: bool) Error!Statement {
         if (self.eatWord("tablespace")) {
             ci.tablespace = try self.parseName();
         }
+    }
+    if (mysql) {
+        var opts: SmallVector(ast.MysqlOption, 4) = .{};
+        const index_opts = try self.parseMysqlIndexOptions(&ci.method);
+        for (index_opts) |opt| try opts.append(self.arena, opt);
+        // ALGORITHM and LOCK options follow the
+        // index options in any order.
+        while (self.atWord("algorithm") or self.atWord("lock")) {
+            const opt_start = self.advance();
+            var upper: [16]u8 = undefined;
+            var option: ast.MysqlOption = .{
+                .span = opt_start.span,
+                .name = try self.internName(opt_start.span, std.ascii.upperString(&upper, opt_start.text)),
+            };
+            _ = self.eat(.eq);
+            option.value = .{ .name = try self.parseNameLoose() };
+            try opts.append(self.arena, option);
+            const more = try self.parseMysqlIndexOptions(&ci.method);
+            for (more) |opt| try opts.append(self.arena, opt);
+        }
+        ci.mysql_options = try self.finishList(ast.MysqlOption, 4, &opts);
     }
     if (self.eatKw(.where)) {
         ci.where = try self.parseExpr();
@@ -1031,7 +1076,7 @@ pub fn parseCreate(self: anytype) Error!Statement {
     const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
     // CREATE OR REPLACE is a PostgreSQL form.
     var or_replace = false;
-    if (pg and self.eatKw(.or_)) {
+    if ((pg or @TypeOf(self.*).dialect_desc.mysql_fragments) and self.eatKw(.or_)) {
         _ = try self.expectKw(.replace, "REPLACE");
         or_replace = true;
     }
@@ -1135,6 +1180,15 @@ pub fn parseCreate(self: anytype) Error!Statement {
         return self.fail(.unexpected_token, "TABLE, VIEW, or TRIGGER");
     }
     const unique = self.eatKw(.unique);
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.atKw(.fulltext) or self.atKw(.spatial)))
+    {
+        const kind: @FieldType(ast.CreateIndex, "kind") = if (self.atKw(.fulltext)) .fulltext else .spatial;
+        _ = self.advance();
+        var stmt = try self.parseCreateIndex(unique);
+        stmt.kind.create_index.kind = kind;
+        return stmt;
+    }
     if (self.atKw(.index)) return try self.parseCreateIndex(unique);
     return self.fail(.unexpected_token, "TABLE, INDEX, VIEW, or TRIGGER");
 }
@@ -1203,8 +1257,13 @@ pub fn parseDrop(self: anytype) Error!Statement {
         on_table = try self.parseQualifiedNameOrString();
     }
     var behavior: @FieldType(ast.Drop, "behavior") = null;
-    // CASCADE / RESTRICT behaviors are PostgreSQL forms.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments) self.parseOptBehavior(&behavior);
+    if (@TypeOf(self.*).dialect_desc.pg_fragments or
+        @TypeOf(self.*).dialect_desc.mysql_fragments) self.parseOptBehavior(&behavior);
+    if (kind == .index and @TypeOf(self.*).dialect_desc.mysql_fragments and
+        self.eatKw(.on))
+    {
+        on_table = try self.parseQualifiedNameOrString();
+    }
     return .{
         .span = start.span,
         .kind = .{ .drop = .{

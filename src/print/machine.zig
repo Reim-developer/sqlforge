@@ -211,6 +211,59 @@ pub const QueryFrame = struct {
     index: usize = 0,
 };
 
+fn printMysqlOption(w: *Writer, ctx: Ctx, option: ast.MysqlOption) Writer.Error!void {
+    const option_text = ctx.interner.str(option.name.id);
+    if (std.mem.indexOfScalar(u8, option_text, ' ') != null) try w.writeAll(option_text) else try printName(w, ctx, option.name);
+    switch (option.value) {
+        .none => {},
+        .name => |name| {
+            try w.writeByte(' ');
+            try printName(w, ctx, name);
+        },
+        .string => |value| {
+            try w.writeByte(' ');
+            try printStringLiteral(w, ctx, value);
+        },
+        .number => |value| {
+            try w.writeByte(' ');
+            try w.writeAll(value);
+        },
+        .expr => |e| {
+            try w.writeByte(' ');
+            try expr_mod.writeExpr(w, ctx, e, 0);
+        },
+    }
+}
+
+fn printMysqlSelectInto(w: *Writer, ctx: Ctx, into: *const ast.MysqlSelectInto) Writer.Error!void {
+    try w.writeAll(" INTO ");
+    switch (into.kind) {
+        .variables => |vars| {
+            for (vars, 0..) |name, i| {
+                if (i > 0) try w.writeAll(", ");
+                try w.writeByte('@');
+                try printName(w, ctx, name);
+            }
+        },
+        .outfile => |out| {
+            try w.writeAll("OUTFILE ");
+            try printStringLiteral(w, ctx, out.path);
+            if (out.charset) |cs| {
+                try w.writeAll(" CHARACTER SET ");
+                try printName(w, ctx, cs);
+            }
+            for (out.options) |option| {
+                try w.writeByte(' ');
+                try printMysqlOption(w, ctx, option);
+            }
+        },
+        .dumpfile => |path| {
+            try w.writeAll("DUMPFILE ");
+            try printStringLiteral(w, ctx, path);
+        },
+    }
+}
+
 fn stepQuery(w: *Writer, ctx: Ctx, f: *QueryFrame) Writer.Error!void {
     switch (f.stage) {
         .start => {
@@ -556,11 +609,21 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
             f.stage = .items;
         },
         .items => {
+            if (f.core.mysql) |m| {
+                if (m.high_priority) try w.writeAll("HIGH_PRIORITY ");
+                if (m.straight_join) try w.writeAll("STRAIGHT_JOIN ");
+                if (m.sql_small_result) try w.writeAll("SQL_SMALL_RESULT ");
+                if (m.sql_big_result) try w.writeAll("SQL_BIG_RESULT ");
+                if (m.sql_buffer_result) try w.writeAll("SQL_BUFFER_RESULT ");
+                if (m.sql_no_cache) try w.writeAll("SQL_NO_CACHE ");
+                if (m.sql_calc_found_rows) try w.writeAll("SQL_CALC_FOUND_ROWS ");
+            }
             f.stage = .from;
             f.index = 0;
             try pushFrame(ctx, .{ .select_list = .{ .items = f.core.items.constItems() } });
         },
         .from => {
+            if (f.core.mysql) |m| if (m.into) |into| try printMysqlSelectInto(w, ctx, into);
             if (f.core.into) |into| {
                 try w.writeAll(" INTO ");
                 switch (into.scope) {
@@ -624,6 +687,7 @@ fn stepCore(w: *Writer, ctx: Ctx, f: *CoreFrame) Writer.Error!void {
                 f.stage = .group;
                 return;
             }
+            if (f.core.group_by_rollup) try w.writeAll(" WITH ROLLUP");
             f.stage = .having_done;
             if (f.core.having) |having| {
                 try w.writeAll(" HAVING ");
@@ -981,6 +1045,7 @@ fn stepTable(w: *Writer, ctx: Ctx, f: *TableFrame) Writer.Error!void {
                     .left = "LEFT JOIN ",
                     .right = "RIGHT JOIN ",
                     .full = "FULL JOIN ",
+                    .straight = "STRAIGHT_JOIN ",
                 }));
             }
             f.stage = .spine_right_done;
@@ -1215,6 +1280,7 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                 .regexp = " REGEXP ",
                 .match = " MATCH ",
                 .similar = " SIMILAR TO ",
+                .sounds_like = " SOUNDS LIKE ",
             }));
             f.stage = .third_done;
             try pushFrame(ctx, .{ .expr = .{ .e = l.pattern, .ctx_bp = ast.bp.above_comparison } });
@@ -1351,6 +1417,11 @@ fn stepExprSecond(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .close;
             try pushFrame(ctx, .{ .expr = .{ .e = o.right, .ctx_bp = ast.bp.above_comparison } });
         },
+        .interval => |n| {
+            try w.writeByte(' ');
+            try printName(w, ctx, n.unit);
+            f.stage = .close;
+        },
         else => unreachable,
     }
 }
@@ -1458,7 +1529,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
     if (f.paren) try w.writeByte('(');
     switch (f.e.kind) {
         .literal => |lit| {
-            try printLiteral(w, lit);
+            try printLiteral(w, ctx, lit);
             f.stage = .close;
         },
         .column => |qn| {
@@ -1476,7 +1547,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
         .typed_literal => |tl| {
             try printTypeName(w, ctx, &tl.type_name);
             try w.writeByte(' ');
-            try printStringLiteral(w, tl.value);
+            try printStringLiteral(w, ctx, tl.value);
             f.stage = .close;
         },
         .unary => |u| {
@@ -1490,6 +1561,7 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
                     .neg = "-",
                     .pos = "+",
                     .not_ = "NOT ",
+                    .logical_not = "!",
                     .bit_not = "~",
                     .abs = "@",
                     .sqrt = "|/",
@@ -1735,6 +1807,16 @@ fn stepExprStart(w: *Writer, ctx: Ctx, f: *ExprFrame) Writer.Error!void {
             f.stage = .second_done;
             try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
         },
+        .interval => |n| {
+            try w.writeAll("INTERVAL ");
+            f.stage = .second_done;
+            try pushFrame(ctx, .{ .expr = .{ .e = n.expr, .ctx_bp = ast.bp.above_comparison } });
+        },
+        .variable => |v| {
+            try w.writeAll(if (v.system) "@@" else "@");
+            try printQualifiedName(w, ctx, v.name);
+            f.stage = .close;
+        },
     }
 }
 
@@ -1779,6 +1861,10 @@ fn stepCall(w: *Writer, ctx: Ctx, f: *CallFrame) Writer.Error!void {
             f.stage = .arg;
         },
         .order_done => {
+            if (f.call.separator) |sep| {
+                try w.writeAll(" SEPARATOR ");
+                try printStringLiteral(w, ctx, sep);
+            }
             try w.writeByte(')');
             if (f.call.within_group) |*items| {
                 try w.writeAll(" WITHIN GROUP (");

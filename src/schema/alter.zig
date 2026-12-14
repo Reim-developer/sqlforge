@@ -909,6 +909,14 @@ fn alterAddConstraint(self: anytype, table: *const Table, alter: *const ast.Alte
             });
         },
         .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
+        .index => |def| {
+            for (def.columns.constItems()) |indexed| try self.checkIndexedColumn(indexed, scope);
+            if (def.kind == .unique) {
+                var set: SmallVector([]const u8, 4) = .{};
+                for (def.columns.constItems()) |indexed| if (indexed.kind == .column) try set.append(self.alloc, try self.nameKey(indexed.kind.column));
+                if (set.len > 0) try state.uniques.append(self.alloc, try self.finish([]const u8, 4, &set));
+            }
+        },
         .not_null => |col_name| {
             const ckey = try self.nameKey(col_name);
             var found = false;

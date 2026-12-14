@@ -40,17 +40,31 @@ const printTableConstraint = stmt_mod.printTableConstraint;
 const printIndexedColumn = stmt_mod.printIndexedColumn;
 const printAssignments = stmt_mod.printAssignments;
 
-pub fn printStringLiteral(w: *Writer, value: []const u8) Writer.Error!void {
-    try printer_core.writeQuoted(w, value, '\'');
+pub fn printStringLiteral(w: *Writer, ctx: Ctx, value: []const u8) Writer.Error!void {
+    if (ctx.mode != .mysql) {
+        try printer_core.writeQuoted(w, value, '\'');
+        return;
+    }
+    try w.writeByte('\'');
+    for (value) |c| {
+        switch (c) {
+            '\\' => try w.writeAll("\\\\"),
+            '\'' => try w.writeAll("\\'"),
+            0 => try w.writeAll("\\0"),
+            0x1a => try w.writeAll("\\Z"),
+            else => try w.writeByte(c),
+        }
+    }
+    try w.writeByte('\'');
 }
 
-pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
+pub fn printLiteral(w: *Writer, ctx: Ctx, lit: ast.Literal) Writer.Error!void {
     switch (lit) {
         .null => try w.writeAll("NULL"),
         .true_ => try w.writeAll("TRUE"),
         .false_ => try w.writeAll("FALSE"),
         .number => |n| try w.writeAll(n),
-        .string => |s| try printStringLiteral(w, s),
+        .string => |s| try printStringLiteral(w, ctx, s),
         .blob => |b| {
             try w.writeAll("X'");
             // Hex through a digit table: two buffered
@@ -137,6 +151,11 @@ const binary_op_texts = blk: {
             .at_at => "@@",
             .custom => "",
             .qualified => "",
+            .int_div => "DIV",
+            .bit_xor => "^",
+            .xor => "XOR",
+            .null_safe_eq => "<=>",
+            .assign => ":=",
         };
     }
     break :blk table;

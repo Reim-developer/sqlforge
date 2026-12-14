@@ -292,12 +292,12 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
     var info = try mergedInfo(self, .any, a.nullable or r.nullable, .{ a, r });
     const strict = self.dialect.operator_typing == .strict;
     switch (b.op) {
-        .and_, .or_ => {
+        .and_, .or_, .xor => {
             try self.checkBooleanOperand(expr.span, a, "AND/OR");
             try self.checkBooleanOperand(expr.span, r, "AND/OR");
             info.class = .boolean;
         },
-        .add, .sub, .mul, .div, .mod => {
+        .add, .sub, .mul, .div, .mod, .int_div => {
             // Two unknown operands do not resolve:
             // NULL, a string literal, and a parameter
             // are all unknown-typed, and PostgreSQL
@@ -363,7 +363,8 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
                     .any
                 else
                     numericJoin(ac, rc);
-                if (b.op == .div and ac == .integer and rc == .integer) info.class = .integer;
+                if ((b.op == .div or b.op == .int_div) and ac == .integer and rc == .integer) info.class = .integer;
+                if (b.op == .int_div) info.class = .integer;
                 if (info.class == .integer) {
                     // bigint/smallint identity survives
                     // arithmetic for cast rules.
@@ -382,7 +383,7 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
             _ = try self.numericOperand(expr.span, r);
             info.class = .real;
         },
-        .bit_and, .bit_or, .shift_left, .shift_right => {
+        .bit_and, .bit_or, .shift_left, .shift_right, .bit_xor => {
             if (strict) {
                 // Integer and bit-string operands; boolean
                 // AND/OR use the boolean operators.
@@ -512,6 +513,14 @@ pub fn combineBinary(self: anytype, expr: *const Expr, b: Expr.Binary, a: ExprIn
         },
         .qualified => |op| {
             info.class = try self.resolveOperator(expr.span, op.*, a, r);
+        },
+        .null_safe_eq => {
+            info.class = .boolean;
+            info.nullable = false;
+        },
+        .assign => {
+            info.class = r.class;
+            info.nullable = r.nullable;
         },
         .eq, .ne, .lt, .le, .gt, .ge => unreachable,
     }

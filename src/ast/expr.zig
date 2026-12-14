@@ -98,6 +98,16 @@ pub const BinaryOp = union(enum) {
     regex_not_imatch,
     starts_with,
     at_at,
+    /// Integer division (MySQL DIV).
+    int_div,
+    /// Bitwise XOR (MySQL ^).
+    bit_xor,
+    /// Logical XOR (MySQL XOR).
+    xor,
+    /// Null-safe equality (MySQL <=>).
+    null_safe_eq,
+    /// User-variable assignment (MySQL :=).
+    assign,
     custom: []const u8,
     /// OPERATOR(schema.op) infix form
     /// (PostgreSQL), boxed like OrderItem's
@@ -135,8 +145,11 @@ pub const BinaryOp = union(enum) {
                 => bp.other_op,
                 .bit_and, .bit_or, .shift_left, .shift_right => bp.bitwise,
                 .add, .sub => bp.additive,
-                .mul, .div, .mod => bp.multiplicative,
-                .pow => bp.pow,
+                .mul, .div, .mod, .int_div => bp.multiplicative,
+                .pow, .bit_xor => bp.pow,
+                .xor => bp.xor_,
+                .null_safe_eq => bp.comparison,
+                .assign => bp.assign,
                 .concat, .json_arrow, .json_arrow_text => bp.concat,
             };
         }
@@ -171,7 +184,10 @@ pub const BinaryOp = union(enum) {
 /// minus) on top of these levels.
 pub const bp = struct {
     /// `OR`.
+    pub const assign: u8 = 5;
     pub const or_: u8 = 10;
+    /// XOR (MySQL): between OR and AND.
+    pub const xor_: u8 = 15;
     /// `AND`; also the floor of a BETWEEN low operand.
     pub const and_: u8 = 20;
     /// `NOT` operand floor (between AND and comparison).
@@ -214,6 +230,7 @@ pub const UnaryOp = enum {
     neg,
     pos,
     not_,
+    logical_not,
     bit_not,
     abs,
     sqrt,
@@ -337,6 +354,11 @@ pub const Expr = struct {
         json: *JsonExpr,
         /// `IS [NOT] JSON` predicate (PostgreSQL).
         is_json: IsJson,
+        /// INTERVAL expr unit (MySQL).
+        interval: Interval,
+        /// A user or system variable (MySQL
+        /// @name, @@scope.name).
+        variable: Variable,
         /// XML special forms (PostgreSQL). Boxed
         /// like `json`.
         xml: *XmlExpr,
@@ -357,6 +379,12 @@ pub const Expr = struct {
     pub const Binary = struct { op: BinaryOp, left: *Expr, right: *Expr };
     /// Payload of `is_null`; `negated` is true for `IS NOT NULL` and `NOTNULL`.
     pub const IsNull = struct { expr: *Expr, negated: bool };
+    pub const Interval = struct { expr: *Expr, unit: Name };
+    pub const Variable = struct {
+        /// True for @@ (system), false for @ (user).
+        system: bool,
+        name: QualifiedName,
+    };
     pub const IsTruth = struct {
         /// The ordered expression.
         expr: *Expr,
@@ -380,7 +408,7 @@ pub const Expr = struct {
         /// The ordered expression.
         expr: *Expr,
         negated: bool,
-        op: enum { like, ilike, glob, regexp, match, similar },
+        op: enum { like, ilike, glob, regexp, match, similar, sounds_like },
         pattern: *Expr,
         escape: ?*Expr,
     };
@@ -776,6 +804,8 @@ pub const FunctionCall = struct {
     over: ?Window = null,
     /// WITHIN GROUP ordering; superset, always null in SQLite mode.
     within_group: ?SmallVector(OrderItem, 2) = null,
+    /// GROUP_CONCAT separator string (MySQL).
+    separator: ?[]const u8 = null,
 
     pub const Arg = union(enum) {
         /// The ordered expression.

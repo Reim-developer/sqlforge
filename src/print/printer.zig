@@ -248,7 +248,7 @@ pub fn printName(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
 /// construct (a generic base-type option named like
 /// a recognized option, as in "INPUT").
 pub fn printNameQuoted(w: *Writer, ctx: Ctx, name: ast.Name) Writer.Error!void {
-    try writeQuoted(w, ctx.interner.str(name.id), '"');
+    try writeQuoted(w, ctx.interner.str(name.id), if (ctx.mode == .mysql) '`' else '"');
 }
 
 /// Print text between quote bytes, doubling each
@@ -645,6 +645,17 @@ fn printTypeNameImpl(w: *Writer, ctx: Ctx, ty: *const ast.TypeName, bare_setof: 
     if (ty.params_at == null) {
         try printOptParenList(w, ctx, "(", ty.params, printTypeParam);
     }
+    if (ty.string_params.len > 0) {
+        try w.writeByte('(');
+        for (ty.string_params.constItems(), 0..) |value, i| {
+            if (i > 0) try w.writeAll(", ");
+            try writeQuoted(w, value, '\'');
+        }
+        try w.writeByte(')');
+    }
+    if (ty.unsigned) try w.writeAll(" UNSIGNED");
+    if (ty.zerofill) try w.writeAll(" ZEROFILL");
+    if (ty.binary) try w.writeAll(" BINARY");
     for (ty.array_dims.constItems()) |dim| {
         try w.writeByte('[');
         if (dim) |d| try w.print("{d}", .{d});

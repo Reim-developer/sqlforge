@@ -151,15 +151,33 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
                     std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 1].id), "time") and
                     (std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 2].id), "with") or
                         std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 2].id), "without"));
-                const continues = switch (mode) {
+                const continues = if (names.len == 0 and isTypeWord(self, kw))
+                    true
+                else switch (mode) {
                     .typed_literal => isTypeWord(self, kw) or zone_after_time,
                     .type_name => if (desc.pg_fragments)
                         pg_name_word
+                    else if (desc.mysql_fragments)
+                        names.len > 0 and isTypeWord(self, kw) and
+                            kw != .unsigned and kw != .zerofill and kw != .binary
                     else
                         !@TypeOf(self.*).isHardReserved(kw) and !isJoinKeyword(self, kw),
                     .column_def => if (desc.pg_fragments)
                         pg_name_word and !isJoinKeyword(self, kw) and
                             (kw != .generated or !self.atGeneratedClause())
+                    else if (desc.mysql_fragments)
+                        // MySQL type names are a closed
+                        // vocabulary: continuation words
+                        // are type words only, so column
+                        // attributes (AUTO_INCREMENT,
+                        // CHARACTER SET, COMMENT, ...)
+                        // end the type name. UNSIGNED,
+                        // ZEROFILL, and BINARY are suffix
+                        // flags parsed after the name.
+                        names.len > 0 and isTypeWord(self, kw) and
+                            kw != .unsigned and kw != .zerofill and kw != .binary and
+                            !(kw == .character and
+                                !std.ascii.eqlIgnoreCase(self.interner.str(names.constItems()[names.len - 1].id), "national"))
                     else
                         ((names.len > 0 and isTypeWord(self, kw)) or
                             !@TypeOf(self.*).isHardReserved(kw)) and !isJoinKeyword(self, kw) and
@@ -287,7 +305,19 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         return .{ .span = self.cur().span, .names = .{} };
     }
     var params: SmallVector(i64, 2) = early_params;
-    if (params_at == null and self.eat(.lparen)) {
+    var string_params: SmallVector([]const u8, 4) = .{};
+    if (params_at == null and @TypeOf(self.*).dialect_desc.mysql_fragments and
+        self.at(.lparen) and self.peek(1).kind == .string)
+    {
+        _ = self.advance(); // (
+        while (true) {
+            const t = try self.expect(.string, "string");
+            try string_params.append(self.arena, try self.decodeStringConcat(t));
+            if (!self.eat(.comma)) break;
+        }
+        const close = try self.expect(.rparen, "')'");
+        span = span.join(close.span);
+    } else if (params_at == null and self.eat(.lparen)) {
         // Precision after the zone clause is a
         // syntax error in PostgreSQL:
         // timestamp with time zone(3).
@@ -330,11 +360,24 @@ pub fn parseTypeName(self: anytype, required: bool, mode: TypeNameMode) Error!as
         }
         break;
     }
+    var unsigned = false;
+    var zerofill = false;
+    var binary = false;
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        if (self.eatKw(.unsigned)) unsigned = true;
+        if (self.eatKw(.zerofill)) zerofill = true;
+        if (self.eatKw(.binary)) binary = true;
+        if (self.eatKw(.unsigned)) unsigned = true;
+    }
     return .{
         .span = span,
         .names = names,
         .params = params,
         .array_dims = dims,
         .params_at = params_at,
+        .string_params = string_params,
+        .unsigned = unsigned,
+        .zerofill = zerofill,
+        .binary = binary,
     };
 }

@@ -35,6 +35,9 @@ pub fn parseTableExprList(self: anytype) Error!SmallVector(ast.TableExpr, 2) {
 /// combinations.
 pub fn scanJoinOp(self: anytype) ?struct { kind: ast.TableExpr.JoinKind, natural: bool, span: usize } {
     const desc = @TypeOf(self.*).dialect_desc;
+    if (desc.mysql_fragments and self.peekKw(0) == .straight_join) {
+        return .{ .kind = .straight, .natural = false, .span = 1 };
+    }
     var natural = false;
     var left_flag = false;
     var right_flag = false;

@@ -163,15 +163,15 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             const outcome = try self.checkQuery(q, null);
             return outcome.cols;
         },
-        .insert => |*ins| {
+        .insert => |ins| {
             self.statement_kind = .insert;
             return self.checkInsert(ins);
         },
-        .update => |*upd| {
+        .update => |upd| {
             self.statement_kind = .update;
             return self.checkUpdate(upd);
         },
-        .delete => |*del| {
+        .delete => |del| {
             self.statement_kind = .delete;
             return self.checkDelete(del);
         },

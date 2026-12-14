@@ -72,6 +72,7 @@ pub const SaveState = struct {
     in_trigger_body: bool,
     last_generated_explicit: bool,
     prev_generated_implicit: bool,
+    mysql_interval_ok: bool,
 };
 
 fn saveStateFn(self: anytype) SaveState {
@@ -84,6 +85,7 @@ fn saveStateFn(self: anytype) SaveState {
         .in_trigger_body = self.in_trigger_body,
         .last_generated_explicit = self.last_generated_explicit,
         .prev_generated_implicit = self.prev_generated_implicit,
+        .mysql_interval_ok = self.mysql_interval_ok,
     };
 }
 
@@ -96,6 +98,7 @@ fn restoreStateFn(self: anytype, state: SaveState) void {
     self.in_trigger_body = state.in_trigger_body;
     self.last_generated_explicit = state.last_generated_explicit;
     self.prev_generated_implicit = state.prev_generated_implicit;
+    self.mysql_interval_ok = state.mysql_interval_ok;
 }
 
 /// The parser, generic over the interner
@@ -179,6 +182,13 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         /// The previous column constraint was a generated
         /// form without an explicit STORED or VIRTUAL.
         prev_generated_implicit: bool = false,
+        /// MySQL INTERVAL is not a standalone
+        /// primary: it stands only as the right
+        /// operand of + or -, or as the second
+        /// argument of DATE_ADD and its kin. The
+        /// sites that admit it set this flag for
+        /// the immediately following primary.
+        mysql_interval_ok: bool = false,
 
         pub const saveState = saveStateFn;
         pub const restoreState = restoreStateFn;
@@ -220,6 +230,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseOrderItem = query_mod.parseOrderItem;
         pub const parseOrderTail = query_mod.parseOrderTail;
         pub const parseLockingClauses = query_mod.parseLockingClauses;
+        pub const parseMysqlSelectInto = query_mod.parseMysqlSelectInto;
         pub const parseSearchClause = query_mod.parseSearchClause;
         pub const parseCycleClause = query_mod.parseCycleClause;
         pub const parseTableSample = query_mod.parseTableSample;
@@ -286,6 +297,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseColumnDef = constraints_mod.parseColumnDef;
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
+        pub const parseMysqlTableOptions = constraints_mod.parseMysqlTableOptions;
+        pub const parseMysqlIndexOptions = constraints_mod.parseMysqlIndexOptions;
+        pub const parseMysqlIndexDef = constraints_mod.parseMysqlIndexDef;
+        pub const parseMysqlPartitionOptions = constraints_mod.parseMysqlPartitionOptions;
         pub const parseNullsDistinct = constraints_mod.parseNullsDistinct;
         pub const parseConstraintIndexTail = constraints_mod.parseConstraintIndexTail;
         pub const parseConstraintAttributes = constraints_mod.parseConstraintAttributes;
@@ -824,6 +839,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
                 }
+            }
+            if (desc.mysql_fragments) {
+                table[@backingInt(@field(Keyword, "replace"))] = &stmtReplace;
             }
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{
