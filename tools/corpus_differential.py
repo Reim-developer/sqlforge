@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 from differential import classify, split_all, sqlite_verdict_multi  # noqa: E402
+from oracle_env import check_bin_default  # noqa: E402
 
 
 def load_divergences(path: Path):
@@ -118,7 +119,7 @@ def main() -> int:
     parser.add_argument("--corpus", required=True)
     parser.add_argument("--divergences", required=True)
     parser.add_argument(
-        "--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check")
+        "--check-bin", default=check_bin_default()
     )
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()

@@ -47,6 +47,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import check_bin_default  # noqa: E402
 
 
 def flatten(text: str) -> str:
@@ -137,7 +140,7 @@ def checker_side(check_bin: str, ddl: str, sql: str, tmp: Path) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
+    parser.add_argument("--check-bin", default=check_bin_default())
     args = parser.parse_args()
 
     cases = json.loads((ROOT / "tests" / "corpus" / "schema_corpus.json").read_text())

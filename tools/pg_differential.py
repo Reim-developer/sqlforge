@@ -64,13 +64,12 @@ tests/corpus/pg/statements-*.sql.
 --full replaces the shard with the complete harvest
 (tests/corpus/pg/full_harvest.sql), which includes known
 gaps and therefore reports unclassified divergences.
-Connection: SQLFORGE_PG_DSN, defaulting to the local
-oracle socket (host=/tmp port=55432 user=postgres
-dbname=postgres).
+Connection: --dsn or SQLFORGE_PG_DSN (a libpq connection
+string for the pinned oracle). There is no implicit
+default; a missing DSN is a usage error.
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -79,7 +78,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-DEFAULT_DSN = "host=/tmp port=55432 user=postgres dbname=postgres"
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
+
 SCRATCH_SCHEMA = "sqlforge_pg_diff"
 
 # SQLSTATEs that mean the grammar itself rejected the
@@ -537,15 +537,16 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--check-bin",
-        default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"),
+        default=check_bin_default(),
     )
     parser.add_argument("--full", action="store_true",
                         help="run the full harvest (known gaps included)")
     parser.add_argument("--corpus", action="append", default=[],
                         help="corpus file or shard directory (repeatable)")
     parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--dsn", default=os.environ.get("SQLFORGE_PG_DSN", DEFAULT_DSN))
+    parser.add_argument("--dsn", default=env_default("SQLFORGE_PG_DSN"))
     args = parser.parse_args()
+    args.dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
 
     cases = load_cases(args.full, args.corpus)
     if args.limit:

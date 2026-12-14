@@ -32,12 +32,17 @@ divergences file.
 Usage:
   python3 tools/pg_checker_scale.py \
       --shards 100 --per-shard 100000 --workers 3 \
-      --seed 20261213 --state /tmp/scale-state.json
+      --seed 20261213 [--state PATH]
 
 The oracle connection uses psql (SQLFORGE_PSQL,
-default psql on PATH) with SQLFORGE_PG_DSN as a
-libpq connection string. The check binary defaults
-to zig-out/bin/sqlforge-check.
+default psql on PATH) with --dsn / SQLFORGE_PG_DSN as
+a libpq connection string; there is no implicit DSN
+default. The state file defaults to
+pg-checker-scale-state.json in the system temporary
+directory (the path is printed at startup); pass
+--state to resume a specific run. The check binary
+defaults to zig-out/bin/sqlforge-check (.exe on
+Windows).
 """
 
 import argparse
@@ -46,11 +51,15 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
 
 DDL = """
 CREATE TABLE people (
@@ -310,13 +319,18 @@ def main():
     parser.add_argument("--per-shard", type=int, default=10000)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--seed", type=int, default=20261213)
-    parser.add_argument("--state", default="/tmp/pg-checker-scale-state.json")
-    parser.add_argument("--check-bin", default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"))
+    parser.add_argument(
+        "--state",
+        default=str(Path(tempfile.gettempdir())
+                    / "pg-checker-scale-state.json"))
+    parser.add_argument("--check-bin", default=check_bin_default())
     parser.add_argument("--psql", default=os.environ.get("SQLFORGE_PSQL", "psql"))
-    parser.add_argument("--dsn", default=os.environ.get("SQLFORGE_PG_DSN", ""))
+    parser.add_argument("--dsn", default=env_default("SQLFORGE_PG_DSN"))
     args = parser.parse_args()
+    args.dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
 
     state_path = Path(args.state)
+    print(f"state: {state_path}", flush=True)
     state = {"seed": args.seed, "per_shard": args.per_shard, "done": {}}
     if state_path.exists():
         state = json.loads(state_path.read_text())
@@ -325,8 +339,10 @@ def main():
             return 2
     divergence_path = state_path.with_suffix(".divergences.jsonl")
 
-    ddl_path = "/tmp/pg-checker-scale-ddl.sql"
-    Path(ddl_path).write_text(DDL)
+    ddl_fd, ddl_path = tempfile.mkstemp(
+        prefix="pg-checker-scale-ddl-", suffix=".sql")
+    with os.fdopen(ddl_fd, "w") as ddl_file:
+        ddl_file.write(DDL)
 
     todo = [s for s in range(args.shards) if str(s) not in state["done"]]
     print(f"seed={args.seed} shards={args.shards} per_shard={args.per_shard} "

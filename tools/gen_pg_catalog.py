@@ -14,20 +14,21 @@ that oracle.
 
 Usage:
     uv run --python 3.12 --with 'psycopg[binary]' \
-        python3 tools/gen_pg_catalog.py
+        python3 tools/gen_pg_catalog.py [--dsn DSN]
 
-Connection: host=/tmp port=55432 user=postgres dbname=postgres
-(the local oracle recipe). Override with PG_DSN.
+Connection: --dsn or SQLFORGE_PG_DSN; there is no
+implicit default.
 """
 
+import argparse
 import os
 import sys
 
 import psycopg
 
-DSN = os.environ.get(
-    "PG_DSN", "host=/tmp port=55432 user=postgres dbname=postgres"
-)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from oracle_env import env_default, require  # noqa: E402
 OUT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..",
@@ -99,7 +100,11 @@ def class_of(typname):
 
 
 def main():
-    conn = psycopg.connect(DSN)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dsn", default=env_default("SQLFORGE_PG_DSN"))
+    args = parser.parse_args()
+    dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
+    conn = psycopg.connect(dsn)
     version = conn.execute("show server_version").fetchone()[0]
     if isinstance(version, bytes):
         version = version.decode()

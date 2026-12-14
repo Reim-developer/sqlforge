@@ -54,7 +54,6 @@ of those changes.
 """
 
 import argparse
-import os
 import re
 import sys
 import urllib.request
@@ -64,8 +63,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
 from pg_differential import (  # noqa: E402
-    DEFAULT_DSN,
     PgOracle,
     leading_keyword,
     sqlforge_verdicts,
@@ -292,12 +291,13 @@ def main() -> int:
     parser.add_argument("--force-fetch", action="store_true")
     parser.add_argument(
         "--check-bin",
-        default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"),
+        default=check_bin_default(),
     )
     parser.add_argument(
-        "--dsn", default=os.environ.get("SQLFORGE_PG_DSN", DEFAULT_DSN)
+        "--dsn", default=env_default("SQLFORGE_PG_DSN")
     )
     args = parser.parse_args()
+    args.dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
 
     if args.fetch or args.force_fetch:
         fetch(args.force_fetch)

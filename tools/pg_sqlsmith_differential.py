@@ -42,16 +42,14 @@ Usage:
         [--workers N] [--run-dir DIR] [--check-bin PATH]
         [--dsn DSN] [--keep-db]
 
-Connection: SQLFORGE_PG_DSN, defaulting to the local
-oracle socket (host=/tmp port=55433 user=postgres
-dbname=postgres). The harness creates and drops its own
+Connection: --dsn or SQLFORGE_PG_DSN; there is no
+implicit default. The harness creates and drops its own
 scratch database (sqlforge_sqlsmith) on that server; the
 DSN database itself is only used to create it.
 """
 
 import argparse
 import json
-import os
 import select
 import subprocess
 import sys
@@ -63,9 +61,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from corpus_differential import load_divergences  # noqa: E402
 from differential import classify  # noqa: E402
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
 from pg_differential import is_syntax_reject  # noqa: E402
 
-DEFAULT_DSN = "host=/tmp port=55433 user=postgres dbname=postgres"
 SCRATCH_DB = "sqlforge_sqlsmith"
 
 SCHEMA = [
@@ -448,7 +446,7 @@ def main() -> int:
     parser.add_argument("--run-dir", default="")
     parser.add_argument(
         "--check-bin",
-        default=str(ROOT / "zig-out" / "bin" / "sqlforge-check"),
+        default=check_bin_default(),
     )
     parser.add_argument(
         "--divergences",
@@ -456,7 +454,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--dsn",
-        default=os.environ.get("SQLFORGE_PG_DSN", DEFAULT_DSN),
+        default=env_default("SQLFORGE_PG_DSN"),
     )
     parser.add_argument("--keep-db", action="store_true")
     parser.add_argument("--force", action="store_true",
@@ -468,6 +466,7 @@ def main() -> int:
     args.sqlsmith = str(Path(args.sqlsmith).resolve()) \
         if "/" in args.sqlsmith else args.sqlsmith
 
+    args.dsn = require(parser, args.dsn, "--dsn", "SQLFORGE_PG_DSN")
     if args.worker_index >= 0:
         # In worker mode --dsn is the scratch database and
         # --count/--seed are this shard's share.

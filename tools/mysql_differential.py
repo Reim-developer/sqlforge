@@ -32,20 +32,22 @@ Usage:
         [--mysql-bin PATH] [--socket PATH] [--gaps]
         [--write-gaps]
 
-Connection defaults match the local oracle recipe
-in docs/testing.md: socket /tmp/mysql97.sock, user
-root, no password. SQLFORGE_MYSQL_BIN and
-SQLFORGE_MYSQL_SOCKET override the defaults.
+Connection: --mysql-bin / SQLFORGE_MYSQL_BIN names the
+mysql client binary and --socket / SQLFORGE_MYSQL_SOCKET
+the server socket; user root, no password. There are no
+implicit defaults.
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from oracle_env import check_bin_default, env_default, require  # noqa: E402
 SCRATCH_DB = "sqlforge_mysql_diff"
 SYNTAX_ERRORS = {1064, 1149, 1221}
 
@@ -115,24 +117,24 @@ def sqlforge_verdicts(check_bin: str, statements: list[str]) -> list[tuple[bool,
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check-bin", default=str(ROOT / "zig-out/bin/sqlforge-check"))
+    parser.add_argument("--check-bin", default=check_bin_default())
     parser.add_argument(
         "--mysql-bin",
-        default=os.environ.get(
-            "SQLFORGE_MYSQL_BIN",
-            str(Path.home() / "workspace/mysql-oracle/"
-                "mysql-9.7.4.1-linux-glibc2.28-x86_64-minimal/bin/mysql"),
-        ),
+default=env_default("SQLFORGE_MYSQL_BIN"),
     )
     parser.add_argument(
         "--socket",
-        default=os.environ.get("SQLFORGE_MYSQL_SOCKET", "/tmp/mysql97.sock"),
+        default=env_default("SQLFORGE_MYSQL_SOCKET"),
     )
     parser.add_argument("--gaps", action="store_true",
                         help="also run the known-gap corpus")
     parser.add_argument("--write-gaps", action="store_true",
                         help="regenerate tools/mysql_known_gaps.txt")
     args = parser.parse_args()
+    args.mysql_bin = require(
+        parser, args.mysql_bin, "--mysql-bin", "SQLFORGE_MYSQL_BIN")
+    args.socket = require(
+        parser, args.socket, "--socket", "SQLFORGE_MYSQL_SOCKET")
 
     oracle = Oracle(args.mysql_bin, args.socket)
     ok, version = oracle.run("SELECT VERSION()")
