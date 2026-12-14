@@ -994,20 +994,6 @@ pub fn findByKey(comptime T: type, items: []const T, key: []const u8) ?*const T 
     return null;
 }
 
-/// The index of the first item whose `key` field
-/// equals `key`, if any.
-pub fn findIndexByKey(comptime T: type, items: []const T, key: []const u8) ?usize {
-    for (items, 0..) |item, i| {
-        if (std.mem.eql(u8, item.key, key)) return i;
-    }
-    return null;
-}
-
-/// True when some item's `key` field equals `key`.
-pub fn hasKey(comptime T: type, items: []const T, key: []const u8) bool {
-    return findByKey(T, items, key) != null;
-}
-
 pub fn findBinding(scope: *Scope, key: []const u8) ?*Binding {
     var cur: ?*Scope = scope;
     while (cur) |s| : (cur = s.parent) {

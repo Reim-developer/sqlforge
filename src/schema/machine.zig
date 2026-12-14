@@ -236,10 +236,6 @@ pub const max_from_terms: u32 = 200;
 /// SQLite's join bound (the width of its table
 /// bitmask).
 pub const max_join_tables: u32 = 64;
-/// SQLite's SQLITE_MAX_COLUMN bound: the most
-/// columns in one table.
-pub const max_columns: u32 = 2000;
-
 /// A compound query holds at most `max_compound_arms`
 /// counted arms.
 /// Oracle-verified counting (SQLite 3.46): a SELECT
