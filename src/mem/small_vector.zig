@@ -75,18 +75,57 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
             return self.heap != null;
         }
 
+        /// Append one element, spilling or doubling
+        /// the heap buffer when full.
         pub fn append(self: *Self, alloc: std.mem.Allocator, item: T) std.mem.Allocator.Error!void {
-            if (self.len == self.capacity()) try self.grow(alloc);
-            if (self.heap) |h| {
-                h[self.len] = item;
-            } else if (comptime N > 0) {
-                self.buf[self.len] = item;
-            }
+            if (self.len == self.capacity()) try self.ensureCapacity(alloc, self.len + 1);
+            self.storage()[self.len] = item;
             self.len += 1;
         }
 
+        /// Append every element of `slice` with one
+        /// capacity check and one copy. `slice` may
+        /// alias the live elements (appending the
+        /// vector to itself doubles it); the source
+        /// range is relocated across any growth.
         pub fn appendSlice(self: *Self, alloc: std.mem.Allocator, slice: []const T) std.mem.Allocator.Error!void {
-            for (slice) |item| try self.append(alloc, item);
+            if (slice.len == 0) return;
+            // A slice into the live elements moves
+            // when growth spills or reallocates, so
+            // remember its offset and re-derive it
+            // from the new storage after ensuring
+            // capacity.
+            // At comptime the old storage stays valid
+            // across growth (pool slices are never
+            // freed), so no relocation is needed there
+            // and pointer arithmetic is unavailable.
+            var alias_offset: ?usize = null;
+            if (comptime @sizeOf(T) > 0) {
+                if (!@inComptime() and self.len > 0) {
+                    const base = @intFromPtr(self.constItems().ptr);
+                    const ptr = @intFromPtr(slice.ptr);
+                    if (ptr >= base and ptr < base + self.len * @sizeOf(T)) {
+                        alias_offset = (ptr - base) / @sizeOf(T);
+                    }
+                }
+            }
+            try self.ensureCapacity(alloc, self.len + slice.len);
+            const source = if (alias_offset) |off|
+                self.constItems()[off .. off + slice.len]
+            else
+                slice;
+            @memcpy(self.storage()[self.len..][0..slice.len], source);
+            self.len += slice.len;
+        }
+
+        /// Ensure capacity for at least `min_capacity`
+        /// elements in total, allocating exactly that
+        /// capacity when growth is needed. A request
+        /// at or below the current capacity (including
+        /// the inline capacity) allocates nothing and
+        /// never shrinks the vector.
+        pub fn reserve(self: *Self, alloc: std.mem.Allocator, min_capacity: usize) std.mem.Allocator.Error!void {
+            if (min_capacity > self.capacity()) try self.growTo(alloc, min_capacity);
         }
 
         /// Remove and return the last element, or null
@@ -108,9 +147,28 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
             self.len = 0;
         }
 
-        fn grow(self: *Self, alloc: std.mem.Allocator) std.mem.Allocator.Error!void {
-            const old_cap = self.capacity();
-            const new_cap = if (old_cap == 0) 4 else old_cap * 2;
+        /// The full storage slice, live elements and
+        /// spare capacity alike.
+        fn storage(self: *Self) []T {
+            if (self.heap) |h| return h;
+            return self.buf[0..];
+        }
+
+        /// Grow until `needed` elements fit, doubling
+        /// the capacity (from a floor of 4) so repeated
+        /// appends stay amortized constant time.
+        fn ensureCapacity(self: *Self, alloc: std.mem.Allocator, needed: usize) std.mem.Allocator.Error!void {
+            const cap = self.capacity();
+            if (needed <= cap) return;
+            const doubled = if (cap == 0) 4 else cap * 2;
+            try self.growTo(alloc, @max(needed, doubled));
+        }
+
+        /// Move storage to a fresh buffer of exactly
+        /// `new_cap` elements, preserving the live
+        /// elements. The caller guarantees `new_cap`
+        /// exceeds the current capacity.
+        fn growTo(self: *Self, alloc: std.mem.Allocator, new_cap: usize) std.mem.Allocator.Error!void {
             if (@inComptime()) {
                 // Comptime spill storage: a typed pool local to
                 // this call. Allocator byte memory cannot be
@@ -119,9 +177,9 @@ pub fn SmallVector(comptime T: type, comptime N: usize) type {
                 // the new slice from typed storage instead. Each
                 // call gets a fresh pool allocation, retained by
                 // the slice the vector keeps.
-                comptime var storage: [max_comptime_elements]T = undefined;
-                if (new_cap > storage.len) return error.OutOfMemory;
-                const new_heap = storage[0..new_cap];
+                comptime var pool: [max_comptime_elements]T = undefined;
+                if (new_cap > pool.len) return error.OutOfMemory;
+                const new_heap = pool[0..new_cap];
                 @memcpy(new_heap[0..self.len], self.constItems());
                 self.heap = new_heap;
                 return;
@@ -188,4 +246,48 @@ test "small vector of zero inline capacity" {
     try v.append(testing.allocator, 42);
     try testing.expect(v.spilled());
     try testing.expectEqualSlices(u32, &.{42}, v.constItems());
+}
+
+test "small vector reserve allocates exactly and never shrinks" {
+    var v: SmallVector(u32, 4) = .{};
+    defer v.deinit(testing.allocator);
+    // At or below the inline capacity: no spill.
+    try v.reserve(testing.allocator, 4);
+    try testing.expect(!v.spilled());
+    try v.appendSlice(testing.allocator, &.{ 1, 2 });
+    try v.reserve(testing.allocator, 10);
+    try testing.expect(v.spilled());
+    try testing.expectEqual(@as(usize, 10), v.capacity());
+    try testing.expectEqualSlices(u32, &.{ 1, 2 }, v.constItems());
+    // Filling the reservation does not grow it.
+    for (3..11) |i| try v.append(testing.allocator, @intCast(i));
+    try testing.expectEqual(@as(usize, 10), v.capacity());
+    try testing.expectEqual(@as(usize, 10), v.len);
+    // A smaller request keeps the larger buffer.
+    try v.reserve(testing.allocator, 5);
+    try testing.expectEqual(@as(usize, 10), v.capacity());
+}
+
+test "small vector appendSlice copies in bulk and handles self-append" {
+    var v: SmallVector(u32, 2) = .{};
+    defer v.deinit(testing.allocator);
+    try v.appendSlice(testing.allocator, &.{});
+    try testing.expectEqual(@as(usize, 0), v.len);
+    var source: [100]u32 = undefined;
+    for (&source, 0..) |*slot, i| slot.* = @intCast(i);
+    try v.appendSlice(testing.allocator, &source);
+    try testing.expectEqual(@as(usize, 100), v.len);
+    try testing.expectEqualSlices(u32, &source, v.constItems());
+    // Appending the vector to itself across a
+    // reallocation doubles the contents.
+    try v.appendSlice(testing.allocator, v.constItems());
+    try testing.expectEqual(@as(usize, 200), v.len);
+    try testing.expectEqualSlices(u32, &source, v.constItems()[0..100]);
+    try testing.expectEqualSlices(u32, &source, v.constItems()[100..200]);
+    // A suffix of itself appends that suffix.
+    var w: SmallVector(u32, 1) = .{};
+    defer w.deinit(testing.allocator);
+    try w.appendSlice(testing.allocator, &.{ 7, 8, 9 });
+    try w.appendSlice(testing.allocator, w.constItems()[1..]);
+    try testing.expectEqualSlices(u32, &.{ 7, 8, 9, 8, 9 }, w.constItems());
 }
