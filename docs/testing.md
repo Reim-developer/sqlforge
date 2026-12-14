@@ -69,7 +69,7 @@ is a usage error naming the flag and variable to set:
 | Endpoint | Flag | Environment variable |
 | --- | --- | --- |
 | PostgreSQL DSN | `--dsn` | `SQLFORGE_PG_DSN` |
-| MySQL client binary | `--mysql-bin` | `SQLFORGE_MYSQL_BIN` |
+| MySQL source checkout (harvest) | `--source` | `SQLFORGE_MYSQL_SOURCE` |
 | MySQL server socket | `--socket` | `SQLFORGE_MYSQL_SOCKET` |
 | SQLancer directory | `--sqlancer-dir` | `SQLFORGE_SQLANCER_DIR` |
 | Tablespace directories | `--tablespace-dirs` | `SQLFORGE_PG_TABLESPACE_DIRS` |
