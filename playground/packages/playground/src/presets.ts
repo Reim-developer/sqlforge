@@ -65,6 +65,11 @@ export const PRESETS: readonly Preset[] = [
     sql: "SELECT JSON_OBJECT('id': id, 'tags' VALUE tags ABSENT ON NULL RETURNING jsonb) FROM accounts;\nSELECT JSON_SERIALIZE(meta RETURNING bytea), JSON_SCALAR(id) FROM accounts;\nSELECT jt.a FROM accounts, JSON_TABLE(accounts.meta, '$' COLUMNS (a int)) jt;",
   },
   {
+    name: "MySQL core forms (partial)",
+    dialectId: 2,
+    sql: "SELECT SQL_CALC_FOUND_ROWS id, name FROM people ORDER BY name LIMIT 5, 10;\nINSERT INTO people (id, name) VALUES (1, 'Ada') ON DUPLICATE KEY UPDATE name = VALUES(name);",
+  },
+  {
     name: "DDL and query",
     dialectId: 0,
     sql: "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nSELECT id, name FROM people WHERE id = 1;",
