@@ -53,20 +53,13 @@ pub fn printLiteral(w: *Writer, lit: ast.Literal) Writer.Error!void {
         .string => |s| try printStringLiteral(w, s),
         .blob => |b| {
             try w.writeAll("X'");
-            // Hex through a digit table into a stack
-            // chunk, one write per chunk instead of
-            // a formatted print per byte.
+            // Hex through a digit table: two buffered
+            // byte writes per byte instead of a
+            // formatted print per byte.
             const digits = "0123456789ABCDEF";
-            var chunk: [128]u8 = undefined;
-            var rest = b;
-            while (rest.len > 0) {
-                const take = @min(rest.len, chunk.len / 2);
-                for (rest[0..take], 0..) |byte, i| {
-                    chunk[2 * i] = digits[byte >> 4];
-                    chunk[2 * i + 1] = digits[byte & 0x0f];
-                }
-                try w.writeAll(chunk[0 .. 2 * take]);
-                rest = rest[take..];
+            for (b) |byte| {
+                try w.writeByte(digits[byte >> 4]);
+                try w.writeByte(digits[byte & 0x0f]);
             }
             try w.writeByte('\'');
         },
