@@ -967,3 +967,64 @@ fn checkOwnedRole(
         .current_role, .current_user, .session_user => {},
     }
 }
+
+/// Validate character set and collation names a
+/// MySQL utility statement carries (SET NAMES,
+/// SET CHARACTER SET, CREATE and ALTER DATABASE
+/// options) against the server catalog.
+pub fn checkMysqlUtilityCharsets(
+    self: anytype,
+    utility: *const ast.MysqlUtility,
+) CheckError!void {
+    switch (utility.kind) {
+        .set => |set| {
+            for (set.assignments.constItems()) |assignment| {
+                switch (assignment) {
+                    .names, .character_set => |names| {
+                        if (names.charset) |cs|
+                            try self.validateMysqlCharset(cs.span, self.nameText(cs));
+                        if (names.collate) |col|
+                            try self.validateMysqlCollation(
+                                col.span,
+                                self.nameText(col),
+                                if (names.charset) |cs| self.nameText(cs) else null,
+                            );
+                    },
+                    else => {},
+                }
+            }
+        },
+        .create_database => |db| try checkMysqlOptionCharsets(self, db.options),
+        .alter_database => |db| try checkMysqlOptionCharsets(self, db.options),
+        else => {},
+    }
+}
+
+fn checkMysqlOptionCharsets(
+    self: anytype,
+    options: []const ast.MysqlOption,
+) CheckError!void {
+    var charset: ?[]const u8 = null;
+    for (options) |opt| {
+        const oname = self.nameText(opt.name);
+        if (std.ascii.eqlIgnoreCase(oname, "charset") or
+            std.ascii.eqlIgnoreCase(oname, "character set") or
+            std.ascii.eqlIgnoreCase(oname, "default charset") or
+            std.ascii.eqlIgnoreCase(oname, "default character set"))
+        {
+            if (opt.value == .name) {
+                charset = self.nameText(opt.value.name);
+                try self.validateMysqlCharset(opt.span, charset.?);
+            }
+        }
+    }
+    for (options) |opt| {
+        const oname = self.nameText(opt.name);
+        if (std.ascii.eqlIgnoreCase(oname, "collate") or
+            std.ascii.eqlIgnoreCase(oname, "default collate"))
+        {
+            if (opt.value == .name)
+                try self.validateMysqlCollation(opt.span, self.nameText(opt.value.name), charset);
+        }
+    }
+}

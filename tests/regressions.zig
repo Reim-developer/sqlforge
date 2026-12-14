@@ -209,4 +209,5 @@ comptime {
     _ = @import("regressions/212_MysqlGrantAccount.zig");
     _ = @import("regressions/213_MysqlAlterView.zig");
     _ = @import("regressions/214_MysqlStoredPrograms.zig");
+    _ = @import("regressions/215_MysqlCharsetJsonTable.zig");
 }

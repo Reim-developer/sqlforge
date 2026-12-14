@@ -558,3 +558,43 @@ pub fn checkNoAggWindow(self: anytype, span: Span, info: ExprInfo, what: []const
         try self.fail(span, .aggregate_misuse, "", "window function not allowed in {s}", .{what});
     }
 }
+
+/// Validate a MySQL character set name where
+/// written (column, table, database, SET NAMES):
+/// the name resolves against the server catalog.
+pub fn validateMysqlCharset(
+    self: anytype,
+    span: Span,
+    name: []const u8,
+) CheckError!void {
+    if (self.dialect.collation_mode != .mysql_catalog) return;
+    if (std.ascii.eqlIgnoreCase(name, "default")) return;
+    if (!self.dialect.isKnownCharset(name)) {
+        try self.fail(span, .unknown_collation, name, "unknown character set: {s}", .{name});
+    }
+}
+
+/// Validate a MySQL collation name where written,
+/// and that it belongs to `charset` when both are
+/// written.
+pub fn validateMysqlCollation(
+    self: anytype,
+    span: Span,
+    name: []const u8,
+    charset: ?[]const u8,
+) CheckError!void {
+    if (self.dialect.collation_mode != .mysql_catalog) return;
+    if (std.ascii.eqlIgnoreCase(name, "default")) return;
+    if (!self.dialect.isKnownCollation(name)) {
+        try self.fail(span, .unknown_collation, name, "unknown collation: {s}", .{name});
+        return;
+    }
+    if (charset) |cs| {
+        if (std.ascii.eqlIgnoreCase(cs, "default")) return;
+        if (self.dialect.collationCharset(name)) |owner| {
+            if (!std.ascii.eqlIgnoreCase(owner, cs)) {
+                try self.fail(span, .unknown_collation, name, "collation {s} is not valid for character set {s}", .{ name, cs });
+            }
+        }
+    }
+}

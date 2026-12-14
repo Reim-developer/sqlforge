@@ -988,8 +988,10 @@ fn stepTablePrimary(self: anytype, f: *TablePrimaryFrame) Error!void {
                 try pushFrame(self, .{ .xml_table = .{ .lateral = f.lateral } });
                 return;
             }
-            // JSON_TABLE is a PostgreSQL table form.
-            if (@TypeOf(self.*).dialect_desc.pg_fragments and
+            // JSON_TABLE is a PostgreSQL and MySQL
+            // table form.
+            if ((@TypeOf(self.*).dialect_desc.pg_fragments or
+                @TypeOf(self.*).dialect_desc.mysql_fragments) and
                 self.atKw(.json_table) and self.peek(1).kind == .lparen)
             {
                 f.stage = .json_table_done;

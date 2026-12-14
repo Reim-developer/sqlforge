@@ -1774,6 +1774,8 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkComparison = compat_mod.checkComparison;
         pub const validateCollationUse = compat_mod.validateCollationUse;
         pub const validateCollationImmediate = compat_mod.validateCollationImmediate;
+        pub const validateMysqlCharset = compat_mod.validateMysqlCharset;
+        pub const validateMysqlCollation = compat_mod.validateMysqlCollation;
         pub const assignCompat = compat_mod.assignCompat;
         pub const assignCompatElem = compat_mod.assignCompatElem;
         pub const checkJoinPair = compat_mod.checkJoinPair;
@@ -1901,6 +1903,7 @@ pub fn Ctx(comptime InternerT: type) type {
         pub const checkSettingChange = admin_mod.checkSettingChange;
         pub const checkGrant = admin_mod.checkGrant;
         pub const checkUtility = utility_mod.checkUtility;
+        pub const checkMysqlUtilityCharsets = utility_mod.checkMysqlUtilityCharsets;
         pub const checkDeclareCursor = utility_mod.checkDeclareCursor;
         pub const checkCursorExists = utility_mod.checkCursorExists;
         pub const findCursor = utility_mod.findCursor;
