@@ -39,6 +39,8 @@ pub fn parseConflictAlgo(self: anytype) Error!?ast.ConflictAlgo {
 /// the duplicate verdicts, as PostgreSQL
 /// decides them after parsing.
 pub fn parseReturning(self: anytype) Error!ast.Returning {
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.returning))
+        return self.fail(.unexpected_token, "RETURNING");
     if (!self.eatKw(.returning)) return .{};
     var returning: ast.Returning = .{};
     if (@TypeOf(self.*).dialect_desc.pg_fragments and
@@ -70,17 +72,24 @@ pub fn parseReturning(self: anytype) Error!ast.Returning {
 
 pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statement {
     const start = self.advance(); // INSERT or REPLACE
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    var ignore = false;
+    var priority: @FieldType(ast.Insert, "priority") = .none;
+    if (mysql) {
+        if (self.eatKw(.low_priority)) priority = .low else if (self.eatKw(.high_priority)) priority = .high else if (self.eatKw(.delayed)) priority = .delayed;
+        ignore = self.eatKw(.ignore);
+        if (replace and ignore)
+            return self.fail(.unexpected_token, "IGNORE after REPLACE");
+    }
     var or_conflict: ?ast.ConflictAlgo = null;
     if (!replace and self.eatKw(.or_)) {
         or_conflict = try self.parseConflictAlgo() orelse
             return self.fail(.unexpected_token, "conflict algorithm");
     }
-    if (replace or @TypeOf(self.*).dialect_desc.mode == .postgres) {
-        // REPLACE requires INTO, and so does PostgreSQL
-        // INSERT (the oracle rejects INSERT without it).
+    if (@TypeOf(self.*).dialect_desc.pg_fragments or (replace and !mysql)) {
         _ = try self.expectKw(.into, "INTO");
     } else {
-        _ = self.eatKw(.into); // INTO is optional in SQLite.
+        _ = self.eatKw(.into);
     }
     const table = try self.parseQualifiedNameOrString();
     var alias: ?Name = null;
@@ -90,7 +99,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     // source with no column list: INSERT INTO t
     // (SELECT ...). SQLite rejects that form, so the
     // column list reading stays there.
-    const paren_query_source = @TypeOf(self.*).dialect_desc.mode == .postgres and
+    const paren_query_source = @TypeOf(self.*).dialect_desc.pg_fragments and
         (self.startsParenthesizedQuery() or
             (self.at(.lparen) and self.peekKw(1) == .table));
     if (!paren_query_source and self.eat(.lparen)) {
@@ -124,11 +133,31 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
                 source = .{ .values = rows };
             }
         },
+        .set => {
+            if (!mysql) {
+                source = .{ .query = try self.parseQuery() };
+            } else {
+                _ = self.advance(); // SET
+                source = .{ .set = try self.create(ast.Insert.SetSource, .{ .assignments = try self.parseAssignments() }) };
+            }
+        },
         else => {
             source = .{ .query = try self.parseQuery() };
         },
     } else {
         source = .{ .query = try self.parseQuery() };
+    }
+    var values_alias: ?Name = null;
+    var on_duplicate: ?*ast.Insert.OnDuplicate = null;
+    if (mysql) {
+        if (self.eatKw(.as)) values_alias = try self.parseNameLoose();
+        if (self.atKw(.on) and self.peekKw(1) == .duplicate) {
+            _ = self.advance(); // ON
+            _ = try self.expectKw(.duplicate, "DUPLICATE");
+            _ = try self.expectKw(.key, "KEY");
+            _ = try self.expectKw(.update, "UPDATE");
+            on_duplicate = try self.create(ast.Insert.OnDuplicate, .{ .assignments = try self.parseAssignments() });
+        }
     }
     var on_conflicts: SmallVector(ast.Insert.OnConflict, 1) = .{};
     while (self.atOnConflict()) {
@@ -174,6 +203,10 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             .source = source,
             .on_conflicts = on_conflicts,
             .returning = returning,
+            .ignore = ignore,
+            .priority = priority,
+            .values_alias = values_alias,
+            .on_duplicate = on_duplicate,
         } },
     };
 }
@@ -379,6 +412,58 @@ pub fn startsAssignmentQuery(self: anytype) bool {
 /// Parse the optional INDEXED BY / NOT INDEXED suffix
 /// of a table reference.
 pub fn parseIndexedSuffix(self: anytype, ref: *ast.TableExpr.TableRef) Error!void {
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments) {
+        var hints: SmallVector(ast.MysqlOption, 2) = .{};
+        while (self.atKw(.use) or self.atKw(.ignore) or self.atKw(.force)) {
+            const start = self.advance();
+            var upper: [16]u8 = undefined;
+            const verb = std.ascii.upperString(&upper, start.text);
+            var written = try std.fmt.allocPrint(self.arena, "{s} INDEX", .{verb});
+            if (!(self.eatKw(.index) or self.eatKw(.key)))
+                return self.fail(.unexpected_token, "INDEX");
+            if (self.eatKw(.for_)) {
+                if (self.eatKw(.join)) {
+                    written = try std.fmt.allocPrint(self.arena, "{s} INDEX FOR JOIN", .{verb});
+                } else if (self.eatKw(.order)) {
+                    _ = try self.expectKw(.by, "BY");
+                    written = try std.fmt.allocPrint(self.arena, "{s} INDEX FOR ORDER BY", .{verb});
+                } else if (self.eatKw(.group)) {
+                    _ = try self.expectKw(.by, "BY");
+                    written = try std.fmt.allocPrint(self.arena, "{s} INDEX FOR GROUP BY", .{verb});
+                } else return self.fail(.unexpected_token, "JOIN, ORDER BY, or GROUP BY");
+            }
+            _ = try self.expect(.lparen, "'('");
+            var option: ast.MysqlOption = .{
+                .span = start.span,
+                .name = try self.internName(start.span, written),
+                .no_equals = true,
+                .paren_value = true,
+            };
+            if (!self.at(.rparen)) {
+                const first = try self.parseNameLoose();
+                var parts: SmallVector(Name, 2) = .{};
+                try parts.append(self.arena, first);
+                const first_expr = try self.makeExpr(first.span, .{ .column = .{ .span = first.span, .parts = parts } });
+                var value_expr = first_expr;
+                if (self.at(.comma)) {
+                    var items: SmallVector(*Expr, 4) = .{};
+                    try items.append(self.arena, first_expr);
+                    while (self.eat(.comma)) {
+                        const idx = try self.parseNameLoose();
+                        var idx_parts: SmallVector(Name, 2) = .{};
+                        try idx_parts.append(self.arena, idx);
+                        try items.append(self.arena, try self.makeExpr(idx.span, .{ .column = .{ .span = idx.span, .parts = idx_parts } }));
+                    }
+                    value_expr = try self.makeExpr(first.span, .{ .row = items });
+                }
+                option.value = .{ .expr = value_expr };
+            }
+            _ = try self.expect(.rparen, "')'");
+            try hints.append(self.arena, option);
+        }
+        ref.mysql_hints = try self.finishList(ast.MysqlOption, 2, &hints);
+        return;
+    }
     // INDEXED BY is a SQLite form.
     if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return;
     switch (self.curKw() orelse return) {
@@ -417,14 +502,43 @@ pub fn parseTableRef(self: anytype) Error!ast.TableExpr.TableRef {
     return ref;
 }
 
+fn leftmostTableRef(expr: *const ast.TableExpr) ?ast.TableExpr.TableRef {
+    return switch (expr.kind) {
+        .table => |ref| ref,
+        .join => |j| leftmostTableRef(j.left),
+        .paren => |paren| leftmostTableRef(paren.inner),
+        else => null,
+    };
+}
+
 pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
     const start = try self.expectKw(.update, "UPDATE");
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    var low_priority = false;
+    var ignore = false;
+    if (mysql) {
+        low_priority = self.eatKw(.low_priority);
+        ignore = self.eatKw(.ignore);
+    }
     var or_conflict: ?ast.ConflictAlgo = null;
     if (self.eatKw(.or_)) {
         or_conflict = try self.parseConflictAlgo() orelse
             return self.fail(.unexpected_token, "conflict algorithm");
     }
-    const table = try self.parseTableRef();
+    var table: ast.TableExpr.TableRef = undefined;
+    var extra_tables: SmallVector(ast.TableExpr, 2) = .{};
+    var table_expr: ?*ast.TableExpr = null;
+    if (mysql) {
+        const list = try self.parseTableExprList();
+        const first = list.constItems()[0];
+        table = leftmostTableRef(&first) orelse return self.fail(.unexpected_token, "table name");
+        if (first.kind != .table) {
+            table_expr = try self.create(ast.TableExpr, first);
+        }
+        for (list.constItems()[1..]) |item| try extra_tables.append(self.arena, item);
+    } else {
+        table = try self.parseTableRef();
+    }
     if (self.in_trigger_body and table.alias != null) {
         return self.fail(.unexpected_token, "table alias in a trigger body");
     }
@@ -436,6 +550,10 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
         .or_conflict = or_conflict,
         .table = table,
         .assignments = assignments,
+        .ignore = ignore,
+        .low_priority = low_priority,
+        .extra_tables = extra_tables,
+        .table_expr = table_expr,
     };
     if (self.eatKw(.from)) upd.from = try self.parseTableExprList();
     if (self.eatKw(.where)) {
@@ -453,8 +571,7 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }
     upd.returning = try self.parseReturning();
-    // UPDATE ORDER BY / LIMIT is a SQLite form.
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments or mysql) {
         if (self.atKw(.order)) upd.order_by = try self.parseOrderBy();
         upd.limit = try self.parseLimitClause();
     }
@@ -463,8 +580,39 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
 
 pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
     const start = try self.expectKw(.delete, "DELETE");
-    _ = try self.expectKw(.from, "FROM");
-    const table = try self.parseTableRef();
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    var low_priority = false;
+    var quick = false;
+    var ignore = false;
+    var targets: SmallVector(QualifiedName, 2) = .{};
+    if (mysql) {
+        low_priority = self.eatKw(.low_priority);
+        quick = self.eatKw(.quick);
+        ignore = self.eatKw(.ignore);
+        if (!self.atKw(.from)) {
+            while (true) {
+                try targets.append(self.arena, try self.parseQualifiedNameLoose());
+                if (self.eatKw(.from)) break;
+                _ = try self.expect(.comma, "','");
+            }
+        } else {
+            _ = self.advance(); // FROM
+        }
+    } else {
+        _ = try self.expectKw(.from, "FROM");
+    }
+    var table: ast.TableExpr.TableRef = undefined;
+    var extra_tables: SmallVector(ast.TableExpr, 2) = .{};
+    var table_expr: ?*ast.TableExpr = null;
+    if (mysql) {
+        const list = try self.parseTableExprList();
+        const first = list.constItems()[0];
+        table = leftmostTableRef(&first) orelse return self.fail(.unexpected_token, "table name");
+        if (first.kind != .table) table_expr = try self.create(ast.TableExpr, first);
+        for (list.constItems()[1..]) |item| try extra_tables.append(self.arena, item);
+    } else {
+        table = try self.parseTableRef();
+    }
     if (self.in_trigger_body and table.alias != null) {
         return self.fail(.unexpected_token, "table alias in a trigger body");
     }
@@ -472,9 +620,15 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
         .span = start.span,
         .with = with,
         .table = table,
+        .ignore = ignore,
+        .low_priority = low_priority,
+        .quick = quick,
+        .targets = targets,
+        .extra_tables = extra_tables,
+        .table_expr = table_expr,
     };
     // DELETE USING is a PostgreSQL form.
-    if (@TypeOf(self.*).dialect_desc.pg_fragments and self.eatKw(.using)) del.using = try self.parseTableExprList();
+    if ((@TypeOf(self.*).dialect_desc.pg_fragments or mysql) and self.eatKw(.using)) del.using = try self.parseTableExprList();
     if (self.eatKw(.where)) {
         if (@TypeOf(self.*).dialect_desc.pg_fragments and self.atWord("current") and
             self.peekKw(1) == .of)
@@ -490,8 +644,7 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
         return self.fail(.unexpected_token, "RETURNING in a trigger body");
     }
     del.returning = try self.parseReturning();
-    // DELETE ORDER BY / LIMIT is a SQLite form.
-    if (@TypeOf(self.*).dialect_desc.sqlite_fragments) {
+    if (@TypeOf(self.*).dialect_desc.sqlite_fragments or mysql) {
         if (self.atKw(.order)) del.order_by = try self.parseOrderBy();
         del.limit = try self.parseLimitClause();
     }
@@ -674,7 +827,7 @@ pub fn parseInsertTarget(self: anytype) Error!ast.InsertTarget {
         .span = name.span,
         .name = name,
     };
-    if (@TypeOf(self.*).dialect_desc.pg_fragments) {
+    if (@TypeOf(self.*).dialect_desc.pg_fragments or @TypeOf(self.*).dialect_desc.mysql_fragments) {
         var steps: SmallVector(ast.InsertTarget.Step, 2) = .{};
         while (true) {
             if (self.at(.dot) and self.peek(1).kind == .star) {

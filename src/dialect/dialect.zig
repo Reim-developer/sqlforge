@@ -46,6 +46,7 @@ const mem = @import("mem");
 
 pub const sqlite_mod = @import("sqlite.zig");
 pub const postgres_mod = @import("postgres.zig");
+pub const mysql_mod = @import("mysql.zig");
 
 /// Errors a dialect hook or descriptor-driven parse
 /// step can return. `ParseError` is a syntax failure:
@@ -70,7 +71,7 @@ pub fn keywordIn(table: []const Keyword, kw: Keyword) bool {
 /// The dialect selection. SQLite is complete;
 /// PostgreSQL parses the implemented surface (see
 /// docs/grammar.md).
-pub const Mode = enum { sqlite, postgres };
+pub const Mode = enum { sqlite, postgres, mysql };
 
 /// One token-kind to binary-operator table entry.
 pub const OpPair = struct {
@@ -108,6 +109,27 @@ pub const Desc = struct {
     /// WITHOUT ROWID, AUTOINCREMENT, EXPLAIN QUERY
     /// PLAN, UPDATE/DELETE ORDER BY and LIMIT.
     sqlite_fragments: bool,
+    /// MySQL grammar fragments: SELECT modifiers
+    /// and INTO variables/outfile, INSERT IGNORE
+    /// and priorities, SET sources, ON DUPLICATE
+    /// KEY UPDATE, multi-table UPDATE and DELETE,
+    /// table and index options, AUTO_INCREMENT,
+    /// ENUM and SET types, GROUP BY WITH ROLLUP,
+    /// LIMIT offset,count, DIV/MOD/XOR/RLIKE/
+    /// SOUNDS LIKE, INTERVAL, user variables.
+    mysql_fragments: bool,
+    /// Backtick-quoted identifiers (SQLite and
+    /// MySQL).
+    backtick_names: bool,
+    /// Hash line comments (MySQL).
+    hash_comments: bool,
+    /// MySQL string rules: backslash escapes in
+    /// single- and double-quoted strings, and
+    /// double-quoted strings.
+    mysql_strings: bool,
+    /// MySQL operator spellings in the lexer
+    /// (&&, <=>, !, :=).
+    mysql_operators: bool,
     /// Dollar-quoted strings ($tag$...$tag$).
     dollar_quoting: bool,
     /// E'...' escape strings.
@@ -148,6 +170,15 @@ pub const Desc = struct {
     relational_bp: u8,
     /// Binding power of `->` and `->>`.
     json_arrow_bp: u8,
+    /// Binding powers of the bitwise operators.
+    /// SQLite and PostgreSQL bind them at one
+    /// level; MySQL binds | below &, & below
+    /// the shifts, and ^ (bitwise XOR) above
+    /// the multiplicative operators.
+    bit_or_bp: u8,
+    bit_and_bp: u8,
+    shift_bp: u8,
+    bit_xor_bp: u8,
     /// Binding power of unary minus/plus operands.
     /// PostgreSQL binds `^` tighter than unary minus.
     unary_minus_bp: u8,
@@ -265,6 +296,10 @@ pub const Desc = struct {
             .concat => self.concat_bp,
             .lt, .le, .gt, .ge => self.relational_bp,
             .json_arrow, .json_arrow_text => self.json_arrow_bp,
+            .bit_or => self.bit_or_bp,
+            .bit_and => self.bit_and_bp,
+            .shift_left, .shift_right => self.shift_bp,
+            .bit_xor => self.bit_xor_bp,
             else => op.bindingPower(),
         };
     }
@@ -275,6 +310,7 @@ pub fn descForMode(comptime mode: Mode) Desc {
     return switch (mode) {
         .sqlite => sqlite_mod.sqlite,
         .postgres => postgres_mod.postgres,
+        .mysql => mysql_mod.mysql,
     };
 }
 
@@ -524,12 +560,17 @@ pub fn HookCtx(comptime P: type) type {
         pub fn parseQualifiedName(self: *Self) Error!ast.QualifiedName {
             return self.p.parseQualifiedName();
         }
+
+        pub fn parseMysqlSelectInto(self: *Self) Error!*ast.MysqlSelectInto {
+            return self.p.parseMysqlSelectInto();
+        }
     };
 }
 
 test "dialect plugin isolation: plugin sources import only the seam surface" {
     const pg_src = @embedFile("postgres.zig");
     const sqlite_src = @embedFile("sqlite.zig");
+    const mysql_src = @embedFile("mysql.zig");
     const forbidden = [_][]const u8{
         "@import(\"parser\")",
         "@import(\"printer\")",
@@ -544,10 +585,12 @@ test "dialect plugin isolation: plugin sources import only the seam surface" {
     for (forbidden) |needle| {
         try std.testing.expect(std.mem.indexOf(u8, pg_src, needle) == null);
         try std.testing.expect(std.mem.indexOf(u8, sqlite_src, needle) == null);
+        try std.testing.expect(std.mem.indexOf(u8, mysql_src, needle) == null);
     }
     // Hooks go through HookCtx, never the raw parser.
     try std.testing.expect(std.mem.indexOf(u8, pg_src, ".p.") == null);
     try std.testing.expect(std.mem.indexOf(u8, sqlite_src, ".p.") == null);
+    try std.testing.expect(std.mem.indexOf(u8, mysql_src, ".p.") == null);
 }
 
 test "concat binding power resolves per dialect" {

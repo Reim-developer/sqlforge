@@ -828,6 +828,14 @@ fn derivePartitionOf(self: anytype, ct: *const ast.CreateTable, po: *const ast.P
                 try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, parent);
             },
             .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
+            .index => |def| {
+                var set: SmallVector([]const u8, 4) = .{};
+                for (def.columns.constItems()) |indexed| {
+                    try self.checkIndexedColumn(indexed, scope);
+                    if (indexed.kind == .column) try set.append(self.alloc, try self.nameKey(indexed.kind.column));
+                }
+                if (def.kind == .unique and set.len > 0) try uniques.append(self.alloc, try self.finish([]const u8, 4, &set));
+            },
             .not_null => |col_name| {
                 if (parent.column(try self.nameKey(col_name)) == null) {
                     try self.fail(col_name.span, .unknown_column, self.nameText(col_name), "no such column: {s}", .{self.nameText(col_name)});
@@ -960,6 +968,7 @@ fn collectConstraints(self: anytype, ct: *const ast.CreateTable, display: []cons
                 try add(self, &out, explicit orelse try std.fmt.allocPrint(self.alloc, "{s}_{s}_fkey", .{ key, first }), .foreign_key, try self.finish([]const u8, 4, &cols), false, constraint.span);
             },
             .exclude => try self.noteUnchecked(constraint.span, "EXCLUDE constraint"),
+            .index => {},
             .empty => {},
         }
     }
@@ -1533,6 +1542,18 @@ fn createTablePass2(self: anytype, ct: *const ast.CreateTable, display: []const 
                 try self.validateForeignKey(fkc.fk, local.constItems(), constraint.span, provisional);
             },
             .not_null => {},
+            .index => |def| {
+                for (def.columns.constItems()) |indexed| try self.checkIndexedColumn(indexed, scope);
+                if (def.kind == .unique) {
+                    var set: SmallVector([]const u8, 4) = .{};
+                    var all_columns = true;
+                    for (def.columns.constItems()) |indexed| switch (indexed.kind) {
+                        .column => |name| try set.append(self.alloc, try self.nameKey(name)),
+                        .expr => all_columns = false,
+                    };
+                    if (all_columns and set.len > 0) try uniques.append(self.alloc, try self.finish([]const u8, 4, &set));
+                }
+            },
         }
     }
 }
@@ -1700,6 +1721,12 @@ pub fn columnFromDefPass1(self: anytype, def: ast.ColumnDef, strict_table: bool,
                 }
             },
             .deferrable => {},
+            .auto_increment => {
+                col.has_default = true;
+                col.nullable = false;
+            },
+            .comment, .character_set, .visibility, .srid, .key, .unique_key => {},
+            .on_update => {},
         }
     }
     return col;

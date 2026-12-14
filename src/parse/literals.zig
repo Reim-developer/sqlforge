@@ -12,7 +12,48 @@ const Token = lexer.Token;
 const Error = parser_mod.Error;
 
 pub fn decodeString(self: anytype, tok: Token) Error![]const u8 {
+    if (@TypeOf(self.*).dialect_desc.mysql_strings) return decodeMysqlString(self, tok);
     return self.unescapeQuoted(tok, '\'');
+}
+
+/// Decode a MySQL single- or double-quoted string:
+/// backslash escapes and doubled quote escapes.
+/// Unknown escapes drop the backslash, except
+/// \% and \_ keep it (LIKE pattern escapes).
+fn decodeMysqlString(self: anytype, tok: Token) Error![]const u8 {
+    const quote = tok.text[0];
+    const raw = tok.text[1 .. tok.text.len - 1];
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < raw.len) {
+        const c = raw[i];
+        if (c == quote and i + 1 < raw.len and raw[i + 1] == quote) {
+            try out.append(self.arena, quote);
+            i += 2;
+            continue;
+        }
+        if (c != '\\' or i + 1 >= raw.len) {
+            try out.append(self.arena, c);
+            i += 1;
+            continue;
+        }
+        const e = raw[i + 1];
+        i += 2;
+        switch (e) {
+            '0' => try out.append(self.arena, 0),
+            'b' => try out.append(self.arena, 0x08),
+            'n' => try out.append(self.arena, '\n'),
+            'r' => try out.append(self.arena, '\r'),
+            't' => try out.append(self.arena, '\t'),
+            'Z' => try out.append(self.arena, 0x1a),
+            '%', '_' => {
+                try out.append(self.arena, '\\');
+                try out.append(self.arena, e);
+            },
+            else => try out.append(self.arena, e),
+        }
+    }
+    return try out.toOwnedSlice(self.arena);
 }
 
 /// True when the gap between two string literals
@@ -57,6 +98,14 @@ fn gapHasBreak(source: []const u8, from: usize, to: usize) bool {
 /// Other quoting forms never concatenate.
 pub fn decodeStringConcat(self: anytype, tok: Token) Error![]const u8 {
     var value = try decodeString(self, tok);
+    if (@TypeOf(self.*).dialect_desc.mysql_strings) {
+        while (self.cur().kind == .string) {
+            const next = self.advance();
+            const piece = try decodeString(self, next);
+            value = try std.mem.concat(self.arena, u8, &.{ value, piece });
+        }
+        return value;
+    }
     if (!@TypeOf(self.*).dialect_desc.pg_identifiers) return value;
     var end = tok.span.end();
     while (self.cur().kind == .string and

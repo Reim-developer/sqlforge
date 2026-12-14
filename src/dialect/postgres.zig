@@ -49,7 +49,7 @@ pub const PgHooks = struct {
         return .{ .span = q.span, .kind = .{ .query = q } };
     }
 
-    pub fn parseDistinct(ctx: anytype) Error!ast.SelectCore.Distinct {
+    pub fn parseDistinct(ctx: anytype, _: *ast.SelectCore) Error!ast.SelectCore.Distinct {
         if (ctx.eatKw(.distinct)) {
             if (ctx.eatKw(.on)) {
                 _ = try ctx.expect(.lparen, "'('");
@@ -316,6 +316,11 @@ pub const postgres: dialect.Desc = .{
     .pg_ops = true,
     .pg_fragments = true,
     .sqlite_fragments = false,
+    .mysql_fragments = false,
+    .backtick_names = false,
+    .hash_comments = false,
+    .mysql_strings = false,
+    .mysql_operators = false,
     .dollar_quoting = true,
     .e_strings = true,
     .pg_operator_runs = true,
@@ -330,6 +335,10 @@ pub const postgres: dialect.Desc = .{
     .concat_bp = 45,
     .relational_bp = ast.bp.comparison,
     .json_arrow_bp = 45,
+    .bit_or_bp = ast.bp.bitwise,
+    .bit_and_bp = ast.bp.bitwise,
+    .shift_bp = ast.bp.bitwise,
+    .bit_xor_bp = ast.bp.pow,
     .unary_minus_bp = 70,
     .pow_right_assoc = false,
     .extra_token_ops = &pg_token_ops,

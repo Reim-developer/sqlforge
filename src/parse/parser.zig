@@ -220,6 +220,7 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseOrderItem = query_mod.parseOrderItem;
         pub const parseOrderTail = query_mod.parseOrderTail;
         pub const parseLockingClauses = query_mod.parseLockingClauses;
+        pub const parseMysqlSelectInto = query_mod.parseMysqlSelectInto;
         pub const parseSearchClause = query_mod.parseSearchClause;
         pub const parseCycleClause = query_mod.parseCycleClause;
         pub const parseTableSample = query_mod.parseTableSample;
@@ -286,6 +287,10 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseColumnDef = constraints_mod.parseColumnDef;
         pub const atTableConstraintStart = constraints_mod.atTableConstraintStart;
         pub const parseTableConstraint = constraints_mod.parseTableConstraint;
+        pub const parseMysqlTableOptions = constraints_mod.parseMysqlTableOptions;
+        pub const parseMysqlIndexOptions = constraints_mod.parseMysqlIndexOptions;
+        pub const parseMysqlIndexDef = constraints_mod.parseMysqlIndexDef;
+        pub const parseMysqlPartitionOptions = constraints_mod.parseMysqlPartitionOptions;
         pub const parseNullsDistinct = constraints_mod.parseNullsDistinct;
         pub const parseConstraintIndexTail = constraints_mod.parseConstraintIndexTail;
         pub const parseConstraintAttributes = constraints_mod.parseConstraintAttributes;
@@ -824,6 +829,9 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
                 for (pg_entries) |entry| {
                     table[@backingInt(@field(Keyword, @tagName(entry[0])))] = entry[1];
                 }
+            }
+            if (desc.mysql_fragments) {
+                table[@backingInt(@field(Keyword, "replace"))] = &stmtReplace;
             }
             if (desc.sqlite_fragments) {
                 const sqlite_entries = .{

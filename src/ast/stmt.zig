@@ -39,6 +39,55 @@ pub const TypeName = struct {
     /// arguments and returns): names are the
     /// schema, table, and column parts.
     anchored: bool = false,
+    /// String type parameters (MySQL ENUM and
+    /// SET member lists).
+    string_params: SmallVector([]const u8, 4) = .{},
+    /// UNSIGNED (MySQL numeric types).
+    unsigned: bool = false,
+    /// ZEROFILL (MySQL numeric types; implies
+    /// UNSIGNED in MySQL, kept as written).
+    zerofill: bool = false,
+    /// BINARY suffix on a string type (MySQL).
+    binary: bool = false,
+};
+
+/// One MySQL option in a table, index, or
+/// partition option list: a name with an optional
+/// value. The option vocabulary is open (ENGINE,
+/// CHARSET, ROW_FORMAT, COMMENT, and the rest), so
+/// the name and value are carried as written; the
+/// checker validates names against the MySQL
+/// option set.
+pub const MysqlOption = struct {
+    span: Span,
+    name: Name,
+    value: Value = .none,
+    /// Print the value without "=" (partition
+    /// options and multiword option names).
+    no_equals: bool = false,
+    /// Print the value parenthesized.
+    paren_value: bool = false,
+
+    pub const Value = union(enum) {
+        none,
+        name: Name,
+        string: []const u8,
+        number: []const u8,
+        expr: *Expr,
+    };
+};
+
+/// An index definition inside CREATE TABLE
+/// (MySQL): KEY, INDEX, UNIQUE, FULLTEXT, or
+/// SPATIAL, with an optional index type and
+/// index options.
+pub const IndexDef = struct {
+    span: Span,
+    kind: enum { index, unique, fulltext, spatial },
+    name: ?Name = null,
+    index_type: ?Name = null,
+    columns: SmallVector(IndexedColumn, 2) = .{},
+    options: []MysqlOption = &.{},
 };
 
 /// SQLite conflict-resolution algorithms.
@@ -59,6 +108,8 @@ pub const IndexedColumn = struct {
     opclass_params_present: bool = false,
     order: ?enum { asc, desc } = null,
     nulls: ?enum { first, last } = null,
+    /// Index prefix length, col(n) (MySQL).
+    prefix_len: ?i64 = null,
 
     pub const Kind = union(enum) {
         column: Name,
@@ -145,6 +196,26 @@ pub const ColumnConstraint = struct {
         collate: CollationName,
         generated: Generated,
         deferrable: Deferrable,
+        /// AUTO_INCREMENT (MySQL).
+        auto_increment,
+        /// COMMENT 'text' (MySQL).
+        comment: []const u8,
+        /// CHARACTER SET name (MySQL).
+        character_set: Name,
+        /// ON UPDATE expr (MySQL timestamp
+        /// columns).
+        on_update: *Expr,
+        /// VISIBLE (true) or INVISIBLE (false)
+        /// (MySQL).
+        visibility: bool,
+        /// SRID n (MySQL spatial columns).
+        srid: i64,
+        /// Inline KEY / INDEX (MySQL): the column
+        /// is indexed; the optional name is the
+        /// index name when written.
+        key: ?Name,
+        /// Inline UNIQUE KEY (MySQL).
+        unique_key: ?Name,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -251,6 +322,10 @@ pub const TableConstraint = struct {
         exclude: Exclude,
         /// NOT NULL column (PostgreSQL).
         not_null: Name,
+        /// An index definition (MySQL). Boxed:
+        /// the payload is larger than the other
+        /// constraint forms.
+        index: *IndexDef,
         /// A bare CONSTRAINT name with no constraint
         /// body, which SQLite accepts.
         empty,
@@ -485,6 +560,15 @@ pub const CreateTable = struct {
     storage_present: bool = false,
     /// True for WITHOUT OIDS.
     without_oids: bool = false,
+    /// MySQL table options (ENGINE, CHARSET,
+    /// AUTO_INCREMENT, COMMENT, and the rest), in
+    /// written order. Empty in other dialects.
+    mysql_options: []MysqlOption = &.{},
+    /// MySQL partition options after PARTITION
+    /// BY, in written order.
+    mysql_partition_options: []MysqlOption = &.{},
+    /// CREATE TABLE name LIKE source (MySQL).
+    mysql_like: ?QualifiedName = null,
 
     /// One LIKE source_table element.
     pub const LikeSource = struct {
@@ -540,6 +624,11 @@ pub const CreateIndex = struct {
     tablespace: ?Name = null,
     /// Partial-index predicate, if present.
     where: ?*Expr = null,
+    /// MySQL index options (ALGORITHM, LOCK,
+    /// COMMENT, and the rest), in written order.
+    mysql_options: []MysqlOption = &.{},
+    /// FULLTEXT or SPATIAL (MySQL); plain otherwise.
+    kind: enum { plain, fulltext, spatial } = .plain,
 };
 
 /// CREATE VIEW.
@@ -1297,6 +1386,17 @@ pub const Insert = struct {
     on_conflicts: SmallVector(OnConflict, 1) = .{},
     /// RETURNING items.
     returning: Returning = .{},
+    /// IGNORE (MySQL).
+    ignore: bool = false,
+    /// LOW_PRIORITY, HIGH_PRIORITY, or DELAYED
+    /// (MySQL).
+    priority: enum { none, low, high, delayed } = .none,
+    /// Row alias of a VALUES source (MySQL
+    /// INSERT ... VALUES (...) AS new).
+    values_alias: ?Name = null,
+    /// ON DUPLICATE KEY UPDATE clause (MySQL).
+    /// Boxed like the other clause payloads.
+    on_duplicate: ?*OnDuplicate = null,
 
     pub const Source = union(enum) {
         values: []SmallVector(*Expr, 4),
@@ -1304,6 +1404,20 @@ pub const Insert = struct {
         /// The view query.
         query: *Query,
         default_values,
+        /// SET assignments (MySQL INSERT ... SET).
+        /// Boxed: the assignment list is larger
+        /// than the other source forms.
+        set: *SetSource,
+    };
+
+    pub const SetSource = struct {
+        assignments: SmallVector(Assignment, 4),
+    };
+
+    /// ON DUPLICATE KEY UPDATE assignments
+    /// (MySQL).
+    pub const OnDuplicate = struct {
+        assignments: SmallVector(Assignment, 4),
     };
 
     pub const OnConflict = struct {
@@ -1431,6 +1545,19 @@ pub const Update = struct {
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
+    /// IGNORE (MySQL).
+    ignore: bool = false,
+    /// LOW_PRIORITY (MySQL).
+    low_priority: bool = false,
+    /// Further tables of a multi-table UPDATE
+    /// (MySQL UPDATE t1, t2 SET ...); empty for
+    /// the single-table form.
+    extra_tables: SmallVector(TableExpr, 2) = .{},
+    /// The full table expression of a join-form
+    /// multi-table UPDATE (MySQL), boxed. Null for
+    /// the single-table and comma forms, which
+    /// `table` and `extra_tables` carry.
+    table_expr: ?*TableExpr = null,
 };
 
 /// DELETE.
@@ -1448,6 +1575,22 @@ pub const Delete = struct {
     returning: Returning = .{},
     order_by: SmallVector(OrderItem, 2) = .{},
     limit: ?Limit = null,
+    /// IGNORE (MySQL).
+    ignore: bool = false,
+    /// LOW_PRIORITY (MySQL).
+    low_priority: bool = false,
+    /// QUICK (MySQL).
+    quick: bool = false,
+    /// Further tables of a multi-table DELETE
+    /// (MySQL DELETE t1 FROM t1 JOIN t2 ...):
+    /// the delete targets and the extra FROM
+    /// tables. Both empty for the single-table
+    /// form.
+    targets: SmallVector(QualifiedName, 2) = .{},
+    extra_tables: SmallVector(TableExpr, 2) = .{},
+    /// The full table expression of a join-form
+    /// multi-table DELETE (MySQL), boxed.
+    table_expr: ?*TableExpr = null,
 };
 
 /// BEGIN.

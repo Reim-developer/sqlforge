@@ -41,7 +41,23 @@ pub fn parseIndexedColumn(self: anytype) Error!ast.IndexedColumn {
         col.collate = e.kind.collate.name;
         inner = e.kind.collate.expr;
     }
-    if (inner.kind == .column and inner.kind.column.parts.len == 1) {
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        inner.kind == .function_call)
+    {
+        const call = inner.kind.function_call;
+        if (call.name.parts.len == 1 and call.args.len == 1 and
+            call.args.constItems()[0] == .expr and
+            call.args.constItems()[0].expr.kind == .literal and
+            call.args.constItems()[0].expr.kind.literal == .number)
+        {
+            col.kind = .{ .column = call.name.parts.constItems()[0] };
+            col.prefix_len = std.fmt.parseInt(i64, call.args.constItems()[0].expr.kind.literal.number, 10) catch
+                return self.fail(.unexpected_token, "index prefix length");
+        } else {
+            col.kind = .{ .expr = e };
+            col.collate = null;
+        }
+    } else if (inner.kind == .column and inner.kind.column.parts.len == 1) {
         col.kind = .{ .column = inner.kind.column.parts.constItems()[0] };
     } else {
         col.kind = .{ .expr = e };
@@ -124,7 +140,8 @@ pub fn parseNoInheritOpt(self: anytype) bool {
 /// Parse an optional ENFORCED or NOT ENFORCED
 /// constraint attribute (PostgreSQL).
 pub fn parseEnforcedOpt(self: anytype) ?bool {
-    if (!@TypeOf(self.*).dialect_desc.pg_fragments) return null;
+    if (!@TypeOf(self.*).dialect_desc.pg_fragments and
+        !@TypeOf(self.*).dialect_desc.mysql_fragments) return null;
     if (self.eatWord("enforced")) return true;
     if (self.atKw(.not) and self.peekWordIs(1, "enforced")) {
         _ = self.advance();
@@ -408,6 +425,14 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
         },
         .unique => {
             _ = self.advance();
+            if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                (self.eatKw(.key) or self.eatKw(.index)))
+            {
+                var idx_name: ?Name = null;
+                if (self.atNameStart()) idx_name = try self.parseName();
+                c.kind = .{ .unique_key = idx_name };
+                return c;
+            }
             var uq: ast.ColumnConstraint.Unique = .{};
             if (@TypeOf(self.*).dialect_desc.pg_fragments) {
                 uq.nulls_not_distinct = try self.parseNullsDistinct();
@@ -468,6 +493,54 @@ pub fn parseColumnConstraint(self: anytype, name: ?Name) Error!ast.ColumnConstra
             // SQLite short form without GENERATED:
             // AS (expr) [STORED|VIRTUAL].
             c.kind = .{ .generated = try self.parseGenerated() };
+        },
+        .auto_increment => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            c.kind = .auto_increment;
+        },
+        .comment => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            const t = try self.expect(.string, "comment string");
+            c.kind = .{ .comment = try self.decodeStringConcat(t) };
+        },
+        .character => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            _ = try self.expectKw(.set, "SET");
+            c.kind = .{ .character_set = try self.parseNameLoose() };
+        },
+        .on => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            _ = try self.expectKw(.update, "UPDATE");
+            c.kind = .{ .on_update = try self.parseExprBp(90) };
+        },
+        .visible, .invisible => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            const visible = self.atKw(.visible);
+            _ = self.advance();
+            c.kind = .{ .visibility = visible };
+        },
+        .srid => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            c.kind = .{ .srid = try self.parseSignedInt() };
+        },
+        .key, .index => {
+            if (!@TypeOf(self.*).dialect_desc.mysql_fragments)
+                return self.fail(.unexpected_token, "column constraint");
+            _ = self.advance();
+            var idx_name: ?Name = null;
+            if (self.atNameStart()) idx_name = try self.parseName();
+            c.kind = .{ .key = idx_name };
         },
         else => return self.fail(.unexpected_token, "column constraint"),
     }
@@ -805,6 +878,15 @@ pub fn parseColumnDef(self: anytype) Error!ast.ColumnDef {
             .as,
             .deferrable,
             .initially,
+            .auto_increment,
+            .comment,
+            .character,
+            .on,
+            .visible,
+            .invisible,
+            .srid,
+            .key,
+            .index,
             => {
                 // In PostgreSQL a DEFERRABLE,
                 // NOT DEFERRABLE, or INITIALLY clause
@@ -895,7 +977,10 @@ pub fn atTableConstraintStart(self: anytype) bool {
         .primary => self.peekKw(1) == .key,
         .foreign => self.peekKw(1) == .key,
         .unique => self.peek(1).kind == .lparen or
-            self.peekKw(1) == .nulls or self.peekKw(1) == .using,
+            self.peekKw(1) == .nulls or self.peekKw(1) == .using or
+            (@TypeOf(self.*).dialect_desc.mysql_fragments and
+                (self.peekKw(1) == .key or self.peekKw(1) == .index or
+                    self.peekNameStart(1))),
         .check => self.peek(1).kind == .lparen,
         .not => @TypeOf(self.*).dialect_desc.pg_fragments and
             self.peekKw(1) == .null,
@@ -905,6 +990,7 @@ pub fn atTableConstraintStart(self: anytype) bool {
         // column definition; a bare CONSTRAINT name
         // with no body is a valid empty constraint.
         .constraint => true,
+        .key, .index, .fulltext, .spatial => @TypeOf(self.*).dialect_desc.mysql_fragments,
         else => false,
     };
 }
@@ -920,6 +1006,16 @@ pub fn parseTableConstraint(self: anytype) Error!ast.TableConstraint {
         }
     }
     const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
+    const mysql = @TypeOf(self.*).dialect_desc.mysql_fragments;
+    if (mysql and (self.atKw(.key) or self.atKw(.index) or
+        self.atKw(.fulltext) or self.atKw(.spatial) or
+        (self.atKw(.unique) and (self.peekKw(1) == .key or
+            self.peekKw(1) == .index or self.peekNameStart(1)))))
+    {
+        const def = try self.parseMysqlIndexDef();
+        c.kind = .{ .index = try self.create(ast.IndexDef, def) };
+        return c;
+    }
     switch (self.curKw() orelse return self.fail(.unexpected_token, "table constraint")) {
         .primary => {
             _ = self.advance();
@@ -1046,4 +1142,389 @@ pub fn parseExcludeElement(
     _ = try self.expectKw(.with, "WITH");
     const op = try self.parseOperatorName();
     return .{ .column = column, .op = op };
+}
+
+/// One MySQL option vocabulary entry: the option
+/// name as written words and the value shape.
+const MysqlOptionSpec = struct {
+    name: []const u8,
+    value: enum { none, name, string, number, name_or_string, number_or_name, expr },
+};
+
+const mysql_table_option_specs = [_]MysqlOptionSpec{
+    .{ .name = "AUTOEXTEND_SIZE", .value = .number },
+    .{ .name = "AUTO_INCREMENT", .value = .number },
+    .{ .name = "AVG_ROW_LENGTH", .value = .number },
+    .{ .name = "CHARACTER SET", .value = .name },
+    .{ .name = "CHARSET", .value = .name },
+    .{ .name = "CHECKSUM", .value = .number },
+    .{ .name = "COLLATE", .value = .name },
+    .{ .name = "COMMENT", .value = .string },
+    .{ .name = "COMPRESSION", .value = .string },
+    .{ .name = "CONNECTION", .value = .string },
+    .{ .name = "DATA DIRECTORY", .value = .string },
+    .{ .name = "DEFAULT CHARACTER SET", .value = .name },
+    .{ .name = "DEFAULT CHARSET", .value = .name },
+    .{ .name = "DEFAULT COLLATE", .value = .name },
+    .{ .name = "DELAY_KEY_WRITE", .value = .number },
+    .{ .name = "ENCRYPTION", .value = .string },
+    .{ .name = "ENGINE", .value = .name_or_string },
+    .{ .name = "ENGINE_ATTRIBUTE", .value = .string },
+    .{ .name = "SECONDARY_ENGINE_ATTRIBUTE", .value = .string },
+    .{ .name = "INDEX DIRECTORY", .value = .string },
+    .{ .name = "INSERT_METHOD", .value = .name },
+    .{ .name = "KEY_BLOCK_SIZE", .value = .number },
+    .{ .name = "MAX_ROWS", .value = .number },
+    .{ .name = "MIN_ROWS", .value = .number },
+    .{ .name = "PACK_KEYS", .value = .number_or_name },
+    .{ .name = "PASSWORD", .value = .string },
+    .{ .name = "ROW_FORMAT", .value = .name },
+    .{ .name = "STATS_AUTO_RECALC", .value = .number_or_name },
+    .{ .name = "STATS_PERSISTENT", .value = .number_or_name },
+    .{ .name = "STATS_SAMPLE_PAGES", .value = .number },
+    .{ .name = "TABLESPACE", .value = .name },
+};
+
+const mysql_index_option_specs = [_]MysqlOptionSpec{
+    .{ .name = "KEY_BLOCK_SIZE", .value = .number },
+    .{ .name = "WITH PARSER", .value = .name },
+    .{ .name = "COMMENT", .value = .string },
+    .{ .name = "VISIBLE", .value = .none },
+    .{ .name = "INVISIBLE", .value = .none },
+    .{ .name = "ENGINE_ATTRIBUTE", .value = .string },
+    .{ .name = "SECONDARY_ENGINE_ATTRIBUTE", .value = .string },
+};
+
+const MysqlOptionMatch = struct { spec: MysqlOptionSpec, words: usize };
+
+fn matchMysqlOptionSpec(
+    self: anytype,
+    specs: []const MysqlOptionSpec,
+) ?MysqlOptionMatch {
+    var best: ?MysqlOptionMatch = null;
+    for (specs) |spec| {
+        var words = std.mem.splitScalar(u8, spec.name, ' ');
+        var i: usize = 0;
+        var ok = true;
+        while (words.next()) |word| : (i += 1) {
+            if (!self.peekWordIs(i, word)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok and (best == null or i > best.?.words)) {
+            best = .{ .spec = spec, .words = i };
+        }
+    }
+    return best;
+}
+
+fn parseMysqlOptionWithSpec(
+    self: anytype,
+    spec: MysqlOptionSpec,
+    words: usize,
+) Error!ast.MysqlOption {
+    const start = self.cur();
+    for (0..words) |_| _ = self.advance();
+    var option: ast.MysqlOption = .{
+        .span = start.span,
+        .name = try self.internName(start.span, spec.name),
+    };
+    if (spec.value == .none) return option;
+    _ = self.eat(.eq);
+    switch (spec.value) {
+        .none => unreachable,
+        .name => option.value = .{ .name = try self.parseNameLoose() },
+        .string => {
+            const t = try self.expect(.string, "string");
+            option.value = .{ .string = try self.decodeStringConcat(t) };
+        },
+        .number => {
+            const neg = self.eat(.minus);
+            const t = try self.expect(.number, "number");
+            option.value = .{ .number = if (neg)
+                try std.fmt.allocPrint(self.arena, "-{s}", .{t.text})
+            else
+                try self.dupe(t.text) };
+        },
+        .name_or_string => {
+            if (self.at(.string)) {
+                const t = self.advance();
+                option.value = .{ .string = try self.decodeStringConcat(t) };
+            } else {
+                option.value = .{ .name = try self.parseNameLoose() };
+            }
+        },
+        .number_or_name => {
+            if (self.at(.number)) {
+                const t = self.advance();
+                option.value = .{ .number = try self.dupe(t.text) };
+            } else {
+                option.value = .{ .name = try self.parseNameLoose() };
+            }
+        },
+        .expr => option.value = .{ .expr = try self.parseExpr() },
+    }
+    return option;
+}
+
+/// Parse a MySQL table option list. Options may be
+/// space or comma separated. Stops at the first
+/// token that starts no known option; the caller
+/// decides whether trailing input is an error.
+pub fn parseMysqlTableOptions(self: anytype) Error![]ast.MysqlOption {
+    var list: SmallVector(ast.MysqlOption, 4) = .{};
+    while (true) {
+        const matched = matchMysqlOptionSpec(self, &mysql_table_option_specs) orelse break;
+        try list.append(self.arena, try parseMysqlOptionWithSpec(self, matched.spec, matched.words));
+        _ = self.eat(.comma);
+    }
+    return try self.finishList(ast.MysqlOption, 4, &list);
+}
+
+/// Parse MySQL index options after an index column
+/// list, including a USING index-type option in
+/// any position (returned through `index_type`).
+pub fn parseMysqlIndexOptions(
+    self: anytype,
+    index_type: *?Name,
+) Error![]ast.MysqlOption {
+    var list: SmallVector(ast.MysqlOption, 4) = .{};
+    while (true) {
+        if (self.atKw(.using)) {
+            _ = self.advance();
+            index_type.* = try self.parseNameLoose();
+            continue;
+        }
+        const matched = matchMysqlOptionSpec(self, &mysql_index_option_specs) orelse break;
+        try list.append(self.arena, try parseMysqlOptionWithSpec(self, matched.spec, matched.words));
+    }
+    return try self.finishList(ast.MysqlOption, 4, &list);
+}
+
+/// Parse a MySQL index definition inside CREATE
+/// TABLE: [UNIQUE|FULLTEXT|SPATIAL] [INDEX|KEY]
+/// [name] [index_type] (columns) [options].
+/// The caller has verified an index form starts
+/// here.
+pub fn parseMysqlIndexDef(self: anytype) Error!ast.IndexDef {
+    const start = self.cur();
+    var def: ast.IndexDef = .{
+        .span = start.span,
+        .kind = .index,
+        .columns = .{},
+    };
+    if (self.eatKw(.unique)) {
+        def.kind = .unique;
+    } else if (self.eatKw(.fulltext)) {
+        def.kind = .fulltext;
+    } else if (self.eatKw(.spatial)) {
+        def.kind = .spatial;
+    }
+    _ = self.eatKw(.index) or self.eatKw(.key);
+    if (self.atNameStart()) def.name = try self.parseName();
+    if (self.eatKw(.using)) def.index_type = try self.parseNameLoose();
+    _ = try self.expect(.lparen, "'('");
+    def.columns = try self.parseIndexedColumnList();
+    _ = try self.expect(.rparen, "')'");
+    def.options = try self.parseMysqlIndexOptions(&def.index_type);
+    return def;
+}
+
+/// Parse MySQL partition options after the table
+/// options: PARTITION BY [LINEAR] method (...)
+/// [PARTITIONS n] [SUBPARTITION BY ...] and
+/// partition definitions. Definitions with
+/// VALUES LESS THAN / IN lists and per-partition
+/// options are captured as option entries whose
+/// values are expressions, so nothing is dropped.
+pub fn parseMysqlPartitionOptions(self: anytype) Error![]ast.MysqlOption {
+    var list: SmallVector(ast.MysqlOption, 4) = .{};
+    if (!self.atKw(.partition)) return try self.finishList(ast.MysqlOption, 4, &list);
+    // PARTITION BY ...
+    {
+        const start = self.advance(); // PARTITION
+        _ = try self.expectKw(.by, "BY");
+        var name_buf: [64]u8 = undefined;
+        var name_len: usize = 0;
+        const prefix = "PARTITION BY";
+        @memcpy(name_buf[0..prefix.len], prefix);
+        name_len = prefix.len;
+        if (self.eatKw(.linear)) {
+            const word = " LINEAR";
+            @memcpy(name_buf[name_len .. name_len + word.len], word);
+            name_len += word.len;
+        }
+        const method = try self.parseNameLoose();
+        const method_text = self.interner.str(method.id);
+        var upper: [32]u8 = undefined;
+        const method_upper = std.ascii.upperString(&upper, method_text);
+        name_buf[name_len] = ' ';
+        name_len += 1;
+        @memcpy(name_buf[name_len .. name_len + method_upper.len], method_upper);
+        name_len += method_upper.len;
+        if (self.eatKw(.columns)) {
+            const word = " COLUMNS";
+            @memcpy(name_buf[name_len .. name_len + word.len], word);
+            name_len += word.len;
+        }
+        _ = try self.expect(.lparen, "'('");
+        const expr = try self.parseExpr();
+        // Column lists arrive as a row expression
+        // only through the comma form; parse the
+        // remaining comma items as a row.
+        var value_expr = expr;
+        if (self.at(.comma)) {
+            var items: SmallVector(*Expr, 4) = .{};
+            try items.append(self.arena, expr);
+            while (self.eat(.comma)) try items.append(self.arena, try self.parseExpr());
+            value_expr = try self.makeExpr(expr.span, .{ .row = items });
+        }
+        _ = try self.expect(.rparen, "')'");
+        try list.append(self.arena, .{
+            .span = start.span,
+            .name = try self.internName(start.span, name_buf[0..name_len]),
+            .value = .{ .expr = value_expr },
+            .no_equals = true,
+            .paren_value = true,
+        });
+    }
+    // PARTITIONS n / SUBPARTITIONS n and the
+    // SUBPARTITION BY clause, in written order.
+    while (true) {
+        if (self.atWord("partitions") or self.atWord("subpartitions")) {
+            const start = self.advance();
+            const t = try self.expect(.number, "number");
+            var upper: [16]u8 = undefined;
+            try list.append(self.arena, .{
+                .span = start.span,
+                .name = try self.internName(start.span, std.ascii.upperString(&upper, start.text)),
+                .value = .{ .number = try self.dupe(t.text) },
+                .no_equals = true,
+            });
+            continue;
+        }
+        if (self.atWord("subpartition") and self.peekKw(1) == .by) {
+            const start = self.advance();
+            _ = self.advance(); // BY
+            var name_buf: [64]u8 = undefined;
+            const prefix = "SUBPARTITION BY";
+            @memcpy(name_buf[0..prefix.len], prefix);
+            var name_len: usize = prefix.len;
+            if (self.eatKw(.linear)) {
+                const word = " LINEAR";
+                @memcpy(name_buf[name_len .. name_len + word.len], word);
+                name_len += word.len;
+            }
+            const method = try self.parseNameLoose();
+            var upper: [32]u8 = undefined;
+            const method_upper = std.ascii.upperString(&upper, self.interner.str(method.id));
+            name_buf[name_len] = ' ';
+            name_len += 1;
+            @memcpy(name_buf[name_len .. name_len + method_upper.len], method_upper);
+            name_len += method_upper.len;
+            _ = try self.expect(.lparen, "'('");
+            const expr = try self.parseExpr();
+            var value_expr = expr;
+            if (self.at(.comma)) {
+                var items: SmallVector(*Expr, 4) = .{};
+                try items.append(self.arena, expr);
+                while (self.eat(.comma)) try items.append(self.arena, try self.parseExpr());
+                value_expr = try self.makeExpr(expr.span, .{ .row = items });
+            }
+            _ = try self.expect(.rparen, "')'");
+            try list.append(self.arena, .{
+                .span = start.span,
+                .name = try self.internName(start.span, name_buf[0..name_len]),
+                .value = .{ .expr = value_expr },
+                .no_equals = true,
+                .paren_value = true,
+            });
+            continue;
+        }
+        break;
+    }
+    // Partition definitions: (PARTITION name
+    // VALUES ... [options], ...). Captured as one
+    // option per definition with the bound
+    // expression as its value; per-partition
+    // options follow as their own entries.
+    if (self.eat(.lparen)) {
+        while (true) {
+            const start = try self.expectKw(.partition, "PARTITION");
+            const part_name = try self.parseNameLoose();
+            const written = try std.fmt.allocPrint(self.arena, "PARTITION {s}", .{self.interner.str(part_name.id)});
+            var option: ast.MysqlOption = .{
+                .span = start.span,
+                .name = try self.internName(start.span, written),
+                .no_equals = true,
+            };
+            if (self.eatKw(.values)) {
+                if (self.eatKw(.less)) {
+                    _ = try self.expectKw(.than, "THAN");
+                    const bound_name = try std.fmt.allocPrint(self.arena, "PARTITION {s} VALUES LESS THAN", .{self.interner.str(part_name.id)});
+                    option.name = try self.internName(start.span, bound_name);
+                    if (self.eatKw(.maxvalue)) {
+                        option.value = .{ .name = try self.internName(start.span, "MAXVALUE") };
+                    } else {
+                        _ = try self.expect(.lparen, "'('");
+                        const expr = try self.parseExpr();
+                        var value_expr = expr;
+                        if (self.at(.comma)) {
+                            var items: SmallVector(*Expr, 4) = .{};
+                            try items.append(self.arena, expr);
+                            while (self.eat(.comma)) try items.append(self.arena, try self.parseExpr());
+                            value_expr = try self.makeExpr(expr.span, .{ .row = items });
+                        }
+                        _ = try self.expect(.rparen, "')'");
+                        option.value = .{ .expr = value_expr };
+                        option.paren_value = true;
+                    }
+                } else if (self.eatKw(.in_)) {
+                    const bound_name = try std.fmt.allocPrint(self.arena, "PARTITION {s} VALUES IN", .{self.interner.str(part_name.id)});
+                    option.name = try self.internName(start.span, bound_name);
+                    _ = try self.expect(.lparen, "'('");
+                    const expr = try self.parseExpr();
+                    var value_expr = expr;
+                    if (self.at(.comma)) {
+                        var items: SmallVector(*Expr, 4) = .{};
+                        try items.append(self.arena, expr);
+                        while (self.eat(.comma)) try items.append(self.arena, try self.parseExpr());
+                        value_expr = try self.makeExpr(expr.span, .{ .row = items });
+                    }
+                    _ = try self.expect(.rparen, "')'");
+                    option.value = .{ .expr = value_expr };
+                    option.paren_value = true;
+                } else {
+                    return self.fail(.unexpected_token, "LESS THAN or IN");
+                }
+            }
+            try list.append(self.arena, option);
+            // Per-partition table options and
+            // subpartition definitions.
+            const part_options = try self.parseMysqlTableOptions();
+            for (part_options) |opt| try list.append(self.arena, opt);
+            if (self.eat(.lparen)) {
+                while (true) {
+                    if (!self.atWord("subpartition"))
+                        return self.fail(.unexpected_token, "SUBPARTITION");
+                    const sub_start = self.advance();
+                    const sub_name = try self.parseNameLoose();
+                    const sub_written = try std.fmt.allocPrint(self.arena, "SUBPARTITION {s}", .{self.interner.str(sub_name.id)});
+                    try list.append(self.arena, .{
+                        .span = sub_start.span,
+                        .name = try self.internName(sub_start.span, sub_written),
+                        .no_equals = true,
+                    });
+                    const sub_options = try self.parseMysqlTableOptions();
+                    for (sub_options) |opt| try list.append(self.arena, opt);
+                    if (!self.eat(.comma)) break;
+                }
+                _ = try self.expect(.rparen, "')'");
+            }
+            if (!self.eat(.comma)) break;
+        }
+        _ = try self.expect(.rparen, "')'");
+    }
+    return try self.finishList(ast.MysqlOption, 4, &list);
 }

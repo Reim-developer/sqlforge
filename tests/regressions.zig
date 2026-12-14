@@ -204,4 +204,5 @@ comptime {
     _ = @import("regressions/207_PostgresOperatorSignTrimQuadratic.zig");
     _ = @import("regressions/208_PostgresPureSignRunQuadratic.zig");
     _ = @import("regressions/209_LongBlobLiteralRoundTrip.zig");
+    _ = @import("regressions/210_MysqlLimitCommaAndModifiers.zig");
 }

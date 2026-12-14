@@ -57,7 +57,8 @@ pub fn atNameStart(self: anytype) bool {
         .quoted_ident, .u_ident => true,
         // Backtick and bracket identifiers are
         // SQLite forms.
-        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident => @TypeOf(self.*).dialect_desc.backtick_names,
+        .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
             const kw = self.curKw() orelse return true;
             return !@TypeOf(self.*).isHardReserved(kw);
@@ -151,7 +152,7 @@ fn parseNameImpl(self: anytype, check: NameCheck) Error!Name {
             return try self.internName(t.span, text);
         },
         .backtick_ident => {
-            if (!@TypeOf(self.*).dialect_desc.sqlite_fragments) return self.fail(.expected_identifier, "");
+            if (!@TypeOf(self.*).dialect_desc.backtick_names) return self.fail(.expected_identifier, "");
             _ = self.advance();
             return try self.internName(t.span, try self.unescapeQuoted(t, '`'));
         },
@@ -215,7 +216,8 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
     const t = self.peek(offset);
     return switch (t.kind) {
         .quoted_ident, .u_ident => true,
-        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident => @TypeOf(self.*).dialect_desc.backtick_names,
+        .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         .word => {
             const kw = t.keyword orelse return true;
             return !@TypeOf(self.*).isHardReserved(kw);
@@ -227,7 +229,8 @@ pub fn peekNameStart(self: anytype, offset: usize) bool {
 pub fn atLooseNameStart(self: anytype) bool {
     return switch (self.cur().kind) {
         .word, .quoted_ident, .u_ident => true,
-        .backtick_ident, .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
+        .backtick_ident => @TypeOf(self.*).dialect_desc.backtick_names,
+        .lbracket, .bracket_ident => @TypeOf(self.*).dialect_desc.sqlite_fragments,
         else => false,
     };
 }

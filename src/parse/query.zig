@@ -120,7 +120,20 @@ pub fn parseOrderTail(self: anytype, item: *ast.OrderItem) Error!void {
 /// names and an optional NOWAIT or SKIP LOCKED.
 pub fn parseLockingClauses(self: anytype) Error![]ast.LockingClause {
     var list: SmallVector(ast.LockingClause, 2) = .{};
-    while (self.atKw(.for_)) {
+    while (self.atKw(.for_) or
+        (@TypeOf(self.*).dialect_desc.mysql_fragments and self.atKw(.lock)))
+    {
+        if (self.atKw(.lock)) {
+            const start = self.advance(); // LOCK
+            _ = try self.expectKw(.in_, "IN");
+            _ = try self.expectKw(.share, "SHARE");
+            const mode_tok = try self.expectKw(.mode, "MODE");
+            try list.append(self.arena, .{
+                .span = start.span.join(mode_tok.span),
+                .strength = .share,
+            });
+            continue;
+        }
         const start = self.advance(); // FOR
         var clause: ast.LockingClause = .{
             .span = start.span,
@@ -161,6 +174,68 @@ pub fn parseLockingClauses(self: anytype) Error![]ast.LockingClause {
         try list.append(self.arena, clause);
     }
     return try self.finishList(ast.LockingClause, 2, &list);
+}
+
+/// Parse a MySQL SELECT ... INTO clause. The INTO
+/// keyword is current on entry.
+pub fn parseMysqlSelectInto(self: anytype) Error!*ast.MysqlSelectInto {
+    const start = try self.expectKw(.into, "INTO");
+    if (self.eatKw(.outfile)) {
+        const path_tok = try self.expect(.string, "outfile path");
+        const path = try self.decodeStringConcat(path_tok);
+        var out: ast.MysqlSelectInto.Outfile = .{ .path = path };
+        if (self.eatKw(.character)) {
+            _ = try self.expectKw(.set, "SET");
+            out.charset = try self.parseNameLoose();
+        }
+        var options: SmallVector(ast.MysqlOption, 4) = .{};
+        // FIELDS / COLUMNS options.
+        if (self.eatKw(.fields) or self.eatWord("columns")) {
+            if (self.eatKw(.terminated)) {
+                _ = try self.expectKw(.by, "BY");
+                const t = try self.expect(.string, "string");
+                try options.append(self.arena, .{ .span = t.span, .name = try self.internName(t.span, "FIELDS TERMINATED BY"), .value = .{ .string = try self.decodeStringConcat(t) } });
+            }
+            const optionally = self.eatKw(.optionally);
+            if (self.eatKw(.enclosed)) {
+                _ = try self.expectKw(.by, "BY");
+                const t = try self.expect(.string, "string");
+                try options.append(self.arena, .{ .span = t.span, .name = try self.internName(t.span, if (optionally) "FIELDS OPTIONALLY ENCLOSED BY" else "FIELDS ENCLOSED BY"), .value = .{ .string = try self.decodeStringConcat(t) } });
+            } else if (optionally) return self.fail(.unexpected_token, "ENCLOSED BY");
+            if (self.eatKw(.escaped)) {
+                _ = try self.expectKw(.by, "BY");
+                const t = try self.expect(.string, "string");
+                try options.append(self.arena, .{ .span = t.span, .name = try self.internName(t.span, "FIELDS ESCAPED BY"), .value = .{ .string = try self.decodeStringConcat(t) } });
+            }
+        }
+        if (self.eatKw(.lines)) {
+            if (self.eatWord("starting")) {
+                _ = try self.expectKw(.by, "BY");
+                const t = try self.expect(.string, "string");
+                try options.append(self.arena, .{ .span = t.span, .name = try self.internName(t.span, "LINES STARTING BY"), .value = .{ .string = try self.decodeStringConcat(t) } });
+            }
+            if (self.eatKw(.terminated)) {
+                _ = try self.expectKw(.by, "BY");
+                const t = try self.expect(.string, "string");
+                try options.append(self.arena, .{ .span = t.span, .name = try self.internName(t.span, "LINES TERMINATED BY"), .value = .{ .string = try self.decodeStringConcat(t) } });
+            }
+        }
+        out.options = try self.finishList(ast.MysqlOption, 4, &options);
+        return try self.create(ast.MysqlSelectInto, .{ .span = start.span, .kind = .{ .outfile = out } });
+    }
+    if (self.eatKw(.dumpfile)) {
+        const t = try self.expect(.string, "dumpfile path");
+        return try self.create(ast.MysqlSelectInto, .{ .span = start.span, .kind = .{ .dumpfile = try self.decodeStringConcat(t) } });
+    }
+    var vars: SmallVector(Name, 4) = .{};
+    while (true) {
+        const t = self.cur();
+        if (t.kind != .at_param) return self.fail(.unexpected_token, "@variable, OUTFILE, or DUMPFILE");
+        _ = self.advance();
+        try vars.append(self.arena, try self.internName(t.span, t.text[1..]));
+        if (!self.eat(.comma)) break;
+    }
+    return try self.create(ast.MysqlSelectInto, .{ .span = start.span, .kind = .{ .variables = try self.finishList(Name, 4, &vars) } });
 }
 
 /// Parse a recursive CTE SEARCH clause. The SEARCH
@@ -792,9 +867,11 @@ pub fn parseSelectItem(self: anytype) Error!ast.SelectItem {
 pub fn parseOptionalAlias(self: anytype) Error!?Name {
     if (self.eatKw(.as)) {
         // String-literal aliases are a SQLite form.
-        if (self.at(.string) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
+        if (self.at(.string) and (@TypeOf(self.*).dialect_desc.sqlite_fragments or
+            @TypeOf(self.*).dialect_desc.mysql_fragments))
+        {
             const t = self.advance();
-            return try self.internName(t.span, try self.decodeString(t));
+            return try self.internName(t.span, try self.decodeStringConcat(t));
         }
         // A PostgreSQL column label after AS may be
         // any keyword, including reserved words
@@ -802,9 +879,11 @@ pub fn parseOptionalAlias(self: anytype) Error!?Name {
         if (@TypeOf(self.*).dialect_desc.pg_fragments) return try self.parseNameLoose();
         return try self.parseName();
     }
-    if (self.at(.string) and @TypeOf(self.*).dialect_desc.sqlite_fragments) {
+    if (self.at(.string) and (@TypeOf(self.*).dialect_desc.sqlite_fragments or
+        @TypeOf(self.*).dialect_desc.mysql_fragments))
+    {
         const t = self.advance();
-        return try self.internName(t.span, try self.decodeString(t));
+        return try self.internName(t.span, try self.decodeStringConcat(t));
     }
     // A FORMAT JSON pair is a JSON clause, never
     // a bare alias: PostgreSQL reserves the pair

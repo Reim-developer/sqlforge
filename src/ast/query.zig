@@ -215,6 +215,14 @@ pub const SelectCore = struct {
     having: ?*Expr = null,
     /// Named window definitions.
     windows: SmallVector(WindowDef, 1) = .{},
+    /// GROUP BY ... WITH ROLLUP (MySQL).
+    group_by_rollup: bool = false,
+    /// MySQL SELECT modifiers and INTO clause.
+    /// Boxed: the payload is larger than the
+    /// other core fields. Null in other
+    /// dialects and when no modifier was
+    /// written.
+    mysql: ?*MysqlSelectOptions = null,
 
     pub const Distinct = union(enum) {
         all,
@@ -231,6 +239,48 @@ pub const SelectCore = struct {
         /// (PostgreSQL).
         scope: enum { none, global, local } = .none,
         name: QualifiedName,
+    };
+};
+
+/// MySQL SELECT modifiers: the priority and
+/// result-size hints written after SELECT, and
+/// the INTO clause written after the select list
+/// or after the table references.
+pub const MysqlSelectOptions = struct {
+    high_priority: bool = false,
+    straight_join: bool = false,
+    sql_big_result: bool = false,
+    sql_small_result: bool = false,
+    sql_buffer_result: bool = false,
+    sql_calc_found_rows: bool = false,
+    sql_no_cache: bool = false,
+    into: ?*MysqlSelectInto = null,
+};
+
+/// A MySQL SELECT ... INTO clause: variables, an
+/// outfile, or a dumpfile.
+pub const MysqlSelectInto = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        /// INTO @var [, @var ...] (names without
+        /// the @ sigil).
+        variables: []ast.Name,
+        outfile: Outfile,
+        /// INTO DUMPFILE 'path'.
+        dumpfile: []const u8,
+    };
+
+    /// INTO OUTFILE 'path' with its CHARACTER
+    /// SET and FIELDS / LINES options, carried
+    /// as a flat option list in written order
+    /// (fields_terminated_by, lines_starting_by,
+    /// and the rest).
+    pub const Outfile = struct {
+        path: []const u8,
+        charset: ?ast.Name = null,
+        options: []ast.MysqlOption = &.{},
     };
 };
 
@@ -342,6 +392,13 @@ pub const TableExpr = struct {
         /// TABLESAMPLE clause (PostgreSQL);
         /// boxed. Null when unwritten.
         tablesample: ?*TableSample = null,
+        /// MySQL index hints (USE/IGNORE/FORCE
+        /// INDEX ...), as options whose values are
+        /// the index list rendered by the printer
+        /// from `mysql_hint_indexes`.
+        mysql_hints: []ast.MysqlOption = &.{},
+        /// MySQL PARTITION (name, ...) selection.
+        mysql_partitions: []Name = &.{},
     };
 
     pub const Subquery = struct {
@@ -377,7 +434,7 @@ pub const TableExpr = struct {
     };
 
     /// Join kind. `NATURAL` is recorded separately on `Join`.
-    pub const JoinKind = enum { cross, inner, left, right, full };
+    pub const JoinKind = enum { cross, inner, left, right, full, straight };
 
     pub const Constraint = union(enum) {
         on: *Expr,

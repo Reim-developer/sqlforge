@@ -16,7 +16,7 @@ pub const BaseHooks = struct {
     /// table covers the SQLite statement set.
     pub const statement_handlers = .{};
 
-    pub fn parseDistinct(ctx: anytype) Error!ast.SelectCore.Distinct {
+    pub fn parseDistinct(ctx: anytype, _: *ast.SelectCore) Error!ast.SelectCore.Distinct {
         if (ctx.eatKw(.distinct)) return .distinct;
         _ = ctx.eatKw(.all);
         return .all;
@@ -68,6 +68,11 @@ pub const sqlite: dialect.Desc = .{
     .pg_ops = false,
     .pg_fragments = false,
     .sqlite_fragments = true,
+    .mysql_fragments = false,
+    .backtick_names = true,
+    .hash_comments = false,
+    .mysql_strings = false,
+    .mysql_operators = false,
     .dollar_quoting = false,
     .e_strings = false,
     .pg_operator_runs = false,
@@ -82,6 +87,10 @@ pub const sqlite: dialect.Desc = .{
     .concat_bp = ast.bp.concat,
     .relational_bp = ast.bp.relational,
     .json_arrow_bp = ast.bp.concat,
+    .bit_or_bp = ast.bp.bitwise,
+    .bit_and_bp = ast.bp.bitwise,
+    .shift_bp = ast.bp.bitwise,
+    .bit_xor_bp = ast.bp.pow,
     .unary_minus_bp = ast.bp.unary_operand,
     .pow_right_assoc = true,
     .extra_token_ops = &.{},
