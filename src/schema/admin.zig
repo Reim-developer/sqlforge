@@ -309,9 +309,9 @@ fn checkPreparedInner(
             const outcome = try self.checkQuery(q, null);
             return outcome.cols;
         },
-        .insert => |*ins| return self.checkInsert(ins),
-        .update => |*upd| return self.checkUpdate(upd),
-        .delete => |*del| return self.checkDelete(del),
+        .insert => |ins| return self.checkInsert(ins),
+        .update => |upd| return self.checkUpdate(upd),
+        .delete => |del| return self.checkDelete(del),
         .merge => |m| return self.checkMerge(m),
         else => return &.{},
     }

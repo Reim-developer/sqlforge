@@ -3762,12 +3762,15 @@ pub const Statement = struct {
         /// A query statement.
         /// The view query.
         query: *Query,
-        /// INSERT or REPLACE.
-        insert: Insert,
-        /// UPDATE.
-        update: Update,
-        /// DELETE.
-        delete: Delete,
+        /// INSERT or REPLACE. Boxed: the payload
+        /// carries several inline vectors, and
+        /// Statement values travel by copy through
+        /// the parser call chain.
+        insert: *Insert,
+        /// UPDATE. Boxed like INSERT.
+        update: *Update,
+        /// DELETE. Boxed like INSERT.
+        delete: *Delete,
         /// MERGE. Boxed like the other
         /// PostgreSQL statement payloads.
         merge: *Merge,

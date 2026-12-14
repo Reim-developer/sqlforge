@@ -583,9 +583,9 @@ pub fn printExcludeElement(
 pub fn printStatement(w: *Writer, ctx: Ctx, stmt: *const ast.Statement) Writer.Error!void {
     switch (stmt.kind) {
         .query => |q| try printQuery(w, ctx, q),
-        .insert => |*ins| try printInsert(w, ctx, ins),
-        .update => |*upd| try printUpdate(w, ctx, upd),
-        .delete => |*del| try printDelete(w, ctx, del),
+        .insert => |ins| try printInsert(w, ctx, ins),
+        .update => |upd| try printUpdate(w, ctx, upd),
+        .delete => |del| try printDelete(w, ctx, del),
         .merge => |m| try printMerge(w, ctx, m),
         .create_table => |ct| try printCreateTable(w, ctx, ct),
         .create_index => |*ci| try printCreateIndex(w, ctx, ci),

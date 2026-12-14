@@ -106,15 +106,15 @@ pub const PgHooks = struct {
         switch (kw) {
             .insert => {
                 const stmt = try ctx.parseInsert(with, false);
-                return .{ .insert = try ctx.create(ast.Insert, stmt.kind.insert) };
+                return .{ .insert = stmt.kind.insert };
             },
             .update => {
                 const stmt = try ctx.parseUpdate(with);
-                return .{ .update = try ctx.create(ast.Update, stmt.kind.update) };
+                return .{ .update = stmt.kind.update };
             },
             .delete => {
                 const stmt = try ctx.parseDelete(with);
-                return .{ .delete = try ctx.create(ast.Delete, stmt.kind.delete) };
+                return .{ .delete = stmt.kind.delete };
             },
             .merge => {
                 // PostgreSQL parses MERGE in WITH
@@ -276,7 +276,9 @@ pub const pg_type_words = @import("sqlite.zig").sqlite_type_words ++
         .json,      .national,  .nchar,    .numeric,
         .precision, .real,      .smallint, .time,
         .timestamp, .varchar,   .date,     .text,
-        .xml,       .name,
+        .xml,       .name,      .bool,     .point,
+        .hour,      .minute,    .second,   .year,
+        .month,     .day,
     } ++ pg_type_func_name_keywords;
 
 /// Keywords that stand alone as a PostgreSQL

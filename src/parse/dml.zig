@@ -191,7 +191,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
     const returning = try self.parseReturning();
     return .{
         .span = start.span,
-        .kind = .{ .insert = .{
+        .kind = .{ .insert = try self.create(ast.Insert, .{
             .span = start.span,
             .with = with,
             .replace = replace,
@@ -207,7 +207,7 @@ pub fn parseInsert(self: anytype, with: ?ast.With, replace: bool) Error!Statemen
             .priority = priority,
             .values_alias = values_alias,
             .on_duplicate = on_duplicate,
-        } },
+        }) },
     };
 }
 
@@ -575,7 +575,7 @@ pub fn parseUpdate(self: anytype, with: ?ast.With) Error!Statement {
         if (self.atKw(.order)) upd.order_by = try self.parseOrderBy();
         upd.limit = try self.parseLimitClause();
     }
-    return .{ .span = start.span, .kind = .{ .update = upd } };
+    return .{ .span = start.span, .kind = .{ .update = try self.create(ast.Update, upd) } };
 }
 
 pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
@@ -648,7 +648,7 @@ pub fn parseDelete(self: anytype, with: ?ast.With) Error!Statement {
         if (self.atKw(.order)) del.order_by = try self.parseOrderBy();
         del.limit = try self.parseLimitClause();
     }
-    return .{ .span = start.span, .kind = .{ .delete = del } };
+    return .{ .span = start.span, .kind = .{ .delete = try self.create(ast.Delete, del) } };
 }
 
 // -- DDL ----------------------------------------------------------------

@@ -2509,9 +2509,9 @@ pub fn checkCreateRule(
             .statement => |inner| {
                 switch (inner.kind) {
                     .query => |q| _ = try self.checkQuery(q, null),
-                    .insert => |*ins| _ = try self.checkInsert(ins),
-                    .update => |*upd| _ = try self.checkUpdate(upd),
-                    .delete => |*del| _ = try self.checkDelete(del),
+                    .insert => |ins| _ = try self.checkInsert(ins),
+                    .update => |upd| _ = try self.checkUpdate(upd),
+                    .delete => |del| _ = try self.checkDelete(del),
                     else => {},
                 }
             },

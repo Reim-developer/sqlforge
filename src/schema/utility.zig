@@ -351,9 +351,9 @@ fn checkCopy(
         .statement => |inner| {
             switch (inner.kind) {
                 .query => |query| _ = try self.checkQuery(query, null),
-                .insert => |*insert| _ = try self.checkInsert(insert),
-                .update => |*update| _ = try self.checkUpdate(update),
-                .delete => |*delete| _ = try self.checkDelete(delete),
+                .insert => |insert| _ = try self.checkInsert(insert),
+                .update => |update| _ = try self.checkUpdate(update),
+                .delete => |delete| _ = try self.checkDelete(delete),
                 .merge => |merge| _ = try self.checkMerge(merge),
                 else => try self.fail(inner.span, .constraint_violation, "", "COPY query must be a SELECT, VALUES, TABLE, or data-modifying statement with RETURNING", .{}),
             }
