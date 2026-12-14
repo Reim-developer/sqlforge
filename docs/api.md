@@ -343,9 +343,7 @@ verifies the invariant on a sample query.
 | `walkNodes(Node, Root, root, ctx, visit)` | Visit every `Node` reachable from `root`, pre-order. Generic over node and root types; recurses by reflection through structs, unions, optionals, slices, pointers, and SmallVectors. |
 | `walkCtx(root, visitor)` | Visit every value reachable from `root`, pre-order, with the context it was reached through. `visitor` points to a struct type declaring `pub const Error` and a generic `visit(T, P, U, visitor, node, parent, field, variant) Error!WalkAction`: `P` is the nearest enclosing struct type, `U` the union type crossed since it, `parent` the enclosing struct pointer, `field` the field of `P` crossed, and `variant` the variant of `U` crossed. Returning `.skip` prunes the subtree; errors propagate. |
 | `walkExprs(stmt, ctx, visit)` | Visit every `Expr` in a statement. |
-| `walkQueryExprs(query, ctx, visit)` | Visit every `Expr` in a query. |
 | `countExprs(stmt)` | Number of expression nodes in a statement. |
-| `findExpr(stmt, ctx, pred)` | First expression matching a predicate, pre-order. |
 
 Visitors receive `(ctx, *const Node)` and cannot fail; collect
 results in the context. Example:

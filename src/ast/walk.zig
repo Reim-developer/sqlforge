@@ -34,7 +34,6 @@ const ast = @import("ast.zig");
 
 const Span = ast.Span;
 const Expr = ast.Expr;
-const Query = ast.Query;
 const QueryBody = ast.QueryBody;
 const Statement = ast.Statement;
 const TableExpr = ast.TableExpr;
@@ -971,15 +970,6 @@ pub fn walkExprs(
     walkNodes(Expr, Statement, stmt, ctx, visit);
 }
 
-/// Visit every expression in a query, pre-order.
-pub fn walkQueryExprs(
-    query: *const Query,
-    ctx: anytype,
-    comptime visit: fn (@TypeOf(ctx), *const Expr) void,
-) void {
-    walkNodes(Expr, Query, query, ctx, visit);
-}
-
 /// Count the expression nodes in a statement.
 pub fn countExprs(stmt: *const Statement) usize {
     var count: usize = 0;
@@ -989,26 +979,6 @@ pub fn countExprs(stmt: *const Statement) usize {
         }
     }.visit);
     return count;
-}
-
-/// Find the first expression matching a predicate, pre-order.
-pub fn findExpr(
-    stmt: *const Statement,
-    ctx: anytype,
-    comptime pred: fn (@TypeOf(ctx), *const Expr) bool,
-) ?*const Expr {
-    var found: ?*const Expr = null;
-    const State = struct {
-        ctx: @TypeOf(ctx),
-        found: *?*const Expr,
-    };
-    var state: State = .{ .ctx = ctx, .found = &found };
-    walkExprs(stmt, &state, struct {
-        fn visit(s: *State, e: *const Expr) void {
-            if (s.found.* == null and pred(s.ctx, e)) s.found.* = e;
-        }
-    }.visit);
-    return found;
 }
 
 test "walkCtx: context reaches names in novel positions" {
