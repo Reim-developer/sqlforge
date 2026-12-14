@@ -963,6 +963,120 @@ pub fn printMysqlUtility(
             if (drop.if_exists) try w.writeAll("IF EXISTS ");
             try printCommaList(w, ctx, drop.accounts, ", ", printMysqlAccount);
         },
+        .create_routine => |routine| {
+            try w.writeAll("CREATE ");
+            try printDefiner(w, ctx, routine.definer);
+            try w.writeAll(switch (routine.kind) {
+                .procedure => "PROCEDURE ",
+                .function => "FUNCTION ",
+            });
+            try printQualifiedName(w, ctx, routine.name);
+            try w.writeByte('(');
+            for (routine.params.constItems(), 0..) |param, idx| {
+                if (idx > 0) try w.writeAll(", ");
+                if (routine.kind == .procedure) {
+                    try w.writeAll(switch (param.mode) {
+                        .in => "IN ",
+                        .out => "OUT ",
+                        .inout => "INOUT ",
+                    });
+                }
+                try stmt_mod.printColumnDef(w, ctx, &param.column);
+            }
+            try w.writeByte(')');
+            if (routine.returns) |*returns| {
+                try w.writeAll(" RETURNS ");
+                try printReturnsType(w, ctx, returns);
+            }
+            try printCharacteristics(w, ctx, routine.characteristics);
+            try w.writeByte(' ');
+            try printRoutineBody(w, ctx, routine.body);
+        },
+        .create_udf => |udf| {
+            try w.writeAll(if (udf.aggregate)
+                "CREATE AGGREGATE FUNCTION "
+            else
+                "CREATE FUNCTION ");
+            try printName(w, ctx, udf.name);
+            try w.writeAll(" RETURNS ");
+            try printName(w, ctx, udf.returns);
+            try w.writeAll(" SONAME ");
+            try printStringLiteral(w, ctx, udf.soname);
+        },
+        .create_trigger => |trigger| {
+            try w.writeAll("CREATE ");
+            try printDefiner(w, ctx, trigger.definer);
+            try w.writeAll("TRIGGER ");
+            try printQualifiedName(w, ctx, trigger.name);
+            try w.writeAll(switch (trigger.timing) {
+                .before => " BEFORE ",
+                .after => " AFTER ",
+            });
+            try w.writeAll(switch (trigger.event) {
+                .insert => "INSERT",
+                .update => "UPDATE",
+                .delete => "DELETE",
+            });
+            try w.writeAll(" ON ");
+            try printQualifiedName(w, ctx, trigger.table);
+            try w.writeAll(" FOR EACH ROW");
+            if (trigger.order) |order| {
+                try w.writeAll(switch (order.kind) {
+                    .follows => " FOLLOWS ",
+                    .precedes => " PRECEDES ",
+                });
+                try printName(w, ctx, order.name);
+            }
+            try w.writeByte(' ');
+            try printRoutineBody(w, ctx, trigger.body);
+        },
+        .create_event => |event| {
+            try w.writeAll("CREATE ");
+            try printDefiner(w, ctx, event.definer);
+            try w.writeAll("EVENT ");
+            if (event.if_not_exists) {
+                try w.writeAll("IF NOT EXISTS ");
+            }
+            try printQualifiedName(w, ctx, event.name);
+            try w.writeByte(' ');
+            try printEventSchedule(w, ctx, event.schedule);
+            try printEventTail(w, ctx, event.on_completion_preserve, event.state, event.comment);
+            try w.writeAll(" DO ");
+            try printRoutineBody(w, ctx, event.body);
+        },
+        .alter_routine => |alter| {
+            try w.writeAll(switch (alter.kind) {
+                .procedure => "ALTER PROCEDURE ",
+                .function => "ALTER FUNCTION ",
+            });
+            try printQualifiedName(w, ctx, alter.name);
+            try printCharacteristics(w, ctx, alter.characteristics);
+        },
+        .alter_event => |alter| {
+            try w.writeAll("ALTER ");
+            try printDefiner(w, ctx, alter.definer);
+            try w.writeAll("EVENT ");
+            try printQualifiedName(w, ctx, alter.name);
+            if (alter.schedule) |schedule| {
+                try w.writeByte(' ');
+                try printEventSchedule(w, ctx, schedule);
+            }
+            if (alter.on_completion_preserve) |preserve| {
+                try w.writeAll(if (preserve)
+                    " ON COMPLETION PRESERVE"
+                else
+                    " ON COMPLETION NOT PRESERVE");
+            }
+            if (alter.rename_to) |name| {
+                try w.writeAll(" RENAME TO ");
+                try printQualifiedName(w, ctx, name);
+            }
+            try printEventTail(w, ctx, null, alter.state, alter.comment);
+            if (alter.body) |body| {
+                try w.writeAll(" DO ");
+                try printRoutineBody(w, ctx, body);
+            }
+        },
         .alter_view => |view| {
             try w.writeAll("ALTER ");
             try stmt_mod.printMysqlViewHeader(w, ctx, view.algorithm, view.definer, view.sql_security);
@@ -1383,5 +1497,348 @@ fn printAccountOptions(
     if (options.default_role) |role| {
         try w.writeAll(" DEFAULT ROLE ");
         try printRoleSpec(w, ctx, role);
+    }
+}
+
+fn printDefiner(
+    w: *Writer,
+    ctx: Ctx,
+    definer: ?ast.MysqlAccount,
+) Writer.Error!void {
+    if (definer) |account| {
+        try w.writeAll("DEFINER = ");
+        try printMysqlAccount(w, ctx, account);
+        try w.writeByte(' ');
+    }
+}
+
+fn printCharacteristics(
+    w: *Writer,
+    ctx: Ctx,
+    chars: Utility.RoutineCharacteristics,
+) Writer.Error!void {
+    if (chars.language_sql) try w.writeAll(" LANGUAGE SQL");
+    if (chars.deterministic) |deterministic| {
+        try w.writeAll(if (deterministic)
+            " DETERMINISTIC"
+        else
+            " NOT DETERMINISTIC");
+    }
+    if (chars.data_access) |access| {
+        try w.writeAll(switch (access) {
+            .contains_sql => " CONTAINS SQL",
+            .no_sql => " NO SQL",
+            .reads_sql_data => " READS SQL DATA",
+            .modifies_sql_data => " MODIFIES SQL DATA",
+        });
+    }
+    if (chars.sql_security) |security| {
+        try w.writeAll(switch (security) {
+            .definer => " SQL SECURITY DEFINER",
+            .invoker => " SQL SECURITY INVOKER",
+        });
+    }
+    if (chars.comment) |comment| {
+        try w.writeAll(" COMMENT ");
+        try printStringLiteral(w, ctx, comment);
+    }
+}
+
+fn printReturnsType(
+    w: *Writer,
+    ctx: Ctx,
+    def: *const ast.ColumnDef,
+) Writer.Error!void {
+    if (def.type_name) |*ty| {
+        try printer_core.printTypeName(w, ctx, ty);
+    }
+    for (def.constraints.constItems()) |*constraint| {
+        try w.writeByte(' ');
+        try stmt_mod.printColumnConstraint(w, ctx, constraint, false);
+    }
+}
+
+fn printBodyList(
+    w: *Writer,
+    ctx: Ctx,
+    list: anytype,
+) Writer.Error!void {
+    for (list.constItems()) |body| {
+        try w.writeByte(' ');
+        try printRoutineBody(w, ctx, body);
+        try w.writeByte(';');
+    }
+}
+
+fn printRoutineBody(
+    w: *Writer,
+    ctx: Ctx,
+    body: *const Utility.RoutineBody,
+) Writer.Error!void {
+    switch (body.kind) {
+        .statement => |stmt| try stmt_mod.printStatement(w, ctx, stmt),
+        .block => |block| {
+            if (block.label) |label| {
+                try printName(w, ctx, label);
+                try w.writeAll(": ");
+            }
+            try w.writeAll("BEGIN");
+            try printBodyList(w, ctx, block.statements);
+            try w.writeAll(" END");
+            if (block.label) |label| {
+                try w.writeByte(' ');
+                try printName(w, ctx, label);
+            }
+        },
+        .if_ => |if_stmt| {
+            for (if_stmt.branches.constItems(), 0..) |branch, idx| {
+                try w.writeAll(if (idx == 0) "IF " else " ELSEIF ");
+                try writeExpr(w, ctx, branch.condition, 0);
+                try w.writeAll(" THEN");
+                try printBodyList(w, ctx, branch.statements);
+            }
+            if (if_stmt.else_statements.len > 0) {
+                try w.writeAll(" ELSE");
+                try printBodyList(w, ctx, if_stmt.else_statements);
+            }
+            try w.writeAll(" END IF");
+        },
+        .case_ => |case_stmt| {
+            try w.writeAll("CASE");
+            if (case_stmt.operand) |operand| {
+                try w.writeByte(' ');
+                try writeExpr(w, ctx, operand, 0);
+            }
+            for (case_stmt.branches.constItems()) |branch| {
+                try w.writeAll(" WHEN ");
+                try writeExpr(w, ctx, branch.condition, 0);
+                try w.writeAll(" THEN");
+                try printBodyList(w, ctx, branch.statements);
+            }
+            if (case_stmt.else_statements.len > 0) {
+                try w.writeAll(" ELSE");
+                try printBodyList(w, ctx, case_stmt.else_statements);
+            }
+            try w.writeAll(" END CASE");
+        },
+        .while_ => |while_stmt| {
+            if (while_stmt.label) |label| {
+                try printName(w, ctx, label);
+                try w.writeAll(": ");
+            }
+            try w.writeAll("WHILE ");
+            try writeExpr(w, ctx, while_stmt.condition, 0);
+            try w.writeAll(" DO");
+            try printBodyList(w, ctx, while_stmt.statements);
+            try w.writeAll(" END WHILE");
+            if (while_stmt.label) |label| {
+                try w.writeByte(' ');
+                try printName(w, ctx, label);
+            }
+        },
+        .repeat_ => |repeat_stmt| {
+            if (repeat_stmt.label) |label| {
+                try printName(w, ctx, label);
+                try w.writeAll(": ");
+            }
+            try w.writeAll("REPEAT");
+            try printBodyList(w, ctx, repeat_stmt.statements);
+            try w.writeAll(" UNTIL ");
+            try writeExpr(w, ctx, repeat_stmt.condition, 0);
+            try w.writeAll(" END REPEAT");
+            if (repeat_stmt.label) |label| {
+                try w.writeByte(' ');
+                try printName(w, ctx, label);
+            }
+        },
+        .loop_ => |loop_stmt| {
+            if (loop_stmt.label) |label| {
+                try printName(w, ctx, label);
+                try w.writeAll(": ");
+            }
+            try w.writeAll("LOOP");
+            try printBodyList(w, ctx, loop_stmt.statements);
+            try w.writeAll(" END LOOP");
+            if (loop_stmt.label) |label| {
+                try w.writeByte(' ');
+                try printName(w, ctx, label);
+            }
+        },
+        .return_ => |value| {
+            try w.writeAll("RETURN");
+            if (value) |expr| {
+                try w.writeByte(' ');
+                try writeExpr(w, ctx, expr, 0);
+            }
+        },
+        .leave => |name| {
+            try w.writeAll("LEAVE ");
+            try printName(w, ctx, name);
+        },
+        .iterate => |name| {
+            try w.writeAll("ITERATE ");
+            try printName(w, ctx, name);
+        },
+        .declare_var => |declare| {
+            try w.writeAll("DECLARE ");
+            try printCommaList(w, ctx, declare.names, ", ", printNameItem);
+            try w.writeByte(' ');
+            try printReturnsType(w, ctx, &declare.column);
+            if (declare.default) |default| {
+                try w.writeAll(" DEFAULT ");
+                try writeExpr(w, ctx, default, 0);
+            }
+        },
+        .declare_condition => |condition| {
+            try w.writeAll("DECLARE ");
+            try printName(w, ctx, condition.name);
+            try w.writeAll(" CONDITION FOR ");
+            if (condition.sqlstate) |sqlstate| {
+                try w.writeAll("SQLSTATE ");
+                try printStringLiteral(w, ctx, sqlstate);
+            } else if (condition.code) |code| {
+                try writeExpr(w, ctx, code, 0);
+            }
+        },
+        .declare_cursor => |cursor| {
+            try w.writeAll("DECLARE ");
+            try printName(w, ctx, cursor.name);
+            try w.writeAll(" CURSOR FOR ");
+            try query_mod.printQuery(w, ctx, cursor.query);
+        },
+        .declare_handler => |handler| {
+            try w.writeAll(switch (handler.kind) {
+                .continue_ => "DECLARE CONTINUE HANDLER FOR ",
+                .exit => "DECLARE EXIT HANDLER FOR ",
+                .undo => "DECLARE UNDO HANDLER FOR ",
+            });
+            for (handler.conditions.constItems(), 0..) |condition, idx| {
+                if (idx > 0) try w.writeAll(", ");
+                switch (condition) {
+                    .sqlstate => |sqlstate| {
+                        try w.writeAll("SQLSTATE ");
+                        try printStringLiteral(w, ctx, sqlstate);
+                    },
+                    .code => |code| try writeExpr(w, ctx, code, 0),
+                    .sqlwarning => try w.writeAll("SQLWARNING"),
+                    .not_found => try w.writeAll("NOT FOUND"),
+                    .sqlexception => try w.writeAll("SQLEXCEPTION"),
+                    .name => |name| try printName(w, ctx, name),
+                }
+            }
+            try w.writeByte(' ');
+            try printRoutineBody(w, ctx, handler.body);
+        },
+        .signal => |signal| try printSignal(w, ctx, "SIGNAL", signal),
+        .resignal => |signal| try printSignal(w, ctx, "RESIGNAL", signal),
+        .diagnostics => |diagnostics| {
+            try w.writeAll("GET ");
+            if (diagnostics.stacked) try w.writeAll("STACKED ");
+            if (diagnostics.current) try w.writeAll("CURRENT ");
+            try w.writeAll("DIAGNOSTICS ");
+            if (diagnostics.condition) |condition| {
+                try w.writeAll("CONDITION ");
+                try writeExpr(w, ctx, condition, 0);
+                try w.writeByte(' ');
+            }
+            for (diagnostics.assignments.constItems(), 0..) |assignment, idx| {
+                if (idx > 0) try w.writeAll(", ");
+                try writeExpr(w, ctx, assignment.target, 0);
+                try w.writeAll(" = ");
+                try printName(w, ctx, assignment.item);
+            }
+        },
+        .open_cursor => |name| {
+            try w.writeAll("OPEN ");
+            try printName(w, ctx, name);
+        },
+        .fetch => |fetch| {
+            try w.writeAll("FETCH ");
+            try printName(w, ctx, fetch.cursor);
+            try w.writeAll(" INTO ");
+            try printCommaList(w, ctx, fetch.targets, ", ", printNameItem);
+        },
+        .close_cursor => |name| {
+            try w.writeAll("CLOSE ");
+            try printName(w, ctx, name);
+        },
+    }
+}
+
+fn printSignal(
+    w: *Writer,
+    ctx: Ctx,
+    head: []const u8,
+    signal: Utility.RoutineBody.Signal,
+) Writer.Error!void {
+    try w.writeAll(head);
+    if (signal.sqlstate) |sqlstate| {
+        try w.writeAll(" SQLSTATE ");
+        try printStringLiteral(w, ctx, sqlstate);
+    }
+    if (signal.assignments.len > 0) {
+        try w.writeAll(" SET ");
+        for (signal.assignments.constItems(), 0..) |assignment, idx| {
+            if (idx > 0) try w.writeAll(", ");
+            try printName(w, ctx, assignment.name);
+            try w.writeAll(" = ");
+            try writeExpr(w, ctx, assignment.value, 0);
+        }
+    }
+}
+
+fn printEventSchedule(
+    w: *Writer,
+    ctx: Ctx,
+    schedule: Utility.EventSchedule,
+) Writer.Error!void {
+    try w.writeAll("ON SCHEDULE ");
+    switch (schedule.kind) {
+        .at => {
+            try w.writeAll("AT ");
+            try writeExpr(w, ctx, schedule.value, 0);
+        },
+        .every => {
+            try w.writeAll("EVERY ");
+            try writeExpr(w, ctx, schedule.value, 0);
+            if (schedule.unit) |unit| {
+                try w.writeByte(' ');
+                try printName(w, ctx, unit);
+            }
+            if (schedule.starts) |starts| {
+                try w.writeAll(" STARTS ");
+                try writeExpr(w, ctx, starts, 0);
+            }
+            if (schedule.ends) |ends| {
+                try w.writeAll(" ENDS ");
+                try writeExpr(w, ctx, ends, 0);
+            }
+        },
+    }
+}
+
+fn printEventTail(
+    w: *Writer,
+    ctx: Ctx,
+    on_completion_preserve: ?bool,
+    state: ?Utility.MysqlEventState,
+    comment: ?[]const u8,
+) Writer.Error!void {
+    if (on_completion_preserve) |preserve| {
+        try w.writeAll(if (preserve)
+            " ON COMPLETION PRESERVE"
+        else
+            " ON COMPLETION NOT PRESERVE");
+    }
+    if (state) |value| {
+        try w.writeAll(switch (value) {
+            .enable => " ENABLE",
+            .disable => " DISABLE",
+            .disable_on_slave => " DISABLE ON SLAVE",
+        });
+    }
+    if (comment) |text| {
+        try w.writeAll(" COMMENT ");
+        try printStringLiteral(w, ctx, text);
     }
 }

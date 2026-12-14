@@ -37,6 +37,7 @@ const foreign_mod = @import("foreign.zig");
 const catalog_mod = @import("catalog.zig");
 const mysql_utility_mod = @import("mysql_utility.zig");
 const mysql_alter_mod = @import("mysql_alter.zig");
+const mysql_routine_mod = @import("mysql_routine.zig");
 
 /// Errors returned by the parser. `ParseError` is a
 /// syntax failure: the positioned diagnostic is
@@ -554,6 +555,14 @@ pub fn ParserType(comptime InternerT: type, comptime desc: dialect_mod.Desc) typ
         pub const parseMysqlRenameUser = mysql_utility_mod.parseMysqlRenameUser;
         pub const parseMysqlCreateView = mysql_utility_mod.parseMysqlCreateView;
         pub const parseMysqlAlterView = mysql_utility_mod.parseMysqlAlterView;
+        pub const parseMysqlViewHeader = mysql_utility_mod.parseMysqlViewHeader;
+        pub const parseMysqlCheckOption = mysql_utility_mod.parseMysqlCheckOption;
+        pub const parseMysqlCreateRoutine = mysql_routine_mod.parseMysqlCreateRoutine;
+        pub const parseMysqlCreateUdf = mysql_routine_mod.parseMysqlCreateUdf;
+        pub const parseMysqlCreateTrigger = mysql_routine_mod.parseMysqlCreateTrigger;
+        pub const parseMysqlCreateEvent = mysql_routine_mod.parseMysqlCreateEvent;
+        pub const parseMysqlAlterRoutine = mysql_routine_mod.parseMysqlAlterRoutine;
+        pub const parseMysqlAlterEvent = mysql_routine_mod.parseMysqlAlterEvent;
 
         pub fn init(
             arena: std.mem.Allocator,
