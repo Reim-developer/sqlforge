@@ -84,7 +84,13 @@ pub const Interner = struct {
     /// mostly literal and comment text; interning
     /// past the reservation grows as usual.
     pub fn reserveForSource(self: *Interner, source_len: usize) std.mem.Allocator.Error!void {
-        try self.reserve(@min(source_len / 16, 512));
+        const estimate = @min(source_len / 16, 512);
+        // Below this estimate the index growth it
+        // would replace is a single small allocation,
+        // so reserving only adds allocation traffic
+        // ahead of parses that may intern nothing.
+        if (estimate < 16) return;
+        try self.reserve(estimate);
     }
 
     /// Return the id for `s`, interning it on first sight.
