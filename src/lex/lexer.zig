@@ -169,10 +169,17 @@ fn isOpChar(c: u8) bool {
 /// through the input goes through these methods, so
 /// position state lives in exactly one place. Local
 /// index scans in the token lexers are lookahead only;
-/// they commit through `advanceTo` (via `emit`/`fail`).
-/// Advancement also tracks line starts under the
-/// shared line-break definition (`span.linebreak`), so
-/// the lexer and diagnostic rendering agree on lines.
+/// they commit through an advance method (via
+/// `emit`/`emitNoBreak`/`fail`). Advancement also
+/// tracks line starts under the shared line-break
+/// definition (`span.linebreak`), so the lexer and
+/// diagnostic rendering agree on lines. Spans that
+/// cannot contain a line break (identifiers, numbers,
+/// operators, punctuation) commit through the
+/// no-break variants and are never rescanned for
+/// breaks; only whitespace, comment, and quoted spans
+/// pay the break scan, and that scan jumps between
+/// break bytes instead of walking every byte.
 const Cursor = struct {
     source: []const u8,
     alloc: std.mem.Allocator,
@@ -213,51 +220,57 @@ const Cursor = struct {
     }
 
     /// Record the line starts crossed between `from`
-    /// and `to`. A break split by the boundary (the CR
-    /// of a CRLF consumed, the LF not yet) records when
-    /// the LF is crossed, so line starts are exact.
+    /// and `to`, jumping between break bytes. A break
+    /// split by the boundary (the CR of a CRLF
+    /// consumed, the LF not yet) records when the LF
+    /// is crossed, so line starts are exact.
     fn recordBreaks(self: *Cursor, from: usize, to: usize) !void {
         var i = from;
-        while (i < to) {
-            const len = span_mod.linebreak.breakLenAt(self.source, i);
-            if (len > 0 and i + len <= to) {
-                try self.line_starts.append(self.alloc, @intCast(i + len));
-                i += len;
-            } else {
-                i += 1;
-            }
+        while (std.mem.indexOfAnyPos(u8, self.source, i, "\r\n")) |hit| {
+            if (hit >= to) break;
+            const len = span_mod.linebreak.breakLenAt(self.source, hit);
+            // A CRLF split by the boundary defers its
+            // line start to the advance that crosses
+            // the LF; nothing past the CR in this span
+            // can hold another break.
+            if (hit + len > to) break;
+            try self.line_starts.append(self.alloc, @intCast(hit + len));
+            i = hit + len;
         }
     }
 
-    /// Advance by `n` bytes.
-    fn bump(self: *Cursor, n: usize) !void {
+    /// Advance by `n` bytes that cannot contain a
+    /// line break (a token prefix such as `U&` or the
+    /// letter of a prefixed literal).
+    fn bumpNoBreak(self: *Cursor, n: usize) void {
         std.debug.assert(self.pos + n <= self.source.len);
-        try self.recordBreaks(self.pos, self.pos + n);
         self.pos += n;
     }
 
-    /// Advance to absolute offset `end`.
+    /// Advance to absolute offset `end`, recording
+    /// the line starts crossed. For spans that may
+    /// contain line breaks: whitespace, comments, and
+    /// quoted bodies.
     fn advanceTo(self: *Cursor, end: usize) !void {
         std.debug.assert(end >= self.pos and end <= self.source.len);
         try self.recordBreaks(self.pos, end);
         self.pos = end;
     }
 
-    /// Consume the rest of the input.
-    fn finish(self: *Cursor) !void {
-        try self.advanceTo(self.source.len);
+    /// Advance to absolute offset `end` without
+    /// scanning for line breaks. The caller
+    /// guarantees the span holds no break byte, as
+    /// identifier, number, operator, and punctuation
+    /// spans never do.
+    fn advanceToNoBreak(self: *Cursor, end: usize) void {
+        std.debug.assert(end >= self.pos and end <= self.source.len);
+        self.pos = end;
     }
 
-    /// Advance while `pred` accepts the current byte;
-    /// returns the number of bytes consumed.
-    fn eatWhile(self: *Cursor, comptime pred: fn (u8) bool) !usize {
-        var n: usize = 0;
-        while (self.peek(0)) |c| {
-            if (!pred(c)) break;
-            try self.bump(1);
-            n += 1;
-        }
-        return n;
+    /// Consume the rest of the input, recording the
+    /// line starts crossed.
+    fn finish(self: *Cursor) !void {
+        try self.advanceTo(self.source.len);
     }
 
     /// Line and column of the current position.
@@ -277,6 +290,13 @@ const Lexer = struct {
     tokens: mem.SmallVector(Token, 64) = .{},
     comments: mem.SmallVector(Comment, 8) = .{},
     diag: ?Diagnostic = null,
+    /// Whether a line break has been crossed since
+    /// the last emitted token, in whitespace or
+    /// inside a comment. Decides comment attachment
+    /// without rescanning the gap before each
+    /// comment, which repeated comments on one line
+    /// would make quadratic.
+    line_break_since_token: bool = false,
 
     /// Record a comment spanning `start..end` as
     /// trivia. It trails the previous token when no
@@ -286,12 +306,9 @@ const Lexer = struct {
         const items = self.tokens.constItems();
         var side: CommentSide = .leading;
         var token_index: u32 = @intCast(items.len);
-        if (items.len > 0) {
-            const prev_end = items[items.len - 1].span.end();
-            if (!span_mod.linebreak.hasBreakBetween(self.cursor.source, prev_end, start)) {
-                side = .trailing;
-                token_index = @intCast(items.len - 1);
-            }
+        if (items.len > 0 and !self.line_break_since_token) {
+            side = .trailing;
+            token_index = @intCast(items.len - 1);
         }
         try self.comments.append(alloc, .{
             .kind = kind,
@@ -317,7 +334,7 @@ const Lexer = struct {
         try self.cursor.finish();
     }
 
-    fn emit(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
+    fn appendToken(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
         const text = self.cursor.source[start..end];
         try self.tokens.append(alloc, .{
             .kind = kind,
@@ -327,56 +344,95 @@ const Lexer = struct {
             // parser keyword check is a field read.
             .keyword = if (kind == .word) classifyKeyword(text) else null,
         });
+        self.line_break_since_token = false;
+    }
+
+    /// Emit a token whose span may contain line
+    /// breaks (a quoted body); advancing records
+    /// them.
+    fn emit(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
+        try self.appendToken(alloc, kind, start, end);
         try self.cursor.advanceTo(end);
     }
 
+    /// Emit a token whose span cannot contain a line
+    /// break (identifier, number, operator,
+    /// punctuation); advancing does not rescan it.
+    fn emitNoBreak(self: *Lexer, alloc: std.mem.Allocator, kind: Kind, start: usize, end: usize) !void {
+        try self.appendToken(alloc, kind, start, end);
+        self.cursor.advanceToNoBreak(end);
+    }
+
+    /// Advance over a span that may contain line
+    /// breaks between tokens (whitespace or a
+    /// comment), noting whether one was crossed for
+    /// comment attachment.
+    fn advanceBetweenTokens(self: *Lexer, end: usize) !void {
+        const before = self.cursor.line_starts.len;
+        try self.cursor.advanceTo(end);
+        if (self.cursor.line_starts.len > before) {
+            self.line_break_since_token = true;
+        }
+    }
+
     fn skipSpaceAndComments(self: *Lexer, alloc: std.mem.Allocator) !bool {
+        const source = self.cursor.source;
         while (true) {
             const c = self.cursor.peek(0) orelse return true;
             if (isSpace(c)) {
-                try self.cursor.bump(1);
+                var i = self.cursor.position() + 1;
+                while (i < source.len and isSpace(source[i])) i += 1;
+                try self.advanceBetweenTokens(i);
                 continue;
             }
             if (c == '-' and self.cursor.peek(1) == '-') {
                 const start = self.cursor.startToken();
-                try self.cursor.bump(2);
                 // A line comment ends at the next line
-                // break (CRLF, LF, or CR).
-                while (span_mod.linebreak.breakLenAt(self.cursor.source, self.cursor.position()) == 0) {
-                    if (self.cursor.atEnd()) break;
-                    try self.cursor.bump(1);
-                }
-                try self.recordComment(alloc, .line, start, self.cursor.position());
+                // break (CRLF, LF, or CR) or at end of
+                // input; its span holds no break, so
+                // advancing does not scan it.
+                const end = std.mem.indexOfAnyPos(u8, source, start + 2, "\r\n") orelse source.len;
+                try self.recordComment(alloc, .line, start, end);
+                self.cursor.advanceToNoBreak(end);
                 continue;
             }
             if (c == '/' and self.cursor.peek(1) == '*') {
                 const start = self.cursor.startToken();
-                try self.cursor.bump(2);
+                var i = start + 2;
                 var depth: usize = 1;
                 while (depth > 0) {
-                    const ch = self.cursor.peek(0) orelse {
+                    // Jump to the next byte that can
+                    // open a nested comment or close
+                    // this one.
+                    const hit = std.mem.indexOfAnyPos(u8, source, i, "/*") orelse {
                         // SQLite accepts an unterminated
                         // comment with at least one byte of
                         // body; a bare /* at end of input
                         // is an error.
-                        if (!self.options.nested_comments and self.cursor.position() > start + 2) {
-                            try self.recordComment(alloc, .block, start, self.cursor.source.len);
+                        if (!self.options.nested_comments and source.len > start + 2) {
+                            try self.recordComment(alloc, .block, start, source.len);
+                            try self.advanceBetweenTokens(source.len);
                             return true;
                         }
-                        try self.fail(alloc, .unterminated_comment, start, self.cursor.source.len);
+                        try self.fail(alloc, .unterminated_comment, start, source.len);
                         return false;
                     };
-                    if (self.options.nested_comments and ch == '/' and self.cursor.peek(1) == '*') {
+                    if (self.options.nested_comments and source[hit] == '/' and
+                        hit + 1 < source.len and source[hit + 1] == '*')
+                    {
                         depth += 1;
-                        try self.cursor.bump(2);
-                    } else if (ch == '*' and self.cursor.peek(1) == '/') {
+                        i = hit + 2;
+                    } else if (source[hit] == '*' and
+                        hit + 1 < source.len and source[hit + 1] == '/')
+                    {
                         depth -= 1;
-                        try self.cursor.bump(2);
+                        i = hit + 2;
                     } else {
-                        try self.cursor.bump(1);
+                        i = hit + 1;
                     }
                 }
-                try self.recordComment(alloc, .block, start, self.cursor.position());
+                try self.recordComment(alloc, .block, start, i);
+                try self.advanceBetweenTokens(i);
                 continue;
             }
             return true;
@@ -391,147 +447,141 @@ const Lexer = struct {
     /// opening quote and `start` is the token start
     /// (before a U& prefix, when present).
     fn lexQuotedFrom(self: *Lexer, alloc: std.mem.Allocator, start: usize, kind: Kind, quote: u8, err_kind: errors.Kind) !void {
-        try self.cursor.bump(1);
+        const source = self.cursor.source;
+        // The cursor sits on the opening quote. Scan
+        // locally for the closing quote, jumping
+        // between quote bytes; a doubled quote is an
+        // escaped quote inside the body. The body may
+        // contain line breaks, recorded by the emit
+        // advance.
+        var i = self.cursor.position() + 1;
         while (true) {
-            const c = self.cursor.peek(0) orelse {
-                try self.fail(alloc, err_kind, start, self.cursor.source.len);
+            const hit = std.mem.indexOfScalarPos(u8, source, i, quote) orelse {
+                try self.fail(alloc, err_kind, start, source.len);
                 return;
             };
-            if (c == quote) {
-                if (self.cursor.peek(1) == quote) {
-                    try self.cursor.bump(2);
-                    continue;
-                }
-                try self.cursor.bump(1);
-                // PostgreSQL rejects a zero-length
-                // delimited identifier ("" and
-                // U&""); the empty string literal
-                // stays valid.
-                if (self.options.pg_identifiers and
-                    (kind == .quoted_ident or kind == .u_ident) and
-                    self.cursor.position() - start == (if (kind == .u_ident) @as(usize, 4) else @as(usize, 2)))
-                {
-                    try self.fail(alloc, .expected_identifier, start, self.cursor.position());
-                    return;
-                }
-                try self.emit(alloc, kind, start, self.cursor.position());
+            if (hit + 1 < source.len and source[hit + 1] == quote) {
+                i = hit + 2;
+                continue;
+            }
+            const end = hit + 1;
+            // PostgreSQL rejects a zero-length
+            // delimited identifier ("" and
+            // U&""); the empty string literal
+            // stays valid.
+            if (self.options.pg_identifiers and
+                (kind == .quoted_ident or kind == .u_ident) and
+                end - start == (if (kind == .u_ident) @as(usize, 4) else @as(usize, 2)))
+            {
+                try self.fail(alloc, .expected_identifier, start, end);
                 return;
             }
-            try self.cursor.bump(1);
+            try self.emit(alloc, kind, start, end);
+            return;
         }
     }
 
     fn lexBracketIdent(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.cursor.startToken();
-        try self.cursor.bump(1);
-        while (true) {
-            const c = self.cursor.peek(0) orelse {
-                try self.fail(alloc, .unterminated_quoted_ident, start, self.cursor.source.len);
-                return;
-            };
-            if (c == ']') {
-                try self.cursor.bump(1);
-                try self.emit(alloc, .bracket_ident, start, self.cursor.position());
-                return;
-            }
-            try self.cursor.bump(1);
-        }
+        const source = self.cursor.source;
+        // Bracket-quoted identifiers lex raw to the
+        // closing bracket; the body may contain line
+        // breaks, recorded by the emit advance.
+        const hit = std.mem.indexOfScalarPos(u8, source, start + 1, ']') orelse {
+            try self.fail(alloc, .unterminated_quoted_ident, start, source.len);
+            return;
+        };
+        try self.emit(alloc, .bracket_ident, start, hit + 1);
     }
 
     fn lexEString(self: *Lexer, alloc: std.mem.Allocator) !void {
         // the cursor is at the opening quote; the E prefix is one byte back.
         const start = self.cursor.position() - 1;
-        try self.cursor.bump(1);
+        const source = self.cursor.source;
+        var i = self.cursor.position() + 1;
         while (true) {
-            const c = self.cursor.peek(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
+            // Jump between the bytes that can end or
+            // escape the body.
+            const hit = std.mem.indexOfAnyPos(u8, source, i, "\\'") orelse {
+                try self.fail(alloc, .unterminated_string, start, source.len);
                 return;
             };
-            if (c == '\\') {
-                try self.cursor.bump(1);
-                if (self.cursor.peek(0) == null) {
-                    try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
+            if (source[hit] == '\\') {
+                // The escaped byte is body text,
+                // whatever it is; a backslash at end
+                // of input leaves the string open.
+                if (hit + 1 >= source.len) {
+                    try self.fail(alloc, .unterminated_string, start, source.len);
                     return;
                 }
-                try self.cursor.bump(1);
+                i = hit + 2;
                 continue;
             }
-            if (c == '\'') {
-                if (self.cursor.peek(1) == '\'') {
-                    try self.cursor.bump(2);
-                    continue;
-                }
-                try self.cursor.bump(1);
-                try self.emit(alloc, .e_string, start, self.cursor.position());
-                return;
+            if (hit + 1 < source.len and source[hit + 1] == '\'') {
+                i = hit + 2;
+                continue;
             }
-            try self.cursor.bump(1);
+            try self.emit(alloc, .e_string, start, hit + 1);
+            return;
         }
     }
 
     fn lexBlob(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.cursor.position() - 1; // at X, pos at quote
-        try self.cursor.bump(1);
-        var digits: usize = 0;
-        while (true) {
-            const c = self.cursor.peek(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
-                return;
-            };
-            if (c == '\'') {
-                try self.cursor.bump(1);
-                if (digits % 2 != 0) {
-                    try self.fail(alloc, .invalid_blob, start, self.cursor.position());
-                    return;
-                }
-                try self.emit(alloc, .blob, start, self.cursor.position());
-                return;
-            }
-            if (!std.ascii.isHex(c)) {
-                try self.fail(alloc, .invalid_blob, start, self.cursor.position() + 1);
-                return;
-            }
-            digits += 1;
-            try self.cursor.bump(1);
+        const source = self.cursor.source;
+        var i = self.cursor.position() + 1;
+        while (i < source.len and std.ascii.isHex(source[i])) i += 1;
+        if (i >= source.len) {
+            try self.fail(alloc, .unterminated_string, start, source.len);
+            return;
         }
+        if (source[i] != '\'') {
+            try self.fail(alloc, .invalid_blob, start, i + 1);
+            return;
+        }
+        if ((i - (start + 2)) % 2 != 0) {
+            try self.fail(alloc, .invalid_blob, start, i + 1);
+            return;
+        }
+        // X'...' holds hex digits only, never a break.
+        try self.emitNoBreak(alloc, .blob, start, i + 1);
     }
 
     fn lexBitString(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.cursor.position() - 1;
-        try self.cursor.bump(1);
-        while (true) {
-            const c = self.cursor.peek(0) orelse {
-                try self.fail(alloc, .unterminated_string, start, self.cursor.source.len);
-                return;
-            };
-            if (c == '\'') {
-                try self.cursor.bump(1);
-                try self.emit(alloc, .bit_string, start, self.cursor.position());
-                return;
-            }
-            if (c != '0' and c != '1') {
-                try self.fail(alloc, .invalid_character, self.cursor.position(), self.cursor.position() + 1);
-                return;
-            }
-            try self.cursor.bump(1);
+        const source = self.cursor.source;
+        var i = self.cursor.position() + 1;
+        while (i < source.len and (source[i] == '0' or source[i] == '1')) i += 1;
+        if (i >= source.len) {
+            try self.fail(alloc, .unterminated_string, start, source.len);
+            return;
         }
+        if (source[i] != '\'') {
+            try self.fail(alloc, .invalid_character, i, i + 1);
+            return;
+        }
+        // B'...' holds bits only, never a break.
+        try self.emitNoBreak(alloc, .bit_string, start, i + 1);
     }
 
     fn lexDollar(self: *Lexer, alloc: std.mem.Allocator) !void {
         const start = self.cursor.startToken();
-        try self.cursor.bump(1);
+        self.cursor.bumpNoBreak(1);
         // $1 positional parameter
         if (self.cursor.peek(0)) |c| {
             if (std.ascii.isDigit(c)) {
                 var value: u64 = 0;
-                while (self.cursor.peek(0)) |d| {
-                    if (!std.ascii.isDigit(d)) break;
+                var end = self.cursor.position();
+                while (end < self.cursor.source.len and
+                    std.ascii.isDigit(self.cursor.source[end]))
+                {
                     // Saturate past the PostgreSQL
                     // parameter bound; the exact
                     // value no longer matters.
-                    if (value <= 2147483647) value = value * 10 + (d - '0');
-                    try self.cursor.bump(1);
+                    if (value <= 2147483647) value = value * 10 + (self.cursor.source[end] - '0');
+                    end += 1;
                 }
+                self.cursor.advanceToNoBreak(end);
                 if (self.options.pg_identifiers) {
                     // PostgreSQL: $0 names no
                     // parameter, numbers past
@@ -545,15 +595,15 @@ const Lexer = struct {
                     }
                     if (self.cursor.peek(0)) |junk| {
                         if (isIdentStart(junk)) {
-                            var end = self.cursor.position();
-                            while (end < self.cursor.source.len and isIdentCont(self.cursor.source[end])) end += 1;
-                            try self.cursor.advanceTo(end);
-                            try self.fail(alloc, .invalid_parameter, start, end);
+                            var junk_end = self.cursor.position();
+                            while (junk_end < self.cursor.source.len and isIdentCont(self.cursor.source[junk_end])) junk_end += 1;
+                            self.cursor.advanceToNoBreak(junk_end);
+                            try self.fail(alloc, .invalid_parameter, start, junk_end);
                             return;
                         }
                     }
                 }
-                try self.emit(alloc, .dollar_param, start, self.cursor.position());
+                try self.emitNoBreak(alloc, .dollar_param, start, self.cursor.position());
                 return;
             }
         }
@@ -575,8 +625,7 @@ const Lexer = struct {
                 try self.fail(alloc, .invalid_character, start, self.cursor.position());
                 return;
             }
-            try self.cursor.advanceTo(j);
-            try self.emit(alloc, .dollar_param, start, self.cursor.position());
+            try self.emitNoBreak(alloc, .dollar_param, start, j);
             return;
         }
         if (i >= self.cursor.source.len or self.cursor.source[i] != '$') {
@@ -591,24 +640,23 @@ const Lexer = struct {
             // No closing $: a SQLite-style named parameter $name
             // when an identifier follows, otherwise invalid.
             if (i > self.cursor.position()) {
-                try self.cursor.advanceTo(i);
-                try self.emit(alloc, .dollar_param, start, self.cursor.position());
+                try self.emitNoBreak(alloc, .dollar_param, start, i);
                 return;
             }
             try self.fail(alloc, .invalid_character, start, self.cursor.position());
             return;
         }
         const tag = self.cursor.source[start .. i + 1]; // includes both $ delimiters
-        try self.cursor.advanceTo(i + 1);
         // Search for the closing delimiter directly:
         // a body full of near-miss tag prefixes must
         // not cost a tag-length comparison per byte.
-        const close = std.mem.indexOfPos(u8, self.cursor.source, self.cursor.position(), tag) orelse {
+        // The body may contain line breaks, recorded
+        // by the emit advance.
+        const close = std.mem.indexOfPos(u8, self.cursor.source, i + 1, tag) orelse {
             try self.fail(alloc, .unterminated_dollar_string, start, self.cursor.source.len);
             return;
         };
-        try self.cursor.advanceTo(close + tag.len);
-        try self.emit(alloc, .dollar_string, start, self.cursor.position());
+        try self.emit(alloc, .dollar_string, start, close + tag.len);
     }
 
     fn lexNumber(self: *Lexer, alloc: std.mem.Allocator) !void {
@@ -649,7 +697,7 @@ const Lexer = struct {
                 try self.fail(alloc, .invalid_number, start, i);
                 return;
             }
-            try self.emit(alloc, .number, start, i);
+            try self.emitNoBreak(alloc, .number, start, i);
             return;
         }
         while (i < src.len and (std.ascii.isDigit(src[i]) or src[i] == '_')) i += 1;
@@ -675,7 +723,7 @@ const Lexer = struct {
             try self.fail(alloc, .invalid_number, start, i);
             return;
         }
-        try self.emit(alloc, .number, start, i);
+        try self.emitNoBreak(alloc, .number, start, i);
     }
 
     /// Underscores in numeric literals must sit
@@ -734,7 +782,7 @@ const Lexer = struct {
                         .shift_left
                     else
                         .shift_right;
-                    try self.emit(alloc, kind, start, start + op.len);
+                    try self.emitNoBreak(alloc, kind, start, start + op.len);
                     return;
                 }
             }
@@ -758,7 +806,7 @@ const Lexer = struct {
                     return;
                 },
             };
-            try self.emit(alloc, single, start, start + 1);
+            try self.emitNoBreak(alloc, single, start, start + 1);
             return;
         }
         var i = self.cursor.position();
@@ -804,7 +852,7 @@ const Lexer = struct {
         // (NAMEDATALEN - 1); longer runs reject as
         // operator too long rather than truncating.
         if (self.options.pg_identifiers and text.len > 63) {
-            try self.cursor.advanceTo(i);
+            self.cursor.advanceToNoBreak(i);
             try self.fail(alloc, .invalid_character, start, i);
             return;
         }
@@ -847,7 +895,7 @@ const Lexer = struct {
             });
             break :op_kind map.get(text) orelse .custom_op;
         };
-        try self.emit(alloc, kind, start, i);
+        try self.emitNoBreak(alloc, kind, start, i);
     }
 
     const PrefixedLiteral = enum { e_string, blob, bit_string };
@@ -868,28 +916,22 @@ const Lexer = struct {
         if (!try self.skipSpaceAndComments(alloc)) return;
         const start = self.cursor.startToken();
         const c = self.cursor.peek(0) orelse {
-            try self.emit(alloc, .eof, start, start);
+            try self.emitNoBreak(alloc, .eof, start, start);
             return;
         };
         switch (c) {
-            '(' => try self.emit(alloc, .lparen, start, start + 1),
-            ')' => try self.emit(alloc, .rparen, start, start + 1),
+            '(' => try self.emitNoBreak(alloc, .lparen, start, start + 1),
+            ')' => try self.emitNoBreak(alloc, .rparen, start, start + 1),
             '[' => {
                 if (self.options.bracket_names) {
-                    var i = start + 1;
-                    while (i < self.cursor.source.len and self.cursor.source[i] != ']') i += 1;
-                    if (i >= self.cursor.source.len) {
-                        try self.fail(alloc, .unterminated_quoted_ident, start, self.cursor.source.len);
-                        return;
-                    }
-                    try self.emit(alloc, .bracket_ident, start, i + 1);
+                    try self.lexBracketIdent(alloc);
                 } else {
-                    try self.emit(alloc, .lbracket, start, start + 1);
+                    try self.emitNoBreak(alloc, .lbracket, start, start + 1);
                 }
             },
-            ']' => try self.emit(alloc, .rbracket, start, start + 1),
-            ',' => try self.emit(alloc, .comma, start, start + 1),
-            ';' => try self.emit(alloc, .semicolon, start, start + 1),
+            ']' => try self.emitNoBreak(alloc, .rbracket, start, start + 1),
+            ',' => try self.emitNoBreak(alloc, .comma, start, start + 1),
+            ';' => try self.emitNoBreak(alloc, .semicolon, start, start + 1),
             '?' => {
                 // ?| and ?& are single operators; a bare ? is a
                 // parameter placeholder or the key-exists operator.
@@ -903,7 +945,7 @@ const Lexer = struct {
                 {
                     try self.lexOperator(alloc);
                 } else {
-                    try self.emit(alloc, .question, start, start + 1);
+                    try self.emitNoBreak(alloc, .question, start, start + 1);
                 }
             },
             '.' => {
@@ -913,12 +955,12 @@ const Lexer = struct {
                         return;
                     }
                 }
-                try self.emit(alloc, .dot, start, start + 1);
+                try self.emitNoBreak(alloc, .dot, start, start + 1);
             },
             ':' => {
                 switch (self.cursor.peek(1) orelse 0) {
-                    ':' => try self.emit(alloc, .colon_colon, start, start + 2),
-                    '=' => try self.emit(alloc, .colon_eq, start, start + 2),
+                    ':' => try self.emitNoBreak(alloc, .colon_colon, start, start + 2),
+                    '=' => try self.emitNoBreak(alloc, .colon_eq, start, start + 2),
                     else => |n| {
                         // SQLite parameters allow a
                         // digit start (:1) and an
@@ -930,18 +972,18 @@ const Lexer = struct {
                         if (!self.options.pg_operator_runs and n != 0 and
                             (isIdentStart(n) or isIdentCont(n)))
                         {
-                            try self.cursor.bump(1);
-                            _ = try self.cursor.eatWhile(isIdentCont);
-                            try self.emit(alloc, .colon_param, start, self.cursor.position());
+                            var i = start + 1;
+                            while (i < self.cursor.source.len and isIdentCont(self.cursor.source[i])) i += 1;
+                            try self.emitNoBreak(alloc, .colon_param, start, i);
                         } else {
-                            try self.emit(alloc, .colon, start, start + 1);
+                            try self.emitNoBreak(alloc, .colon, start, start + 1);
                         }
                     },
                 }
             },
             '=' => {
                 if (self.cursor.peek(1) == '>') {
-                    try self.emit(alloc, .fat_arrow, start, start + 2);
+                    try self.emitNoBreak(alloc, .fat_arrow, start, start + 2);
                 } else {
                     try self.lexOperator(alloc);
                 }
@@ -957,9 +999,9 @@ const Lexer = struct {
                     if (!self.options.pg_operator_runs and
                         (isIdentStart(n) or isIdentCont(n)))
                     {
-                        try self.cursor.bump(1);
-                        _ = try self.cursor.eatWhile(isIdentCont);
-                        try self.emit(alloc, .at_param, start, self.cursor.position());
+                        var i = start + 1;
+                        while (i < self.cursor.source.len and isIdentCont(self.cursor.source[i])) i += 1;
+                        try self.emitNoBreak(alloc, .at_param, start, i);
                         return;
                     }
                 }
@@ -982,7 +1024,7 @@ const Lexer = struct {
                         (self.cursor.peek(2) == '\'' or self.cursor.peek(2) == '"'))
                     {
                         const quote = self.cursor.peek(2).?;
-                        try self.cursor.bump(2);
+                        self.cursor.bumpNoBreak(2);
                         try self.lexQuotedFrom(
                             alloc,
                             start,
@@ -993,7 +1035,7 @@ const Lexer = struct {
                         return;
                     }
                     if (self.prefixedLiteral(c)) |kind| {
-                        try self.cursor.bump(1);
+                        self.cursor.bumpNoBreak(1);
                         switch (kind) {
                             .e_string => try self.lexEString(alloc),
                             .blob => try self.lexBlob(alloc),
@@ -1001,9 +1043,9 @@ const Lexer = struct {
                         }
                         return;
                     }
-                    try self.cursor.bump(1);
-                    _ = try self.cursor.eatWhile(isIdentCont);
-                    try self.emit(alloc, .word, start, self.cursor.position());
+                    var i = start + 1;
+                    while (i < self.cursor.source.len and isIdentCont(self.cursor.source[i])) i += 1;
+                    try self.emitNoBreak(alloc, .word, start, i);
                 } else if (isOpChar(c)) {
                     try self.lexOperator(alloc);
                 } else {
@@ -1046,14 +1088,12 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
             errdefer starts.deinit(allocator);
             try starts.append(allocator, 0);
             var i: usize = 0;
-            while (i < nul) {
-                const len = span_mod.linebreak.breakLenAt(source, i);
-                if (len > 0 and i + len <= nul) {
-                    try starts.append(allocator, @intCast(i + len));
-                    i += len;
-                } else {
-                    i += 1;
-                }
+            while (std.mem.indexOfAnyPos(u8, source, i, "\r\n")) |hit| {
+                if (hit >= nul) break;
+                const len = span_mod.linebreak.breakLenAt(source, hit);
+                if (hit + len > nul) break;
+                try starts.append(allocator, @intCast(hit + len));
+                i = hit + len;
             }
             const line_starts = try mem.finishSlice(allocator, u32, starts.constItems());
             starts.deinit(allocator);
@@ -1072,6 +1112,18 @@ pub fn lexWithOptions(allocator: std.mem.Allocator, source: []const u8, options:
     errdefer lexer.tokens.deinit(allocator);
     errdefer lexer.comments.deinit(allocator);
     errdefer lexer.cursor.line_starts.deinit(allocator);
+    // Pre-size the token vector from the source
+    // length: dense SQL runs near three bytes per
+    // token, so one reservation replaces the doubling
+    // copies. The cap bounds the waste when the
+    // source is mostly literal or comment text;
+    // growth past it still doubles. The result slice
+    // stays a separate caller-owned copy either way.
+    // Comptime lexing keeps the pool-backed growth,
+    // whose bound a reservation would spend at once.
+    if (!@inComptime()) {
+        try lexer.tokens.reserve(allocator, @min(source.len / 3, 65536));
+    }
     try lexer.cursor.line_starts.append(allocator, 0);
     while (true) {
         try lexer.next(allocator);
@@ -1134,14 +1186,30 @@ test "cursor advancement" {
     defer c.line_starts.deinit(testing.allocator);
     try c.line_starts.append(testing.allocator, 0);
     try testing.expectEqual(@as(usize, 0), c.startToken());
-    _ = try c.eatWhile(isIdentCont);
+    c.advanceToNoBreak(4);
     try testing.expectEqualStrings("ab12", c.sliceFrom(0));
     try testing.expectEqual(@as(?u8, ' '), c.peek(0));
-    try c.bump(1);
+    c.bumpNoBreak(1);
     try c.advanceTo(7);
     try testing.expect(c.atEnd());
     try c.finish();
     try testing.expectEqual(@as(?u8, null), c.peek(0));
+    try testing.expectEqualSlices(u32, &.{0}, c.line_starts.constItems());
+}
+
+test "cursor records a CRLF split across advances once" {
+    var c: Cursor = .{ .source = "a\r\nb\rc\nd", .alloc = testing.allocator };
+    defer c.line_starts.deinit(testing.allocator);
+    try c.line_starts.append(testing.allocator, 0);
+    // The CR is consumed without its LF: no line
+    // start yet.
+    try c.advanceTo(2);
+    try testing.expectEqualSlices(u32, &.{0}, c.line_starts.constItems());
+    // Crossing the LF records the start after it,
+    // exactly once; later breaks follow in the
+    // same scanning advance.
+    try c.advanceTo(7);
+    try testing.expectEqualSlices(u32, &.{ 0, 3, 5, 7 }, c.line_starts.constItems());
 }
 
 test "lexer line index tracks all break forms" {
@@ -1155,6 +1223,50 @@ test "lexer line index tracks all break forms" {
     var off: u32 = 0;
     while (off <= src.len) : (off += 1) {
         try testing.expectEqual(span_mod.lineCol(src, off), res.lineCol(off));
+    }
+}
+
+test "lexer line index tracks breaks inside quoted and comment spans" {
+    const alloc = testing.allocator;
+    // Breaks inside a string, a block comment, a
+    // bracket identifier, and a dollar-quoted body
+    // (PostgreSQL options for the last) all land in
+    // the index; no-break token spans between them
+    // add none.
+    const cases = [_]struct { src: []const u8, options: Options }{
+        .{ .src = "SELECT 'a\r\nb', [x\ny] /* p\rq */ FROM t -- tail\r\nWHERE a = 1", .options = .{} },
+        .{ .src = "SELECT $$a\nb$$, E'x\\\r\ny' FROM t", .options = pg_options },
+        .{ .src = "SELECT \"a\nb\", `c\rd` FROM t\n", .options = .{} },
+    };
+    for (cases) |case| {
+        const res = try lexWithOptions(alloc, case.src, case.options);
+        defer alloc.free(res.tokens);
+        defer alloc.free(res.line_starts);
+        defer alloc.free(res.trivia);
+        try testing.expect(res.diag == null);
+        var off: u32 = 0;
+        while (off <= case.src.len) : (off += 1) {
+            try testing.expectEqual(span_mod.lineCol(case.src, off), res.lineCol(off));
+        }
+    }
+}
+
+test "lexer comment attachment across repeated comments" {
+    const alloc = testing.allocator;
+    // Same-line repeats all trail the token; a break
+    // inside an earlier comment makes the next one
+    // lead, as does a break in the whitespace gap.
+    const src = "a /* one */ /* two */ b /* x\ny */ /* three */ c -- four\n-- five\nd";
+    const res = try lex(alloc, src);
+    defer alloc.free(res.tokens);
+    defer alloc.free(res.line_starts);
+    defer alloc.free(res.trivia);
+    try testing.expectEqual(@as(usize, 6), res.trivia.len);
+    const sides = [_]CommentSide{ .trailing, .trailing, .trailing, .leading, .trailing, .leading };
+    const owners = [_]u32{ 0, 0, 1, 2, 2, 3 };
+    for (res.trivia, sides, owners) |comment, side, owner| {
+        try testing.expectEqual(side, comment.side);
+        try testing.expectEqual(owner, comment.token_index);
     }
 }
 
