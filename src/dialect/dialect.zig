@@ -129,7 +129,7 @@ pub const Desc = struct {
     /// double-quoted strings.
     mysql_strings: bool,
     /// MySQL operator spellings in the lexer
-    /// (&&, <=>, !, :=).
+    /// (`&&`, `<=>`, `!`, `:=`).
     mysql_operators: bool,
     /// Dollar-quoted strings ($tag$...$tag$).
     dollar_quoting: bool,

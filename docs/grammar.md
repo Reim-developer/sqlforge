@@ -219,7 +219,8 @@ MySQL 9.7.4.1 LTS under the default `sql_mode`
 NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,
 NO_ENGINE_SUBSTITUTION`); other `sql_mode` values, such
 as `ANSI_QUOTES`, are not modeled. The implemented
-surface is the core DML and DDL group:
+surface is the core DML and DDL group plus the
+utility and administrative group:
 
 - Lexical forms: backtick identifiers, `#` comments,
   `--` comments requiring following whitespace,
@@ -247,6 +248,30 @@ surface is the core DML and DDL group:
   options such as `ENGINE` and `DEFAULT CHARSET`,
   partition options, `CREATE TABLE ... LIKE`, and
   `CREATE INDEX` with `ALGORITHM` and `LOCK` options.
+- Utility and administrative forms: `SHOW` (tables,
+  columns, index, create, databases, variables,
+  status, warnings, processlist, grants, character
+  set, collation, engines, plugins, privileges,
+  profile, procedure and function status, events,
+  triggers, binary logs, replica status, log
+  events, engine status), `DESCRIBE`, `SET`
+  (system and user variables with scope, `NAMES`,
+  `CHARACTER SET`, `PASSWORD`, transaction modes,
+  roles), `START TRANSACTION`, `LOCK TABLES`,
+  `UNLOCK`, `TRUNCATE`, `CALL`, `PREPARE`,
+  `EXECUTE`, `DEALLOCATE PREPARE`, `USE`,
+  `CREATE` / `ALTER` / `DROP DATABASE`, `FLUSH`,
+  `RESET`, `KILL`, `DO`, `HELP`, `CHECKSUM TABLE`,
+  `CHECK` / `ANALYZE` / `OPTIMIZE` / `REPAIR TABLE`,
+  `HANDLER`, `XA`, `RENAME TABLE`, `BINLOG`,
+  `CHANGE REPLICATION`, `START` / `STOP REPLICA`,
+  `INSTALL` / `UNINSTALL`, `CLONE`, `SHUTDOWN`,
+  `RESTART`, `CACHE INDEX`, `LOAD INDEX INTO
+  CACHE`, and `EXPLAIN FORMAT` / `EXPLAIN ANALYZE`
+  / `EXPLAIN FOR CONNECTION`. Forms MySQL 9.7
+  removed (the `MASTER` and `SLAVE` spellings,
+  `EXPLAIN EXTENDED`, `FLUSH HOSTS`) reject, as on
+  the oracle.
 - Expressions: `DIV`, `MOD`, `XOR`, `<=>`, `:=` user
   variables, `@@` system variables, `INTERVAL` in date
   arithmetic and `DATE_ADD` / `DATE_SUB`, `REGEXP`,
@@ -258,14 +283,16 @@ The gated differential corpus
 (tools/mysql_differential.py) agrees with a MySQL
 9.7.4.1 oracle on every gated statement, with
 round-trip. The known-gap inventory
-(tools/mysql_known_gaps.txt) lists 15 gap statements:
-administrative and utility forms (`SHOW`, `DESCRIBE`,
-`SET`, `START TRANSACTION`, `LOCK TABLES`,
-`TRUNCATE`, `EXPLAIN FORMAT`, `PREPARE`, `CALL`,
-`GRANT`), `CREATE DATABASE`, `CREATE VIEW ... WITH
-CHECK OPTION`, stored programs, and multi-action
-`ALTER TABLE` forms are not implemented yet and fail
-with positioned diagnostics. Schema checking under
+(tools/mysql_known_gaps.txt) is generated from the
+mysql-test harvest (tools/extract_mysql_test.py)
+and lists every harvested statement whose verdict
+still differs from the oracle: `GRANT` and account
+management, `CREATE VIEW ... WITH CHECK OPTION`,
+stored programs, multi-action `ALTER TABLE`, and
+the remaining harvest tail are not implemented yet
+and fail with positioned diagnostics. MySQL
+support stays partial until that inventory is
+empty. Schema checking under
 `schema.mysql` is likewise partial: coercive typing,
 `ONLY_FULL_GROUP_BY`, derived-table aliases, and
 catalog function resolution are modeled; charset and

@@ -705,6 +705,11 @@ fn checkStatementKind(self: anytype, stmt: *const Statement) CheckError![]const 
             self.statement_kind = .other;
             return self.checkUtility(utility);
         },
+        .mysql_utility => |utility| {
+            self.statement_kind = .other;
+            try self.noteUnchecked(utility.span, "MySQL utility statement");
+            return &.{};
+        },
         .begin, .commit, .rollback, .savepoint, .release, .detach => {
             self.statement_kind = .other;
             return &.{};

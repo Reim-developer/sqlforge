@@ -1072,7 +1072,12 @@ fn appendVirtualTableArg(
 }
 
 pub fn parseCreate(self: anytype) Error!Statement {
-    _ = try self.expectKw(.create, "CREATE");
+    const create_start = try self.expectKw(.create, "CREATE");
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.atWord("database") or self.atWord("schema")))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlCreateDatabase, .{ self, create_start });
+    }
     const pg = @TypeOf(self.*).dialect_desc.pg_fragments;
     // CREATE OR REPLACE is a PostgreSQL form.
     var or_replace = false;
@@ -1195,6 +1200,16 @@ pub fn parseCreate(self: anytype) Error!Statement {
 
 pub fn parseDrop(self: anytype) Error!Statement {
     const start = try self.expectKw(.drop, "DROP");
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.atWord("database") or self.atWord("schema")))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlDropDatabase, .{ self, start });
+    }
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        self.atKw(.prepare))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlDropPrepare, .{ self, start });
+    }
     // The remaining DROP object kinds are
     // PostgreSQL forms, never inlined into this
     // dispatch for the same frame-size reason as
@@ -1299,6 +1314,11 @@ pub fn parseRoleName(self: anytype) Error!Name {
 /// PostgreSQL forms, never inlined into this
 /// dispatch for frame-size reasons.
 pub fn parseAlter(self: anytype) Error!Statement {
+    if (@TypeOf(self.*).dialect_desc.mysql_fragments and
+        (self.peekWordIs(1, "database") or self.peekWordIs(1, "schema")))
+    {
+        return try @call(.never_inline, @TypeOf(self.*).parseMysqlAlterDatabase, .{self});
+    }
     if (@TypeOf(self.*).dialect_desc.pg_fragments) {
         if (self.peekKw(1) == .index) {
             return try @call(.never_inline, @TypeOf(self.*).parseAlterIndex, .{self});

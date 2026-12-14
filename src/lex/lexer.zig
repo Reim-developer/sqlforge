@@ -133,7 +133,7 @@ pub const Options = struct {
     /// double-quoted strings instead of quoted
     /// identifiers.
     mysql_strings: bool = false,
-    /// MySQL operator spellings: &&, <=>, and !
+    /// MySQL operator spellings: `&&`, `<=>`, and `!`
     /// lex as single operators.
     mysql_operators: bool = false,
 
@@ -1149,6 +1149,17 @@ const Lexer = struct {
                 }
             },
             '@' => {
+                // MySQL account names separate user
+                // and host with a bare @ ('u'@'%').
+                if (self.options.mysql_operators and
+                    self.cursor.peek(1) != '@' and
+                    !(self.cursor.peek(1) != null and
+                        (isIdentStart(self.cursor.peek(1).?) or
+                            isIdentCont(self.cursor.peek(1).?))))
+                {
+                    try self.emitNoBreak(alloc, .at_sign, start, start + 1);
+                    return;
+                }
                 if (self.cursor.peek(1)) |n| {
                     // SQLite parameters allow a digit
                     // start (@1) and an identifier start

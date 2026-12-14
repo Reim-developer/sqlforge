@@ -1610,6 +1610,8 @@ pub const Commit = struct {
     span: Span,
     name: ?Name = null,
     chain: bool = false,
+    /// [NO] RELEASE (MySQL); null when unwritten.
+    release: ?bool = null,
 };
 
 /// ROLLBACK.
@@ -1618,6 +1620,8 @@ pub const Rollback = struct {
     name: ?Name = null,
     to_savepoint: ?Name = null,
     chain: bool = false,
+    /// [NO] RELEASE (MySQL); null when unwritten.
+    release: ?bool = null,
 };
 
 /// EXPLAIN.
@@ -1631,6 +1635,9 @@ pub const Explain = struct {
     /// ANALYZE VERBOSE keyword forms
     /// (PostgreSQL).
     verbose: bool = false,
+    /// EXPLAIN FORMAT = JSON, TREE, or
+    /// TRADITIONAL (MySQL).
+    format: ?enum { json, tree, traditional } = null,
     options: SmallVector(Option, 2) = .{},
     /// The explained statement.
     statement: *Statement,
@@ -3752,6 +3759,602 @@ pub const Utility = struct {
     };
 };
 
+/// A MySQL account name: user[@host], each part a
+/// bare name or a string literal, or CURRENT_USER
+/// (user null) with an optional host part.
+pub const MysqlAccount = struct {
+    span: Span,
+    user: ?Part = null,
+    host: ?Part = null,
+
+    pub const Part = union(enum) {
+        name: Name,
+        string: []const u8,
+    };
+};
+
+/// A MySQL utility or administrative statement.
+/// The modeled version is MySQL 9.7; forms removed
+/// by 9.7 (SHOW MASTER STATUS, RESET MASTER,
+/// CHANGE MASTER, and the rest of the SLAVE and
+/// MASTER spellings) are not represented and fail
+/// to parse, as on the oracle.
+pub const MysqlUtility = struct {
+    span: Span,
+    kind: Kind,
+
+    pub const Kind = union(enum) {
+        show: MysqlUtility.Show,
+        describe: MysqlUtility.Describe,
+        set: MysqlUtility.Set,
+        start_transaction: MysqlUtility.StartTransaction,
+        lock_tables: MysqlUtility.LockTables,
+        lock_instance,
+        unlock: MysqlUtility.Unlock,
+        call: MysqlUtility.Call,
+        prepare: MysqlUtility.Prepare,
+        execute: MysqlUtility.Execute,
+        deallocate: MysqlUtility.Deallocate,
+        use_database: Name,
+        create_database: MysqlUtility.CreateDatabase,
+        drop_database: MysqlUtility.DropDatabase,
+        alter_database: MysqlUtility.AlterDatabase,
+        flush: MysqlUtility.Flush,
+        reset: MysqlUtility.Reset,
+        kill: MysqlUtility.Kill,
+        do_: MysqlUtility.Do,
+        help: []const u8,
+        checksum: MysqlUtility.Checksum,
+        table_maintenance: MysqlUtility.TableMaintenance,
+        handler: MysqlUtility.Handler,
+        xa: MysqlUtility.Xa,
+        rename_table: MysqlUtility.RenameTable,
+        binlog: []const u8,
+        change_replication: MysqlUtility.ChangeReplication,
+        replica_control: MysqlUtility.ReplicaControl,
+        install: MysqlUtility.Install,
+        uninstall: MysqlUtility.Uninstall,
+        clone: MysqlUtility.Clone,
+        shutdown,
+        restart,
+        cache_index: MysqlUtility.CacheIndex,
+        load_index: MysqlUtility.LoadIndex,
+        explain_for_connection: *Expr,
+    };
+
+    /// A LIMIT clause in SHOW and HANDLER forms:
+    /// LIMIT count, LIMIT offset, count, or
+    /// LIMIT count OFFSET offset, normalized to
+    /// offset and count.
+    pub const LimitClause = struct {
+        offset: ?*Expr = null,
+        count: *Expr,
+    };
+
+    pub const LikeWhere = struct {
+        like: ?*Expr = null,
+        where: ?*Expr = null,
+    };
+
+    pub const LikeWhereDb = struct {
+        database: ?Name = null,
+        like: ?*Expr = null,
+        where: ?*Expr = null,
+    };
+
+    pub const Channel = struct {
+        channel: ?[]const u8 = null,
+    };
+
+    /// SHOW.
+    pub const Show = struct {
+        full: bool = false,
+        scope: enum { none, global, session } = .none,
+        form: Form,
+
+        pub const Form = union(enum) {
+            tables: LikeWhereDb,
+            table_status: LikeWhereDb,
+            open_tables: LikeWhereDb,
+            columns: Columns,
+            create: Create,
+            create_user: MysqlAccount,
+            databases: LikeWhere,
+            schemas: LikeWhere,
+            variables: LikeWhere,
+            status: LikeWhere,
+            warnings: ?LimitClause,
+            errors: ?LimitClause,
+            count_warnings,
+            count_errors,
+            processlist,
+            grants: Grants,
+            character_set: LikeWhere,
+            collation: LikeWhere,
+            engines,
+            storage_engines,
+            plugins,
+            privileges,
+            profiles,
+            profile: Profile,
+            procedure_status: LikeWhere,
+            function_status: LikeWhere,
+            events: LikeWhereDb,
+            triggers: LikeWhereDb,
+            binary_logs,
+            binary_log_status,
+            replicas,
+            replica_status: Channel,
+            binlog_events: LogEvents,
+            relaylog_events: LogEvents,
+            engine_status: Name,
+            engine_mutex: Name,
+            function_code: QualifiedName,
+            procedure_code: QualifiedName,
+        };
+
+        pub const Columns = struct {
+            kind: enum { columns, fields, index, indexes, keys },
+            table: QualifiedName,
+            database: ?Name = null,
+            like: ?*Expr = null,
+            where: ?*Expr = null,
+        };
+
+        pub const Create = struct {
+            object: enum {
+                database,
+                schema,
+                table,
+                view,
+                procedure,
+                function,
+                trigger,
+                event,
+            },
+            name: QualifiedName,
+        };
+
+        pub const Grants = struct {
+            user: ?MysqlAccount = null,
+            using_roles: SmallVector(MysqlAccount, 2) = .{},
+        };
+
+        pub const Profile = struct {
+            types: SmallVector(Name, 2) = .{},
+            for_query: ?*Expr = null,
+            limit: ?LimitClause = null,
+        };
+
+        pub const LogEvents = struct {
+            channel: ?[]const u8 = null,
+            log_name: ?[]const u8 = null,
+            from_pos: ?*Expr = null,
+            limit: ?LimitClause = null,
+        };
+    };
+
+    /// DESCRIBE, DESC, or EXPLAIN table [column].
+    pub const Describe = struct {
+        table: QualifiedName,
+        column: ?Column = null,
+
+        pub const Column = union(enum) {
+            name: Name,
+            string: []const u8,
+        };
+    };
+
+    /// SET assignment list.
+    pub const Set = struct {
+        assignments: SmallVector(Set.Assignment, 2),
+
+        pub const Assignment = union(enum) {
+            variable: Variable,
+            user_variable: UserVariable,
+            names: Names,
+            character_set: Names,
+            password: Password,
+            transaction: Transaction,
+            role: Role,
+            default_role: DefaultRole,
+        };
+
+        pub const Variable = struct {
+            scope: enum {
+                none,
+                global,
+                session,
+                local,
+                persist,
+                persist_only,
+            } = .none,
+            /// True for the @@ spelling.
+            at_at: bool = false,
+            name: QualifiedName,
+            value: Value,
+        };
+
+        pub const Value = union(enum) {
+            expr: *Expr,
+            default,
+            on,
+            off,
+        };
+
+        pub const UserVariable = struct {
+            /// The variable name without the @.
+            name: []const u8,
+            value: *Expr,
+        };
+
+        /// SET NAMES charset [COLLATE collation] and
+        /// SET CHARACTER SET charset; a null charset
+        /// is DEFAULT.
+        pub const Names = struct {
+            charset: ?Name = null,
+            collate: ?Name = null,
+        };
+
+        pub const Password = struct {
+            user: ?MysqlAccount = null,
+            value: *Expr,
+        };
+
+        pub const Transaction = struct {
+            scope: enum { none, global, session } = .none,
+            isolation: ?enum {
+                read_uncommitted,
+                read_committed,
+                repeatable_read,
+                serializable,
+            } = null,
+            access: ?enum { read_only, read_write } = null,
+        };
+
+        pub const Role = struct {
+            kind: enum { none, default, all, all_except, list },
+            roles: SmallVector(MysqlAccount, 2) = .{},
+        };
+
+        pub const DefaultRole = struct {
+            kind: enum { none, all, list },
+            roles: SmallVector(MysqlAccount, 2) = .{},
+            users: SmallVector(MysqlAccount, 2) = .{},
+        };
+    };
+
+    /// START TRANSACTION.
+    pub const StartTransaction = struct {
+        consistent_snapshot: bool = false,
+        access: ?enum { read_only, read_write } = null,
+    };
+
+    /// LOCK TABLES.
+    pub const LockTables = struct {
+        tables: SmallVector(Table, 2),
+
+        pub const Table = struct {
+            name: QualifiedName,
+            alias: ?Name = null,
+            mode: enum { read, read_local, write },
+        };
+    };
+
+    /// UNLOCK TABLES or UNLOCK INSTANCE.
+    pub const Unlock = struct {
+        kind: enum { tables, instance },
+    };
+
+    /// CALL procedure (arguments).
+    pub const Call = struct {
+        name: QualifiedName,
+        args: SmallVector(*Expr, 2) = .{},
+    };
+
+    /// PREPARE name FROM source.
+    pub const Prepare = struct {
+        name: Name,
+        source: *Expr,
+    };
+
+    /// EXECUTE name [USING @var, ...].
+    pub const Execute = struct {
+        name: Name,
+        /// User variable names without the @.
+        using: SmallVector([]const u8, 2) = .{},
+    };
+
+    /// DEALLOCATE PREPARE name or DROP PREPARE name.
+    pub const Deallocate = struct {
+        name: Name,
+        drop_word: bool = false,
+    };
+
+    /// CREATE DATABASE or CREATE SCHEMA.
+    pub const CreateDatabase = struct {
+        schema_word: bool = false,
+        if_not_exists: bool = false,
+        name: Name,
+        options: []MysqlOption = &.{},
+    };
+
+    /// DROP DATABASE or DROP SCHEMA.
+    pub const DropDatabase = struct {
+        schema_word: bool = false,
+        if_exists: bool = false,
+        name: Name,
+    };
+
+    /// ALTER DATABASE or ALTER SCHEMA.
+    pub const AlterDatabase = struct {
+        schema_word: bool = false,
+        name: ?Name = null,
+        options: []MysqlOption = &.{},
+    };
+
+    /// FLUSH.
+    pub const Flush = struct {
+        /// LOCAL or NO_WRITE_TO_BINLOG was written.
+        local: bool = false,
+        targets: SmallVector(Target, 2),
+
+        pub const Target = union(enum) {
+            binary_logs: Channel,
+            relay_logs: Channel,
+            tables: Tables,
+            simple: enum {
+                engine_logs,
+                error_logs,
+                general_log,
+                logs,
+                optimizer_costs,
+                privileges,
+                slow_log,
+                status,
+                user_resources,
+                des_key_file,
+            },
+        };
+
+        pub const Tables = struct {
+            names: SmallVector(QualifiedName, 2) = .{},
+            with_read_lock: bool = false,
+            for_export: bool = false,
+        };
+    };
+
+    /// RESET.
+    pub const Reset = struct {
+        kind: union(enum) {
+            binary_logs_and_gtids: ?*Expr,
+            replica: Replica,
+            persist: ?Name,
+        },
+
+        pub const Replica = struct {
+            all: bool = false,
+            channel: ?[]const u8 = null,
+        };
+    };
+
+    /// KILL [CONNECTION | QUERY] id.
+    pub const Kill = struct {
+        kind: enum { none, connection, query } = .none,
+        id: *Expr,
+    };
+
+    /// DO expression, ...
+    pub const Do = struct {
+        exprs: SmallVector(*Expr, 2),
+    };
+
+    /// CHECKSUM TABLE.
+    pub const Checksum = struct {
+        tables: SmallVector(QualifiedName, 2),
+        mode: enum { none, quick, extended } = .none,
+    };
+
+    /// CHECK, ANALYZE, OPTIMIZE, or REPAIR TABLE.
+    pub const TableMaintenance = struct {
+        kind: enum { check, analyze, optimize, repair },
+        /// LOCAL or NO_WRITE_TO_BINLOG was written.
+        local: bool = false,
+        tables: SmallVector(QualifiedName, 2),
+        options: SmallVector(Option, 2) = .{},
+
+        pub const Option = union(enum) {
+            word: enum {
+                for_upgrade,
+                quick,
+                fast,
+                medium,
+                extended,
+                changed,
+                use_frm,
+            },
+            update_histogram: Histogram,
+            drop_histogram: Histogram,
+        };
+
+        pub const Histogram = struct {
+            columns: SmallVector(Name, 2),
+            buckets: ?*Expr = null,
+        };
+    };
+
+    /// HANDLER.
+    pub const Handler = struct {
+        action: union(enum) {
+            open: Open,
+            read: Read,
+            close: QualifiedName,
+        },
+
+        pub const Open = struct {
+            table: QualifiedName,
+            alias: ?Name = null,
+        };
+
+        pub const Read = struct {
+            table: QualifiedName,
+            index: ?Name = null,
+            direction: ?enum { first, next, prev, last } = null,
+            comparison: ?Comparison = null,
+            where: ?*Expr = null,
+            limit: ?LimitClause = null,
+        };
+
+        pub const Comparison = struct {
+            op: enum { eq, lt, le, gt, ge },
+            values: SmallVector(*Expr, 2),
+        };
+    };
+
+    /// XA transaction control.
+    pub const Xa = struct {
+        action: enum {
+            start,
+            begin,
+            end,
+            prepare,
+            commit,
+            rollback,
+            recover,
+        },
+        xid: ?Xid = null,
+        join_or_resume: ?enum { join, @"resume" } = null,
+        suspended: bool = false,
+        for_migrate: bool = false,
+        one_phase: bool = false,
+        convert_xid: bool = false,
+
+        pub const Xid = struct {
+            gtrid: *Expr,
+            bqual: ?*Expr = null,
+            format_id: ?*Expr = null,
+        };
+    };
+
+    /// RENAME TABLE.
+    pub const RenameTable = struct {
+        pairs: SmallVector(Pair, 2),
+
+        pub const Pair = struct {
+            from: QualifiedName,
+            to: QualifiedName,
+        };
+    };
+
+    /// One name = value option of CHANGE REPLICATION
+    /// and START REPLICA connection options.
+    pub const ReplicationOption = struct {
+        name: Name,
+        value: Value,
+
+        pub const Value = union(enum) {
+            expr: *Expr,
+            names: SmallVector(Name, 2),
+        };
+    };
+
+    /// CHANGE REPLICATION SOURCE or FILTER.
+    pub const ChangeReplication = struct {
+        kind: enum { source, filter },
+        options: SmallVector(ReplicationOption, 2),
+        channel: ?[]const u8 = null,
+    };
+
+    /// START or STOP REPLICA or GROUP_REPLICATION.
+    pub const ReplicaControl = struct {
+        action: enum { start, stop },
+        kind: enum { replica, group_replication },
+        threads: SmallVector(Name, 2) = .{},
+        until: ?Until = null,
+        channel: ?[]const u8 = null,
+        options: SmallVector(ReplicationOption, 2) = .{},
+
+        pub const Until = union(enum) {
+            sql_before_gtids: []const u8,
+            sql_after_gtids: []const u8,
+            sql_after_mts_gaps,
+            master_log: LogPos,
+            relay_log: LogPos,
+        };
+
+        pub const LogPos = struct {
+            file: []const u8,
+            pos: *Expr,
+        };
+    };
+
+    /// INSTALL PLUGIN or COMPONENT.
+    pub const Install = struct {
+        kind: union(enum) {
+            plugin: Plugin,
+            component: Component,
+        },
+
+        pub const Plugin = struct {
+            name: Name,
+            soname: []const u8,
+        };
+
+        pub const Component = struct {
+            urns: SmallVector([]const u8, 2),
+            set_options: []MysqlOption = &.{},
+        };
+    };
+
+    /// UNINSTALL PLUGIN or COMPONENT.
+    pub const Uninstall = struct {
+        kind: union(enum) {
+            plugin: Name,
+            component: SmallVector([]const u8, 2),
+        },
+    };
+
+    /// CLONE.
+    pub const Clone = struct {
+        kind: union(enum) {
+            local: []const u8,
+            instance: Instance,
+        },
+
+        pub const Instance = struct {
+            user: Name,
+            host: Name,
+            port: *Expr,
+            password: []const u8,
+            directory: []const u8,
+            require_ssl: ?bool = null,
+        };
+    };
+
+    /// CACHE INDEX.
+    pub const CacheIndex = struct {
+        tables: SmallVector(Table, 2),
+        cache: Name,
+
+        pub const Table = struct {
+            name: QualifiedName,
+            /// Null when no INDEX clause was written.
+            indexes: ?SmallVector(Name, 2) = null,
+        };
+    };
+
+    /// LOAD INDEX INTO CACHE.
+    pub const LoadIndex = struct {
+        tables: SmallVector(Table, 2),
+
+        pub const Table = struct {
+            name: QualifiedName,
+            indexes: ?SmallVector(Name, 2) = null,
+            ignore_leaves: bool = false,
+        };
+    };
+};
+
 /// One statement.
 pub const Statement = struct {
     span: Span,
@@ -3975,6 +4578,10 @@ pub const Statement = struct {
         /// A PostgreSQL utility statement. Boxed
         /// like the other PostgreSQL payloads.
         utility: *Utility,
+        /// A MySQL utility or administrative
+        /// statement. Boxed like the PostgreSQL
+        /// utility payload.
+        mysql_utility: *MysqlUtility,
     };
 
     /// One table of a VACUUM or ANALYZE table
